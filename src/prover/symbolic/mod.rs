@@ -4,11 +4,11 @@ mod stmt;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
-use crate::prover::linear::{Form, LinExpr};
+use crate::prover::linear::{Form, LinExpr, LinIneq};
 use crate::prover::report::{ObligationStatus, ProofObligation, VerificationReport};
 use crate::prover::solver::{prove_implication, ProveOutcome};
 use crate::prover::VerifyMode;
-use crate::sema::ir::{TContract, TFuncRef, TFunction};
+use crate::sema::ir::{TContract, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
 #[derive(Debug, Clone)]
@@ -82,6 +82,7 @@ pub fn verify_function(
         file: func.file.clone(),
         source: func.source.clone(),
         slot_names: func.slot_names.clone(),
+        slot_types: func.slot_types.clone(),
         ensures: func.ensures.clone(),
         result_slot: func.result_slot,
         registry,
@@ -89,35 +90,12 @@ pub fn verify_function(
         report,
         next_sym: 0,
         sym_names: HashMap::new(),
+        loop_stack: Vec::new(),
     };
 
     let mut state = SymState::new();
     for (pname, slot, pty) in &func.params {
-        let val = match pty {
-            Type::Int | Type::U8 | Type::Enum(_, _) => {
-                let sym = verifier.fresh_sym(pname.clone());
-                if *pty == Type::U8 {
-                    // u8 is always in [0, 255]
-                    if let Some(neg_v) = LinExpr::var(sym).scale(-1) {
-                        state.assume(Form::Le(crate::prover::linear::LinIneq { expr: neg_v }));
-                    }
-                    if let Some(ub) = LinExpr::var(sym).sub(&LinExpr::constant(255)) {
-                        state.assume(Form::Le(crate::prover::linear::LinIneq { expr: ub }));
-                    }
-                }
-                SymVal::Lin(LinExpr::var(sym))
-            }
-            Type::Slice(_) => {
-                let len_sym = verifier.fresh_sym(format!("{}.len", pname));
-                // Slice length is always >= 0
-                if let Some(neg_l) = LinExpr::var(len_sym).scale(-1) {
-                    state.assume(Form::Le(crate::prover::linear::LinIneq { expr: neg_l }));
-                }
-                SymVal::Slice(LinExpr::var(len_sym))
-            }
-            Type::Bool => SymVal::Bool(Form::Opaque),
-            _ => SymVal::Opaque,
-        };
+        let val = verifier.fresh_sym_for_type(pname.clone(), pty, &mut state);
         state.env.insert(*slot, val);
     }
 
@@ -134,6 +112,7 @@ pub(super) struct FnVerifier<'a> {
     pub file: String,
     pub source: String,
     pub slot_names: Vec<String>,
+    pub slot_types: Vec<Type>,
     pub ensures: Vec<TContract>,
     pub result_slot: Option<usize>,
     pub registry: &'a HashMap<String, TFuncRef>,
@@ -141,6 +120,7 @@ pub(super) struct FnVerifier<'a> {
     pub report: &'a mut VerificationReport,
     pub next_sym: usize,
     pub sym_names: HashMap<usize, String>,
+    pub loop_stack: Vec<(Vec<TContract>, Option<TStmt>)>,
 }
 
 impl<'a> FnVerifier<'a> {
@@ -149,6 +129,36 @@ impl<'a> FnVerifier<'a> {
         self.next_sym += 1;
         self.sym_names.insert(id, name);
         id
+    }
+
+    pub(super) fn fresh_sym_for_type(
+        &mut self,
+        name: String,
+        ty: &Type,
+        state: &mut SymState,
+    ) -> SymVal {
+        match ty {
+            Type::Int | Type::Enum(_, _) => SymVal::Lin(LinExpr::var(self.fresh_sym(name))),
+            Type::U8 => {
+                let sym = self.fresh_sym(name);
+                if let Some(neg_v) = LinExpr::var(sym).scale(-1) {
+                    state.assume(Form::Le(LinIneq { expr: neg_v }));
+                }
+                if let Some(ub) = LinExpr::var(sym).sub(&LinExpr::constant(255)) {
+                    state.assume(Form::Le(LinIneq { expr: ub }));
+                }
+                SymVal::Lin(LinExpr::var(sym))
+            }
+            Type::Slice(_) => {
+                let len_sym = self.fresh_sym(format!("{}.len", name));
+                if let Some(neg_l) = LinExpr::var(len_sym).scale(-1) {
+                    state.assume(Form::Le(LinIneq { expr: neg_l }));
+                }
+                SymVal::Slice(LinExpr::var(len_sym))
+            }
+            Type::Bool => SymVal::Bool(Form::Opaque),
+            _ => SymVal::Opaque,
+        }
     }
 
     pub(super) fn format_model(&self, model: &BTreeMap<usize, i64>) -> Vec<(String, i64)> {
@@ -166,6 +176,7 @@ impl<'a> FnVerifier<'a> {
     pub(super) fn merge_branches(
         &mut self,
         state: &mut SymState,
+        cond_form: &Form,
         then_s: SymState,
         else_s: SymState,
     ) {
@@ -174,15 +185,28 @@ impl<'a> FnVerifier<'a> {
             (true, false) => *state = else_s,
             (false, true) => *state = then_s,
             (false, false) => {
-                let all_slots: HashSet<usize> = then_s
+                let mut all_slots: Vec<usize> = then_s
                     .env
                     .keys()
                     .chain(else_s.env.keys())
                     .copied()
+                    .collect::<HashSet<usize>>()
+                    .into_iter()
                     .collect();
+                all_slots.sort_unstable();
+
+                let mut then_eqs: Vec<Form> = Vec::new();
+                let mut else_eqs: Vec<Form> = Vec::new();
+                let mut changed_lin_count = 0usize;
+
                 for slot in all_slots {
-                    let changed = match (then_s.env.get(&slot), else_s.env.get(&slot)) {
+                    let tval = then_s.env.get(&slot);
+                    let eval = else_s.env.get(&slot);
+                    let changed = match (tval, eval) {
                         (Some(SymVal::Lin(a)), Some(SymVal::Lin(b))) => a != b,
+                        (Some(SymVal::Slice(a)), Some(SymVal::Slice(b))) => a != b,
+                        (Some(SymVal::NonNull), Some(SymVal::NonNull)) => false,
+                        (Some(SymVal::Null), Some(SymVal::Null)) => false,
                         (None, None) => false,
                         _ => true,
                     };
@@ -192,19 +216,53 @@ impl<'a> FnVerifier<'a> {
                             .get(slot)
                             .cloned()
                             .unwrap_or_else(|| format!("__slot_{}", slot));
-                        let sym = self.fresh_sym(name);
-                        let is_int = matches!(then_s.env.get(&slot), Some(SymVal::Lin(_)))
-                            || matches!(else_s.env.get(&slot), Some(SymVal::Lin(_)));
-                        state.env.insert(
-                            slot,
-                            if is_int {
-                                SymVal::Lin(LinExpr::var(sym))
-                            } else {
-                                SymVal::Opaque
-                            },
-                        );
+                        let slot_ty = self.slot_types.get(slot).cloned().unwrap_or(Type::Void);
+                        let fresh_val = self.fresh_sym_for_type(name, &slot_ty, state);
+                        if let (
+                            SymVal::Lin(ref new_l),
+                            Some(SymVal::Lin(a)),
+                            Some(SymVal::Lin(b)),
+                        ) = (&fresh_val, tval, eval)
+                        {
+                            changed_lin_count += 1;
+                            if let (Some(d1), Some(d2)) = (new_l.sub(a), a.sub(new_l)) {
+                                then_eqs.push(Form::And(
+                                    Box::new(Form::Le(LinIneq { expr: d1 })),
+                                    Box::new(Form::Le(LinIneq { expr: d2 })),
+                                ));
+                            }
+                            if let (Some(d1), Some(d2)) = (new_l.sub(b), b.sub(new_l)) {
+                                else_eqs.push(Form::And(
+                                    Box::new(Form::Le(LinIneq { expr: d1 })),
+                                    Box::new(Form::Le(LinIneq { expr: d2 })),
+                                ));
+                            }
+                        }
+                        state.env.insert(slot, fresh_val);
                     }
                 }
+
+                // Preserve branch-correlated linear equalities when small (avoids DNF blowup)
+                let existing_ors = state
+                    .path_conds
+                    .iter()
+                    .filter(|f| matches!(f, Form::Or(_, _)))
+                    .count();
+                if changed_lin_count > 0
+                    && changed_lin_count <= 4
+                    && existing_ors < 6
+                    && !then_eqs.is_empty()
+                    && !else_eqs.is_empty()
+                {
+                    let mut t_conj = conjoin_forms(then_eqs);
+                    let mut e_conj = conjoin_forms(else_eqs);
+                    if !cond_form.has_opaque() && !matches!(cond_form, Form::True | Form::False) {
+                        t_conj = Form::And(Box::new(cond_form.clone()), Box::new(t_conj));
+                        e_conj = Form::And(Box::new(cond_form.negate()), Box::new(e_conj));
+                    }
+                    state.assume(Form::Or(Box::new(t_conj), Box::new(e_conj)));
+                }
+
                 state.known_null = then_s
                     .known_null
                     .intersection(&else_s.known_null)
@@ -220,7 +278,9 @@ impl<'a> FnVerifier<'a> {
     }
 
     pub(super) fn havoc_slots(&mut self, state: &mut SymState, slots: &HashSet<usize>) {
-        for &slot in slots {
+        let mut sorted: Vec<usize> = slots.iter().copied().collect();
+        sorted.sort_unstable();
+        for slot in sorted {
             state.known_null.remove(&slot);
             state.non_null.remove(&slot);
             let name = self
@@ -228,16 +288,9 @@ impl<'a> FnVerifier<'a> {
                 .get(slot)
                 .cloned()
                 .unwrap_or_else(|| format!("__slot_{}", slot));
-            let is_int = matches!(state.env.get(&slot), Some(SymVal::Lin(_)));
-            let sym = self.fresh_sym(name);
-            state.env.insert(
-                slot,
-                if is_int {
-                    SymVal::Lin(LinExpr::var(sym))
-                } else {
-                    SymVal::Opaque
-                },
-            );
+            let slot_ty = self.slot_types.get(slot).cloned().unwrap_or(Type::Void);
+            let val = self.fresh_sym_for_type(name, &slot_ty, state);
+            state.env.insert(slot, val);
         }
     }
 
@@ -316,4 +369,15 @@ impl<'a> FnVerifier<'a> {
             }
         }
     }
+}
+
+fn conjoin_forms(forms: Vec<Form>) -> Form {
+    let mut iter = forms.into_iter();
+    let Some(mut acc) = iter.next() else {
+        return Form::True;
+    };
+    for f in iter {
+        acc = Form::And(Box::new(acc), Box::new(f));
+    }
+    acc
 }

@@ -17,6 +17,7 @@ impl DropKind {
             Type::Slice(inner) => Some(DropKind::Slice {
                 elem_size: inner.elem_size_bytes(),
             }),
+            Type::Str => Some(DropKind::Ptr { zero_bytes: None }),
             Type::Pointer(inner) => match inner.as_ref() {
                 Type::Struct(Some(m), sname) => {
                     let key = format!("{}::{}", m, sname);

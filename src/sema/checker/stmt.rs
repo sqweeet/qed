@@ -241,6 +241,7 @@ impl<'a> FnChecker<'a> {
         }
 
         // Exhaustiveness check for enums!
+        let mut is_exhaustive_enum = false;
         if let Type::Enum(ref key, ref ename) = sty {
             if !has_wildcard {
                 if let Some(edef) = self.enums.values().find(|e| &e.canonical_key == key) {
@@ -263,6 +264,7 @@ impl<'a> FnChecker<'a> {
                             )
                             .with_hint("handle all variants or add a wildcard arm `_ => { ... }`"));
                     }
+                    is_exhaustive_enum = true;
                 }
             }
         }
@@ -272,6 +274,10 @@ impl<'a> FnChecker<'a> {
         for (pat, body, arm_span) in checked_arms.into_iter().rev() {
             match pat {
                 None => {
+                    chain = Some(body);
+                }
+                Some(_) if is_exhaustive_enum && chain.is_none() => {
+                    // All other enum variants are handled above, so the last arm is unconditional `else`
                     chain = Some(body);
                 }
                 Some(pexpr) => {

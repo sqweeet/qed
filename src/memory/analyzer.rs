@@ -216,10 +216,7 @@ impl<'a> FnMemAnalyzer<'a> {
                     TExprKind::LoadLocal(s) => Some(s),
                     _ => None,
                 };
-                let val_local = match value.kind {
-                    TExprKind::LoadLocal(s) => Some(s),
-                    _ => None,
-                };
+                let val_local = extract_returned_local_slot(&value);
                 let (tbase, base_origin) = self.lower_expr(base, &mut pre)?;
                 let (tidx, _) = self.lower_expr(index, &mut pre)?;
                 let (mut tval, val_origin) = self.lower_expr(value, &mut pre)?;
@@ -233,7 +230,7 @@ impl<'a> FnMemAnalyzer<'a> {
                         SlotState::Owned { .. } | SlotState::MaybeOwned { .. }
                     ) {
                         let (ms, _) = self.consume_slot(vs, span, &mut pre);
-                        tval.kind = TExprKind::LoadLocal(ms);
+                        replace_inner_local_slot(&mut tval, ms);
                         moved_val = true;
                     }
                 }
@@ -698,10 +695,7 @@ impl<'a> FnMemAnalyzer<'a> {
                 ))
             }
             TExprKind::BuiltinFree { ptr_expr, is_slice } => {
-                let freed_slot = match ptr_expr.kind {
-                    TExprKind::LoadLocal(s) | TExprKind::Move { slot: s } => Some(s),
-                    _ => None,
-                };
+                let freed_slot = extract_returned_local_slot(&ptr_expr);
                 if let Some(s) = freed_slot {
                     match &self.slot_states[s] {
                         SlotState::Freed { span: prev } => {
@@ -928,11 +922,9 @@ impl<'a> FnMemAnalyzer<'a> {
                 let arena_info = self.active_arena();
                 let mut tfields = Vec::with_capacity(field_inits.len());
                 for (off, fty, fexpr) in field_inits {
-                    // Placing an owned local variable into a struct field transfers ownership into the struct!
-                    let moved_local = match fexpr.kind {
-                        TExprKind::LoadLocal(s) => Some(s),
-                        _ => None,
-                    };
+                    // Placing an owned local variable (or `buf as str`) into a struct field transfers ownership!
+                    let moved_local = extract_returned_local_slot(&fexpr);
+                    let is_static_str = matches!(fexpr.kind, TExprKind::StrLit(_) | TExprKind::EncryptedStr { .. });
                     let (mut tf, f_origin) = self.lower_expr(fexpr, pre)?;
                     let mut moved = false;
                     if let Some(s) = moved_local {
@@ -941,16 +933,27 @@ impl<'a> FnMemAnalyzer<'a> {
                             SlotState::Owned { .. } | SlotState::MaybeOwned { .. }
                         ) {
                             let (ms, _) = self.consume_slot(s, tf.span, pre);
-                            tf.kind = TExprKind::LoadLocal(ms);
+                            replace_inner_local_slot(&mut tf, ms);
                             moved = true;
                         }
                     }
-                    // Owned struct field (`own` or `T[]`) cannot hold a non-moving borrow (would double-free!)
+                    // Owned struct field (`own` or `T[]`) cannot hold a non-moving borrow or static string literal!
                     let field_is_owned = self
                         .layouts
                         .get(&struct_key)
                         .map(|l| l.owned_fields.iter().any(|(o, _)| *o == off))
                         .unwrap_or(false);
+                    if field_is_owned && fty == Type::Str && is_static_str {
+                        return Err(self
+                            .err(
+                                "E0406",
+                                tf.span,
+                                "cannot store a static string literal in an `own str` field (would free read-only memory)",
+                            )
+                            .with_hint(
+                                "use an owned string (`f\"...\"`, `str.concat`, `str.slice`, or `buf as str`), or omit `own` on the field",
+                            ));
+                    }
                     if !moved && field_is_owned {
                         if let ExprOrigin::BorrowedFrom(owner) = f_origin {
                             return Err(self
@@ -1016,10 +1019,7 @@ impl<'a> FnMemAnalyzer<'a> {
                     let consumes = summary
                         .and_then(|s| s.consumes_param.get(idx).copied())
                         .unwrap_or(false);
-                    let arg_slot = match a.kind {
-                        TExprKind::LoadLocal(s) => Some(s),
-                        _ => None,
-                    };
+                    let arg_slot = extract_returned_local_slot(&a);
                     let (mut ta, a_origin) = self.lower_expr(a, pre)?;
                     if consumes {
                         if matches!(a_origin, ExprOrigin::Arena(_)) {
@@ -1032,8 +1032,13 @@ impl<'a> FnMemAnalyzer<'a> {
                                 .with_hint("arena allocations are freed automatically when the `arena` block exits"));
                         }
                         if let Some(s) = arg_slot {
-                            let (ms, _) = self.consume_slot(s, ta.span, pre);
-                            ta.kind = TExprKind::LoadLocal(ms);
+                            if matches!(
+                                self.slot_states[s],
+                                SlotState::Owned { .. } | SlotState::MaybeOwned { .. }
+                            ) {
+                                let (ms, _) = self.consume_slot(s, ta.span, pre);
+                                replace_inner_local_slot(&mut ta, ms);
+                            }
                         }
                     }
                     targs.push(ta);
@@ -1313,18 +1318,27 @@ impl<'a> FnMemAnalyzer<'a> {
             TExprKind::LoadLocal(s) => Some(s),
             _ => None,
         };
-        let val_local = match value.kind {
-            TExprKind::LoadLocal(s) => Some(s),
-            _ => None,
-        };
+        let val_local = extract_returned_local_slot(&value);
+        let is_static_str = matches!(value.kind, TExprKind::StrLit(_) | TExprKind::EncryptedStr { .. });
 
         let (tbase, base_origin) = self.lower_expr(base, &mut pre)?;
         let (mut tval, val_origin) = self.lower_expr(value, &mut pre)?;
         self.check_store_arena_escape(&base_origin, &val_origin, span)?;
 
         let field_is_owned = self.is_owned_struct_field(&tbase.ty, offset);
+        if field_is_owned && field_ty == Type::Str && is_static_str {
+            return Err(self
+                .err(
+                    "E0406",
+                    span,
+                    "cannot store a static string literal in an `own str` field (would free read-only memory)",
+                )
+                .with_hint(
+                    "use an owned string (`f\"...\"`, `str.concat`, `str.slice`, or `buf as str`), or omit `own` on the field",
+                ));
+        }
 
-        // Assigning an owned local directly into a struct field transfers ownership into the struct
+        // Assigning an owned local (or `buf as str`) directly into a struct field transfers ownership
         let mut moved_val = false;
         if let Some(vs) = val_local {
             if matches!(
@@ -1332,7 +1346,7 @@ impl<'a> FnMemAnalyzer<'a> {
                 SlotState::Owned { .. } | SlotState::MaybeOwned { .. }
             ) {
                 let (ms, _) = self.consume_slot(vs, span, &mut pre);
-                tval.kind = TExprKind::LoadLocal(ms);
+                replace_inner_local_slot(&mut tval, ms);
                 moved_val = true;
             }
         }
@@ -1389,12 +1403,12 @@ impl<'a> FnMemAnalyzer<'a> {
                             op: BinOp::Neq,
                             lhs: Box::new(TExpr {
                                 kind: TExprKind::LoadLocal(old_tmp),
-                                ty: field_ty.clone(),
+                                ty: Type::Ptr,
                                 span,
                             }),
                             rhs: Box::new(TExpr {
                                 kind: TExprKind::LoadLocal(val_tmp),
-                                ty: field_ty.clone(),
+                                ty: Type::Ptr,
                                 span,
                             }),
                             check_div_zero: false,
@@ -1732,6 +1746,15 @@ fn extract_returned_local_slot(expr: &TExpr) -> Option<usize> {
         TExprKind::LoadLocal(s) | TExprKind::Move { slot: s } => Some(*s),
         TExprKind::Cast { expr: inner, .. } => extract_returned_local_slot(inner),
         _ => None,
+    }
+}
+
+fn replace_inner_local_slot(expr: &mut TExpr, new_slot: usize) {
+    match &mut expr.kind {
+        TExprKind::LoadLocal(s) => *s = new_slot,
+        TExprKind::Move { .. } => expr.kind = TExprKind::LoadLocal(new_slot),
+        TExprKind::Cast { expr: inner, .. } => replace_inner_local_slot(inner, new_slot),
+        _ => {}
     }
 }
 

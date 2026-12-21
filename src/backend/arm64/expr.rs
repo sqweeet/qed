@@ -803,7 +803,7 @@ impl Codegen {
         self.emit_expr(rhs, slot_types);
         self.ins("ldr x1, [sp], #16");
 
-        if lhs.ty == Type::Str && matches!(op, BinOp::Eq | BinOp::Neq) {
+        if lhs.ty == Type::Str && rhs.ty == Type::Str && matches!(op, BinOp::Eq | BinOp::Neq) {
             self.ins("bl _strcmp");
             self.ins("cmp w0, #0");
             self.ins(if op == BinOp::Eq {

@@ -97,6 +97,60 @@ impl<'a> FnVerifier<'a> {
                 if ty == Type::Int && matches!(*op, BinOp::Div | BinOp::Mod) {
                     self.verify_division_safety(&rv, state, span, check_div_zero)?;
                 }
+                // Model constant-divisor Euclidean division, modulo, and right-shift as exact linear bounds!
+                if ty == Type::Int {
+                    if let (SymVal::Lin(ref a), SymVal::Lin(ref b)) = (&lv, &rv) {
+                        if let Some(c) = b.as_const() {
+                            let divisor_opt = match *op {
+                                BinOp::Div | BinOp::Mod if c > 0 => Some(c),
+                                BinOp::Shr if (1..=30).contains(&c) => Some(1i128 << c),
+                                _ => None,
+                            };
+                            if let Some(k) = divisor_opt {
+                                if a.as_const().is_none() {
+                                    let non_neg = a
+                                        .scale(-1)
+                                        .map(|neg| Form::Le(LinIneq { expr: neg }))
+                                        .unwrap_or(Form::Opaque);
+                                    if matches!(
+                                        prove_implication(
+                                            &state.path_conds,
+                                            state.has_opaque_assumption,
+                                            &non_neg,
+                                        ),
+                                        ProveOutcome::Proven
+                                    ) {
+                                        let q = self.fresh_sym("__div_q".to_string());
+                                        let q_expr = LinExpr::var(q);
+                                        if let Some(neg_q) = q_expr.scale(-1) {
+                                            state.assume(Form::Le(LinIneq { expr: neg_q }));
+                                        }
+                                        if let Some(kq) = q_expr.scale(k) {
+                                            // k*q <= a  <=>  k*q - a <= 0
+                                            if let Some(lb) = kq.sub(a) {
+                                                state.assume(Form::Le(LinIneq { expr: lb }));
+                                            }
+                                            // a <= k*q + (k - 1)  <=>  a - k*q - (k - 1) <= 0
+                                            if let Some(ub) = a
+                                                .sub(&kq)
+                                                .and_then(|d| d.sub(&LinExpr::constant(k - 1)))
+                                            {
+                                                state.assume(Form::Le(LinIneq { expr: ub }));
+                                            }
+                                            if *op == BinOp::Mod {
+                                                if let Some(rem) = a.sub(&kq) {
+                                                    return Ok(SymVal::Lin(rem));
+                                                }
+                                            } else {
+                                                return Ok(SymVal::Lin(q_expr));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Ok(self.combine_binary(*op, lv, rv))
             }
             TExprKind::Cast { expr: inner, .. } => {
@@ -144,7 +198,13 @@ impl<'a> FnVerifier<'a> {
                 self.check_not_known_null(&sv, span)?;
                 match sv {
                     SymVal::Slice(len_expr) => Ok(SymVal::Lin(len_expr)),
-                    _ => Ok(SymVal::Opaque),
+                    _ => {
+                        let s = self.fresh_sym("__slice_field_len".to_string());
+                        if let Some(neg_l) = LinExpr::var(s).scale(-1) {
+                            state.assume(Form::Le(LinIneq { expr: neg_l }));
+                        }
+                        Ok(SymVal::Lin(LinExpr::var(s)))
+                    }
                 }
             }
             TExprKind::SlicePtr { slice } => {
@@ -545,13 +605,11 @@ impl<'a> FnVerifier<'a> {
             }
         }
 
-        let ret_val = if *ret_ty == Type::Int {
-            SymVal::Lin(LinExpr::var(
-                self.fresh_sym(format!("__ret_{}", callee.display_name)),
-            ))
-        } else {
-            SymVal::Opaque
-        };
+        let ret_val = self.fresh_sym_for_type(
+            format!("__ret_{}", callee.display_name),
+            ret_ty,
+            state,
+        );
 
         if !callee.ensures.is_empty() {
             let mut post_state = call_state;

@@ -1,13 +1,23 @@
 // QED Standard Library: Strings (C-compatible UTF-8 / byte helpers)
 
 extern fn strlen(s: str) -> int ensures result >= 0;
+extern fn strcmp(a: str, b: str) -> i32;
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 extern fn strstr(haystack: str, needle: str) -> ptr;
 extern fn atoll(s: str) -> int;
 extern fn atof(s: str) -> float;
 
-fn len(s: str) -> int {
+fn len(s: str) -> int
+    ensures result >= 0
+{
     return strlen(s);
+}
+
+fn equals(a: str, b: str) -> bool {
+    if a == null || b == null {
+        return (a as ptr) == (b as ptr);
+    }
+    return strcmp(a, b) == 0;
 }
 
 fn byte_at(s: str, i: int) -> u8 {
@@ -21,11 +31,53 @@ fn concat(a: str, b: str) -> str {
     let buf = new u8[la + lb + 1];
     memcpy(buf as ptr, a as ptr, la);
     let b_bytes = b as *u8;
-    for (let i = 0; i < lb; i += 1) {
+    for i in 0..lb {
         buf[la + i] = b_bytes[i];
     }
     buf[la + lb] = 0 as u8;
     return buf as str;
+}
+
+fn slice(s: str, start: int, end: int) -> str {
+    let n = strlen(s);
+    let lo = start;
+    if lo < 0 { lo = 0; }
+    if lo > n { lo = n; }
+    let hi = end;
+    if hi < lo { hi = lo; }
+    if hi > n { hi = n; }
+    let sub_len = hi - lo;
+    let buf = new u8[sub_len + 1];
+    let src = s as *u8;
+    for i in 0..sub_len {
+        buf[i] = src[lo + i];
+    }
+    buf[sub_len] = 0 as u8;
+    return buf as str;
+}
+
+fn trim(s: str) -> str {
+    let n = strlen(s);
+    let src = s as *u8;
+    let lo = 0;
+    while lo < n {
+        let c = src[lo] as int;
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            lo += 1;
+        } else {
+            break;
+        }
+    }
+    let hi = n;
+    while hi > lo {
+        let c = src[hi - 1] as int;
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            hi -= 1;
+        } else {
+            break;
+        }
+    }
+    return slice(s, lo, hi);
 }
 
 fn starts_with(s: str, prefix: str) -> bool {
@@ -36,7 +88,7 @@ fn starts_with(s: str, prefix: str) -> bool {
     }
     let ps = s as *u8;
     let pp = prefix as *u8;
-    for (let i = 0; i < lp; i += 1) {
+    for i in 0..lp {
         if ps[i] != pp[i] {
             return false;
         }

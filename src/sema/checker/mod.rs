@@ -101,7 +101,7 @@ impl<'a> FnChecker<'a> {
 
     pub(super) fn types_compatible(&self, expected: &Type, actual: &Type) -> bool {
         expected == actual
-            || (*actual == Type::Null && expected.is_pointer_like())
+            || (*actual == Type::Null && (expected.is_pointer_like() || *expected == Type::Str))
             || (*expected == Type::Ptr && actual.is_pointer_like())
     }
 

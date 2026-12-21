@@ -112,14 +112,14 @@ pub fn link_binary(
             let mut c = Command::new("clang");
             c.arg("-arch").arg("arm64");
             if strip {
-                c.arg("-Wl,-S,-x");
+                c.arg("-fvisibility=hidden").arg("-Wl,-S,-x");
             }
             c
         }
         Target::X86_64Linux => {
             let mut c = Command::new("cc");
             if strip {
-                c.arg("-s");
+                c.arg("-fvisibility=hidden").arg("-s");
             }
             c
         }

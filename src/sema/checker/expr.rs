@@ -504,7 +504,9 @@ impl<'a> FnChecker<'a> {
             }
             BinOp::Eq | BinOp::Neq => {
                 let ok = (tlhs.ty == trhs.ty && tlhs.ty != Type::Void)
-                    || (tlhs.ty.is_pointer_like() && trhs.ty.is_pointer_like());
+                    || (tlhs.ty.is_pointer_like() && trhs.ty.is_pointer_like())
+                    || (tlhs.ty == Type::Str && trhs.ty == Type::Null)
+                    || (tlhs.ty == Type::Null && trhs.ty == Type::Str);
                 if !ok {
                     return Err(self.err(
                         "E0301",

@@ -1,5 +1,6 @@
 // QED Standard Library: Generic Dynamic Vector `Vec<T>`
-// Automatically grows on `push` and automatically frees its buffer on scope exit!
+// Automatically grows on `push`, transfers ownership for heap elements (`own val: T`),
+// and automatically frees its backing buffer on scope exit.
 
 struct Vec<T> {
     own data: *T;
@@ -14,18 +15,26 @@ fn new_vec<T>() -> *Vec<T> {
 }
 
 impl<T> Vec<T> {
-    fn push(self, val: T) {
-        if self.len >= self.cap {
-            let new_cap = self.cap * 2;
+    fn push(self, own val: T) {
+        let len = self.len;
+        let cap = self.cap;
+        if len < 0 || cap <= 0 {
+            return;
+        }
+        if len >= cap {
+            let new_cap = cap * 2;
+            if new_cap <= 0 {
+                return;
+            }
             let new_buf = new T[new_cap];
-            for i in 0..self.len {
+            for i in 0..len {
                 new_buf[i] = self.data[i];
             }
             self.data = new_buf;
             self.cap = new_cap;
         }
-        self.data[self.len] = val;
-        self.len += 1;
+        self.data[len] = val;
+        self.len = len + 1;
     }
 
     fn get(self, idx: int) -> T
@@ -34,7 +43,7 @@ impl<T> Vec<T> {
         return self.data[idx];
     }
 
-    fn set(self, idx: int, val: T)
+    fn set(self, idx: int, own val: T)
         requires idx >= 0
     {
         self.data[idx] = val;

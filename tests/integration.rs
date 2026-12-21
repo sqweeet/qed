@@ -2263,3 +2263,253 @@ fn test_qed_toml_git_dependency_and_lockfile() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_textbook_strict_binary_search_prefix_sums_vec_and_continue_soundness() {
+    let dir = temp_test_dir("strict_prover_upgrades");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+import std.vec { Vec, new_vec };
+
+struct Boxed {
+    cap: int;
+    items: int[];
+}
+
+fn binary_search(arr: int[], target: int) -> int
+    ensures result >= -1 && result < arr.len
+{
+    let lo = 0;
+    let hi = arr.len - 1;
+    while lo <= hi
+        invariant lo >= 0 && hi < arr.len
+    {
+        let mid = lo + (hi - lo) / 2;
+        let v = arr[mid];
+        if v == target {
+            return mid;
+        } else if v < target {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return -1;
+}
+
+fn prefix_sums(arr: int[]) -> int[]
+    ensures result.len == arr.len + 1
+{
+    let ps = make int[arr.len + 1];
+    ps[0] = 0;
+    for i in 0..arr.len {
+        ps[i + 1] = ps[i] + arr[i];
+    }
+    return ps;
+}
+
+fn range_sum(ps: int[], l: int, r: int) -> int
+    requires l >= 0 && l <= r && r < ps.len
+{
+    return ps[r] - ps[l];
+}
+
+fn check_struct_field_refinement(b: *Boxed) -> int {
+    let cap = b.cap;
+    let n = b.items.len;
+    prove(n >= 0);
+    if cap > 0 {
+        prove(cap > 0);
+        return cap + n;
+    }
+    return n;
+}
+
+fn main() -> int {
+    let data = [2, 5, 8, 12, 16, 23, 38];
+    let ps = prefix_sums(data);
+    prove(ps.len == 8);
+    let rsum = range_sum(ps, 1, 5); // 5 + 8 + 12 + 16 = 41
+
+    // Slice `.len` must survive element writes inside `for i in 0..arr.len`!
+    let buf = make int[6];
+    for i in 0..buf.len {
+        buf[i] = i * 3;
+    }
+    prove(buf.len == 6);
+
+    // std/vec must be 100% --strict clean!
+    let v: *Vec<int> = new_vec<int>();
+    v.push(10);
+    v.push(20);
+
+    let bx = new Boxed { cap: 7, items: [1, 2, 3] };
+    println(
+        binary_search(data, 23),
+        binary_search(data, 99),
+        rsum,
+        buf[5],
+        v.get(1),
+        check_struct_field_refinement(bx)
+    );
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    // Must verify with ZERO runtime checks in --strict mode!
+    let report = qed::verify_file(&dir.join("main.qed"), VerifyMode::Strict, true)
+        .unwrap_or_else(|e| panic!("strict proof failed:\n{}", e));
+    assert_eq!(report.runtime_count(), 0);
+
+    let (code, out) = compile_and_run(
+        &dir,
+        "main.qed",
+        BuildOptions {
+            verify_mode: Some(VerifyMode::Strict),
+            ..Default::default()
+        },
+    );
+    assert_eq!(code, 0);
+    assert_eq!(out, "5 -1 41 15 20 10\n");
+
+    // Soundness: breaking a loop invariant before `continue;` MUST fail with E0403!
+    fs::write(
+        dir.join("bad_continue.qed"),
+        r#"
+fn bad_loop(n: int) -> int
+    requires n >= 0
+{
+    let x = 0;
+    let i = 0;
+    while i < n
+        invariant x >= 0
+    {
+        i += 1;
+        if i == 1 {
+            x = -5;
+            continue;
+        }
+    }
+    return x;
+}
+fn main() -> int { return bad_loop(3); }
+"#,
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("bad_continue.qed"), VerifyMode::Hybrid, true)
+        .expect_err("broken invariant on continue must fail with E0403");
+    assert_eq!(err.code, "E0403");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_vec_heap_ownership_owned_str_fields_str_null_and_exhaustive_enum_return() {
+    let dir = temp_test_dir("llm_ergonomics_mem");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+import std.vec { Vec, new_vec };
+import std.str { equals, slice, trim, concat };
+
+enum Level { Low, Mid, High }
+
+struct Token {
+    own text: str;
+    lvl: Level;
+}
+
+fn level_name(l: Level) -> str {
+    // Exhaustive enum match MUST satisfy definite-return (no dead fallback return!)
+    match l {
+        Level.Low => { return "LOW"; }
+        Level.Mid => { return "MID"; }
+        Level.High => { return "HIGH"; }
+    }
+}
+
+fn make_token(raw: str, lvl: Level) -> *Token {
+    let cleaned = trim(raw);
+    return new Token { text: cleaned, lvl: lvl };
+}
+
+fn dup_upper_a() -> str {
+    let buf = new u8[3];
+    buf[0] = 'O' as u8;
+    buf[1] = 'K' as u8;
+    buf[2] = 0 as u8;
+    return buf as str;
+}
+
+fn main() -> int {
+    // 1. str == null / str != null / let s: str = null
+    let empty: str = null;
+    assert(empty == null, "null str");
+    let lit = "hello";
+    assert(lit != null, "non-null str");
+
+    // 2. Pushing heap-owned *Token into Vec<*Token> WITHOUT `move` must NOT UAF!
+    let toks: *Vec<*Token> = new_vec<*Token>();
+    for i in 0..3 {
+        let t = make_token(f"  tok_{i}  ", Level.Mid);
+        toks.push(t);
+    }
+    let t_extra = new Token { text: dup_upper_a(), lvl: Level.High };
+    t_extra.text = concat(slice("abcdef", 1, 4), "!");
+    toks.push(t_extra);
+
+    let first = toks.get(0);
+    let last = toks.get(3);
+    println(
+        first.text,
+        equals(first.text, "tok_0"),
+        last.text,
+        level_name(last.lvl)
+    );
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    // Run both normal and --safe (heap zeroize catches any premature free immediately!)
+    let (c1, out1) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(c1, 0);
+    assert_eq!(out1, "tok_0 true bcd! HIGH\n");
+
+    let (c2, out2) = compile_and_run(
+        &dir,
+        "main.qed",
+        BuildOptions {
+            protect: ProtectConfig {
+                enabled: true,
+                seed: Some(555),
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(c2, 0);
+    assert_eq!(out2, "tok_0 true bcd! HIGH\n");
+
+    // Storing a static string literal into an `own str` field must fail with E0406!
+    fs::write(
+        dir.join("bad_own_str.qed"),
+        r#"
+struct Tok { own text: str; }
+fn main() -> int {
+    let t = new Tok { text: "static_lit" };
+    println(t.text);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("bad_own_str.qed"), VerifyMode::Hybrid, true)
+        .expect_err("static literal in own str field must fail with E0406");
+    assert_eq!(err.code, "E0406");
+
+    let _ = fs::remove_dir_all(&dir);
+}

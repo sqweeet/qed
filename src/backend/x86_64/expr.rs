@@ -769,7 +769,7 @@ impl Codegen {
         self.ins("mov rax, qword ptr [rsp]");
         self.ins("add rsp, 16");
 
-        if lhs.ty == Type::Str && matches!(op, BinOp::Eq | BinOp::Neq) {
+        if lhs.ty == Type::Str && rhs.ty == Type::Str && matches!(op, BinOp::Eq | BinOp::Neq) {
             self.ins("mov rdi, rax");
             self.ins("mov rsi, rcx");
             self.ins("call strcmp@PLT");

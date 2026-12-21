@@ -26,10 +26,10 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 ## 3. Syntax (C-like, semicolons required)
 ### Imports, Packages & Standard Library
 ```
-import std/fs;                          // namespace import: fs.read_file, fs.write_file, fs.exists
-import std.str as s;                    // dot or slash paths + alias: s.len, s.contains
+import std/fs;                          // fs.read_file(p)->str ("" on err), fs.write_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite
+import std.str as s;                    // s.len(s)->int, s.equals(a,b)->bool, s.byte_at(s,i)->u8, s.concat/slice/trim (owned), s.starts_with, s.contains, s.to_int, s.to_float
 import std/math { clamp_i, PI };        // selective direct imports (functions, consts, structs, enums, generics)
-import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<int>(), v.push(x), v.get(i), v.pop()
+import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), v.push(own x), v.get(i), v.set(i, own x), v.pop(), v.clear()
 import std/io;                          // io.read_line, io.write_byte
 import std/os;                          // os.exit, os.getenv_or, os.unix_time
 import mydep;                           // package from qed.toml [dependencies] (resolves src/lib.qed)
@@ -61,10 +61,10 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 ```
 - **Zero-GC Lexical Ownership (RAII):** heap values (`T[]`, `new T[n]`, `new Struct`) are automatically freed on every scope exit, early `return`, `break`, and `continue` (no manual `free()` needed; manual `free()` is still supported and statically checked!).
 - **Borrow by default, `own` to consume:** function params borrow by default; mark `fn take(own x: int[])` to transfer ownership.
-- **Struct field ownership (`own` vs raw `*T`):** `T[]` slice fields and `own field: *T` fields are **owning** — QED recursively auto-drops them on struct destruction AND drops the old value whenever the field is overwritten (`s.field = new_val`). Plain `field: *T` (without `own`) is a **raw non-owning C pointer** (for linked lists `next: *Node`, views, and C FFI) and is NOT auto-freed when the struct drops.
-- **Escaping borrow checks:** storing a borrow into an outer variable (`{ let a = ...; keep = a; }`), returning a borrowed alias / local `.ptr`, or using an alias after its owner is freed/moved/overwritten are rejected at compile time (`E0406`); use `move` to transfer ownership.
+- **Struct field ownership (`own` vs raw `*T`):** `T[]` slice fields and `own field: *T` / `own field: str` fields are **owning** — QED recursively auto-drops them on struct destruction AND drops the old value whenever overwritten (`s.field = new_val`). Plain `field: *T` or `field: str` (without `own`) is non-owning. Functions storing a param into an owning struct field or pointer array (`Vec.push`) automatically consume/transfer ownership.
+- **String semantics:** `str == str` compares string contents (`strcmp`); `str == null` / `str != null` compare pointers safely. `f"..."`, `a + b`, `str.concat`, `str.slice`, `str.trim` produce heap-owned strings (auto-freed via RAII); storing a static `"lit"` into an `own str` field is `E0406`.
 - **`defer <stmt>` / `defer { ... }`:** deterministic LIFO cleanup for OS/C resources (`defer fclose(f);`).
-- **`arena [name] { ... }`:** O(1) bump-pointer region allocator (auto-grows in 64KB chunks, freed in bulk on exit; returning or escaping an arena pointer is a compile-time error `E0408`).
+- **`arena [name] { ... }`:** lexically scoped O(1) bump-pointer region allocator (auto-grows in 64KB chunks, freed in bulk on exit; returning or escaping an arena pointer is `E0408`).
 - **Static Memory Safety Proofs:** Use-After-Free / Use-After-Move (`E0406`), Double-Free / Free-of-Arena (`E0407`), Arena Escape (`E0408`). Under `--safe`, dropped slices/structs/arenas are zeroed before `free`.
 
 ### Loops, Strings, Methods & Generics
@@ -80,7 +80,8 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 - Builtins: `print(...)`, `println(...)`, `assert(cond, "msg");`, `free(p);`, `test "name" { ... }`.
 
 ## 4. Formal Verification (Built-in SMT-lite Prover)
-- `requires <bool>` / `ensures <bool>` (using `result`) / `invariant <bool>` / `prove(<bool>);`.
+- `requires <bool>` / `ensures <bool>` (using `result` and `result.len` for slices) / `invariant <bool>` (checked on entry, fallthrough, AND `continue;`) / `prove(<bool>);`. `assert(cond, ...)` injects `cond` as a path fact.
+- Models linear integer arithmetic, constant-divisor `/ k`, `% k`, `>> k` (for non-negative dividends), branch-correlated `if/else` joins, `arr.len >= 0`, and fresh symbolic vars for struct-field reads (`let cap = self.cap; if cap > 0 { ... }`).
 - Integer `/` and `%` automatically verify `divisor != 0` (`E0404`).
 - Indexing a safe slice `arr[i]` automatically verifies `0 <= i && i < arr.len` (`E0405`); `make T[n]` / `new T[n]` automatically verify `n >= 0` (`E0405`); dereferencing a statically known `null` pointer fails with `E0409`.
 - Hybrid mode (default): disproven obligations fail with a counterexample; unprovable ones get fast runtime checks. `--strict` requires 100% static proofs.

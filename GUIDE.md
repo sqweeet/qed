@@ -31,7 +31,7 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 - **Character literals (`int`):** `'a'`, `'\n'`, `'\r'`, `'\t'`, `'\\'`, `'\''`, `'\0'` (evaluates to ASCII byte value as `int`).
 - **Boolean literals (`bool`):** `true`, `false`.
 - **Null literal (`null`):** compatible with `ptr`, `*T`, and `str`.
-- **String literals (`str`):** `"hello\n"` (supports `\n`, `\r`, `\t`, `\\`, `\"`, `\0`).
+- **String literals (`str`):** `"hello\n"` (supports `\n`, `\r`, `\t`, `\\`, `\"`, `\0`). `str == str` compares string contents (`strcmp`); `str == null` and `str != null` compare pointers safely (use `str.equals(a, b)` for null-safe content equality).
 - **Format strings (`str`):** `f"x={x}, sum={a + b}"` (use `{{` and `}}` for literal braces).
 
 ---
@@ -338,19 +338,21 @@ struct Holder {
 | `E0407` | Double-free, freeing a borrowed alias, manually calling `free()` on an `arena` allocation |
 | `E0408` | Returning an arena-allocated value or storing it into a variable declared outside the `arena` |
 
+### `str` Ownership & Returning `str`
+
+- String literals (`"hello"`) live in read-only memory and are never freed.
+- Constructed strings (`f"..."`, `a + b`, `str.concat`, `str.slice`, `str.trim`, and user functions whose every return path returns a heap string / `buf as str`) are **heap-owned** and automatically freed via RAII (or bump-allocated in the active `arena`).
+- Functions that mix static literals and heap buffers (like `std/fs.read_file`, which returns `""` on error) return an unowned `str` so callers never accidentally free static memory.
+- In structs, `own text: str;` is an owning string field (auto-freed on drop and overwrite; storing a static string literal `"lit"` into an `own str` field is rejected with `E0406`). Plain `text: str;` is non-owning (for static literals or externally owned buffers).
+- Storing `buf as str` into a struct field (`new Token { text: buf as str }`) or returning `return buf as str;` automatically transfers ownership of `buf` (no premature free on function exit).
+
 ### `defer`
 
-Executes cleanup statements in strict **LIFO** order on every exit path of the enclosing block (`return`, `break`, `continue`, or normal fallthrough):
-
-```qed
-let f = fopen("data.bin", "rb");
-if f == null { return -1; }
-defer fclose(f);
-```
+Executes single statements (`defer fclose(f);`) or multi-statement blocks (`defer { cleanup(); log(); }`) in strict **LIFO** order on every exit path of the enclosing block (`return`, `break`, `continue`, or normal fallthrough). Return values of non-`void` calls in `defer` are safely ignored.
 
 ### `arena`
 
-O(1) bump-pointer region allocator (64 KB auto-growing chunks). Every allocation (`make`, `new`, `new Struct`, `f"..."`, `a + b`) inside `arena { ... }` comes from the arena and is freed in bulk on exit:
+O(1) bump-pointer region allocator (64 KB auto-growing chunks). Arena scoping is **lexical**: allocations written directly inside `arena { ... }` (`make`, `new`, `new Struct`, `f"..."`, `a + b`) come from the arena and are freed in bulk on exit; helper functions called from inside an `arena` allocate on the regular heap (and are RAII-freed normally):
 
 ```qed
 let total = 0;
@@ -403,9 +405,14 @@ Even without writing contracts, the prover automatically checks:
 
 ### Tips for `--strict` Proofs
 
-- Prefer `for i in 0..arr.len` and `for x in arr` — QED automatically injects the bounds invariants.
-- For manual `while` / `for` loops, any variable modified inside the loop loses its prior facts unless you state them in `invariant` clauses.
+- Prefer `for i in 0..arr.len` and `for x in arr` — QED automatically injects the bounds invariants (and preserves `arr.len` across element writes `arr[i] = ...`).
+- Constant-divisor integer division (`x / 2`), modulo (`x % 4`), and right-shifts (`x >> 1`) on non-negative expressions (`x >= 0`) are modeled as exact linear bounds — textbook binary search (`lo + (hi - lo) / 2`) proves directly in `--strict`.
+- `ensures result.len == arr.len + 1` works on slice-returning functions and propagates to callers (`let ps = prefix_sums(data);`).
+- `assert(cond, "msg");` injects `cond` into subsequent path facts for the prover.
+- Struct fields (`self.cap`) are unconstrained across method boundaries (no struct invariants yet); read into a local (`let cap = self.cap; if cap > 0 { ... }`) to refine with branch guards.
+- For manual `while` / `for` loops, any variable modified inside the loop loses its prior facts unless you state them in `invariant` clauses (`invariant` preservation is checked on both loop fallthrough and `continue;`).
 - You can attach contracts to `extern fn` declarations (e.g. `extern fn strlen(s: str) -> int ensures result >= 0;`) so the prover knows their postconditions.
+- Note: `qedc verify file.qed` only verifies generic `struct`/`impl`/`fn` templates once instantiated from a caller or `test` block.
 
 ---
 
@@ -471,27 +478,33 @@ json = { git = "https://github.com/user/qed-json.git", rev = "main" }
 Declare C functions with `extern fn` (or `extern "actual_c_symbol" fn qed_name`):
 
 ```qed
-extern fn sqrt(x: float) -> float;
+// QED side
+struct CryptoCtx {
+    rounds: int;     // C: int64_t
+    weight: float;   // C: double
+    own buf: *u8;    // C: uint8_t*
+}
+
+extern fn crypto_score(ctx: *CryptoCtx, n: i32) -> i32;
 extern "exit" fn c_exit(code: i32);
-extern fn my_c_helper(buf: *float, n: i32) -> i32;
 ```
 
+- Every QED struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`) occupies an **8-byte slot** in declaration order (`int64_t`, `double`, pointers in C). Do not mirror QED slices (`T[]`) directly in C structs — pass `slice.ptr` and `slice.len` instead.
 - `i32` converts automatically to/from QED `int` (including proper sign extension on return).
-- Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`.
-- Pass slices to C functions using `slice.ptr` and `slice.len`.
+- Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
 
 ---
 
 ## 12. Standard Library (`std/`)
 
-| Module | Constants & Functions |
+| Module | Exact Signatures & Constants |
 | :--- | :--- |
-| **`std/math`** | `PI`, `E`, `sqrt`, `sin`, `cos`, `exp`, `log`, `pow`, `fabs`, `floor`, `ceil`, `abs_i(x)`, `min_i(a, b)`, `max_i(a, b)`, `clamp_i(x, lo, hi)` |
-| **`std/str`** | `len(s)`, `byte_at(s, i)`, `concat(a, b)`, `starts_with(s, prefix)`, `contains(s, needle)`, `to_int(s)`, `to_float(s)` |
-| **`std/fs`** | `exists(path)`, `read_file(path) -> str`, `write_file(path, content) -> bool` (+ C `fopen`/`fclose`/`fread`/`fwrite`/`fseek`/`ftell`) |
-| **`std/os`** | `exit(code)`, `getenv_or(name, fallback) -> str`, `unix_time() -> int` |
-| **`std/io`** | `read_line(max_len) -> str`, `write_byte(b: u8)` |
-| **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>() -> *Vec<T>`, methods: `v.push(x)`, `v.get(i)`, `v.set(i, x)`, `v.pop()`, `v.clear()` |
+| **`std/math`** | `PI: float`, `E: float`, `sqrt(x: float) -> float`, `sin`, `cos`, `exp`, `log`, `pow(x, y)`, `fabs`, `floor`, `ceil`, `abs_i(x: int) -> int`, `min_i(a: int, b: int) -> int`, `max_i(a: int, b: int) -> int`, `clamp_i(x: int, lo: int, hi: int) -> int` |
+| **`std/str`** | `len(s: str) -> int`, `equals(a: str, b: str) -> bool`, `byte_at(s: str, i: int) -> u8`, `concat(a: str, b: str) -> str` *(owned)*, `slice(s: str, start: int, end: int) -> str` *(owned)*, `trim(s: str) -> str` *(owned)*, `starts_with(s: str, prefix: str) -> bool`, `contains(s: str, needle: str) -> bool`, `to_int(s: str) -> int`, `to_float(s: str) -> float` |
+| **`std/fs`** | `exists(path: str) -> bool`, `read_file(path: str) -> str` *(returns `""` on error)*, `write_file(path: str, content: str) -> bool`, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int` |
+| **`std/os`** | `exit(code: int)`, `getenv_or(name: str, fallback: str) -> str`, `unix_time() -> int` |
+| **`std/io`** | `read_line(max_len: int) -> str`, `write_byte(b: u8)` |
+| **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>() -> *Vec<T>`, `v.push(own val: T)`, `v.get(idx: int) -> T`, `v.set(idx: int, own val: T)`, `v.pop() -> T`, `v.clear()` |
 
 Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqrt`, `sin`, etc.), pass `-lm` or add `libs = ["m"]` in `qed.toml`.
 

@@ -6,6 +6,7 @@ use crate::prover::report::ObligationStatus;
 use crate::prover::solver::{is_path_unsat, prove_implication, ProveOutcome};
 use crate::prover::VerifyMode;
 use crate::sema::ir::TStmt;
+use crate::syntax::ast::Type;
 
 use super::{FnVerifier, SymState, SymVal};
 
@@ -31,7 +32,21 @@ impl<'a> FnVerifier<'a> {
     ) -> Result<(), CompileError> {
         match stmt {
             TStmt::StoreLocal { slot, value, .. } => {
-                let sv = self.eval_expr(value, state)?;
+                let mut sv = self.eval_expr(value, state)?;
+                if matches!(sv, SymVal::Opaque) {
+                    let slot_ty = self.slot_types.get(*slot).cloned().unwrap_or(Type::Void);
+                    if matches!(
+                        slot_ty,
+                        Type::Int | Type::U8 | Type::Enum(_, _) | Type::Slice(_)
+                    ) {
+                        let name = self
+                            .slot_names
+                            .get(*slot)
+                            .cloned()
+                            .unwrap_or_else(|| format!("__slot_{}", slot));
+                        sv = self.fresh_sym_for_type(name, &slot_ty, state);
+                    }
+                }
                 state.set_null_info(*slot, &sv);
                 state.env.insert(*slot, sv);
             }
@@ -160,7 +175,7 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
 
-                self.merge_branches(state, then_state, else_state);
+                self.merge_branches(state, &cond_form, then_state, else_state);
             }
             TStmt::While { cond, invariants, body, .. } => {
                 for inv in invariants.iter_mut() {
@@ -189,7 +204,10 @@ impl<'a> FnVerifier<'a> {
                     body_state.assume(cf);
                 }
 
-                self.verify_stmts(body, &mut body_state)?;
+                self.loop_stack.push((invariants.clone(), None));
+                let body_res = self.verify_stmts(body, &mut body_state);
+                self.loop_stack.pop();
+                body_res?;
                 if !body_state.terminated {
                     for inv in invariants.iter_mut() {
                         let goal = self.eval_bool_pure(&inv.expr, &body_state);
@@ -247,7 +265,11 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
 
-                self.verify_stmts(body, &mut body_state)?;
+                self.loop_stack
+                    .push((invariants.clone(), step.as_deref().cloned()));
+                let body_res = self.verify_stmts(body, &mut body_state);
+                self.loop_stack.pop();
+                body_res?;
                 if !body_state.terminated {
                     if let Some(step_stmt) = step {
                         self.verify_stmt(step_stmt, &mut body_state)?;
@@ -303,7 +325,30 @@ impl<'a> FnVerifier<'a> {
                 }
                 state.terminated = true;
             }
-            TStmt::Break | TStmt::Continue | TStmt::StateMachine { .. } => state.terminated = true,
+            TStmt::Continue => {
+                // Soundness: verify loop invariant preservation on `continue;` back-edges!
+                if let Some((invs, step_opt)) = self.loop_stack.last().cloned() {
+                    let mut cont_state = state.clone();
+                    if let Some(mut step_stmt) = step_opt {
+                        self.verify_stmt(&mut step_stmt, &mut cont_state)?;
+                    }
+                    for inv in invs {
+                        let goal = self.eval_bool_pure(&inv.expr, &cont_state);
+                        let mut dummy_rt = false;
+                        self.check_obligation(
+                            "invariant (preserved)",
+                            &inv.raw_text,
+                            inv.span,
+                            &cont_state,
+                            &goal,
+                            &mut dummy_rt,
+                            "E0403",
+                        )?;
+                    }
+                }
+                state.terminated = true;
+            }
+            TStmt::Break | TStmt::StateMachine { .. } => state.terminated = true,
             TStmt::Arena { body, .. } | TStmt::Block(body) => self.verify_stmts(body, state)?,
             TStmt::Defer { stmt: inner, .. } => {
                 let mut defer_state = state.clone();
