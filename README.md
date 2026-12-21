@@ -110,7 +110,7 @@ Targets (`--target`): `arm64-macos`, `x86_64-linux`, `x86_64-windows` (`win64`).
 
 ## Documentation
 
-See [`DOC.md`](DOC.md) for the complete language reference (types, memory/ownership rules, formal verification, `qed.toml`, C FFI, standard library, `--safe`, and error codes).
+See [`GUIDE.md`](GUIDE.md) for the complete language reference (types, memory/ownership rules, formal verification, `qed.toml`, C FFI, standard library, `--safe`, and error codes).
 
 ## License
 
