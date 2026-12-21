@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::prover::linear::{lin_eq_zero, lin_neq_zero, Form, LinExpr, LinIneq};
@@ -63,10 +63,18 @@ impl<'a> FnVerifier<'a> {
             TExprKind::FloatLit(_)
             | TExprKind::StrLit(_)
             | TExprKind::EncryptedStr { .. }
-            | TExprKind::NullLit
             | TExprKind::EncodedInt(_) => Ok(SymVal::Opaque),
+            TExprKind::NullLit => Ok(SymVal::Null),
             TExprKind::LoadLocal(slot) | TExprKind::Move { slot } => {
-                Ok(state.env.get(slot).cloned().unwrap_or(SymVal::Opaque))
+                if state.known_null.contains(slot) {
+                    Ok(SymVal::Null)
+                } else if let Some(v) = state.env.get(slot) {
+                    Ok(v.clone())
+                } else if state.non_null.contains(slot) {
+                    Ok(SymVal::NonNull)
+                } else {
+                    Ok(SymVal::Opaque)
+                }
             }
             TExprKind::Unary { op, expr: inner } => {
                 let v = self.eval_expr(inner, state)?;
@@ -119,6 +127,7 @@ impl<'a> FnVerifier<'a> {
                 ..
             } => {
                 let bv = self.eval_expr(base, state)?;
+                self.check_not_known_null(&bv, span)?;
                 let iv = self.eval_expr(index, state)?;
                 if *is_slice {
                     self.verify_bounds_safety(&bv, &iv, state, span, check_bounds)?;
@@ -126,26 +135,53 @@ impl<'a> FnVerifier<'a> {
                 Ok(SymVal::Opaque)
             }
             TExprKind::FieldLoad { base, .. } => {
-                self.eval_expr(base, state)?;
+                let bv = self.eval_expr(base, state)?;
+                self.check_not_known_null(&bv, span)?;
                 Ok(SymVal::Opaque)
             }
             TExprKind::SliceLen { slice } => {
                 let sv = self.eval_expr(slice, state)?;
+                self.check_not_known_null(&sv, span)?;
                 match sv {
                     SymVal::Slice(len_expr) => Ok(SymVal::Lin(len_expr)),
                     _ => Ok(SymVal::Opaque),
                 }
             }
             TExprKind::SlicePtr { slice } => {
-                self.eval_expr(slice, state)?;
+                let sv = self.eval_expr(slice, state)?;
+                self.check_not_known_null(&sv, span)?;
                 Ok(SymVal::Opaque)
             }
-            TExprKind::NewArray { len, .. } => {
-                self.eval_expr(len, state)?;
-                Ok(SymVal::Opaque)
+            TExprKind::StrLen { expr: inner } => {
+                self.eval_expr(inner, state)?;
+                let s = self.fresh_sym("__str_len".to_string());
+                if let Some(neg_l) = LinExpr::var(s).scale(-1) {
+                    state.assume(Form::Le(LinIneq { expr: neg_l }));
+                }
+                Ok(SymVal::Lin(LinExpr::var(s)))
             }
-            TExprKind::MakeSlice { len, .. } => {
+            TExprKind::StrBuild { parts, .. } => {
+                for p in parts.iter_mut() {
+                    self.eval_expr(p, state)?;
+                }
+                Ok(SymVal::NonNull)
+            }
+            TExprKind::NewArray {
+                len,
+                check_non_neg,
+                ..
+            } => {
                 let lv = self.eval_expr(len, state)?;
+                self.verify_non_neg_len(&lv, state, span, check_non_neg)?;
+                Ok(SymVal::NonNull)
+            }
+            TExprKind::MakeSlice {
+                len,
+                check_non_neg,
+                ..
+            } => {
+                let lv = self.eval_expr(len, state)?;
+                self.verify_non_neg_len(&lv, state, span, check_non_neg)?;
                 match lv {
                     SymVal::Lin(l) => Ok(SymVal::Slice(l)),
                     _ => {
@@ -167,9 +203,120 @@ impl<'a> FnVerifier<'a> {
                 for (_, _, fexpr) in field_inits.iter_mut() {
                     self.eval_expr(fexpr, state)?;
                 }
-                Ok(SymVal::Opaque)
+                Ok(SymVal::NonNull)
             }
         }
+    }
+
+    pub(super) fn check_not_known_null(
+        &mut self,
+        val: &SymVal,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        if matches!(val, SymVal::Null) {
+            self.record(
+                "null safety",
+                "ptr != null",
+                span,
+                ObligationStatus::Disproven,
+                None,
+            );
+            return Err(CompileError::with_span(
+                "E0409",
+                &self.file,
+                &self.source,
+                span,
+                "null pointer dereference",
+            )
+            .with_hint("guard with `if ptr != null` before accessing fields or elements"));
+        }
+        Ok(())
+    }
+
+    fn verify_non_neg_len(
+        &mut self,
+        len_val: &SymVal,
+        state: &SymState,
+        span: Span,
+        check_non_neg: &mut bool,
+    ) -> Result<(), CompileError> {
+        let goal = match len_val {
+            SymVal::Lin(l) => l
+                .scale(-1)
+                .map(|neg| Form::Le(LinIneq { expr: neg }))
+                .unwrap_or(Form::Opaque),
+            _ => Form::Opaque,
+        };
+        match prove_implication(&state.path_conds, state.has_opaque_assumption, &goal) {
+            ProveOutcome::Proven => {
+                *check_non_neg = false;
+                self.record(
+                    "allocation size",
+                    "len >= 0",
+                    span,
+                    ObligationStatus::Proven,
+                    None,
+                );
+            }
+            ProveOutcome::Disproven(model) => {
+                let ce = self.format_model(&model);
+                let definitely_neg = matches!(
+                    prove_implication(
+                        &state.path_conds,
+                        state.has_opaque_assumption,
+                        &goal.negate(),
+                    ),
+                    ProveOutcome::Proven
+                );
+                if definitely_neg || self.mode == VerifyMode::Strict {
+                    self.record(
+                        "allocation size",
+                        "len >= 0",
+                        span,
+                        ObligationStatus::Disproven,
+                        Some(ce.clone()),
+                    );
+                    return Err(CompileError::with_span(
+                        "E0405",
+                        &self.file,
+                        &self.source,
+                        span,
+                        "allocation length must be non-negative (len >= 0)",
+                    )
+                    .with_counterexample(ce)
+                    .with_hint("add `requires len >= 0` or guard with `if len >= 0`"));
+                }
+                *check_non_neg = true;
+                self.record(
+                    "allocation size",
+                    "len >= 0",
+                    span,
+                    ObligationStatus::RuntimeChecked,
+                    None,
+                );
+            }
+            ProveOutcome::Unknown => {
+                if self.mode == VerifyMode::Strict {
+                    return Err(CompileError::with_span(
+                        "E0405",
+                        &self.file,
+                        &self.source,
+                        span,
+                        "cannot statically prove allocation length >= 0 in strict mode",
+                    )
+                    .with_hint("add `requires len >= 0` or guard with `if len >= 0`"));
+                }
+                *check_non_neg = true;
+                self.record(
+                    "allocation size",
+                    "len >= 0",
+                    span,
+                    ObligationStatus::RuntimeChecked,
+                    None,
+                );
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn verify_bounds_safety(
@@ -378,6 +525,8 @@ impl<'a> FnVerifier<'a> {
             path_conds: state.path_conds.clone(),
             has_opaque_assumption: state.has_opaque_assumption,
             terminated: false,
+            known_null: HashSet::new(),
+            non_null: HashSet::new(),
         };
 
         for req in &callee.requires {

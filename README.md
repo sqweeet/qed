@@ -31,12 +31,8 @@ fn clamp(x: int, lo: int, hi: int) -> int
 
 fn sum_slice(arr: int[]) -> int {
     let total = 0;
-    let i = 0;
-    while i < arr.len
-        invariant i >= 0 && i <= arr.len
-    {
-        total += arr[i]; // Bounds 0 <= i < arr.len proven statically (0 runtime checks!)
-        i += 1;
+    for x in arr {
+        total += x; // Bounds 0 <= i < arr.len proven statically (0 runtime checks!)
     }
     return total;
 }
@@ -44,7 +40,7 @@ fn sum_slice(arr: int[]) -> int {
 fn main() -> int {
     let nums = [10, 20, 30, 40]; // auto-freed on scope exit!
     prove(nums.len == 4);
-    println(clamp(150, 0, 100), sum_slice(nums));
+    println(f"clamp={clamp(150, 0, 100)}, sum={sum_slice(nums)}");
     return 0;
 }
 ```
@@ -82,13 +78,13 @@ error[E0401]: postcondition `result >= lo && result <= hi` could not be verified
 | Area | Capabilities |
 | :--- | :--- |
 | **Targets** | `arm64-macos` (Apple Silicon Mach-O), `x86_64-linux` (ELF PIE/PLT), auto-detected or `--target <t>` |
-| **Type System** | `int` (i64), `u8`/`byte`, `float` (f64), `bool`, `str`, `ptr`, `*T`, safe length-tracked slices `T[]`, `struct`, `enum`, exhaustive `match` (`E0319`), `const`, `i32` FFI |
-| **Formal Prover** | `requires`, `ensures`, `invariant`, `prove`, automatic division-by-zero (`E0404`) & slice bounds (`E0405`), `Hybrid` (default) and `--strict` (100% static proofs) modes |
+| **Type System** | `int` (i64), `u8`/`byte`, `float` (f64), `bool`, `str` (`s.len`, `+`, `f"..."`), `ptr`, `*T`, safe length-tracked slices `T[]`, `struct` + `impl` methods, `enum`, exhaustive `match` (`E0319`), `const`, compile-time **generics** (`Vec<T>`, `fn f<T>`), `i32` FFI |
+| **Formal Prover** | `requires`, `ensures`, `invariant`, `prove`, `for i in 0..n` / `for x in arr` auto-invariants, automatic div-by-zero (`E0404`), slice bounds & `len >= 0` (`E0405`), null-deref (`E0409`), `Hybrid` and `--strict` modes |
 | **Smart Memory** | Lexical RAII auto-drop (no GC, no `'a` lifetimes), owning struct fields (`own *T` & `T[]` auto-drop on destroy & overwrite; plain `*T` is raw C non-owning), `move`, `defer`, O(1) `arena` bump allocator, static UAF/escaping-borrow (`E0406`), Double-Free (`E0407`) & Arena Escape (`E0408`) checks |
 | **Optimizer** | IR constant folding, algebraic simplification, power-of-two shift reduction, dead code elimination, register fast paths, ARM64/x86_64 assembly peephole (`--no-opt` to disable) |
 | **Hardening (`--safe`)** | Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR integer encoding, rolling-XOR string encryption, internal symbol hiding (`Lfn_*`) + strip, stack zeroing |
 | **C FFI** | `extern fn`, `extern "sym" fn`, direct `.c` compilation/linking, `-l<lib>`, `-L<dir>`, `-framework <Name>` |
-| **Standard Library** | `std/math`, `std/str`, `std/fs`, `std/os`, `std/io` |
+| **Standard Library** | `std/math`, `std/str`, `std/fs`, `std/os`, `std/io`, `std/vec` (`Vec<T>`) |
 | **Editor Support** | Tree-sitter grammar (ABI 14) and Zed extension in [`editors/`](editors/) |
 
 ---

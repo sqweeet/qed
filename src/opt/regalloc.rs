@@ -366,6 +366,8 @@ pub fn expr_is_leaf(expr: &TExpr) -> bool {
         | TExprKind::Call { .. }
         | TExprKind::BuiltinPrint { .. }
         | TExprKind::BuiltinFree { .. }
+        | TExprKind::StrLen { .. }
+        | TExprKind::StrBuild { .. }
         | TExprKind::NewArray { .. }
         | TExprKind::MakeSlice { .. }
         | TExprKind::ArrayLit { .. }
@@ -522,6 +524,7 @@ fn weight_expr(expr: &TExpr, depth: u32, weights: &mut [u64]) {
         | TExprKind::FieldLoad { base: i, .. }
         | TExprKind::SliceLen { slice: i }
         | TExprKind::SlicePtr { slice: i }
+        | TExprKind::StrLen { expr: i }
         | TExprKind::NewArray { len: i, .. }
         | TExprKind::MakeSlice { len: i, .. }
         | TExprKind::BuiltinFree { ptr_expr: i, .. } => weight_expr(i, depth, weights),
@@ -541,7 +544,9 @@ fn weight_expr(expr: &TExpr, depth: u32, weights: &mut [u64]) {
                 weight_expr(r, depth, weights);
             }
         }
-        TExprKind::BuiltinPrint { args, .. } | TExprKind::ArrayLit { elems: args, .. } => {
+        TExprKind::BuiltinPrint { args, .. }
+        | TExprKind::ArrayLit { elems: args, .. }
+        | TExprKind::StrBuild { parts: args, .. } => {
             for a in args {
                 weight_expr(a, depth, weights);
             }
@@ -662,6 +667,10 @@ fn pin_expr(expr: &TExpr, pinned: &mut [bool]) {
         }
         TExprKind::ArrayLit {
             elems, arena_slot, ..
+        }
+        | TExprKind::StrBuild {
+            parts: elems,
+            arena_slot,
         } => {
             if let Some(s) = arena_slot {
                 if *s < pinned.len() {
@@ -691,6 +700,7 @@ fn pin_expr(expr: &TExpr, pinned: &mut [bool]) {
         | TExprKind::FieldLoad { base: i, .. }
         | TExprKind::SliceLen { slice: i }
         | TExprKind::SlicePtr { slice: i }
+        | TExprKind::StrLen { expr: i }
         | TExprKind::BuiltinFree { ptr_expr: i, .. } => pin_expr(i, pinned),
         TExprKind::Binary { lhs, rhs, .. } | TExprKind::IndexLoad { base: lhs, index: rhs, .. } => {
             pin_expr(lhs, pinned);

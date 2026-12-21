@@ -265,6 +265,12 @@ fn prop_expr(expr: &mut TExpr, env: &HashMap<usize, PropVal>) {
         }
         TExprKind::FieldLoad { base, .. } => prop_expr(base, env),
         TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => prop_expr(slice, env),
+        TExprKind::StrLen { expr: inner } => prop_expr(inner, env),
+        TExprKind::StrBuild { parts, .. } => {
+            for p in parts {
+                prop_expr(p, env);
+            }
+        }
         TExprKind::NewArray { len, .. } | TExprKind::MakeSlice { len, .. } => prop_expr(len, env),
         TExprKind::ArrayLit { elems, .. } => {
             for e in elems {
@@ -459,6 +465,15 @@ fn collect_read_in_expr(expr: &TExpr, reads: &mut HashSet<usize>) {
         TExprKind::FieldLoad { base, .. } => collect_read_in_expr(base, reads),
         TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => {
             collect_read_in_expr(slice, reads);
+        }
+        TExprKind::StrLen { expr: inner } => collect_read_in_expr(inner, reads),
+        TExprKind::StrBuild { parts, arena_slot } => {
+            if let Some(s) = arena_slot {
+                reads.insert(*s);
+            }
+            for p in parts {
+                collect_read_in_expr(p, reads);
+            }
         }
         TExprKind::NewArray {
             len, arena_slot, ..
@@ -697,7 +712,16 @@ fn count_reads_in_expr(expr: &TExpr, counts: &mut HashMap<usize, usize>) {
         | TExprKind::FieldLoad { base: i, .. }
         | TExprKind::SliceLen { slice: i }
         | TExprKind::SlicePtr { slice: i }
+        | TExprKind::StrLen { expr: i }
         | TExprKind::BuiltinFree { ptr_expr: i, .. } => count_reads_in_expr(i, counts),
+        TExprKind::StrBuild { parts, arena_slot } => {
+            if let Some(s) = arena_slot {
+                *counts.entry(*s).or_insert(0) += 2;
+            }
+            for p in parts {
+                count_reads_in_expr(p, counts);
+            }
+        }
         TExprKind::NewArray {
             len, arena_slot, ..
         }

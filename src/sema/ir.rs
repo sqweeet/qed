@@ -295,14 +295,23 @@ pub enum TExprKind {
     SlicePtr {
         slice: Box<TExpr>,
     },
+    StrLen {
+        expr: Box<TExpr>,
+    },
+    StrBuild {
+        parts: Vec<TExpr>,
+        arena_slot: Option<usize>,
+    },
     NewArray {
         elem_ty: Type,
         len: Box<TExpr>,
+        check_non_neg: bool,
         arena_slot: Option<usize>,
     },
     MakeSlice {
         elem_ty: Type,
         len: Box<TExpr>,
+        check_non_neg: bool,
         arena_slot: Option<usize>,
     },
     ArrayLit {

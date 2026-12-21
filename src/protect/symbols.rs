@@ -178,6 +178,12 @@ fn rewrite_expr(expr: &mut TExpr, map: &HashMap<String, String>) {
         }
         TExprKind::FieldLoad { base, .. } => rewrite_expr(base, map),
         TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => rewrite_expr(slice, map),
+        TExprKind::StrLen { expr: inner } => rewrite_expr(inner, map),
+        TExprKind::StrBuild { parts, .. } => {
+            for p in parts {
+                rewrite_expr(p, map);
+            }
+        }
         TExprKind::NewArray { len, .. } | TExprKind::MakeSlice { len, .. } => {
             rewrite_expr(len, map);
         }

@@ -1,4 +1,6 @@
 use crate::opt::regalloc::SlotLoc;
+use crate::sema::ir::TExpr;
+use crate::syntax::ast::Type;
 
 use super::Codegen;
 
@@ -188,5 +190,124 @@ impl Codegen {
         self.ins("pop rbp");
         self.ins("ret");
         self.line("");
+    }
+
+    pub(super) fn emit_str_build(
+        &mut self,
+        parts: &[TExpr],
+        arena_slot: Option<usize>,
+        slot_types: &[Type],
+    ) {
+        let k = parts.len();
+        let num_bufs = parts
+            .iter()
+            .filter(|p| !matches!(p.ty, Type::Str | Type::Bool))
+            .count();
+        let dst_off = k * 16;
+        let cur_off = dst_off + 8;
+        let bufs_base = (k + 1) * 16;
+        let ws_bytes = bufs_base + num_bufs * 32;
+
+        self.ins(&format!("sub rsp, {}", ws_bytes));
+
+        let mut buf_idx = 0usize;
+        for (i, part) in parts.iter().enumerate() {
+            let ptr_off = i * 16;
+            let len_off = ptr_off + 8;
+            self.emit_expr(part, slot_types);
+            match part.ty {
+                Type::Str => {
+                    self.ins(&format!("mov qword ptr [rsp + {}], rax", ptr_off));
+                    self.ins("mov rdi, rax");
+                    self.ins("call strlen@PLT");
+                    self.ins(&format!("mov qword ptr [rsp + {}], rax", len_off));
+                }
+                Type::Bool => {
+                    self.uses_bool_strs = true;
+                    self.ins("lea rcx, [rip + .Lqed_true]");
+                    self.ins("lea rdx, [rip + .Lqed_false]");
+                    self.ins("test rax, rax");
+                    self.ins("cmovz rcx, rdx");
+                    self.ins("mov r8d, 4");
+                    self.ins("mov r9d, 5");
+                    self.ins("cmovz r8, r9");
+                    self.ins(&format!("mov qword ptr [rsp + {}], rcx", ptr_off));
+                    self.ins(&format!("mov qword ptr [rsp + {}], r8", len_off));
+                }
+                Type::Int | Type::U8 | Type::Enum(_, _) => {
+                    self.uses_fmt_int = true;
+                    let boff = bufs_base + buf_idx * 32;
+                    buf_idx += 1;
+                    self.ins(&format!("lea rdi, [rsp + {}]", boff));
+                    self.ins(&format!("mov qword ptr [rsp + {}], rdi", ptr_off));
+                    self.ins("mov esi, 32");
+                    self.ins("lea rdx, [rip + .Lqed_fmt_int]");
+                    self.ins("mov rcx, rax");
+                    self.ins("xor eax, eax");
+                    self.ins("call snprintf@PLT");
+                    self.ins("movsxd rax, eax");
+                    self.ins(&format!("mov qword ptr [rsp + {}], rax", len_off));
+                }
+                Type::Float => {
+                    self.uses_fmt_flt = true;
+                    let boff = bufs_base + buf_idx * 32;
+                    buf_idx += 1;
+                    self.ins(&format!("lea rdi, [rsp + {}]", boff));
+                    self.ins(&format!("mov qword ptr [rsp + {}], rdi", ptr_off));
+                    self.ins("mov esi, 32");
+                    self.ins("lea rdx, [rip + .Lqed_fmt_flt]");
+                    self.ins("mov eax, 1");
+                    self.ins("call snprintf@PLT");
+                    self.ins("movsxd rax, eax");
+                    self.ins(&format!("mov qword ptr [rsp + {}], rax", len_off));
+                }
+                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Null => {
+                    self.uses_fmt_ptr = true;
+                    let boff = bufs_base + buf_idx * 32;
+                    buf_idx += 1;
+                    self.ins(&format!("lea rdi, [rsp + {}]", boff));
+                    self.ins(&format!("mov qword ptr [rsp + {}], rdi", ptr_off));
+                    self.ins("mov esi, 32");
+                    self.ins("lea rdx, [rip + .Lqed_fmt_ptr]");
+                    self.ins("mov rcx, rax");
+                    self.ins("xor eax, eax");
+                    self.ins("call snprintf@PLT");
+                    self.ins("movsxd rax, eax");
+                    self.ins(&format!("mov qword ptr [rsp + {}], rax", len_off));
+                }
+                Type::Void | Type::CInt32 | Type::Struct(_, _) | Type::Generic(_, _, _) => {
+                    unreachable!()
+                }
+            }
+        }
+
+        // Sum total length + 1 for NUL
+        self.ins("mov rsi, 1");
+        for i in 0..k {
+            self.ins(&format!("add rsi, qword ptr [rsp + {}]", i * 16 + 8));
+        }
+
+        if let Some(a_slot) = arena_slot {
+            self.emit_arena_alloc_call(a_slot);
+        } else {
+            self.ins("mov edi, 1");
+            self.ins("call calloc@PLT");
+        }
+        self.ins(&format!("mov qword ptr [rsp + {}], rax", dst_off));
+        self.ins(&format!("mov qword ptr [rsp + {}], rax", cur_off));
+
+        for i in 0..k {
+            self.ins(&format!("mov rdi, qword ptr [rsp + {}]", cur_off));
+            self.ins(&format!("mov rsi, qword ptr [rsp + {}]", i * 16));
+            self.ins(&format!("mov rdx, qword ptr [rsp + {}]", i * 16 + 8));
+            self.ins("call memcpy@PLT");
+            self.ins(&format!("mov rax, qword ptr [rsp + {}]", cur_off));
+            self.ins(&format!("add rax, qword ptr [rsp + {}]", i * 16 + 8));
+            self.ins(&format!("mov qword ptr [rsp + {}], rax", cur_off));
+        }
+        self.ins(&format!("mov rax, qword ptr [rsp + {}]", cur_off));
+        self.ins("mov byte ptr [rax], 0");
+        self.ins(&format!("mov rax, qword ptr [rsp + {}]", dst_off));
+        self.ins(&format!("add rsp, {}", ws_bytes));
     }
 }

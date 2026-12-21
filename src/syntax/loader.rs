@@ -18,6 +18,7 @@ pub struct LoadedModule {
     pub imports: HashMap<String, usize>,
 }
 
+#[derive(Debug, Clone)]
 pub struct Program {
     pub modules: Vec<LoadedModule>,
 }

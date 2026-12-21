@@ -7,7 +7,7 @@ extern fn ftell(file: ptr) -> int;
 extern fn fread(buf: ptr, size: int, count: int, file: ptr) -> int;
 extern fn fwrite(buf: ptr, size: int, count: int, file: ptr) -> int;
 extern fn access(path: str, mode: i32) -> i32;
-extern fn strlen(s: str) -> int;
+extern fn strlen(s: str) -> int ensures result >= 0;
 
 const SEEK_SET: int = 0;
 const SEEK_END: int = 2;

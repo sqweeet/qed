@@ -154,6 +154,12 @@ fn encrypt_expr(expr: &mut TExpr, rng: &mut Prng) {
         }
         TExprKind::FieldLoad { base, .. } => encrypt_expr(base, rng),
         TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => encrypt_expr(slice, rng),
+        TExprKind::StrLen { expr: inner } => encrypt_expr(inner, rng),
+        TExprKind::StrBuild { parts, .. } => {
+            for p in parts {
+                encrypt_expr(p, rng);
+            }
+        }
         TExprKind::NewArray { len, .. } | TExprKind::MakeSlice { len, .. } => {
             encrypt_expr(len, rng);
         }

@@ -1,0 +1,53 @@
+// QED Standard Library: Generic Dynamic Vector `Vec<T>`
+// Automatically grows on `push` and automatically frees its buffer on scope exit!
+
+struct Vec<T> {
+    own data: *T;
+    len: int;
+    cap: int;
+}
+
+fn new_vec<T>() -> *Vec<T> {
+    let cap = 8;
+    let buf = new T[cap];
+    return new Vec<T> { data: buf, len: 0, cap: cap };
+}
+
+impl<T> Vec<T> {
+    fn push(self, val: T) {
+        if self.len >= self.cap {
+            let new_cap = self.cap * 2;
+            let new_buf = new T[new_cap];
+            for i in 0..self.len {
+                new_buf[i] = self.data[i];
+            }
+            self.data = new_buf;
+            self.cap = new_cap;
+        }
+        self.data[self.len] = val;
+        self.len += 1;
+    }
+
+    fn get(self, idx: int) -> T
+        requires idx >= 0
+    {
+        return self.data[idx];
+    }
+
+    fn set(self, idx: int, val: T)
+        requires idx >= 0
+    {
+        self.data[idx] = val;
+    }
+
+    fn pop(self) -> T
+        requires self.len > 0
+    {
+        self.len -= 1;
+        return self.data[self.len];
+    }
+
+    fn clear(self) {
+        self.len = 0;
+    }
+}

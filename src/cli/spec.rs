@@ -26,6 +26,7 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 import std/fs;                // fs.read_file, fs.write_file, fs.exists
 import std/str as s;          // s.len, s.concat, s.starts_with, s.contains, s.to_int, s.byte_at
 import std/math;              // math.PI, math.sqrt, math.clamp_i, math.abs_i, math.min_i, math.max_i
+import std/vec;               // generic Vec<T>: vec.new_vec<T>(), v.push(x), v.get(i), v.set(i, x), v.pop(), v.clear()
 import std/io;                // io.read_line, io.write_byte
 import std/os;                // os.exit, os.getenv_or, os.unix_time
 import local_mod;             // loads local_mod.qed
@@ -61,6 +62,12 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 - **`arena [name] { ... }`:** O(1) bump-pointer region allocator (auto-grows in 64KB chunks, freed in bulk on exit; returning or escaping an arena pointer is a compile-time error `E0408`).
 - **Static Memory Safety Proofs:** Use-After-Free / Use-After-Move (`E0406`), Double-Free / Free-of-Arena (`E0407`), Arena Escape (`E0408`). Under `--safe`, dropped slices/structs/arenas are zeroed before `free`.
 
+### Loops, Strings, Methods & Generics
+- **Range & slice loops (auto-proven bounds!):** `for i in 0..arr.len { sum += arr[i]; }` and `for x in arr { sum += x; }` automatically synthesize `invariant` facts so `--strict` proves `0 <= i < arr.len` with zero boilerplate.
+- **Strings out-of-the-box:** `s.len`, `"a" + "b"` concatenation, and `f"x={x}, name={name}"` format strings (auto-freed via RAII or allocated in active `arena`).
+- **Methods (`impl`):** `impl Vec2 { fn len_sq(self) -> float { return self.x * self.x + self.y * self.y; } }` called as `v.len_sq()` (supports `own self`, contracts, and chaining `v.add(u).len_sq()`).
+- **Compile-time Generics (monomorphized):** `struct Box<T> { val: T; }`, `impl<T> Box<T> { ... }`, `fn id<T>(x: T) -> T { return x; }`, instantiated via `new Box<int> { val: 1 }`, `id<int>(42)`, `vec.new_vec<float>()`.
+
 ### Entry Points, Structs, C FFI & Tests
 - `fn main()` / `fn main() -> int` / `fn main(argc: int, argv: *str) -> int`
 - `struct Vec2 { x: float; y: float; }` → `let v = new Vec2 { x: 1.0, y: 2.0 }; v.x = 3.0; free(v);`
@@ -70,7 +77,7 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 ## 4. Formal Verification (Built-in SMT-lite Prover)
 - `requires <bool>` / `ensures <bool>` (using `result`) / `invariant <bool>` / `prove(<bool>);`.
 - Integer `/` and `%` automatically verify `divisor != 0` (`E0404`).
-- Indexing a safe slice `arr[i]` automatically verifies `0 <= i && i < arr.len` (`E0405`), producing a concrete counterexample on off-by-one bugs!
+- Indexing a safe slice `arr[i]` automatically verifies `0 <= i && i < arr.len` (`E0405`); `make T[n]` / `new T[n]` automatically verify `n >= 0` (`E0405`); dereferencing a statically known `null` pointer fails with `E0409`.
 - Hybrid mode (default): disproven obligations fail with a counterexample; unprovable ones get fast runtime checks. `--strict` requires 100% static proofs.
 
 ## 5. Optimizer & Release Hardening (`--safe`)

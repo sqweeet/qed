@@ -170,6 +170,13 @@ pub fn resolve_type(
                 .with_hint("valid primitive types: int, u8, float, bool, str, ptr, void"))
             }
         }
+        Type::Generic(_, name, _) => Err(CompileError::with_span(
+            "E0322",
+            &module.display_name,
+            &module.source,
+            span,
+            format!("unexpanded generic type '{}'", name),
+        )),
     }
 }
 
@@ -180,14 +187,19 @@ fn resolve_named_module(
 ) -> Result<usize, CompileError> {
     match mod_alias {
         None => Ok(module.id),
-        Some(alias) => module.imports.get(alias).copied().ok_or_else(|| {
-            CompileError::with_span(
-                "E0307",
-                &module.display_name,
-                &module.source,
-                span,
-                format!("unknown imported module '{}'", alias),
-            )
-        }),
+        Some(alias) => {
+            if let Some(id) = alias.strip_prefix("__m").and_then(|s| s.parse::<usize>().ok()) {
+                return Ok(id);
+            }
+            module.imports.get(alias).copied().ok_or_else(|| {
+                CompileError::with_span(
+                    "E0307",
+                    &module.display_name,
+                    &module.source,
+                    span,
+                    format!("unknown imported module '{}'", alias),
+                )
+            })
+        }
     }
 }

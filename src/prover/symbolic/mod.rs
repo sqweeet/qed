@@ -17,6 +17,10 @@ pub(super) enum SymVal {
     Bool(Form),
     /// Slice with symbolic length `len >= 0`
     Slice(LinExpr),
+    /// Statically known null pointer
+    Null,
+    /// Statically known non-null pointer
+    NonNull,
     Opaque,
 }
 
@@ -26,6 +30,8 @@ pub(super) struct SymState {
     pub path_conds: Vec<Form>,
     pub has_opaque_assumption: bool,
     pub terminated: bool,
+    pub known_null: HashSet<usize>,
+    pub non_null: HashSet<usize>,
 }
 
 impl SymState {
@@ -35,6 +41,22 @@ impl SymState {
             path_conds: Vec::new(),
             has_opaque_assumption: false,
             terminated: false,
+            known_null: HashSet::new(),
+            non_null: HashSet::new(),
+        }
+    }
+
+    pub(super) fn set_null_info(&mut self, slot: usize, val: &SymVal) {
+        self.known_null.remove(&slot);
+        self.non_null.remove(&slot);
+        match val {
+            SymVal::Null => {
+                self.known_null.insert(slot);
+            }
+            SymVal::NonNull | SymVal::Slice(_) => {
+                self.non_null.insert(slot);
+            }
+            _ => {}
         }
     }
 
@@ -183,12 +205,24 @@ impl<'a> FnVerifier<'a> {
                         );
                     }
                 }
+                state.known_null = then_s
+                    .known_null
+                    .intersection(&else_s.known_null)
+                    .copied()
+                    .collect();
+                state.non_null = then_s
+                    .non_null
+                    .intersection(&else_s.non_null)
+                    .copied()
+                    .collect();
             }
         }
     }
 
     pub(super) fn havoc_slots(&mut self, state: &mut SymState, slots: &HashSet<usize>) {
         for &slot in slots {
+            state.known_null.remove(&slot);
+            state.non_null.remove(&slot);
             let name = self
                 .slot_names
                 .get(slot)

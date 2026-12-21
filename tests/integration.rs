@@ -1263,6 +1263,274 @@ fn main() -> int {
 }
 
 #[test]
+fn test_for_range_and_for_in_auto_proven_strict_bounds() {
+    let dir = temp_test_dir("for_in_strict");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+fn sum_range(arr: int[]) -> int {
+    let total = 0;
+    for i in 0..arr.len {
+        total += arr[i];
+    }
+    return total;
+}
+
+fn sum_elems(arr: int[]) -> int {
+    let total = 0;
+    for x in arr {
+        if x == 20 {
+            continue;
+        }
+        total += x;
+    }
+    return total;
+}
+
+fn main() -> int {
+    let nums = [10, 20, 30, 40];
+    let empty_sum = 0;
+    for i in 5..2 {
+        empty_sum += i;
+    }
+    println(sum_range(nums), sum_elems(nums), empty_sum);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    // Must pass --strict with ZERO runtime bounds checks!
+    let report = qed::verify_file(&dir.join("main.qed"), VerifyMode::Strict, true)
+        .unwrap_or_else(|e| panic!("for-in strict proof failed:\n{}", e));
+    assert_eq!(report.runtime_count(), 0);
+    assert!(report.proven_count() >= 4);
+
+    let (code, out) = compile_and_run(
+        &dir,
+        "main.qed",
+        BuildOptions {
+            verify_mode: Some(VerifyMode::Strict),
+            ..Default::default()
+        },
+    );
+    assert_eq!(code, 0);
+    assert_eq!(out, "100 80 0\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_impl_methods_chaining_strings_fstrings_and_arena() {
+    let dir = temp_test_dir("impl_fstr");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+struct Vec2 {
+    x: float;
+    y: float;
+}
+
+impl Vec2 {
+    fn len_sq(self) -> float {
+        return self.x * self.x + self.y * self.y;
+    }
+
+    fn scale(self, k: float) {
+        self.x *= k;
+        self.y *= k;
+    }
+
+    fn add(self, other: *Vec2) -> *Vec2 {
+        return new Vec2 { x: self.x + other.x, y: self.y + other.y };
+    }
+}
+
+fn main() -> int {
+    let a = new Vec2 { x: 1.5, y: 2.0 };
+    let b = new Vec2 { x: 1.5, y: 2.0 };
+    let c = a.add(b); // (3.0, 4.0)
+    let lsq = c.len_sq(); // 25.0
+    a.scale(2.0);
+
+    let name = "QED";
+    let joined = "Hello, " + name + "!";
+    let msg = f"{joined} len={joined.len} lsq={lsq} ok={a.x == 3.0} {{braces}}";
+    println(msg);
+
+    arena scratch {
+        let s = f"arena:{40 + 2}:" + name;
+        println(s, s.len);
+    }
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    let (c1, out1) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(c1, 0);
+    assert_eq!(
+        out1,
+        "Hello, QED! len=11 lsq=25 ok=true {braces}\narena:42:QED 12\n"
+    );
+
+    // Also verify with --safe (string encryption + arena zeroize!)
+    let (c2, out2) = compile_and_run(
+        &dir,
+        "main.qed",
+        BuildOptions {
+            protect: ProtectConfig {
+                enabled: true,
+                seed: Some(314),
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(c2, 0);
+    assert_eq!(out2, out1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_generics_monomorphization_and_std_vec() {
+    let dir = temp_test_dir("generics_vec");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+import std/vec;
+
+struct Point {
+    x: int;
+    y: int;
+}
+
+struct Pair<A, B> {
+    first: A;
+    second: B;
+}
+
+fn pick_second<T>(a: T, b: T) -> T {
+    return b;
+}
+
+fn main() -> int {
+    let p = new Pair<int, float> { first: 7, second: 3.5 };
+    let chosen = pick_second<int>(10, 99);
+
+    // Generic Vec<int> growing past initial capacity (8 -> 16 -> 32)
+    let vi = vec.new_vec<int>();
+    for i in 0..20 {
+        vi.push(i * 10);
+    }
+    let last = vi.pop(); // 190
+
+    // Generic Vec<float>
+    let vf = vec.new_vec<float>();
+    vf.push(1.25);
+    vf.push(2.75);
+
+    // Cross-module generic Vec<*Point>
+    let vp = vec.new_vec<*Point>();
+    let pt = new Point { x: 11, y: 22 };
+    vp.push(pt);
+    let got = vp.get(0);
+
+    println(f"pair=({p.first},{p.second}) pick={chosen} vi.len={vi.len} last={last} v5={vi.get(5)} vf={vf.get(0) + vf.get(1)} pt=({got.x},{got.y})");
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "pair=(7,3.5) pick=99 vi.len=19 last=190 v5=50 vf=4 pt=(11,22)\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_prover_negative_alloc_null_deref_and_defer_double_free() {
+    let dir = temp_test_dir("prover_null_neg");
+
+    // 1. Negative allocation length -> E0405
+    fs::write(
+        dir.join("neg_alloc.qed"),
+        r#"
+fn main() -> int {
+    let a = make int[-5];
+    return a.len;
+}
+"#,
+    )
+    .unwrap();
+    let e_neg = qed::verify_file(&dir.join("neg_alloc.qed"), VerifyMode::Hybrid, true)
+        .expect_err("negative slice length must fail with E0405");
+    assert_eq!(e_neg.code, "E0405");
+
+    // 2. Direct null pointer dereference -> E0409
+    fs::write(
+        dir.join("null_deref.qed"),
+        r#"
+struct Box { x: int; }
+fn main() -> int {
+    let b: *Box = null;
+    return b.x;
+}
+"#,
+    )
+    .unwrap();
+    let e_null = qed::verify_file(&dir.join("null_deref.qed"), VerifyMode::Hybrid, true)
+        .expect_err("dereferencing known-null pointer must fail with E0409");
+    assert_eq!(e_null.code, "E0409");
+
+    // 3. Guarded `if p == null { return 0; } return p.x;` must pass!
+    fs::write(
+        dir.join("null_ok.qed"),
+        r#"
+struct Box { x: int; }
+fn read_or_zero(b: *Box) -> int {
+    if b == null {
+        return 0;
+    }
+    return b.x;
+}
+fn main() -> int {
+    let b = new Box { x: 42 };
+    println(read_or_zero(null), read_or_zero(b));
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "null_ok.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "0 42\n");
+
+    // 4. Defer double-free must NOT be silently swallowed -> E0407!
+    fs::write(
+        dir.join("defer_df.qed"),
+        r#"
+fn main() -> int {
+    let a = [1, 2, 3];
+    defer free(a);
+    free(a);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let e_ddf = qed::verify_file(&dir.join("defer_df.qed"), VerifyMode::Hybrid, true)
+        .expect_err("defer double-free must fail with E0407");
+    assert_eq!(e_ddf.code, "E0407");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_optimizer_tail_recursion_o1_stack_and_accumulator_tco() {
     let dir = temp_test_dir("opt_tco");
     fs::write(

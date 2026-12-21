@@ -43,7 +43,7 @@ impl<'a> FnChecker<'a> {
                 })
             }
             Stmt::Expr { expr, span } => {
-                if let ExprKind::Call { module: None, name, args } = &expr.kind {
+                if let ExprKind::Call { module: None, name, args, .. } = &expr.kind {
                     if name == "assert" {
                         return self.check_assert(args, *span);
                     }
@@ -132,6 +132,21 @@ impl<'a> FnChecker<'a> {
                     span: *span,
                 })
             }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                invariants,
+                body,
+                span,
+            } => self.check_for_range(var, start, end, invariants, body, *span),
+            Stmt::ForIn {
+                var,
+                iter,
+                invariants,
+                body,
+                span,
+            } => self.check_for_in(var, iter, invariants, body, *span),
             Stmt::Return { value, span } => self.check_return(value, *span),
             Stmt::Break { span } => {
                 if self.loop_depth == 0 {
@@ -555,5 +570,398 @@ impl<'a> FnChecker<'a> {
             });
         }
         Ok(out)
+    }
+
+    fn check_for_range(
+        &mut self,
+        var: &str,
+        start: &Expr,
+        end: &Expr,
+        invariants: &[ContractClause],
+        body: &Block,
+        span: Span,
+    ) -> Result<TStmt, CompileError> {
+        let tstart = self.check_expr(start)?;
+        let tend = self.check_expr(end)?;
+        if tstart.ty != Type::Int || tend.ty != Type::Int {
+            return Err(self.err(
+                "E0301",
+                span,
+                format!(
+                    "'for .. in start..end' requires 'int' bounds, found '{}' and '{}'",
+                    tstart.ty, tend.ty
+                ),
+            ));
+        }
+
+        self.push_scope();
+        let start_slot = self.alloc_anon_slot("__range_start", Type::Int);
+        let end_slot = self.alloc_anon_slot("__range_end", Type::Int);
+        let var_slot = self.declare_var(var, Type::Int, span)?;
+
+        let mut tinvs = vec![TContract {
+            expr: TExpr {
+                kind: TExprKind::Binary {
+                    op: BinOp::And,
+                    lhs: Box::new(TExpr {
+                        kind: TExprKind::Binary {
+                            op: BinOp::Gte,
+                            lhs: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(var_slot),
+                                ty: Type::Int,
+                                span,
+                            }),
+                            rhs: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(start_slot),
+                                ty: Type::Int,
+                                span,
+                            }),
+                            check_div_zero: false,
+                        },
+                        ty: Type::Bool,
+                        span,
+                    }),
+                    rhs: Box::new(TExpr {
+                        kind: TExprKind::Binary {
+                            op: BinOp::Lte,
+                            lhs: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(var_slot),
+                                ty: Type::Int,
+                                span,
+                            }),
+                            rhs: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(end_slot),
+                                ty: Type::Int,
+                                span,
+                            }),
+                            check_div_zero: false,
+                        },
+                        ty: Type::Bool,
+                        span,
+                    }),
+                    check_div_zero: false,
+                },
+                ty: Type::Bool,
+                span,
+            },
+            raw_text: format!("{} >= start && {} <= end", var, var),
+            span,
+            runtime_check: false,
+        }];
+        tinvs.extend(self.check_invariants(invariants)?);
+
+        self.loop_depth += 1;
+        let tbody = self.check_block_stmts(body)?;
+        self.loop_depth -= 1;
+        self.pop_scope();
+
+        let guard = TExpr {
+            kind: TExprKind::Binary {
+                op: BinOp::Lt,
+                lhs: Box::new(TExpr {
+                    kind: TExprKind::LoadLocal(start_slot),
+                    ty: Type::Int,
+                    span,
+                }),
+                rhs: Box::new(TExpr {
+                    kind: TExprKind::LoadLocal(end_slot),
+                    ty: Type::Int,
+                    span,
+                }),
+                check_div_zero: false,
+            },
+            ty: Type::Bool,
+            span,
+        };
+
+        let for_stmt = TStmt::For {
+            init: Some(Box::new(TStmt::StoreLocal {
+                slot: var_slot,
+                value: TExpr {
+                    kind: TExprKind::LoadLocal(start_slot),
+                    ty: Type::Int,
+                    span,
+                },
+                span,
+            })),
+            cond: Some(TExpr {
+                kind: TExprKind::Binary {
+                    op: BinOp::Lt,
+                    lhs: Box::new(TExpr {
+                        kind: TExprKind::LoadLocal(var_slot),
+                        ty: Type::Int,
+                        span,
+                    }),
+                    rhs: Box::new(TExpr {
+                        kind: TExprKind::LoadLocal(end_slot),
+                        ty: Type::Int,
+                        span,
+                    }),
+                    check_div_zero: false,
+                },
+                ty: Type::Bool,
+                span,
+            }),
+            step: Some(Box::new(TStmt::StoreLocal {
+                slot: var_slot,
+                value: TExpr {
+                    kind: TExprKind::Binary {
+                        op: BinOp::Add,
+                        lhs: Box::new(TExpr {
+                            kind: TExprKind::LoadLocal(var_slot),
+                            ty: Type::Int,
+                            span,
+                        }),
+                        rhs: Box::new(TExpr {
+                            kind: TExprKind::IntLit(1),
+                            ty: Type::Int,
+                            span,
+                        }),
+                        check_div_zero: false,
+                    },
+                    ty: Type::Int,
+                    span,
+                },
+                span,
+            })),
+            invariants: tinvs,
+            body: tbody,
+            span,
+        };
+
+        Ok(TStmt::Block(vec![
+            TStmt::StoreLocal {
+                slot: start_slot,
+                value: tstart,
+                span,
+            },
+            TStmt::StoreLocal {
+                slot: end_slot,
+                value: tend,
+                span,
+            },
+            TStmt::If {
+                cond: guard,
+                then_body: vec![for_stmt],
+                else_body: None,
+                span,
+            },
+        ]))
+    }
+
+    fn check_for_in(
+        &mut self,
+        var: &str,
+        iter: &Expr,
+        invariants: &[ContractClause],
+        body: &Block,
+        span: Span,
+    ) -> Result<TStmt, CompileError> {
+        let titer = self.check_expr(iter)?;
+        let elem_ty = match &titer.ty {
+            Type::Slice(inner) => inner.as_ref().clone(),
+            other => {
+                return Err(self
+                    .err(
+                        "E0301",
+                        iter.span,
+                        format!("cannot iterate over value of type '{}'", other),
+                    )
+                    .with_hint("`for x in expr` iterates over slices `T[]` (or use `for i in 0..n`)"));
+            }
+        };
+
+        self.push_scope();
+        let iter_slot = self.alloc_anon_slot("__for_iter", titer.ty.clone());
+        let len_slot = self.alloc_anon_slot("__for_len", Type::Int);
+        let idx_slot = self.alloc_anon_slot("__for_idx", Type::Int);
+
+        let mut tinvs = vec![TContract {
+            expr: TExpr {
+                kind: TExprKind::Binary {
+                    op: BinOp::And,
+                    lhs: Box::new(TExpr {
+                        kind: TExprKind::Binary {
+                            op: BinOp::Gte,
+                            lhs: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(idx_slot),
+                                ty: Type::Int,
+                                span,
+                            }),
+                            rhs: Box::new(TExpr {
+                                kind: TExprKind::IntLit(0),
+                                ty: Type::Int,
+                                span,
+                            }),
+                            check_div_zero: false,
+                        },
+                        ty: Type::Bool,
+                        span,
+                    }),
+                    rhs: Box::new(TExpr {
+                        kind: TExprKind::Binary {
+                            op: BinOp::Lte,
+                            lhs: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(idx_slot),
+                                ty: Type::Int,
+                                span,
+                            }),
+                            rhs: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(len_slot),
+                                ty: Type::Int,
+                                span,
+                            }),
+                            check_div_zero: false,
+                        },
+                        ty: Type::Bool,
+                        span,
+                    }),
+                    check_div_zero: false,
+                },
+                ty: Type::Bool,
+                span,
+            },
+            raw_text: "0 <= __for_idx && __for_idx <= __for_len".to_string(),
+            span,
+            runtime_check: false,
+        }];
+        tinvs.extend(self.check_invariants(invariants)?);
+
+        self.push_scope();
+        let var_slot = self.declare_var(var, elem_ty.clone(), span)?;
+        self.loop_depth += 1;
+        let mut tbody = Vec::with_capacity(body.stmts.len() + 1);
+        tbody.push(TStmt::StoreLocal {
+            slot: var_slot,
+            value: TExpr {
+                kind: TExprKind::IndexLoad {
+                    base: Box::new(TExpr {
+                        kind: TExprKind::LoadLocal(iter_slot),
+                        ty: titer.ty.clone(),
+                        span,
+                    }),
+                    index: Box::new(TExpr {
+                        kind: TExprKind::LoadLocal(idx_slot),
+                        ty: Type::Int,
+                        span,
+                    }),
+                    elem_ty: elem_ty.clone(),
+                    is_slice: true,
+                    check_bounds: false,
+                },
+                ty: elem_ty,
+                span,
+            },
+            span,
+        });
+        for s in &body.stmts {
+            tbody.push(self.check_stmt(s)?);
+        }
+        self.loop_depth -= 1;
+        self.pop_scope();
+        self.pop_scope();
+
+        let guard = TExpr {
+            kind: TExprKind::Binary {
+                op: BinOp::Lt,
+                lhs: Box::new(TExpr {
+                    kind: TExprKind::IntLit(0),
+                    ty: Type::Int,
+                    span,
+                }),
+                rhs: Box::new(TExpr {
+                    kind: TExprKind::LoadLocal(len_slot),
+                    ty: Type::Int,
+                    span,
+                }),
+                check_div_zero: false,
+            },
+            ty: Type::Bool,
+            span,
+        };
+
+        let for_stmt = TStmt::For {
+            init: Some(Box::new(TStmt::StoreLocal {
+                slot: idx_slot,
+                value: TExpr {
+                    kind: TExprKind::IntLit(0),
+                    ty: Type::Int,
+                    span,
+                },
+                span,
+            })),
+            cond: Some(TExpr {
+                kind: TExprKind::Binary {
+                    op: BinOp::Lt,
+                    lhs: Box::new(TExpr {
+                        kind: TExprKind::LoadLocal(idx_slot),
+                        ty: Type::Int,
+                        span,
+                    }),
+                    rhs: Box::new(TExpr {
+                        kind: TExprKind::LoadLocal(len_slot),
+                        ty: Type::Int,
+                        span,
+                    }),
+                    check_div_zero: false,
+                },
+                ty: Type::Bool,
+                span,
+            }),
+            step: Some(Box::new(TStmt::StoreLocal {
+                slot: idx_slot,
+                value: TExpr {
+                    kind: TExprKind::Binary {
+                        op: BinOp::Add,
+                        lhs: Box::new(TExpr {
+                            kind: TExprKind::LoadLocal(idx_slot),
+                            ty: Type::Int,
+                            span,
+                        }),
+                        rhs: Box::new(TExpr {
+                            kind: TExprKind::IntLit(1),
+                            ty: Type::Int,
+                            span,
+                        }),
+                        check_div_zero: false,
+                    },
+                    ty: Type::Int,
+                    span,
+                },
+                span,
+            })),
+            invariants: tinvs,
+            body: tbody,
+            span,
+        };
+
+        Ok(TStmt::Block(vec![
+            TStmt::StoreLocal {
+                slot: iter_slot,
+                value: titer.clone(),
+                span,
+            },
+            TStmt::StoreLocal {
+                slot: len_slot,
+                value: TExpr {
+                    kind: TExprKind::SliceLen {
+                        slice: Box::new(TExpr {
+                            kind: TExprKind::LoadLocal(iter_slot),
+                            ty: titer.ty,
+                            span,
+                        }),
+                    },
+                    ty: Type::Int,
+                    span,
+                },
+                span,
+            },
+            TStmt::If {
+                cond: guard,
+                then_body: vec![for_stmt],
+                else_body: None,
+                span,
+            },
+        ]))
     }
 }

@@ -373,6 +373,8 @@ impl<'a> InlineCtx<'a> {
             TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => {
                 self.inline_in_expr(slice, prefix);
             }
+            TExprKind::StrLen { expr: inner } => self.inline_in_expr(inner, prefix),
+            TExprKind::StrBuild { parts, .. } => self.inline_in_expr_list(parts, prefix),
             TExprKind::NewArray { len, .. } | TExprKind::MakeSlice { len, .. } => {
                 self.inline_in_expr(len, prefix);
             }
@@ -580,6 +582,12 @@ fn collect_calls_in_expr(
         TExprKind::FieldLoad { base, .. } => collect_calls_in_expr(base, callees, counts),
         TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => {
             collect_calls_in_expr(slice, callees, counts);
+        }
+        TExprKind::StrLen { expr: inner } => collect_calls_in_expr(inner, callees, counts),
+        TExprKind::StrBuild { parts, .. } => {
+            for p in parts {
+                collect_calls_in_expr(p, callees, counts);
+            }
         }
         TExprKind::NewArray { len, .. } | TExprKind::MakeSlice { len, .. } => {
             collect_calls_in_expr(len, callees, counts);
@@ -834,12 +842,15 @@ fn expr_cost(expr: &TExpr) -> usize {
         | TExprKind::FieldLoad { base: i, .. }
         | TExprKind::SliceLen { slice: i }
         | TExprKind::SlicePtr { slice: i }
+        | TExprKind::StrLen { expr: i }
         | TExprKind::BuiltinFree { ptr_expr: i, .. } => 1 + expr_cost(i),
         TExprKind::Binary { lhs, rhs, .. } | TExprKind::IndexLoad { base: lhs, index: rhs, .. } => {
             1 + expr_cost(lhs) + expr_cost(rhs)
         }
         TExprKind::Call { args, .. } => 3 + args.iter().map(expr_cost).sum::<usize>(),
-        TExprKind::BuiltinPrint { args, .. } | TExprKind::ArrayLit { elems: args, .. } => {
+        TExprKind::BuiltinPrint { args, .. }
+        | TExprKind::ArrayLit { elems: args, .. }
+        | TExprKind::StrBuild { parts: args, .. } => {
             4 + args.iter().map(expr_cost).sum::<usize>()
         }
         TExprKind::NewArray { len, .. } | TExprKind::MakeSlice { len, .. } => 5 + expr_cost(len),

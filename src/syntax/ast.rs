@@ -17,6 +17,8 @@ pub enum Type {
     Slice(Box<Type>),
     /// Struct or unresolved named type (resolved to Struct or Enum in sema)
     Struct(Option<String>, String),
+    /// Generic struct instantiation before monomorphization, e.g. `Vec<int>`
+    Generic(Option<String>, String, Vec<Type>),
     /// Resolved enum type
     Enum(String, String),
     Null,
@@ -56,6 +58,19 @@ impl fmt::Display for Type {
             Type::Slice(inner) => write!(f, "{}[]", inner),
             Type::Struct(Some(m), name) => write!(f, "{}.{}", m, name),
             Type::Struct(None, name) => write!(f, "{}", name),
+            Type::Generic(m, name, args) => {
+                if let Some(mod_name) = m {
+                    write!(f, "{}.", mod_name)?;
+                }
+                write!(f, "{}<", name)?;
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", a)?;
+                }
+                write!(f, ">")
+            }
             Type::Enum(_, name) => write!(f, "{}", name),
             Type::Null => write!(f, "null"),
         }
@@ -68,6 +83,7 @@ pub struct ModuleAst {
     pub consts: Vec<ConstDecl>,
     pub enums: Vec<EnumDecl>,
     pub structs: Vec<StructDecl>,
+    pub impls: Vec<ImplDecl>,
     pub externs: Vec<ExternFnDecl>,
     pub functions: Vec<FunctionDecl>,
     pub tests: Vec<TestDecl>,
@@ -114,7 +130,17 @@ pub struct StructField {
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub name: String,
+    pub type_params: Vec<String>,
     pub fields: Vec<StructField>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImplDecl {
+    pub type_params: Vec<String>,
+    pub struct_name: String,
+    pub struct_type_args: Vec<Type>,
+    pub methods: Vec<FunctionDecl>,
     pub span: Span,
 }
 
@@ -147,6 +173,7 @@ pub struct ExternFnDecl {
 #[derive(Debug, Clone)]
 pub struct FunctionDecl {
     pub name: String,
+    pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub return_type: Type,
     pub requires: Vec<ContractClause>,
@@ -230,6 +257,21 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    ForRange {
+        var: String,
+        start: Expr,
+        end: Expr,
+        invariants: Vec<ContractClause>,
+        body: Block,
+        span: Span,
+    },
+    ForIn {
+        var: String,
+        iter: Expr,
+        invariants: Vec<ContractClause>,
+        body: Block,
+        span: Span,
+    },
     Return {
         value: Option<Expr>,
         span: Span,
@@ -309,7 +351,17 @@ pub enum ExprKind {
     Call {
         module: Option<String>,
         name: String,
+        type_args: Vec<Type>,
         args: Vec<Expr>,
+    },
+    MethodCall {
+        base: Box<Expr>,
+        name: String,
+        type_args: Vec<Type>,
+        args: Vec<Expr>,
+    },
+    FormatStr {
+        parts: Vec<FmtPart>,
     },
     FieldAccess {
         base: Box<Expr>,
@@ -333,9 +385,16 @@ pub enum ExprKind {
     NewStruct {
         module: Option<String>,
         name: String,
+        type_args: Vec<Type>,
         fields: Vec<(String, Expr, Span)>,
     },
     Move(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub enum FmtPart {
+    Lit(String),
+    Expr(Expr),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

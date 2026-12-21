@@ -172,6 +172,7 @@ impl<'a> FnChecker<'a> {
                     kind: TExprKind::NewArray {
                         elem_ty: resolved_elem.clone(),
                         len: Box::new(tlen),
+                        check_non_neg: false,
                         arena_slot: None,
                     },
                     ty: Type::Pointer(Box::new(resolved_elem)),
@@ -200,6 +201,7 @@ impl<'a> FnChecker<'a> {
                     kind: TExprKind::MakeSlice {
                         elem_ty: resolved_elem.clone(),
                         len: Box::new(tlen),
+                        check_non_neg: false,
                         arena_slot: None,
                     },
                     ty: Type::Slice(Box::new(resolved_elem)),
@@ -243,9 +245,12 @@ impl<'a> FnChecker<'a> {
                     span,
                 })
             }
-            ExprKind::NewStruct { module: mod_alias, name, fields } => {
-                self.check_new_struct(mod_alias, name, fields, span)
-            }
+            ExprKind::NewStruct {
+                module: mod_alias,
+                name,
+                fields,
+                ..
+            } => self.check_new_struct(mod_alias, name, fields, span),
             ExprKind::Move(inner) => {
                 let tinner = self.check_expr(inner)?;
                 match tinner.kind {
@@ -259,7 +264,45 @@ impl<'a> FnChecker<'a> {
                         .with_hint("bind the value to a variable first or pass it directly")),
                 }
             }
-            ExprKind::Call { module, name, args } => self.check_call(module, name, args, span),
+            ExprKind::FormatStr { parts } => {
+                let mut tparts = Vec::with_capacity(parts.len());
+                for p in parts {
+                    match p {
+                        FmtPart::Lit(s) => {
+                            tparts.push(TExpr {
+                                kind: TExprKind::StrLit(s.clone()),
+                                ty: Type::Str,
+                                span,
+                            });
+                        }
+                        FmtPart::Expr(e) => {
+                            let te = self.check_expr(e)?;
+                            if te.ty == Type::Void {
+                                return Err(self.err(
+                                    "E0301",
+                                    e.span,
+                                    "cannot format a 'void' expression in format string",
+                                ));
+                            }
+                            tparts.push(te);
+                        }
+                    }
+                }
+                Ok(TExpr {
+                    kind: TExprKind::StrBuild {
+                        parts: tparts,
+                        arena_slot: None,
+                    },
+                    ty: Type::Str,
+                    span,
+                })
+            }
+            ExprKind::Call {
+                module, name, args, ..
+            } => self.check_call(module, name, args, span),
+            ExprKind::MethodCall {
+                base, name, args, ..
+            } => self.check_method_call(base, name, args, span),
         }
     }
 
@@ -302,8 +345,17 @@ impl<'a> FnChecker<'a> {
             }
         }
 
-        // 4. Slice properties: `arr.len` and `arr.ptr`
+        // 4. Slice properties (`arr.len`, `arr.ptr`) and String property (`s.len`)
         let tbase = self.check_expr(base)?;
+        if tbase.ty == Type::Str && field == "len" {
+            return Ok(TExpr {
+                kind: TExprKind::StrLen {
+                    expr: Box::new(tbase),
+                },
+                ty: Type::Int,
+                span,
+            });
+        }
         if let Type::Slice(inner) = tbase.ty.clone() {
             return match field {
                 "len" => Ok(TExpr {
@@ -373,6 +425,16 @@ impl<'a> FnChecker<'a> {
     ) -> Result<TExpr, CompileError> {
         let tlhs = self.check_expr(lhs)?;
         let trhs = self.check_expr(rhs)?;
+        if op == BinOp::Add && tlhs.ty == Type::Str && trhs.ty == Type::Str {
+            return Ok(TExpr {
+                kind: TExprKind::StrBuild {
+                    parts: vec![tlhs, trhs],
+                    arena_slot: None,
+                },
+                ty: Type::Str,
+                span,
+            });
+        }
         let ty = match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
                 if !tlhs.ty.is_numeric() || tlhs.ty != trhs.ty {
@@ -477,9 +539,15 @@ impl<'a> FnChecker<'a> {
     ) -> Result<TExpr, CompileError> {
         let target_mod = match mod_alias {
             None => self.module.id,
-            Some(alias) => *self.module.imports.get(alias).ok_or_else(|| {
-                self.err("E0307", span, format!("unknown imported module '{}'", alias))
-            })?,
+            Some(alias) => {
+                if let Some(id) = alias.strip_prefix("__m").and_then(|s| s.parse::<usize>().ok()) {
+                    id
+                } else {
+                    *self.module.imports.get(alias).ok_or_else(|| {
+                        self.err("E0307", span, format!("unknown imported module '{}'", alias))
+                    })?
+                }
+            }
         };
         let key = canonical_struct_key(target_mod, name);
         let Some(layout) = self.struct_layouts.get(&key).cloned() else {
@@ -646,6 +714,118 @@ impl<'a> FnChecker<'a> {
                     format!(
                         "argument {} of '{}' expects '{}', found '{}'",
                         i + 1,
+                        name,
+                        expected,
+                        ta.ty
+                    ),
+                );
+                if let Some(h) = self.mismatch_hint(&expected, &ta.ty) {
+                    err = err.with_hint(h);
+                }
+                return Err(err);
+            }
+            if ta.ty == Type::Null {
+                ta.ty = expected;
+            }
+            targs.push(ta);
+        }
+
+        Ok(TExpr {
+            kind: TExprKind::Call {
+                target_sym: sig.sym_name.clone(),
+                callee_key: sig.key.clone(),
+                args: targs,
+                ret_is_i32: sig.ret_is_i32,
+                runtime_requires: Vec::new(),
+            },
+            ty: sig.return_type.clone(),
+            span,
+        })
+    }
+
+    fn check_method_call(
+        &mut self,
+        base: &Expr,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        // 1. Imported module call: `mod.func(args...)`
+        if let ExprKind::Var(alias) = &base.kind {
+            if self.lookup_var(alias).is_none() && self.module.imports.contains_key(alias) {
+                return self.check_call(&Some(alias.clone()), name, args, span);
+            }
+        }
+
+        // 2. Struct method call: `receiver.method(args...)` -> `__impl_Struct__method(receiver, args...)`
+        let tbase = self.check_expr(base)?;
+        let (target_mod_id, struct_name) = match &tbase.ty {
+            Type::Pointer(inner) => match inner.as_ref() {
+                Type::Struct(Some(m_str), sname) => {
+                    let mid = m_str
+                        .strip_prefix('m')
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(self.module.id);
+                    (mid, sname.clone())
+                }
+                _ => {
+                    return Err(self.err(
+                        "E0317",
+                        span,
+                        format!("type '{}' has no method '{}'", tbase.ty, name),
+                    ));
+                }
+            },
+            other => {
+                return Err(self.err(
+                    "E0317",
+                    span,
+                    format!("type '{}' has no method '{}'", other, name),
+                ));
+            }
+        };
+
+        let impl_fn_name = format!("__impl_{}__{}", struct_name, name);
+        let Some(sig) = self.sigs[target_mod_id].get(&impl_fn_name) else {
+            return Err(self.err(
+                "E0317",
+                span,
+                format!("struct '{}' has no method '{}'", struct_name, name),
+            ));
+        };
+
+        let expected_user_args = sig.params.len().saturating_sub(1);
+        if args.len() != expected_user_args {
+            return Err(self.err(
+                "E0318",
+                span,
+                format!(
+                    "method '{}.{}' expects {} argument(s), got {}",
+                    struct_name,
+                    name,
+                    expected_user_args,
+                    args.len()
+                ),
+            ));
+        }
+
+        let mut targs = Vec::with_capacity(args.len() + 1);
+        targs.push(tbase);
+        for (i, (a, (_, expected_raw))) in args.iter().zip(sig.params.iter().skip(1)).enumerate() {
+            let mut ta = self.check_expr(a)?;
+            let expected = if *expected_raw == Type::CInt32 {
+                Type::Int
+            } else {
+                expected_raw.clone()
+            };
+            if !self.types_compatible(&expected, &ta.ty) {
+                let mut err = self.err(
+                    "E0301",
+                    a.span,
+                    format!(
+                        "argument {} of '{}.{}' expects '{}', found '{}'",
+                        i + 1,
+                        struct_name,
                         name,
                         expected,
                         ta.ty

@@ -6,6 +6,7 @@ pub enum TokenKind {
     Int(i64),
     Float(f64),
     Str(String),
+    FStr(String),
     Ident(String),
 
     // Keywords
@@ -39,6 +40,8 @@ pub enum TokenKind {
     Arena,
     Move,
     Own,
+    Impl,
+    In,
 
     // Punctuation
     LParen,
@@ -51,6 +54,7 @@ pub enum TokenKind {
     Semicolon,
     Colon,
     Dot,
+    DotDot,   // ..
     Arrow,    // ->
     FatArrow, // =>
 

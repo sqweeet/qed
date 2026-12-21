@@ -84,6 +84,8 @@ pub fn is_pure_expr(expr: &TExpr) -> bool {
         | TExprKind::FieldLoad { .. }
         | TExprKind::SliceLen { .. }
         | TExprKind::SlicePtr { .. }
+        | TExprKind::StrLen { .. }
+        | TExprKind::StrBuild { .. }
         | TExprKind::NewArray { .. }
         | TExprKind::MakeSlice { .. }
         | TExprKind::ArrayLit { .. }
@@ -535,6 +537,12 @@ pub fn fold_expr(expr: &mut TExpr) {
         }
         TExprKind::FieldLoad { base, .. } => fold_expr(base),
         TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => fold_expr(slice),
+        TExprKind::StrLen { expr: inner } => fold_expr(inner),
+        TExprKind::StrBuild { parts, .. } => {
+            for p in parts {
+                fold_expr(p);
+            }
+        }
         TExprKind::NewArray { len, .. } | TExprKind::MakeSlice { len, .. } => fold_expr(len),
         TExprKind::ArrayLit { elems, .. } => {
             for e in elems {
@@ -826,6 +834,17 @@ pub fn remap_expr(expr: &mut TExpr, map: &HashMap<usize, usize>) {
         }
         TExprKind::FieldLoad { base, .. } => remap_expr(base, map),
         TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => remap_expr(slice, map),
+        TExprKind::StrLen { expr: inner } => remap_expr(inner, map),
+        TExprKind::StrBuild { parts, arena_slot } => {
+            if let Some(s) = arena_slot {
+                if let Some(&new_s) = map.get(s) {
+                    *s = new_s;
+                }
+            }
+            for p in parts {
+                remap_expr(p, map);
+            }
+        }
         TExprKind::NewArray {
             len, arena_slot, ..
         }

@@ -1,6 +1,7 @@
 pub(crate) mod checker;
 pub(crate) mod collect;
 pub mod ir;
+pub(crate) mod mono;
 pub(crate) mod types;
 
 use std::collections::HashMap;
@@ -28,11 +29,13 @@ pub(crate) struct FuncSig {
 }
 
 pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedProgram, CompileError> {
-    let enums = collect_enums(program)?;
-    let struct_exists = collect_struct_names(program)?;
-    let consts = collect_consts(program, &struct_exists, &enums)?;
-    let struct_layouts = build_struct_layouts(program, &struct_exists, &enums)?;
-    let sigs = collect_function_sigs(program, &struct_exists, &enums)?;
+    let mut program = program.clone();
+    mono::monomorphize_and_lower_impls(&mut program)?;
+    let enums = collect_enums(&program)?;
+    let struct_exists = collect_struct_names(&program)?;
+    let consts = collect_consts(&program, &struct_exists, &enums)?;
+    let struct_layouts = build_struct_layouts(&program, &struct_exists, &enums)?;
+    let sigs = collect_function_sigs(&program, &struct_exists, &enums)?;
 
     if require_main && !sigs[0].contains_key("main") {
         return Err(CompileError::new(
@@ -44,7 +47,7 @@ pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedPro
     }
 
     let func_registry = build_func_registry(
-        program,
+        &program,
         &sigs,
         &struct_exists,
         &struct_layouts,
@@ -52,7 +55,7 @@ pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedPro
         &consts,
     )?;
     let (functions, tests) = check_all_bodies(
-        program,
+        &program,
         &sigs,
         &struct_exists,
         &struct_layouts,

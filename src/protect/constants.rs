@@ -148,6 +148,12 @@ fn obfuscate_expr(expr: &mut TExpr, rng: &mut Prng) {
         }
         TExprKind::FieldLoad { base, .. } => obfuscate_expr(base, rng),
         TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => obfuscate_expr(slice, rng),
+        TExprKind::StrLen { expr: inner } => obfuscate_expr(inner, rng),
+        TExprKind::StrBuild { parts, .. } => {
+            for p in parts {
+                obfuscate_expr(p, rng);
+            }
+        }
         TExprKind::NewArray { len, .. } | TExprKind::MakeSlice { len, .. } => {
             obfuscate_expr(len, rng);
         }

@@ -10,6 +10,7 @@ pub struct Parser<'a> {
     pub(super) src: &'a str,
     pub(super) tokens: Vec<Token>,
     pub(super) pos: usize,
+    pub(super) pending_gt: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -19,6 +20,7 @@ impl<'a> Parser<'a> {
             src,
             tokens,
             pos: 0,
+            pending_gt: false,
         }
     }
 
@@ -27,6 +29,7 @@ impl<'a> Parser<'a> {
         let mut consts = Vec::new();
         let mut enums = Vec::new();
         let mut structs = Vec::new();
+        let mut impls = Vec::new();
         let mut externs = Vec::new();
         let mut functions = Vec::new();
         let mut tests = Vec::new();
@@ -37,17 +40,18 @@ impl<'a> Parser<'a> {
                 TokenKind::Const => consts.push(self.parse_const()?),
                 TokenKind::Enum => enums.push(self.parse_enum()?),
                 TokenKind::Struct => structs.push(self.parse_struct()?),
+                TokenKind::Impl => impls.push(self.parse_impl()?),
                 TokenKind::Extern => externs.push(self.parse_extern_fn()?),
-                TokenKind::Fn => functions.push(self.parse_function()?),
+                TokenKind::Fn => functions.push(self.parse_function(None)?),
                 TokenKind::Test => tests.push(self.parse_test()?),
                 _ => {
                     return Err(self
                         .error_here(
                             "E0200",
-                            "expected 'import', 'const', 'enum', 'struct', 'extern', 'fn', or 'test' at top level",
+                            "expected 'import', 'const', 'enum', 'struct', 'impl', 'extern', 'fn', or 'test' at top level",
                         )
                         .with_hint(
-                            "top-level items must start with import, const, enum, struct, extern fn, fn, or test",
+                            "top-level items must start with import, const, enum, struct, impl, extern fn, fn, or test",
                         ));
                 }
             }
@@ -58,6 +62,7 @@ impl<'a> Parser<'a> {
             consts,
             enums,
             structs,
+            impls,
             externs,
             functions,
             tests,
@@ -181,6 +186,7 @@ impl<'a> Parser<'a> {
     fn parse_struct(&mut self) -> Result<StructDecl, CompileError> {
         let span = self.expect_kind(&TokenKind::Struct, "E0203", "expected 'struct'")?.span;
         let name = self.expect_ident("E0203", "expected struct name")?;
+        let type_params = self.parse_type_params()?;
         self.expect_kind(&TokenKind::LBrace, "E0203", "expected '{' after struct name")?;
 
         let mut fields = Vec::new();
@@ -206,7 +212,89 @@ impl<'a> Parser<'a> {
             });
         }
         self.expect_kind(&TokenKind::RBrace, "E0203", "expected '}' after struct body")?;
-        Ok(StructDecl { name, fields, span })
+        Ok(StructDecl {
+            name,
+            type_params,
+            fields,
+            span,
+        })
+    }
+
+    fn parse_impl(&mut self) -> Result<ImplDecl, CompileError> {
+        let span = self.expect_kind(&TokenKind::Impl, "E0227", "expected 'impl'")?.span;
+        let type_params = self.parse_type_params()?;
+        let struct_name = self.expect_ident("E0227", "expected struct name after 'impl'")?;
+        let struct_type_args = if self.check(&TokenKind::Lt) {
+            self.parse_type_args()?
+        } else {
+            Vec::new()
+        };
+        let self_ty = if struct_type_args.is_empty() {
+            Type::Pointer(Box::new(Type::Struct(None, struct_name.clone())))
+        } else {
+            Type::Pointer(Box::new(Type::Generic(
+                None,
+                struct_name.clone(),
+                struct_type_args.clone(),
+            )))
+        };
+
+        self.expect_kind(&TokenKind::LBrace, "E0227", "expected '{' after impl target")?;
+        let mut methods = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            methods.push(self.parse_function(Some(&self_ty))?);
+        }
+        self.expect_kind(&TokenKind::RBrace, "E0227", "expected '}' after impl block")?;
+        Ok(ImplDecl {
+            type_params,
+            struct_name,
+            struct_type_args,
+            methods,
+            span,
+        })
+    }
+
+    fn parse_type_params(&mut self) -> Result<Vec<String>, CompileError> {
+        if !self.eat(&TokenKind::Lt) {
+            return Ok(Vec::new());
+        }
+        let mut params = Vec::new();
+        loop {
+            params.push(self.expect_ident("E0228", "expected generic type parameter name")?);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect_type_gt()?;
+        Ok(params)
+    }
+
+    pub(super) fn parse_type_args(&mut self) -> Result<Vec<Type>, CompileError> {
+        self.expect_kind(&TokenKind::Lt, "E0228", "expected '<' for generic type arguments")?;
+        let mut args = Vec::new();
+        loop {
+            args.push(self.parse_type()?);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect_type_gt()?;
+        Ok(args)
+    }
+
+    pub(super) fn expect_type_gt(&mut self) -> Result<(), CompileError> {
+        if self.pending_gt {
+            self.pending_gt = false;
+            return Ok(());
+        }
+        if self.eat(&TokenKind::Gt) {
+            return Ok(());
+        }
+        if self.eat(&TokenKind::Shr) {
+            self.pending_gt = true;
+            return Ok(());
+        }
+        Err(self.error_here("E0228", "expected '>' to close generic type arguments"))
     }
 
     fn parse_extern_fn(&mut self) -> Result<ExternFnDecl, CompileError> {
@@ -219,7 +307,7 @@ impl<'a> Parser<'a> {
         };
         self.expect_kind(&TokenKind::Fn, "E0204", "expected 'fn' after 'extern'")?;
         let name = self.expect_ident("E0204", "expected extern function name")?;
-        let params = self.parse_params()?;
+        let params = self.parse_params(None)?;
         let return_type = if self.eat(&TokenKind::Arrow) {
             self.parse_type()?
         } else {
@@ -243,10 +331,11 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_function(&mut self) -> Result<FunctionDecl, CompileError> {
+    fn parse_function(&mut self, self_ty: Option<&Type>) -> Result<FunctionDecl, CompileError> {
         let fn_span = self.expect_kind(&TokenKind::Fn, "E0205", "expected 'fn'")?.span;
         let name = self.expect_ident("E0205", "expected function name")?;
-        let params = self.parse_params()?;
+        let type_params = self.parse_type_params()?;
+        let params = self.parse_params(self_ty)?;
         let return_type = if self.eat(&TokenKind::Arrow) {
             self.parse_type()?
         } else {
@@ -257,6 +346,7 @@ impl<'a> Parser<'a> {
 
         Ok(FunctionDecl {
             name,
+            type_params,
             params,
             return_type,
             requires,
@@ -283,7 +373,7 @@ impl<'a> Parser<'a> {
         Ok(TestDecl { name, body, span })
     }
 
-    fn parse_params(&mut self) -> Result<Vec<Param>, CompileError> {
+    fn parse_params(&mut self, self_ty: Option<&Type>) -> Result<Vec<Param>, CompileError> {
         self.expect_kind(&TokenKind::LParen, "E0205", "expected '(' after function name")?;
         let mut params = Vec::new();
         if !self.check(&TokenKind::RParen) {
@@ -291,8 +381,19 @@ impl<'a> Parser<'a> {
                 let p_span = self.peek().span;
                 let is_owned = self.eat(&TokenKind::Own);
                 let p_name = self.expect_ident("E0205", "expected parameter name")?;
-                self.expect_kind(&TokenKind::Colon, "E0205", "expected ':' after parameter name")?;
-                let p_ty = self.parse_type()?;
+                let p_ty = if p_name == "self" && !self.check(&TokenKind::Colon) {
+                    if let Some(sty) = self_ty {
+                        sty.clone()
+                    } else {
+                        return Err(self.error_here(
+                            "E0205",
+                            "'self' without type annotation is only valid inside an 'impl' block",
+                        ));
+                    }
+                } else {
+                    self.expect_kind(&TokenKind::Colon, "E0205", "expected ':' after parameter name")?;
+                    self.parse_type()?
+                };
                 params.push(Param {
                     name: p_name,
                     ty: p_ty,
@@ -327,11 +428,17 @@ impl<'a> Parser<'a> {
                 "i32" => Type::CInt32,
                 "void" => Type::Void,
                 other => {
-                    if self.eat(&TokenKind::Dot) {
+                    let (mod_opt, base_name) = if self.eat(&TokenKind::Dot) {
                         let sname = self.expect_ident("E0207", "expected type name after '.'")?;
-                        Type::Struct(Some(other.to_string()), sname)
+                        (Some(other.to_string()), sname)
                     } else {
-                        Type::Struct(None, other.to_string())
+                        (None, other.to_string())
+                    };
+                    if self.check(&TokenKind::Lt) {
+                        let targs = self.parse_type_args()?;
+                        Type::Generic(mod_opt, base_name, targs)
+                    } else {
+                        Type::Struct(mod_opt, base_name)
                     }
                 }
             }

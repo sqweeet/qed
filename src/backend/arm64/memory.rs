@@ -1,4 +1,6 @@
 use crate::opt::regalloc::SlotLoc;
+use crate::sema::ir::TExpr;
+use crate::syntax::ast::Type;
 
 use super::Codegen;
 
@@ -185,5 +187,181 @@ impl Codegen {
         self.ins("ldp x29, x30, [sp], #16");
         self.ins("ret");
         self.line("");
+    }
+
+    pub(super) fn emit_str_build(
+        &mut self,
+        parts: &[TExpr],
+        arena_slot: Option<usize>,
+        slot_types: &[Type],
+    ) {
+        let k = parts.len();
+        let num_bufs = parts
+            .iter()
+            .filter(|p| !matches!(p.ty, Type::Str | Type::Bool))
+            .count();
+        let dst_off = k * 16;
+        let cur_off = dst_off + 8;
+        let bufs_base = (k + 1) * 16;
+        let ws_bytes = bufs_base + num_bufs * 32;
+
+        // Reserve 16-byte-aligned workspace on stack
+        if ws_bytes <= 4095 {
+            self.ins(&format!("sub sp, sp, #{}", ws_bytes));
+        } else {
+            self.emit_load_imm("x9", ws_bytes as i64);
+            self.ins("sub sp, sp, x9");
+        }
+
+        let mut buf_idx = 0usize;
+        for (i, part) in parts.iter().enumerate() {
+            let ptr_off = i * 16;
+            let len_off = ptr_off + 8;
+            self.emit_expr(part, slot_types);
+            match part.ty {
+                Type::Str => {
+                    self.emit_sp_store("x0", ptr_off);
+                    self.ins("bl _strlen");
+                    self.emit_sp_store("x0", len_off);
+                }
+                Type::Bool => {
+                    self.uses_bool_strs = true;
+                    self.ins("adrp x1, Lqed_true@PAGE");
+                    self.ins("add x1, x1, Lqed_true@PAGEOFF");
+                    self.ins("adrp x2, Lqed_false@PAGE");
+                    self.ins("add x2, x2, Lqed_false@PAGEOFF");
+                    self.ins("cmp x0, #0");
+                    self.ins("csel x9, x1, x2, ne");
+                    self.ins("mov x10, #4");
+                    self.ins("mov x11, #5");
+                    self.ins("csel x10, x10, x11, ne");
+                    self.emit_sp_store("x9", ptr_off);
+                    self.emit_sp_store("x10", len_off);
+                }
+                Type::Int | Type::U8 | Type::Enum(_, _) => {
+                    self.uses_fmt_int = true;
+                    let boff = bufs_base + buf_idx * 32;
+                    buf_idx += 1;
+                    self.emit_sp_addr("x9", boff);
+                    self.emit_sp_store("x9", ptr_off);
+                    // Darwin variadic snprintf(buf, 32, "%lld", val): variadic arg on stack
+                    self.ins("sub sp, sp, #16");
+                    self.ins("str x0, [sp]");
+                    self.ins("mov x0, x9");
+                    self.ins("mov x1, #32");
+                    self.ins("adrp x2, Lqed_fmt_int@PAGE");
+                    self.ins("add x2, x2, Lqed_fmt_int@PAGEOFF");
+                    self.ins("bl _snprintf");
+                    self.ins("add sp, sp, #16");
+                    self.ins("sxtw x0, w0");
+                    self.emit_sp_store("x0", len_off);
+                }
+                Type::Float => {
+                    self.uses_fmt_flt = true;
+                    let boff = bufs_base + buf_idx * 32;
+                    buf_idx += 1;
+                    self.emit_sp_addr("x9", boff);
+                    self.emit_sp_store("x9", ptr_off);
+                    self.ins("sub sp, sp, #16");
+                    self.ins("str d0, [sp]");
+                    self.ins("mov x0, x9");
+                    self.ins("mov x1, #32");
+                    self.ins("adrp x2, Lqed_fmt_flt@PAGE");
+                    self.ins("add x2, x2, Lqed_fmt_flt@PAGEOFF");
+                    self.ins("bl _snprintf");
+                    self.ins("add sp, sp, #16");
+                    self.ins("sxtw x0, w0");
+                    self.emit_sp_store("x0", len_off);
+                }
+                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Null => {
+                    self.uses_fmt_ptr = true;
+                    let boff = bufs_base + buf_idx * 32;
+                    buf_idx += 1;
+                    self.emit_sp_addr("x9", boff);
+                    self.emit_sp_store("x9", ptr_off);
+                    self.ins("sub sp, sp, #16");
+                    self.ins("str x0, [sp]");
+                    self.ins("mov x0, x9");
+                    self.ins("mov x1, #32");
+                    self.ins("adrp x2, Lqed_fmt_ptr@PAGE");
+                    self.ins("add x2, x2, Lqed_fmt_ptr@PAGEOFF");
+                    self.ins("bl _snprintf");
+                    self.ins("add sp, sp, #16");
+                    self.ins("sxtw x0, w0");
+                    self.emit_sp_store("x0", len_off);
+                }
+                Type::Void | Type::CInt32 | Type::Struct(_, _) | Type::Generic(_, _, _) => {
+                    unreachable!()
+                }
+            }
+        }
+
+        // Sum total length + 1 for NUL terminator
+        self.ins("mov x1, #1");
+        for i in 0..k {
+            self.emit_sp_load("x9", i * 16 + 8);
+            self.ins("add x1, x1, x9");
+        }
+
+        // Allocate final string buffer (arena or calloc)
+        if let Some(a_slot) = arena_slot {
+            self.emit_arena_alloc_call(a_slot);
+        } else {
+            self.ins("mov x0, #1");
+            self.ins("bl _calloc");
+        }
+        self.emit_sp_store("x0", dst_off);
+        self.emit_sp_store("x0", cur_off);
+
+        // Copy each part sequentially
+        for i in 0..k {
+            self.emit_sp_load("x0", cur_off);
+            self.emit_sp_load("x1", i * 16);
+            self.emit_sp_load("x2", i * 16 + 8);
+            self.ins("bl _memcpy");
+            self.emit_sp_load("x9", cur_off);
+            self.emit_sp_load("x10", i * 16 + 8);
+            self.ins("add x9, x9, x10");
+            self.emit_sp_store("x9", cur_off);
+        }
+        self.emit_sp_load("x9", cur_off);
+        self.ins("strb wzr, [x9]");
+        self.emit_sp_load("x0", dst_off);
+
+        if ws_bytes <= 4095 {
+            self.ins(&format!("add sp, sp, #{}", ws_bytes));
+        } else {
+            self.emit_load_imm("x9", ws_bytes as i64);
+            self.ins("add sp, sp, x9");
+        }
+    }
+
+    fn emit_sp_addr(&mut self, dst: &str, off: usize) {
+        if off == 0 {
+            self.ins(&format!("mov {}, sp", dst));
+        } else if off <= 4095 {
+            self.ins(&format!("add {}, sp, #{}", dst, off));
+        } else {
+            self.emit_load_imm("x10", off as i64);
+            self.ins(&format!("add {}, sp, x10", dst));
+        }
+    }
+
+    fn emit_sp_store(&mut self, src: &str, off: usize) {
+        if off <= 32760 && off % 8 == 0 {
+            self.ins(&format!("str {}, [sp, #{}]", src, off));
+        } else {
+            self.emit_load_imm("x11", off as i64);
+            self.ins(&format!("str {}, [sp, x11]", src));
+        }
+    }
+
+    fn emit_sp_load(&mut self, dst: &str, off: usize) {
+        if off <= 32760 && off % 8 == 0 {
+            self.ins(&format!("ldr {}, [sp, #{}]", dst, off));
+        } else {
+            self.emit_load_imm("x11", off as i64);
+            self.ins(&format!("ldr {}, [sp, x11]", dst));
+        }
     }
 }

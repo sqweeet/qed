@@ -193,12 +193,28 @@ impl Codegen {
                 };
                 self.ins(&format!("mov rax, qword ptr [{}]", sreg));
             }
+            TExprKind::StrLen { expr: inner } => {
+                self.emit_expr(inner, slot_types);
+                self.ins("mov rdi, rax");
+                self.ins("call strlen@PLT");
+            }
+            TExprKind::StrBuild { parts, arena_slot } => {
+                self.emit_str_build(parts, *arena_slot, slot_types);
+            }
             TExprKind::NewArray {
                 elem_ty,
                 len,
+                check_non_neg,
                 arena_slot,
             } => {
                 self.emit_expr(len, slot_types);
+                if *check_non_neg {
+                    let ok_lbl = self.next_label("len_ok");
+                    self.ins("test rax, rax");
+                    self.ins(&format!("jns {}", ok_lbl));
+                    self.emit_trap_with_message("negative allocation length");
+                    self.line(&format!("{}:", ok_lbl));
+                }
                 let stride = elem_ty.elem_size_bytes();
                 if let Some(a_slot) = arena_slot {
                     self.ins("mov rsi, rax");
@@ -215,9 +231,17 @@ impl Codegen {
             TExprKind::MakeSlice {
                 elem_ty,
                 len,
+                check_non_neg,
                 arena_slot,
             } => {
                 self.emit_expr(len, slot_types);
+                if *check_non_neg {
+                    let ok_lbl = self.next_label("len_ok");
+                    self.ins("test rax, rax");
+                    self.ins(&format!("jns {}", ok_lbl));
+                    self.emit_trap_with_message("negative allocation length");
+                    self.line(&format!("{}:", ok_lbl));
+                }
                 self.ins("sub rsp, 16");
                 self.ins("mov qword ptr [rsp], rax");
                 let stride = elem_ty.elem_size_bytes();
@@ -856,7 +880,9 @@ impl Codegen {
                     self.ins("xor eax, eax");
                     self.ins("call printf@PLT");
                 }
-                Type::Void | Type::CInt32 | Type::Struct(_, _) => unreachable!(),
+                Type::Void | Type::CInt32 | Type::Struct(_, _) | Type::Generic(_, _, _) => {
+                    unreachable!()
+                }
             }
         }
         if newline {

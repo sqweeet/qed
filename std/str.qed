@@ -1,6 +1,6 @@
 // QED Standard Library: Strings (C-compatible UTF-8 / byte helpers)
 
-extern fn strlen(s: str) -> int;
+extern fn strlen(s: str) -> int ensures result >= 0;
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 extern fn strstr(haystack: str, needle: str) -> ptr;
 extern fn atoll(s: str) -> int;

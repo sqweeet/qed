@@ -20,7 +20,7 @@ pub(super) fn analyze_function(
 
     // Flush root-scope cleanups for functions whose body can fall off the end (void functions / tests)
     if !ends_with_terminator(&lowered) {
-        let root_cleanups = analyzer.emit_scope_cleanups(0);
+        let root_cleanups = analyzer.emit_scope_cleanups(0)?;
         lowered.extend(root_cleanups);
     }
 
@@ -163,7 +163,7 @@ impl<'a> FnMemAnalyzer<'a> {
 
         if push_scope {
             if !terminated {
-                let cleanups = self.emit_scope_cleanups(depth);
+                let cleanups = self.emit_scope_cleanups(depth)?;
                 out.extend(cleanups);
             }
             // Invalidate any surviving aliases that borrowed from owners declared in this exited scope
@@ -377,7 +377,7 @@ impl<'a> FnMemAnalyzer<'a> {
                     body: lowered_body,
                     span,
                 });
-                let for_cleanups = self.emit_scope_cleanups(for_scope_depth);
+                let for_cleanups = self.emit_scope_cleanups(for_scope_depth)?;
                 pre.extend(for_cleanups);
                 self.scopes.pop();
                 Ok(pre)
@@ -388,12 +388,12 @@ impl<'a> FnMemAnalyzer<'a> {
                 runtime_ensures,
             } => self.lower_return(value, span, runtime_ensures),
             TStmt::Break => {
-                let mut out = self.emit_loop_exit_cleanups();
+                let mut out = self.emit_loop_exit_cleanups()?;
                 out.push(TStmt::Break);
                 Ok(out)
             }
             TStmt::Continue => {
-                let mut out = self.emit_loop_exit_cleanups();
+                let mut out = self.emit_loop_exit_cleanups()?;
                 out.push(TStmt::Continue);
                 Ok(out)
             }
@@ -538,10 +538,20 @@ impl<'a> FnMemAnalyzer<'a> {
         for i in 0..max_slots {
             let st_t = after_then.get(i).unwrap_or(&SlotState::Unowned);
             let st_e = after_else.get(i).unwrap_or(&SlotState::Unowned);
-            merged[i] = match (then_term, else_term) {
+            let m = match (then_term, else_term) {
                 (true, false) => st_e.clone(),
                 (false, true) => st_t.clone(),
                 _ => merge_slot_states(st_t, st_e),
+            };
+            // Never mix heap-owned `str` with static `.rodata` `Unowned` into `MaybeOwned`
+            // (freeing a `.rodata` literal would crash).
+            merged[i] = if self.slot_types.get(i) == Some(&Type::Str)
+                && matches!(m, SlotState::MaybeOwned { .. })
+                && (matches!(st_t, SlotState::Unowned) || matches!(st_e, SlotState::Unowned))
+            {
+                SlotState::Unowned
+            } else {
+                m
             };
         }
         self.slot_states = merged;
@@ -610,7 +620,7 @@ impl<'a> FnMemAnalyzer<'a> {
         }
 
         // Collect cleanups across ALL active scopes (innermost -> outermost, LIFO)
-        let cleanups = self.emit_all_scopes_cleanups();
+        let cleanups = self.emit_all_scopes_cleanups()?;
         if cleanups.is_empty() {
             out.push(TStmt::Return {
                 value: returned_val,
@@ -797,7 +807,46 @@ impl<'a> FnMemAnalyzer<'a> {
                     ExprOrigin::Unowned,
                 ))
             }
-            TExprKind::NewArray { elem_ty, len, .. } => {
+            TExprKind::StrLen { expr: inner } => {
+                let (ti, _) = self.lower_expr(*inner, pre)?;
+                Ok((
+                    TExpr {
+                        kind: TExprKind::StrLen { expr: Box::new(ti) },
+                        ty,
+                        span,
+                    },
+                    ExprOrigin::Unowned,
+                ))
+            }
+            TExprKind::StrBuild { parts, .. } => {
+                let mut tparts = Vec::with_capacity(parts.len());
+                for p in parts {
+                    let (tp, _) = self.lower_expr(p, pre)?;
+                    tparts.push(tp);
+                }
+                let arena_info = self.active_arena();
+                let origin = match arena_info {
+                    Some((_, depth)) => ExprOrigin::Arena(depth),
+                    None => ExprOrigin::Owned(DropKind::Ptr { zero_bytes: None }),
+                };
+                Ok((
+                    TExpr {
+                        kind: TExprKind::StrBuild {
+                            parts: tparts,
+                            arena_slot: arena_info.map(|(s, _)| s),
+                        },
+                        ty,
+                        span,
+                    },
+                    origin,
+                ))
+            }
+            TExprKind::NewArray {
+                elem_ty,
+                len,
+                check_non_neg,
+                ..
+            } => {
                 let (tlen, _) = self.lower_expr(*len, pre)?;
                 let arena_info = self.active_arena();
                 let origin = match arena_info {
@@ -809,6 +858,7 @@ impl<'a> FnMemAnalyzer<'a> {
                         kind: TExprKind::NewArray {
                             elem_ty,
                             len: Box::new(tlen),
+                            check_non_neg,
                             arena_slot: arena_info.map(|(s, _)| s),
                         },
                         ty,
@@ -817,7 +867,12 @@ impl<'a> FnMemAnalyzer<'a> {
                     origin,
                 ))
             }
-            TExprKind::MakeSlice { elem_ty, len, .. } => {
+            TExprKind::MakeSlice {
+                elem_ty,
+                len,
+                check_non_neg,
+                ..
+            } => {
                 let (tlen, _) = self.lower_expr(*len, pre)?;
                 let arena_info = self.active_arena();
                 let elem_size = elem_ty.elem_size_bytes();
@@ -830,6 +885,7 @@ impl<'a> FnMemAnalyzer<'a> {
                         kind: TExprKind::MakeSlice {
                             elem_ty,
                             len: Box::new(tlen),
+                            check_non_neg,
                             arena_slot: arena_info.map(|(s, _)| s),
                         },
                         ty,
@@ -1523,7 +1579,7 @@ impl<'a> FnMemAnalyzer<'a> {
         }
     }
 
-    fn emit_scope_cleanups(&mut self, depth: usize) -> Vec<TStmt> {
+    fn emit_scope_cleanups(&mut self, depth: usize) -> Result<Vec<TStmt>, CompileError> {
         let cleanups = self.scopes[depth].cleanups.clone();
         let mut out = Vec::new();
         for item in cleanups.into_iter().rev() {
@@ -1535,9 +1591,8 @@ impl<'a> FnMemAnalyzer<'a> {
                     }
                 }
                 ScopeCleanup::DeferStmt(stmt) => {
-                    if let Ok(lowered) = self.lower_stmt(stmt) {
-                        out.extend(lowered);
-                    }
+                    let lowered = self.lower_stmt(stmt)?;
+                    out.extend(lowered);
                 }
                 ScopeCleanup::DestroyArena(arena_slot) => {
                     out.push(TStmt::ArenaDestroy {
@@ -1547,26 +1602,26 @@ impl<'a> FnMemAnalyzer<'a> {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
-    fn emit_all_scopes_cleanups(&mut self) -> Vec<TStmt> {
+    fn emit_all_scopes_cleanups(&mut self) -> Result<Vec<TStmt>, CompileError> {
         let mut out = Vec::new();
         for depth in (0..self.scopes.len()).rev() {
-            out.extend(self.emit_scope_cleanups(depth));
+            out.extend(self.emit_scope_cleanups(depth)?);
         }
-        out
+        Ok(out)
     }
 
-    fn emit_loop_exit_cleanups(&mut self) -> Vec<TStmt> {
+    fn emit_loop_exit_cleanups(&mut self) -> Result<Vec<TStmt>, CompileError> {
         let mut out = Vec::new();
         for depth in (0..self.scopes.len()).rev() {
-            out.extend(self.emit_scope_cleanups(depth));
+            out.extend(self.emit_scope_cleanups(depth)?);
             if self.scopes[depth].is_loop_body {
                 break;
             }
         }
-        out
+        Ok(out)
     }
 
     fn build_drop_for_slot(&mut self, slot: usize, state: &SlotState) -> Vec<TStmt> {

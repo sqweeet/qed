@@ -1,0 +1,957 @@
+use std::collections::{HashMap, HashSet};
+
+use crate::diagnostics::{CompileError, Span};
+use crate::syntax::ast::*;
+use crate::syntax::loader::Program;
+
+/// Monomorphizes all generic structs, impl blocks, and functions into concrete AST
+/// declarations, and lowers all concrete `impl Struct { fn m(...) }` methods into
+/// module functions named `__impl_<Struct>__<method>`.
+pub(crate) fn monomorphize_and_lower_impls(program: &mut Program) -> Result<(), CompileError> {
+    let mut mono = Monomorphizer::new(program);
+    mono.run(program)?;
+    lower_concrete_impls(program);
+    Ok(())
+}
+
+struct Monomorphizer {
+    struct_templates: HashMap<(usize, String), StructDecl>,
+    impl_templates: HashMap<(usize, String), Vec<ImplDecl>>,
+    fn_templates: HashMap<(usize, String), FunctionDecl>,
+    instantiated_structs: HashSet<(usize, String)>,
+    instantiated_fns: HashSet<(usize, String)>,
+    imports_by_mod: Vec<HashMap<String, usize>>,
+    mod_meta: Vec<(String, String)>,
+}
+
+impl Monomorphizer {
+    fn new(program: &Program) -> Self {
+        let mut struct_templates = HashMap::new();
+        let mut impl_templates: HashMap<(usize, String), Vec<ImplDecl>> = HashMap::new();
+        let mut fn_templates = HashMap::new();
+        let mut imports_by_mod = Vec::with_capacity(program.modules.len());
+        let mut mod_meta = Vec::with_capacity(program.modules.len());
+
+        for m in &program.modules {
+            imports_by_mod.push(m.imports.clone());
+            mod_meta.push((m.display_name.clone(), m.source.clone()));
+            for s in &m.ast.structs {
+                if !s.type_params.is_empty() {
+                    struct_templates.insert((m.id, s.name.clone()), s.clone());
+                }
+            }
+            for imp in &m.ast.impls {
+                if !imp.type_params.is_empty() {
+                    impl_templates
+                        .entry((m.id, imp.struct_name.clone()))
+                        .or_default()
+                        .push(imp.clone());
+                }
+            }
+            for f in &m.ast.functions {
+                if !f.type_params.is_empty() {
+                    fn_templates.insert((m.id, f.name.clone()), f.clone());
+                }
+            }
+        }
+
+        Self {
+            struct_templates,
+            impl_templates,
+            fn_templates,
+            instantiated_structs: HashSet::new(),
+            instantiated_fns: HashSet::new(),
+            imports_by_mod,
+            mod_meta,
+        }
+    }
+
+    fn err(&self, mod_id: usize, code: &'static str, span: Span, msg: impl Into<String>) -> CompileError {
+        let (file, src) = &self.mod_meta[mod_id];
+        CompileError::with_span(code, file, src, span, msg)
+    }
+
+    fn run(&mut self, program: &mut Program) -> Result<(), CompileError> {
+        // Remove uninstantiated generic templates from modules before fixed-point rewriting
+        for m in &mut program.modules {
+            m.ast.structs.retain(|s| s.type_params.is_empty());
+            m.ast.impls.retain(|i| i.type_params.is_empty());
+            m.ast.functions.retain(|f| f.type_params.is_empty());
+        }
+
+        // Fixed-point loop: rewrite all non-generic items & newly instantiated concrete items
+        for _ in 0..16 {
+            let mut new_structs: Vec<(usize, StructDecl)> = Vec::new();
+            let mut new_impls: Vec<(usize, ImplDecl)> = Vec::new();
+            let mut new_fns: Vec<(usize, FunctionDecl)> = Vec::new();
+
+            for m in &mut program.modules {
+                let mid = m.id;
+                for s in &mut m.ast.structs {
+                    for f in &mut s.fields {
+                        self.rewrite_type(
+                            mid,
+                            &mut f.ty,
+                            f.span,
+                            &mut new_structs,
+                            &mut new_impls,
+                        )?;
+                    }
+                }
+                for imp in &mut m.ast.impls {
+                    for meth in &mut imp.methods {
+                        self.rewrite_fn(
+                            mid,
+                            meth,
+                            &mut new_structs,
+                            &mut new_impls,
+                            &mut new_fns,
+                        )?;
+                    }
+                }
+                for f in &mut m.ast.functions {
+                    self.rewrite_fn(mid, f, &mut new_structs, &mut new_impls, &mut new_fns)?;
+                }
+                for t in &mut m.ast.tests {
+                    self.rewrite_block(
+                        mid,
+                        &mut t.body,
+                        &mut new_structs,
+                        &mut new_impls,
+                        &mut new_fns,
+                    )?;
+                }
+            }
+
+            if new_structs.is_empty() && new_impls.is_empty() && new_fns.is_empty() {
+                break;
+            }
+            for (mid, s) in new_structs {
+                program.modules[mid].ast.structs.push(s);
+            }
+            for (mid, imp) in new_impls {
+                program.modules[mid].ast.impls.push(imp);
+            }
+            for (mid, f) in new_fns {
+                program.modules[mid].ast.functions.push(f);
+            }
+        }
+
+        Ok(())
+    }
+
+    fn resolve_target_mod(
+        &self,
+        cur_mod: usize,
+        mod_alias: &Option<String>,
+        span: Span,
+    ) -> Result<usize, CompileError> {
+        match mod_alias {
+            None => Ok(cur_mod),
+            Some(alias) => {
+                if let Some(num) = alias.strip_prefix("__m").and_then(|s| s.parse::<usize>().ok()) {
+                    return Ok(num);
+                }
+                self.imports_by_mod[cur_mod]
+                    .get(alias)
+                    .copied()
+                    .ok_or_else(|| {
+                        self.err(
+                            cur_mod,
+                            "E0307",
+                            span,
+                            format!("unknown imported module '{}'", alias),
+                        )
+                    })
+            }
+        }
+    }
+
+    /// Canonicalizes any unqualified local struct/enum type from `caller_mod` so it stays
+    /// valid when substituted into a generic template living in a different module!
+    fn canonicalize_arg_type(&self, caller_mod: usize, ty: &Type) -> Type {
+        match ty {
+            Type::Pointer(inner) => Type::Pointer(Box::new(self.canonicalize_arg_type(caller_mod, inner))),
+            Type::Slice(inner) => Type::Slice(Box::new(self.canonicalize_arg_type(caller_mod, inner))),
+            Type::Struct(None, name) => Type::Struct(Some(format!("__m{}", caller_mod)), name.clone()),
+            Type::Struct(Some(alias), name) => {
+                if let Some(&tid) = self.imports_by_mod[caller_mod].get(alias) {
+                    Type::Struct(Some(format!("__m{}", tid)), name.clone())
+                } else {
+                    ty.clone()
+                }
+            }
+            Type::Generic(mod_alias, name, args) => {
+                let cargs = args
+                    .iter()
+                    .map(|a| self.canonicalize_arg_type(caller_mod, a))
+                    .collect();
+                let cmod = match mod_alias {
+                    None => Some(format!("__m{}", caller_mod)),
+                    Some(alias) => self.imports_by_mod[caller_mod]
+                        .get(alias)
+                        .map(|tid| format!("__m{}", tid))
+                        .or_else(|| Some(alias.clone())),
+                };
+                Type::Generic(cmod, name.clone(), cargs)
+            }
+            other => other.clone(),
+        }
+    }
+
+    fn instantiate_struct(
+        &mut self,
+        caller_mod: usize,
+        mod_alias: &Option<String>,
+        name: &str,
+        raw_targs: &[Type],
+        span: Span,
+        new_structs: &mut Vec<(usize, StructDecl)>,
+        new_impls: &mut Vec<(usize, ImplDecl)>,
+    ) -> Result<String, CompileError> {
+        let target_mod = self.resolve_target_mod(caller_mod, mod_alias, span)?;
+        let Some(tmpl) = self.struct_templates.get(&(target_mod, name.to_string())).cloned() else {
+            return Err(self.err(
+                caller_mod,
+                "E0322",
+                span,
+                format!("'{}' is not a generic struct", name),
+            ));
+        };
+        if tmpl.type_params.len() != raw_targs.len() {
+            return Err(self.err(
+                caller_mod,
+                "E0322",
+                span,
+                format!(
+                    "struct '{}' expects {} type argument(s), got {}",
+                    name,
+                    tmpl.type_params.len(),
+                    raw_targs.len()
+                ),
+            ));
+        }
+
+        let mut resolved_targs = Vec::with_capacity(raw_targs.len());
+        for a in raw_targs {
+            let mut ca = self.canonicalize_arg_type(caller_mod, a);
+            self.rewrite_type(caller_mod, &mut ca, span, new_structs, new_impls)?;
+            resolved_targs.push(ca);
+        }
+
+        let mangled = mangle_name(name, &resolved_targs);
+        if self
+            .instantiated_structs
+            .insert((target_mod, mangled.clone()))
+        {
+            let subst: HashMap<String, Type> = tmpl
+                .type_params
+                .iter()
+                .cloned()
+                .zip(resolved_targs.iter().cloned())
+                .collect();
+
+            let mut concrete = tmpl.clone();
+            concrete.name = mangled.clone();
+            concrete.type_params.clear();
+            for f in &mut concrete.fields {
+                f.ty = subst_type(&f.ty, &subst);
+            }
+            new_structs.push((target_mod, concrete));
+
+            if let Some(impls) = self
+                .impl_templates
+                .get(&(target_mod, name.to_string()))
+                .cloned()
+            {
+                for imp in impls {
+                    if imp.type_params.len() != resolved_targs.len() {
+                        continue;
+                    }
+                    let imp_subst: HashMap<String, Type> = imp
+                        .type_params
+                        .iter()
+                        .cloned()
+                        .zip(resolved_targs.iter().cloned())
+                        .collect();
+                    let mut cimp = imp.clone();
+                    cimp.type_params.clear();
+                    cimp.struct_name = mangled.clone();
+                    cimp.struct_type_args.clear();
+                    for meth in &mut cimp.methods {
+                        subst_fn(meth, &imp_subst);
+                        // Rewrite self parameter type `Generic(None, name, ...)` -> `Struct(None, mangled)`
+                        for p in &mut meth.params {
+                            replace_self_generic(&mut p.ty, name, &mangled);
+                        }
+                        replace_self_generic(&mut meth.return_type, name, &mangled);
+                    }
+                    new_impls.push((target_mod, cimp));
+                }
+            }
+        }
+        Ok(mangled)
+    }
+
+    fn instantiate_fn(
+        &mut self,
+        caller_mod: usize,
+        mod_alias: &Option<String>,
+        name: &str,
+        raw_targs: &[Type],
+        span: Span,
+        new_structs: &mut Vec<(usize, StructDecl)>,
+        new_impls: &mut Vec<(usize, ImplDecl)>,
+        new_fns: &mut Vec<(usize, FunctionDecl)>,
+    ) -> Result<String, CompileError> {
+        let target_mod = self.resolve_target_mod(caller_mod, mod_alias, span)?;
+        let Some(tmpl) = self.fn_templates.get(&(target_mod, name.to_string())).cloned() else {
+            return Err(self.err(
+                caller_mod,
+                "E0322",
+                span,
+                format!("'{}' is not a generic function", name),
+            ));
+        };
+        if tmpl.type_params.len() != raw_targs.len() {
+            return Err(self.err(
+                caller_mod,
+                "E0322",
+                span,
+                format!(
+                    "function '{}' expects {} type argument(s), got {}",
+                    name,
+                    tmpl.type_params.len(),
+                    raw_targs.len()
+                ),
+            ));
+        }
+
+        let mut resolved_targs = Vec::with_capacity(raw_targs.len());
+        for a in raw_targs {
+            let mut ca = self.canonicalize_arg_type(caller_mod, a);
+            self.rewrite_type(caller_mod, &mut ca, span, new_structs, new_impls)?;
+            resolved_targs.push(ca);
+        }
+
+        let mangled = mangle_name(name, &resolved_targs);
+        if self.instantiated_fns.insert((target_mod, mangled.clone())) {
+            let subst: HashMap<String, Type> = tmpl
+                .type_params
+                .iter()
+                .cloned()
+                .zip(resolved_targs.iter().cloned())
+                .collect();
+            let mut cf = tmpl.clone();
+            cf.name = mangled.clone();
+            cf.type_params.clear();
+            subst_fn(&mut cf, &subst);
+            new_fns.push((target_mod, cf));
+        }
+        Ok(mangled)
+    }
+
+    fn rewrite_type(
+        &mut self,
+        cur_mod: usize,
+        ty: &mut Type,
+        span: Span,
+        new_structs: &mut Vec<(usize, StructDecl)>,
+        new_impls: &mut Vec<(usize, ImplDecl)>,
+    ) -> Result<(), CompileError> {
+        match ty {
+            Type::Pointer(inner) | Type::Slice(inner) => {
+                self.rewrite_type(cur_mod, inner, span, new_structs, new_impls)
+            }
+            Type::Generic(mod_alias, name, args) => {
+                let mod_clone = mod_alias.clone();
+                let name_clone = name.clone();
+                let args_clone = args.clone();
+                let mangled = self.instantiate_struct(
+                    cur_mod,
+                    &mod_clone,
+                    &name_clone,
+                    &args_clone,
+                    span,
+                    new_structs,
+                    new_impls,
+                )?;
+                *ty = Type::Struct(mod_clone, mangled);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn rewrite_fn(
+        &mut self,
+        cur_mod: usize,
+        f: &mut FunctionDecl,
+        new_structs: &mut Vec<(usize, StructDecl)>,
+        new_impls: &mut Vec<(usize, ImplDecl)>,
+        new_fns: &mut Vec<(usize, FunctionDecl)>,
+    ) -> Result<(), CompileError> {
+        for p in &mut f.params {
+            self.rewrite_type(cur_mod, &mut p.ty, p.span, new_structs, new_impls)?;
+        }
+        self.rewrite_type(cur_mod, &mut f.return_type, f.span, new_structs, new_impls)?;
+        for c in &mut f.requires {
+            self.rewrite_expr(cur_mod, &mut c.expr, new_structs, new_impls, new_fns)?;
+        }
+        for c in &mut f.ensures {
+            self.rewrite_expr(cur_mod, &mut c.expr, new_structs, new_impls, new_fns)?;
+        }
+        self.rewrite_block(cur_mod, &mut f.body, new_structs, new_impls, new_fns)
+    }
+
+    fn rewrite_block(
+        &mut self,
+        cur_mod: usize,
+        block: &mut Block,
+        new_structs: &mut Vec<(usize, StructDecl)>,
+        new_impls: &mut Vec<(usize, ImplDecl)>,
+        new_fns: &mut Vec<(usize, FunctionDecl)>,
+    ) -> Result<(), CompileError> {
+        for s in &mut block.stmts {
+            self.rewrite_stmt(cur_mod, s, new_structs, new_impls, new_fns)?;
+        }
+        Ok(())
+    }
+
+    fn rewrite_stmt(
+        &mut self,
+        cur_mod: usize,
+        stmt: &mut Stmt,
+        new_structs: &mut Vec<(usize, StructDecl)>,
+        new_impls: &mut Vec<(usize, ImplDecl)>,
+        new_fns: &mut Vec<(usize, FunctionDecl)>,
+    ) -> Result<(), CompileError> {
+        match stmt {
+            Stmt::Let { ty, init, span, .. } => {
+                if let Some(t) = ty {
+                    self.rewrite_type(cur_mod, t, *span, new_structs, new_impls)?;
+                }
+                self.rewrite_expr(cur_mod, init, new_structs, new_impls, new_fns)
+            }
+            Stmt::Assign { target, value, .. } => {
+                match target {
+                    AssignTarget::Var(_) => {}
+                    AssignTarget::Index { base, index } => {
+                        self.rewrite_expr(cur_mod, base, new_structs, new_impls, new_fns)?;
+                        self.rewrite_expr(cur_mod, index, new_structs, new_impls, new_fns)?;
+                    }
+                    AssignTarget::Field { base, .. } => {
+                        self.rewrite_expr(cur_mod, base, new_structs, new_impls, new_fns)?;
+                    }
+                }
+                self.rewrite_expr(cur_mod, value, new_structs, new_impls, new_fns)
+            }
+            Stmt::Expr { expr, .. } | Stmt::Prove { cond: expr, .. } => {
+                self.rewrite_expr(cur_mod, expr, new_structs, new_impls, new_fns)
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                self.rewrite_expr(cur_mod, cond, new_structs, new_impls, new_fns)?;
+                self.rewrite_block(cur_mod, then_block, new_structs, new_impls, new_fns)?;
+                match else_branch {
+                    Some(ElseBranch::Else(b)) => {
+                        self.rewrite_block(cur_mod, b, new_structs, new_impls, new_fns)?;
+                    }
+                    Some(ElseBranch::ElseIf(s)) => {
+                        self.rewrite_stmt(cur_mod, s, new_structs, new_impls, new_fns)?;
+                    }
+                    None => {}
+                }
+                Ok(())
+            }
+            Stmt::Match { scrutinee, arms, .. } => {
+                self.rewrite_expr(cur_mod, scrutinee, new_structs, new_impls, new_fns)?;
+                for arm in arms {
+                    if let MatchPattern::Expr(pe) = &mut arm.pattern {
+                        self.rewrite_expr(cur_mod, pe, new_structs, new_impls, new_fns)?;
+                    }
+                    self.rewrite_block(cur_mod, &mut arm.body, new_structs, new_impls, new_fns)?;
+                }
+                Ok(())
+            }
+            Stmt::While {
+                cond,
+                invariants,
+                body,
+                ..
+            } => {
+                self.rewrite_expr(cur_mod, cond, new_structs, new_impls, new_fns)?;
+                for inv in invariants {
+                    self.rewrite_expr(cur_mod, &mut inv.expr, new_structs, new_impls, new_fns)?;
+                }
+                self.rewrite_block(cur_mod, body, new_structs, new_impls, new_fns)
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                invariants,
+                body,
+                ..
+            } => {
+                if let Some(i) = init {
+                    self.rewrite_stmt(cur_mod, i, new_structs, new_impls, new_fns)?;
+                }
+                if let Some(c) = cond {
+                    self.rewrite_expr(cur_mod, c, new_structs, new_impls, new_fns)?;
+                }
+                if let Some(s) = step {
+                    self.rewrite_stmt(cur_mod, s, new_structs, new_impls, new_fns)?;
+                }
+                for inv in invariants {
+                    self.rewrite_expr(cur_mod, &mut inv.expr, new_structs, new_impls, new_fns)?;
+                }
+                self.rewrite_block(cur_mod, body, new_structs, new_impls, new_fns)
+            }
+            Stmt::ForRange {
+                start,
+                end,
+                invariants,
+                body,
+                ..
+            } => {
+                self.rewrite_expr(cur_mod, start, new_structs, new_impls, new_fns)?;
+                self.rewrite_expr(cur_mod, end, new_structs, new_impls, new_fns)?;
+                for inv in invariants {
+                    self.rewrite_expr(cur_mod, &mut inv.expr, new_structs, new_impls, new_fns)?;
+                }
+                self.rewrite_block(cur_mod, body, new_structs, new_impls, new_fns)
+            }
+            Stmt::ForIn {
+                iter,
+                invariants,
+                body,
+                ..
+            } => {
+                self.rewrite_expr(cur_mod, iter, new_structs, new_impls, new_fns)?;
+                for inv in invariants {
+                    self.rewrite_expr(cur_mod, &mut inv.expr, new_structs, new_impls, new_fns)?;
+                }
+                self.rewrite_block(cur_mod, body, new_structs, new_impls, new_fns)
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    self.rewrite_expr(cur_mod, v, new_structs, new_impls, new_fns)?;
+                }
+                Ok(())
+            }
+            Stmt::Defer { stmt: inner, .. } => {
+                self.rewrite_stmt(cur_mod, inner, new_structs, new_impls, new_fns)
+            }
+            Stmt::Arena { body, .. } | Stmt::Block(body) => {
+                self.rewrite_block(cur_mod, body, new_structs, new_impls, new_fns)
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => Ok(()),
+        }
+    }
+
+    fn rewrite_expr(
+        &mut self,
+        cur_mod: usize,
+        expr: &mut Expr,
+        new_structs: &mut Vec<(usize, StructDecl)>,
+        new_impls: &mut Vec<(usize, ImplDecl)>,
+        new_fns: &mut Vec<(usize, FunctionDecl)>,
+    ) -> Result<(), CompileError> {
+        let span = expr.span;
+        match &mut expr.kind {
+            ExprKind::Unary { expr: i, .. } | ExprKind::Move(i) => {
+                self.rewrite_expr(cur_mod, i, new_structs, new_impls, new_fns)
+            }
+            ExprKind::Binary { lhs, rhs, .. } | ExprKind::Index { base: lhs, index: rhs } => {
+                self.rewrite_expr(cur_mod, lhs, new_structs, new_impls, new_fns)?;
+                self.rewrite_expr(cur_mod, rhs, new_structs, new_impls, new_fns)
+            }
+            ExprKind::Cast { expr: i, target_ty } => {
+                self.rewrite_expr(cur_mod, i, new_structs, new_impls, new_fns)?;
+                self.rewrite_type(cur_mod, target_ty, span, new_structs, new_impls)
+            }
+            ExprKind::FieldAccess { base, .. } => {
+                self.rewrite_expr(cur_mod, base, new_structs, new_impls, new_fns)
+            }
+            ExprKind::NewArray { elem_ty, len } | ExprKind::MakeSlice { elem_ty, len } => {
+                self.rewrite_type(cur_mod, elem_ty, span, new_structs, new_impls)?;
+                self.rewrite_expr(cur_mod, len, new_structs, new_impls, new_fns)
+            }
+            ExprKind::ArrayLit { elems } => {
+                for e in elems {
+                    self.rewrite_expr(cur_mod, e, new_structs, new_impls, new_fns)?;
+                }
+                Ok(())
+            }
+            ExprKind::FormatStr { parts } => {
+                for p in parts {
+                    if let FmtPart::Expr(e) = p {
+                        self.rewrite_expr(cur_mod, e, new_structs, new_impls, new_fns)?;
+                    }
+                }
+                Ok(())
+            }
+            ExprKind::NewStruct {
+                module,
+                name,
+                type_args,
+                fields,
+            } => {
+                for (_, fe, _) in fields {
+                    self.rewrite_expr(cur_mod, fe, new_structs, new_impls, new_fns)?;
+                }
+                if !type_args.is_empty() {
+                    let mangled = self.instantiate_struct(
+                        cur_mod,
+                        module,
+                        name,
+                        type_args,
+                        span,
+                        new_structs,
+                        new_impls,
+                    )?;
+                    *name = mangled;
+                    type_args.clear();
+                }
+                Ok(())
+            }
+            ExprKind::Call {
+                module,
+                name,
+                type_args,
+                args,
+            } => {
+                for a in args {
+                    self.rewrite_expr(cur_mod, a, new_structs, new_impls, new_fns)?;
+                }
+                if !type_args.is_empty() {
+                    let mangled = self.instantiate_fn(
+                        cur_mod,
+                        module,
+                        name,
+                        type_args,
+                        span,
+                        new_structs,
+                        new_impls,
+                        new_fns,
+                    )?;
+                    *name = mangled;
+                    type_args.clear();
+                }
+                Ok(())
+            }
+            ExprKind::MethodCall {
+                base,
+                name,
+                type_args,
+                args,
+            } => {
+                self.rewrite_expr(cur_mod, base, new_structs, new_impls, new_fns)?;
+                for a in args {
+                    self.rewrite_expr(cur_mod, a, new_structs, new_impls, new_fns)?;
+                }
+                // Check if `base` is an imported module alias calling a generic function `mod.fn<T>(...)`
+                if !type_args.is_empty() {
+                    if let ExprKind::Var(alias) = &base.kind {
+                        if self.imports_by_mod[cur_mod].contains_key(alias) {
+                            let mangled = self.instantiate_fn(
+                                cur_mod,
+                                &Some(alias.clone()),
+                                name,
+                                type_args,
+                                span,
+                                new_structs,
+                                new_impls,
+                                new_fns,
+                            )?;
+                            *name = mangled;
+                            type_args.clear();
+                        }
+                    }
+                }
+                Ok(())
+            }
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StrLit(_)
+            | ExprKind::NullLit
+            | ExprKind::Var(_) => Ok(()),
+        }
+    }
+}
+
+fn lower_concrete_impls(program: &mut Program) {
+    for m in &mut program.modules {
+        let impls = std::mem::take(&mut m.ast.impls);
+        for imp in impls {
+            for mut meth in imp.methods {
+                meth.name = format!("__impl_{}__{}", imp.struct_name, meth.name);
+                m.ast.functions.push(meth);
+            }
+        }
+    }
+}
+
+fn mangle_name(base: &str, args: &[Type]) -> String {
+    let mut out = base.to_string();
+    for a in args {
+        out.push_str("__");
+        out.push_str(&mangle_type(a));
+    }
+    out
+}
+
+fn mangle_type(ty: &Type) -> String {
+    match ty {
+        Type::Int => "int".to_string(),
+        Type::U8 => "u8".to_string(),
+        Type::Float => "float".to_string(),
+        Type::Bool => "bool".to_string(),
+        Type::Str => "str".to_string(),
+        Type::Ptr => "ptr".to_string(),
+        Type::Void => "void".to_string(),
+        Type::CInt32 => "i32".to_string(),
+        Type::Null => "null".to_string(),
+        Type::Pointer(inner) => format!("ptr_{}", mangle_type(inner)),
+        Type::Slice(inner) => format!("slice_{}", mangle_type(inner)),
+        Type::Struct(Some(m), n) => format!("{}_{}", m, n),
+        Type::Struct(None, n) => n.clone(),
+        Type::Enum(_, n) => n.clone(),
+        Type::Generic(_, n, args) => mangle_name(n, args),
+    }
+}
+
+fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
+    match ty {
+        Type::Struct(None, name) => map.get(name).cloned().unwrap_or_else(|| ty.clone()),
+        Type::Pointer(inner) => Type::Pointer(Box::new(subst_type(inner, map))),
+        Type::Slice(inner) => Type::Slice(Box::new(subst_type(inner, map))),
+        Type::Generic(m, name, args) => Type::Generic(
+            m.clone(),
+            name.clone(),
+            args.iter().map(|a| subst_type(a, map)).collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn replace_self_generic(ty: &mut Type, orig: &str, mangled: &str) {
+    match ty {
+        Type::Pointer(inner) | Type::Slice(inner) => replace_self_generic(inner, orig, mangled),
+        Type::Generic(None, name, _) if name == orig => {
+            *ty = Type::Struct(None, mangled.to_string());
+        }
+        _ => {}
+    }
+}
+
+fn subst_fn(f: &mut FunctionDecl, map: &HashMap<String, Type>) {
+    for p in &mut f.params {
+        p.ty = subst_type(&p.ty, map);
+    }
+    f.return_type = subst_type(&f.return_type, map);
+    for c in &mut f.requires {
+        subst_expr(&mut c.expr, map);
+    }
+    for c in &mut f.ensures {
+        subst_expr(&mut c.expr, map);
+    }
+    subst_block(&mut f.body, map);
+}
+
+fn subst_block(block: &mut Block, map: &HashMap<String, Type>) {
+    for s in &mut block.stmts {
+        subst_stmt(s, map);
+    }
+}
+
+fn subst_stmt(stmt: &mut Stmt, map: &HashMap<String, Type>) {
+    match stmt {
+        Stmt::Let { ty, init, .. } => {
+            if let Some(t) = ty {
+                *t = subst_type(t, map);
+            }
+            subst_expr(init, map);
+        }
+        Stmt::Assign { target, value, .. } => {
+            match target {
+                AssignTarget::Var(_) => {}
+                AssignTarget::Index { base, index } => {
+                    subst_expr(base, map);
+                    subst_expr(index, map);
+                }
+                AssignTarget::Field { base, .. } => subst_expr(base, map),
+            }
+            subst_expr(value, map);
+        }
+        Stmt::Expr { expr, .. } | Stmt::Prove { cond: expr, .. } => subst_expr(expr, map),
+        Stmt::If {
+            cond,
+            then_block,
+            else_branch,
+            ..
+        } => {
+            subst_expr(cond, map);
+            subst_block(then_block, map);
+            match else_branch {
+                Some(ElseBranch::Else(b)) => subst_block(b, map),
+                Some(ElseBranch::ElseIf(s)) => subst_stmt(s, map),
+                None => {}
+            }
+        }
+        Stmt::Match { scrutinee, arms, .. } => {
+            subst_expr(scrutinee, map);
+            for arm in arms {
+                if let MatchPattern::Expr(pe) = &mut arm.pattern {
+                    subst_expr(pe, map);
+                }
+                subst_block(&mut arm.body, map);
+            }
+        }
+        Stmt::While {
+            cond,
+            invariants,
+            body,
+            ..
+        } => {
+            subst_expr(cond, map);
+            for inv in invariants {
+                subst_expr(&mut inv.expr, map);
+            }
+            subst_block(body, map);
+        }
+        Stmt::For {
+            init,
+            cond,
+            step,
+            invariants,
+            body,
+            ..
+        } => {
+            if let Some(i) = init {
+                subst_stmt(i, map);
+            }
+            if let Some(c) = cond {
+                subst_expr(c, map);
+            }
+            if let Some(s) = step {
+                subst_stmt(s, map);
+            }
+            for inv in invariants {
+                subst_expr(&mut inv.expr, map);
+            }
+            subst_block(body, map);
+        }
+        Stmt::ForRange {
+            start,
+            end,
+            invariants,
+            body,
+            ..
+        } => {
+            subst_expr(start, map);
+            subst_expr(end, map);
+            for inv in invariants {
+                subst_expr(&mut inv.expr, map);
+            }
+            subst_block(body, map);
+        }
+        Stmt::ForIn {
+            iter,
+            invariants,
+            body,
+            ..
+        } => {
+            subst_expr(iter, map);
+            for inv in invariants {
+                subst_expr(&mut inv.expr, map);
+            }
+            subst_block(body, map);
+        }
+        Stmt::Return { value, .. } => {
+            if let Some(v) = value {
+                subst_expr(v, map);
+            }
+        }
+        Stmt::Defer { stmt: inner, .. } => subst_stmt(inner, map),
+        Stmt::Arena { body, .. } | Stmt::Block(body) => subst_block(body, map),
+        Stmt::Break { .. } | Stmt::Continue { .. } => {}
+    }
+}
+
+fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
+    match &mut expr.kind {
+        ExprKind::Unary { expr: i, .. } | ExprKind::Move(i) => subst_expr(i, map),
+        ExprKind::Binary { lhs, rhs, .. } | ExprKind::Index { base: lhs, index: rhs } => {
+            subst_expr(lhs, map);
+            subst_expr(rhs, map);
+        }
+        ExprKind::Cast { expr: i, target_ty } => {
+            subst_expr(i, map);
+            *target_ty = subst_type(target_ty, map);
+        }
+        ExprKind::FieldAccess { base, .. } => subst_expr(base, map),
+        ExprKind::NewArray { elem_ty, len } | ExprKind::MakeSlice { elem_ty, len } => {
+            *elem_ty = subst_type(elem_ty, map);
+            subst_expr(len, map);
+        }
+        ExprKind::ArrayLit { elems } => {
+            for e in elems {
+                subst_expr(e, map);
+            }
+        }
+        ExprKind::FormatStr { parts } => {
+            for p in parts {
+                if let FmtPart::Expr(e) = p {
+                    subst_expr(e, map);
+                }
+            }
+        }
+        ExprKind::NewStruct {
+            type_args, fields, ..
+        } => {
+            for ta in type_args {
+                *ta = subst_type(ta, map);
+            }
+            for (_, fe, _) in fields {
+                subst_expr(fe, map);
+            }
+        }
+        ExprKind::Call {
+            type_args, args, ..
+        } => {
+            for ta in type_args {
+                *ta = subst_type(ta, map);
+            }
+            for a in args {
+                subst_expr(a, map);
+            }
+        }
+        ExprKind::MethodCall {
+            base,
+            type_args,
+            args,
+            ..
+        } => {
+            subst_expr(base, map);
+            for ta in type_args {
+                *ta = subst_type(ta, map);
+            }
+            for a in args {
+                subst_expr(a, map);
+            }
+        }
+        ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::BoolLit(_)
+        | ExprKind::StrLit(_)
+        | ExprKind::NullLit
+        | ExprKind::Var(_) => {}
+    }
+}

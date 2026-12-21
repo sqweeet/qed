@@ -51,7 +51,8 @@ src/
 │       ├── stmt.rs            # Инструкции, блоки, контракты (requires/ensures/invariant/prove)
 │       └── expr.rs            # Выражения, приоритеты, постфиксы, new, касты
 ├── sema/
-│   ├── mod.rs                 # check_program: оркестрация и проверка тел
+│   ├── mod.rs                 # check_program: мономорфизация, оркестрация и проверка тел
+│   ├── mono.rs                # Мономорфизация дженериков (`Vec<T>`, `fn f<T>`) и lowering `impl` методов
 │   ├── collect.rs             # Сбор структур, сигнатур и контрактов модулей
 │   ├── ir.rs                  # Типизированный IR (CheckedProgram, TFunction, TStmt, TExpr)
 │   ├── types.rs               # Разрешение и валидация типов (*T, struct, i32 FFI)
@@ -137,7 +138,7 @@ src/
 - `E01xx` — лексер
 - `E02xx` — парсер и загрузчик модулей (`import`, `std/`)
 - `E03xx` — тайпчекер и семантика (`E0319` non-exhaustive match, `E0320` const eval)
-- `E04xx` — формальный верификатор и анализ памяти (`E0400` prove, `E0401` ensures, `E0402` requires, `E0403` invariant, `E0404` division by zero, `E0405` array bounds, `E0406` use-after-free/move, `E0407` double-free/arena-free, `E0408` arena escape)
+- `E04xx` — формальный верификатор и анализ памяти (`E0400` prove, `E0401` ensures, `E0402` requires, `E0403` invariant, `E0404` division by zero, `E0405` array bounds / `len >= 0`, `E0406` use-after-free/move/escaping borrow, `E0407` double-free/arena-free, `E0408` arena escape, `E0409` null pointer dereference)
 - `E05xx` — ассемблер и линковка (`clang`)
 
 ---

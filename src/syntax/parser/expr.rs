@@ -298,27 +298,19 @@ impl<'a> Parser<'a> {
             } else if self.eat(&TokenKind::Dot) {
                 let member =
                     self.expect_ident("E0217", "expected field or function name after '.'")?;
+                let type_args = self.try_parse_call_type_args();
                 if self.check(&TokenKind::LParen) {
                     let args = self.parse_call_args()?;
                     let span = expr.span;
-                    if let ExprKind::Var(mod_alias) = expr.kind {
-                        expr = Expr {
-                            kind: ExprKind::Call {
-                                module: Some(mod_alias),
-                                name: member,
-                                args,
-                            },
-                            span,
-                        };
-                    } else {
-                        return Err(CompileError::with_span(
-                            "E0217",
-                            self.file,
-                            self.src,
-                            span,
-                            "method calls on expressions are not supported; call module.func(...) instead",
-                        ));
-                    }
+                    expr = Expr {
+                        kind: ExprKind::MethodCall {
+                            base: Box::new(expr),
+                            name: member,
+                            type_args,
+                            args,
+                        },
+                        span,
+                    };
                 } else {
                     let span = expr.span;
                     expr = Expr {
@@ -359,6 +351,10 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Ok(Expr { kind: ExprKind::StrLit(s), span: tok.span })
             }
+            TokenKind::FStr(raw) => {
+                self.advance();
+                self.parse_format_str(&raw, tok.span)
+            }
             TokenKind::Null => {
                 self.advance();
                 Ok(Expr { kind: ExprKind::NullLit, span: tok.span })
@@ -374,12 +370,14 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Ident(name) => {
                 self.advance();
+                let type_args = self.try_parse_call_type_args();
                 if self.check(&TokenKind::LParen) {
                     let args = self.parse_call_args()?;
                     return Ok(Expr {
                         kind: ExprKind::Call {
                             module: None,
                             name,
+                            type_args,
                             args,
                         },
                         span: tok.span,
@@ -446,8 +444,9 @@ impl<'a> Parser<'a> {
             });
         }
         if self.eat(&TokenKind::LBrace) {
-            let (module, name) = match ty {
-                Type::Struct(m, n) => (m, n),
+            let (module, name, type_args) = match ty {
+                Type::Struct(m, n) => (m, n, Vec::new()),
+                Type::Generic(m, n, ta) => (m, n, ta),
                 other => {
                     return Err(CompileError::with_span(
                         "E0220",
@@ -474,6 +473,7 @@ impl<'a> Parser<'a> {
                 kind: ExprKind::NewStruct {
                     module,
                     name,
+                    type_args,
                     fields,
                 },
                 span,
@@ -497,5 +497,121 @@ impl<'a> Parser<'a> {
         }
         self.expect_kind(&TokenKind::RParen, "E0221", "expected ')' after arguments")?;
         Ok(args)
+    }
+
+    /// Speculatively parses `<Type, ...>` when immediately followed by `(`.
+    /// Restores cursor if not a generic call (so `a < b` keeps working unambiguously).
+    fn try_parse_call_type_args(&mut self) -> Vec<Type> {
+        if !self.check(&TokenKind::Lt) {
+            return Vec::new();
+        }
+        let saved_pos = self.pos;
+        let saved_gt = self.pending_gt;
+        if let Ok(args) = self.parse_type_args() {
+            if !self.pending_gt && self.check(&TokenKind::LParen) {
+                return args;
+            }
+        }
+        self.pos = saved_pos;
+        self.pending_gt = saved_gt;
+        Vec::new()
+    }
+
+    fn parse_format_str(&self, raw: &str, span: crate::diagnostics::Span) -> Result<Expr, CompileError> {
+        let mut parts = Vec::new();
+        let mut lit = String::new();
+        let chars: Vec<char> = raw.chars().collect();
+        let mut i = 0;
+
+        while i < chars.len() {
+            if chars[i] == '{' {
+                if i + 1 < chars.len() && chars[i + 1] == '{' {
+                    lit.push('{');
+                    i += 2;
+                    continue;
+                }
+                if !lit.is_empty() {
+                    parts.push(FmtPart::Lit(std::mem::take(&mut lit)));
+                }
+                i += 1;
+                let mut depth = 1usize;
+                let mut in_str = false;
+                let mut inner = String::new();
+                while i < chars.len() && depth > 0 {
+                    let c = chars[i];
+                    if c == '"' {
+                        in_str = !in_str;
+                        inner.push(c);
+                    } else if !in_str && c == '{' {
+                        depth += 1;
+                        inner.push(c);
+                    } else if !in_str && c == '}' {
+                        depth -= 1;
+                        if depth > 0 {
+                            inner.push(c);
+                        }
+                    } else {
+                        inner.push(c);
+                    }
+                    i += 1;
+                }
+                if depth != 0 {
+                    return Err(CompileError::with_span(
+                        "E0229",
+                        self.file,
+                        self.src,
+                        span,
+                        "unclosed '{' in format string",
+                    ));
+                }
+                let trimmed = inner.trim();
+                if trimmed.is_empty() {
+                    return Err(CompileError::with_span(
+                        "E0229",
+                        self.file,
+                        self.src,
+                        span,
+                        "empty interpolation '{}' in format string",
+                    ));
+                }
+                let toks = crate::syntax::lexer::Lexer::new(self.file, trimmed).tokenize()?;
+                let mut sub_parser = Parser::new(self.file, trimmed, toks);
+                let mut expr = sub_parser.parse_expr()?;
+                if !sub_parser.is_eof() {
+                    return Err(CompileError::with_span(
+                        "E0229",
+                        self.file,
+                        self.src,
+                        span,
+                        format!("unexpected tokens inside format string expression '{}'", trimmed),
+                    ));
+                }
+                expr.span = span;
+                parts.push(FmtPart::Expr(expr));
+            } else if chars[i] == '}' {
+                if i + 1 < chars.len() && chars[i + 1] == '}' {
+                    lit.push('}');
+                    i += 2;
+                    continue;
+                }
+                return Err(CompileError::with_span(
+                    "E0229",
+                    self.file,
+                    self.src,
+                    span,
+                    "unmatched '}' in format string (use '}}' for a literal brace)",
+                ));
+            } else {
+                lit.push(chars[i]);
+                i += 1;
+            }
+        }
+        if !lit.is_empty() || parts.is_empty() {
+            parts.push(FmtPart::Lit(lit));
+        }
+        Ok(Expr {
+            kind: ExprKind::FormatStr { parts },
+            span,
+        })
     }
 }

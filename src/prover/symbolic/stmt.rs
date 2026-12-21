@@ -32,6 +32,7 @@ impl<'a> FnVerifier<'a> {
         match stmt {
             TStmt::StoreLocal { slot, value, .. } => {
                 let sv = self.eval_expr(value, state)?;
+                state.set_null_info(*slot, &sv);
                 state.env.insert(*slot, sv);
             }
             TStmt::StoreIndex {
@@ -44,14 +45,16 @@ impl<'a> FnVerifier<'a> {
                 ..
             } => {
                 let bv = self.eval_expr(base, state)?;
+                self.check_not_known_null(&bv, *span)?;
                 let iv = self.eval_expr(index, state)?;
                 if *is_slice {
                     self.verify_bounds_safety(&bv, &iv, state, *span, check_bounds)?;
                 }
                 self.eval_expr(value, state)?;
             }
-            TStmt::StoreField { base, value, .. } => {
-                self.eval_expr(base, state)?;
+            TStmt::StoreField { base, value, span, .. } => {
+                let bv = self.eval_expr(base, state)?;
+                self.check_not_known_null(&bv, *span)?;
                 self.eval_expr(value, state)?;
             }
             TStmt::Expr(expr) => {
@@ -139,6 +142,7 @@ impl<'a> FnVerifier<'a> {
 
                 let mut then_state = state.clone();
                 then_state.assume(cond_form.clone());
+                apply_null_branch_facts(cond, true, &mut then_state);
                 if !is_path_unsat(&then_state.path_conds) {
                     self.verify_stmts(then_body, &mut then_state)?;
                 } else {
@@ -147,6 +151,7 @@ impl<'a> FnVerifier<'a> {
 
                 let mut else_state = state.clone();
                 else_state.assume(cond_form.negate());
+                apply_null_branch_facts(cond, false, &mut else_state);
                 if let Some(ebody) = else_body {
                     if !is_path_unsat(&else_state.path_conds) {
                         self.verify_stmts(ebody, &mut else_state)?;
@@ -339,5 +344,35 @@ fn collect_modified_slots_stmt(stmt: &TStmt, out: &mut HashSet<usize>) {
         }
         TStmt::Block(stmts) | TStmt::Arena { body: stmts, .. } => collect_modified_slots(stmts, out),
         _ => {}
+    }
+}
+
+fn apply_null_branch_facts(cond: &crate::sema::ir::TExpr, is_then: bool, state: &mut SymState) {
+    use crate::sema::ir::TExprKind;
+    use crate::syntax::ast::BinOp;
+    if let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind {
+        let slot_opt = match (&lhs.kind, &rhs.kind) {
+            (TExprKind::LoadLocal(s), TExprKind::NullLit)
+            | (TExprKind::NullLit, TExprKind::LoadLocal(s)) => Some(*s),
+            _ => None,
+        };
+        if let Some(s) = slot_opt {
+            let is_null = match op {
+                BinOp::Eq => is_then,
+                BinOp::Neq => !is_then,
+                _ => return,
+            };
+            if is_null {
+                state.known_null.insert(s);
+                state.non_null.remove(&s);
+                state.env.insert(s, SymVal::Null);
+            } else {
+                state.non_null.insert(s);
+                state.known_null.remove(&s);
+                if matches!(state.env.get(&s), Some(SymVal::Null) | None) {
+                    state.env.insert(s, SymVal::NonNull);
+                }
+            }
+        }
     }
 }

@@ -291,6 +291,38 @@ impl<'a> Parser<'a> {
 
     fn parse_for_stmt(&mut self) -> Result<Stmt, CompileError> {
         let span = self.expect_kind(&TokenKind::For, "E0214", "expected 'for'")?.span;
+
+        // `for i in start..end { ... }` or `for x in arr { ... }`
+        if matches!(self.peek_kind(), TokenKind::Ident(_))
+            && self.peek_next_kind() == Some(&TokenKind::In)
+        {
+            let var = self.expect_ident("E0214", "expected loop variable name")?;
+            self.advance(); // consume `in`
+            let first = self.parse_expr()?;
+            if self.eat(&TokenKind::DotDot) {
+                let end = self.parse_expr()?;
+                let invariants = self.parse_invariants()?;
+                let body = self.parse_block()?;
+                return Ok(Stmt::ForRange {
+                    var,
+                    start: first,
+                    end,
+                    invariants,
+                    body,
+                    span,
+                });
+            }
+            let invariants = self.parse_invariants()?;
+            let body = self.parse_block()?;
+            return Ok(Stmt::ForIn {
+                var,
+                iter: first,
+                invariants,
+                body,
+                span,
+            });
+        }
+
         let has_parens = self.eat(&TokenKind::LParen);
 
         let init = if self.check(&TokenKind::Semicolon) {

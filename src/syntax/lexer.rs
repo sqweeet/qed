@@ -48,7 +48,10 @@ impl<'a> Lexer<'a> {
                 b',' => { self.advance(); TokenKind::Comma }
                 b';' => { self.advance(); TokenKind::Semicolon }
                 b':' => { self.advance(); TokenKind::Colon }
-                b'.' => { self.advance(); TokenKind::Dot }
+                b'.' => {
+                    self.advance();
+                    if self.eat(b'.') { TokenKind::DotDot } else { TokenKind::Dot }
+                }
                 b'%' => { self.advance(); TokenKind::Percent }
                 b'~' => { self.advance(); TokenKind::Tilde }
                 b'+' => {
@@ -116,6 +119,13 @@ impl<'a> Lexer<'a> {
                     else { TokenKind::Pipe }
                 }
                 b'"' => self.lex_string(start, line, col)?,
+                b'f' if self.peek_next() == Some(b'"') => {
+                    self.advance(); // consume 'f'
+                    match self.lex_string(start, line, col)? {
+                        TokenKind::Str(s) => TokenKind::FStr(s),
+                        other => other,
+                    }
+                }
                 b'\'' => self.lex_char(start, line, col)?,
                 b'0'..=b'9' => self.lex_number(start, line, col)?,
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.lex_ident(start),
@@ -422,6 +432,8 @@ impl<'a> Lexer<'a> {
             "arena" => TokenKind::Arena,
             "move" => TokenKind::Move,
             "own" => TokenKind::Own,
+            "impl" => TokenKind::Impl,
+            "in" => TokenKind::In,
             text => TokenKind::Ident(text.to_string()),
         }
     }
