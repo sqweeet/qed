@@ -181,8 +181,8 @@ impl ProjectManifest {
         self.root_dir.join(&self.entry)
     }
 
-    pub fn default_output_bin(&self) -> PathBuf {
-        let bin_name = if cfg!(windows) {
+    pub fn default_output_bin(&self, target: Target) -> PathBuf {
+        let bin_name = if target == Target::X86_64Windows {
             format!("{}.exe", self.name)
         } else {
             self.name.clone()

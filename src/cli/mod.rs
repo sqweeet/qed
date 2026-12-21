@@ -56,7 +56,7 @@ pub fn run() {
 }
 
 fn print_usage() {
-    eprintln!("qedc - QED programming language compiler & formal verifier (ARM64 macOS / x86_64 Linux)");
+    eprintln!("qedc - QED programming language compiler & formal verifier (ARM64 macOS / x86_64 Linux / x86_64 Windows)");
     eprintln!();
     eprintln!("Usage:");
     eprintln!("  qedc new    <name> [--lib]");
@@ -271,10 +271,11 @@ fn cmd_asm(args: &[String]) {
 fn cmd_build(args: &[String]) {
     let parsed = parse_or_exit(args);
     let resolved = resolve_cli_project(&parsed);
+    let target = resolved.target.unwrap_or_else(Target::host);
     let out = parsed.output.unwrap_or_else(|| {
         if let Some(ref m) = resolved.manifest {
             if parsed.input.is_none() {
-                return m.default_output_bin();
+                return m.default_output_bin(target);
             }
         }
         let stem = resolved
@@ -282,7 +283,12 @@ fn cmd_build(args: &[String]) {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("a.out");
-        PathBuf::from(stem)
+        let name = if target == Target::X86_64Windows {
+            format!("{}.exe", stem)
+        } else {
+            stem.to_string()
+        };
+        PathBuf::from(name)
     });
     if let Some(parent) = out.parent() {
         if !parent.as_os_str().is_empty() {
@@ -335,7 +341,12 @@ fn cmd_exec(args: &[String], is_test: bool) {
     let resolved = resolve_cli_project(&parsed);
     let pid = process::id();
     let seq = RUN_BIN_SEQ.fetch_add(1, Ordering::SeqCst);
-    let tmp_bin = env::temp_dir().join(format!("qed_exec_{}_{}", pid, seq));
+    let exe_ext = if resolved.target.unwrap_or_else(Target::host) == Target::X86_64Windows {
+        ".exe"
+    } else {
+        ""
+    };
+    let tmp_bin = env::temp_dir().join(format!("qed_exec_{}_{}{}", pid, seq, exe_ext));
 
     let opts = BuildOptions {
         target: resolved.target,

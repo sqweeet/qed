@@ -1,13 +1,13 @@
 # QED
 
-**QED** (*Quod Erat Demonstrandum*) is a statically typed, C-compatible systems programming language with **built-in formal verification**, **native code generation** (**ARM64 macOS** & **x86_64 Linux**), **direct C FFI**, **release binary hardening (`--safe`)**, and **LLM-first tooling** — implemented in pure Rust with **zero external dependencies**.
+**QED** (*Quod Erat Demonstrandum*) is a statically typed, C-compatible systems programming language with **built-in formal verification**, **native code generation** (**ARM64 macOS**, **x86_64 Linux** & **x86_64 Windows**), **direct C FFI**, **release binary hardening (`--safe`)**, and **LLM-first tooling** — implemented in pure Rust with **zero external dependencies**.
 
 ---
 
 ## Why QED?
 
 - **Compile-time mathematical proofs** — write `requires`, `ensures`, `invariant`, and `prove` right in your code. A built-in linear arithmetic & integer branch-and-bound solver verifies contracts, division safety (`E0404`), and slice bounds (`E0405`), printing **concrete counterexamples** when a bug exists.
-- **Real native binaries, no VM, no LLVM dependency** — `qedc` emits native **ARM64 Mach-O** (Apple Silicon) and **x86_64 Linux ELF** (System V AMD64 ABI) assembly directly, with an IR + assembly optimizer (`src/opt/`).
+- **Real native binaries, no VM, no LLVM dependency** — `qedc` emits native **ARM64 Mach-O** (Apple Silicon), **x86_64 Linux ELF** (System V AMD64 ABI) and **x86_64 Windows PE64/COFF** (Microsoft x64 ABI) assembly directly, with an IR + assembly optimizer (`src/opt/`).
 - **Direct C interoperability** — call any `libc`/POSIX or custom C library via `extern fn`, link `.c` files and `-l<lib>` / `-framework <Name>` directly on the command line.
 - **Smart Zero-GC Memory Management** — deterministic lexical ownership (auto-free on every scope exit, early `return`, `break`, `continue`), deep struct drops (`own` fields & slices), `defer` for OS/C handles, O(1) bump-pointer `arena` blocks, and compile-time checks for Use-After-Free/Move (`E0406`), Double-Free (`E0407`), and Arena Escape (`E0408`).
 - **Built-in binary hardening (`--safe`)** — optional release protection pass featuring Control Flow Flattening (CFF), opaque predicates, MBA constant encoding, compile-time rolling-XOR string encryption, internal symbol hiding + linker stripping, stack frame zeroing, and heap zeroization before `free`.
@@ -77,7 +77,7 @@ error[E0401]: postcondition `result >= lo && result <= hi` could not be verified
 
 | Area | Capabilities |
 | :--- | :--- |
-| **Targets** | `arm64-macos` (Apple Silicon Mach-O), `x86_64-linux` (ELF PIE/PLT), auto-detected or `--target <t>` |
+| **Targets** | `arm64-macos` (Apple Silicon Mach-O), `x86_64-linux` (ELF PIE/PLT), `x86_64-windows` (PE64/COFF, Microsoft x64 ABI; aliases `win64`/`windows`/`x64-windows`), auto-detected or `--target <t>` |
 | **Type System** | `int` (i64), `u8`/`byte`, `float` (f64), `bool`, `str` (`s.len`, `+`, `f"..."`), `ptr`, `*T`, safe length-tracked slices `T[]`, `struct` + `impl` methods, `enum`, exhaustive `match` (`E0319`), `const`, compile-time **generics** (`Vec<T>`, `fn f<T>`), `i32` FFI |
 | **Formal Prover** | `requires`, `ensures`, `invariant`, `prove`, `for i in 0..n` / `for x in arr` auto-invariants, automatic div-by-zero (`E0404`), slice bounds & `len >= 0` (`E0405`), null-deref (`E0409`), `Hybrid` and `--strict` modes |
 | **Smart Memory** | Lexical RAII auto-drop (no GC, no `'a` lifetimes), owning struct fields (`own *T` & `T[]` auto-drop on destroy & overwrite; plain `*T` is raw C non-owning), `move`, `defer`, O(1) `arena` bump allocator, static UAF/escaping-borrow (`E0406`), Double-Free (`E0407`) & Arena Escape (`E0408`) checks |
@@ -95,7 +95,7 @@ error[E0401]: postcondition `result >= lo && result <= hi` could not be verified
 ### Prerequisites
 
 - Rust toolchain (`rustc` >= 1.75, `cargo`)
-- System C linker (`clang` on macOS, `cc`/`gcc` on Linux)
+- System C linker (`clang` on macOS, `cc`/`gcc` on Linux, `gcc` from MinGW-w64/UCRT on Windows)
 
 ### Build `qedc`
 
@@ -237,7 +237,8 @@ src/
 ├── protect/           # `--safe` hardening: CFF, opaque predicates, MBA, string crypto, symbol hiding
 └── backend/
     ├── arm64/         # Apple Silicon ARM64 macOS (Mach-O, AAPCS64)
-    └── x86_64/        # Linux x86_64 ELF (System V AMD64 ABI, Intel syntax, PIE/PLT)
+    ├── x86_64/        # Linux x86_64 ELF (System V AMD64 ABI, Intel syntax, PIE/PLT)
+    └── x86_64_win/    # Windows x86_64 PE64/COFF (Microsoft x64 ABI, Intel syntax, shadow space)
 std/                   # Standard library modules (math, str, fs, os, io)
 examples/              # Working programs (hello, verified, wordcount, c_ffi, neural_net)
 editors/               # Tree-sitter grammar & Zed editor extension

@@ -47,7 +47,8 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
                 i += 1;
                 if i >= args.len() {
                     return Err(
-                        "missing target after --target (arm64-macos, x86_64-linux)".to_string(),
+                        "missing target after --target (arm64-macos, x86_64-linux, x86_64-windows)"
+                            .to_string(),
                     );
                 }
                 target = Some(Target::parse(&args[i])?);

@@ -151,6 +151,56 @@ pub fn plan_x86_64(func: &TFunction, opt_enabled: bool) -> RegPlan {
     assign_slots(func, is_leaf, &weights, &int_pool, &flt_pool)
 }
 
+/// Computes a register allocation plan for x86_64 Windows (Microsoft x64 ABI).
+/// - Non-leaf functions allocate hot integer locals into callee-saved `rbx, rsi, rdi, r12..r15`.
+/// - Leaf functions additionally use volatile int regs `r9, r8` and volatile float regs
+///   `xmm2..xmm5` not occupied by positional arguments, with zero save/restore overhead.
+/// - `xmm6..xmm15` are callee-saved on Windows: they are deliberately NEVER allocated, so no
+///   xmm save/restore is needed and non-leaf float locals spill to the stack (like Linux).
+/// - `rax, rcx, rdx, r10, r11` are codegen scratch and `xmm0/xmm1` are float scratch, so they
+///   are never allocated either. Argument registers are positional: slot i uses
+///   `rcx/rdx/r8/r9` (int) or `xmm0..xmm3` (float), so a register is free only when its
+///   position is not consumed by ANY parameter (floats included).
+pub fn plan_x86_64_win(func: &TFunction, opt_enabled: bool) -> RegPlan {
+    if !opt_enabled || func.zero_stack || has_state_machine(&func.body) {
+        return RegPlan::all_stack(func.slot_types.len());
+    }
+
+    let is_leaf = is_leaf_function(func);
+    let weights = compute_slot_weights(func);
+    let n_params = func.params.len();
+
+    let mut int_pool: Vec<(&'static str, bool)> = Vec::new();
+    if is_leaf {
+        // Scratch regs are rax, rcx, rdx, r10, r11; positional params use rcx(0), rdx(1), r8(2), r9(3)
+        if n_params <= 3 {
+            int_pool.push(("r9", false));
+        }
+        if n_params <= 2 {
+            int_pool.push(("r8", false));
+        }
+    }
+    for r in ["rbx", "rsi", "rdi", "r12", "r13", "r14", "r15"] {
+        int_pool.push((r, true));
+    }
+
+    let mut flt_pool: Vec<(&'static str, bool)> = Vec::new();
+    if is_leaf {
+        // xmm0/xmm1 are float scratch; positional float params use xmm0..xmm3;
+        // xmm4/xmm5 are volatile and never carry parameters.
+        flt_pool.push(("xmm4", false));
+        flt_pool.push(("xmm5", false));
+        if n_params <= 3 {
+            flt_pool.push(("xmm3", false));
+        }
+        if n_params <= 2 {
+            flt_pool.push(("xmm2", false));
+        }
+    }
+
+    assign_slots(func, is_leaf, &weights, &int_pool, &flt_pool)
+}
+
 fn assign_slots(
     func: &TFunction,
     is_leaf: bool,

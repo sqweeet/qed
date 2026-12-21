@@ -24,17 +24,27 @@ fn temp_test_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// Compiled-binary path with the correct extension for the host OS (.exe on Windows).
+fn bin_path(dir: &Path, name: &str) -> PathBuf {
+    if cfg!(target_os = "windows") {
+        dir.join(format!("{}.exe", name))
+    } else {
+        dir.join(name)
+    }
+}
+
 fn compile_and_run(dir: &Path, entry: &str, opts: BuildOptions) -> (i32, String) {
     let entry_path = dir.join(entry);
-    let bin_path = dir.join("app_bin");
-    qed::compile_to_binary(&entry_path, &bin_path, &opts)
+    let bin = bin_path(dir, "app_bin");
+    qed::compile_to_binary(&entry_path, &bin, &opts)
         .unwrap_or_else(|e| panic!("compilation failed:\n{}", e));
 
-    let output = Command::new(&bin_path)
+    let output = Command::new(&bin)
         .output()
         .expect("failed to run compiled binary");
     let code = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    // Windows CRT text mode translates LF -> CRLF on stdout; normalize for comparison.
+    let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
     (code, stdout)
 }
 
@@ -202,7 +212,7 @@ fn main() -> int {
 #[test]
 fn test_c_ffi_example_with_struct_and_floats() {
     let dir = temp_test_dir("c_ffi_run");
-    let bin = dir.join("c_ffi_bin");
+    let bin = bin_path(&dir, "c_ffi_bin");
     let opts = BuildOptions {
         verify_mode: Some(VerifyMode::Strict),
         extra_c_files: vec![PathBuf::from("examples/c_ffi/native.c")],
@@ -224,7 +234,7 @@ fn test_c_ffi_example_with_struct_and_floats() {
 #[test]
 fn test_xor_neural_network_trains_natively_on_arm64() {
     let dir = temp_test_dir("xor_nn");
-    let bin = dir.join("xor_bin");
+    let bin = bin_path(&dir, "xor_bin");
     let opts = BuildOptions {
         verify_mode: Some(VerifyMode::Hybrid),
         link_flags: vec!["-lm".to_string()],
@@ -245,7 +255,7 @@ fn test_xor_neural_network_trains_natively_on_arm64() {
 #[test]
 fn test_builtin_test_runner() {
     let dir = temp_test_dir("runner");
-    let bin = dir.join("test_bin");
+    let bin = bin_path(&dir, "test_bin");
     let opts = BuildOptions {
         verify_mode: Some(VerifyMode::Strict),
         test_mode: true,
@@ -335,7 +345,7 @@ fn test_protect_strict_verified_and_neural_net_identical_behavior() {
     };
 
     // 1. Verified multi-file example with --strict AND --protect
-    let bin_ver = dir.join("verified_prot");
+    let bin_ver = bin_path(&dir, "verified_prot");
     let rep = qed::compile_to_binary(
         Path::new("examples/verified/main.qed"),
         &bin_ver,
@@ -354,7 +364,7 @@ fn test_protect_strict_verified_and_neural_net_identical_behavior() {
     assert!(s_ver.contains("count_up(10) = 10"));
 
     // 2. XOR neural network (floats + structs + loops + C FFI) with --protect!
-    let bin_nn = dir.join("xor_prot");
+    let bin_nn = bin_path(&dir, "xor_prot");
     qed::compile_to_binary(
         Path::new("examples/neural_net/xor_net.qed"),
         &bin_nn,
@@ -548,7 +558,7 @@ fn test_std_library_and_wordcount_cli_with_argv() {
     let sample_file = dir.join("sample.txt");
     fs::write(&sample_file, "hello qed world\nsecond line here\n").unwrap();
 
-    let bin = dir.join("wc_bin");
+    let bin = bin_path(&dir, "wc_bin");
     qed::compile_to_binary(
         Path::new("examples/wordcount/main.qed"),
         &bin,
@@ -565,7 +575,7 @@ fn test_std_library_and_wordcount_cli_with_argv() {
 
     let output = Command::new(&bin).arg(&sample_file).output().unwrap();
     assert!(output.status.success(), "wc failed: {:?}", output);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
     // "hello qed world\nsecond line here\n" => 2 lines, 6 words, 33 bytes, checksum=41
     assert_eq!(stdout, "lines: 2 words: 6 bytes: 33 checksum: 41\n");
 
@@ -719,10 +729,10 @@ fn main() -> int {
     )
     .unwrap();
 
-    let bin_path = dir.join("hardened_app");
+    let hardened = bin_path(&dir, "hardened_app");
     qed::compile_to_binary(
         &dir.join("main.qed"),
-        &bin_path,
+        &hardened,
         &BuildOptions {
             protect: ProtectConfig {
                 enabled: true,
@@ -733,7 +743,7 @@ fn main() -> int {
     )
     .unwrap_or_else(|e| panic!("safe v2 compile failed:\n{}", e));
 
-    let bytes = fs::read(&bin_path).expect("failed to read hardened binary");
+    let bytes = fs::read(&hardened).expect("failed to read hardened binary");
     let secret_str = b"QED_SUPER_SECRET_TOKEN_998877";
     let secret_fn = b"super_secret_internal_validator";
     assert!(
@@ -745,9 +755,9 @@ fn main() -> int {
         "internal function symbol name leaked into --safe binary!"
     );
 
-    let out = Command::new(&bin_path).output().expect("failed to run hardened binary");
+    let out = Command::new(&hardened).output().expect("failed to run hardened binary");
     assert!(out.status.success(), "hardened binary crashed: {:?}", out);
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     assert_eq!(stdout, "QED_SUPER_SECRET_TOKEN_998877 true 1307\n");
 
     let _ = fs::remove_dir_all(&dir);
@@ -1234,7 +1244,9 @@ fn main() -> int {
         &ProtectConfig::default(),
     )
     .unwrap();
-    let free_calls = asm.matches("bl _free").count() + asm.matches("call free@PLT").count();
+    let free_calls = asm.matches("bl _free").count()
+        + asm.matches("call free@PLT").count()
+        + asm.matches("call free\n").count();
     assert!(
         free_calls >= 4,
         "expected field overwrite drops to emit free calls, found only {}",
@@ -1650,7 +1662,9 @@ fn main() -> int {
     .unwrap();
 
     // Verify `clamp` and `mix` were inlined into `_main` / `main` and branchless select emitted!
-    let main_marker = if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+    let main_marker = if cfg!(all(target_arch = "x86_64", target_os = "linux"))
+        || cfg!(all(target_arch = "x86_64", target_os = "windows"))
+    {
         "\nmain:\n"
     } else {
         "\n_main:\n"
@@ -1817,6 +1831,112 @@ fn main() -> int {
 }
 
 #[test]
+fn test_x86_64_windows_asm_generation_and_safe_mode() {
+    let dir = temp_test_dir("win64_asm");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+fn mix(a: int, b: float, c: int, d: float, e: int) -> int {
+    let total = a + c + e;
+    let fpart = b + d;
+    if fpart > 2.0 {
+        total += 1;
+    }
+    return total;
+}
+
+fn main() -> int {
+    let r = mix(1, 2.5, 3, 4.5, 5);
+    println("win64", r, 3.5, true);
+    return r;
+}
+"#,
+    )
+    .unwrap();
+
+    // Microsoft x64 / PE64 asm generation works from ANY host OS.
+    // (no-opt: keeps `mix` a real call so positional argument passing is visible)
+    let (asm, _) = qed::compile_to_asm_with_opt(
+        &dir.join("main.qed"),
+        Target::X86_64Windows,
+        VerifyMode::Hybrid,
+        false,
+        &OptConfig { enabled: false },
+        &ProtectConfig::default(),
+    )
+    .unwrap();
+
+    // COFF/PE64 format markers, and absence of ELF-isms.
+    assert!(asm.contains(".intel_syntax noprefix"));
+    assert!(
+        asm.contains(".section .rdata,\"dr\""),
+        "missing .rdata section:\n{}",
+        asm
+    );
+    assert!(!asm.contains("@PLT"), "Windows asm must not use @PLT");
+    assert!(
+        !asm.contains(".note.GNU-stack"),
+        "Windows asm must not use ELF notes"
+    );
+    assert!(asm.contains("\nmain:\n"), "PE/COFF symbols strip the underscore");
+
+    // Microsoft x64 ABI: 32-byte shadow space allocated before every call.
+    assert!(
+        asm.contains("sub rsp, 32"),
+        "missing shadow space allocation:\n{}",
+        asm
+    );
+
+    // Positional argument passing: mix(int, float, int, float, int) passes its 5th
+    // argument on the stack ABOVE the shadow space at [rsp + 32].
+    assert!(
+        asm.contains("mov qword ptr [rsp + 32], r10"),
+        "missing positional stack argument store:\n{}",
+        asm
+    );
+
+    // Variadic printf with an f64 argument: bits mirrored into the int register.
+    assert!(
+        asm.contains("movq rdx, xmm0"),
+        "missing variadic f64 mirror:\n{}",
+        asm
+    );
+
+    // --safe v2 on the Windows target: CFF dispatcher + encrypted strings + hidden syms.
+    let cfg = ProtectConfig {
+        enabled: true,
+        seed: Some(42),
+    };
+    let (asm_safe, _) = qed::compile_to_asm_with_opt(
+        &dir.join("main.qed"),
+        Target::X86_64Windows,
+        VerifyMode::Hybrid,
+        false,
+        &OptConfig { enabled: true },
+        &cfg,
+    )
+    .unwrap();
+    assert!(
+        asm_safe.contains("cff_dispatch_"),
+        "missing CFF dispatcher in --safe asm"
+    );
+    assert!(
+        asm_safe.contains(".Lqed_estr_buf_"),
+        "missing encrypted string buffers"
+    );
+    assert!(
+        asm_safe.contains(".Lfn_"),
+        "missing hidden .Lfn_ symbols in --safe asm"
+    );
+    assert!(
+        !asm_safe.contains("\"win64\""),
+        "plaintext string leaked in --safe asm"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_selective_and_dot_imports_for_fns_consts_structs_enums_and_generics() {
     let dir = temp_test_dir("selective_imports");
     fs::write(
@@ -1928,7 +2048,9 @@ fn test_qed_toml_project_deps_c_helper_and_cli_workflow() {
         .expect("failed to run qedc run");
     assert!(run_out.status.success());
     assert!(
-        String::from_utf8_lossy(&run_out.stdout).contains("Hello from demo_app! count=5, first=10")
+        String::from_utf8_lossy(&run_out.stdout)
+            .replace("\r\n", "\n")
+            .contains("Hello from demo_app! count=5, first=10")
     );
 
     // 2. Create a local path dependency `mathkit` with its own `qed.toml` and C helper!
@@ -2046,11 +2168,11 @@ fn main(argc: int, argv: *str) -> int {
         String::from_utf8_lossy(&app_run.stderr)
     );
     assert_eq!(
-        String::from_utf8_lossy(&app_run.stdout),
+        String::from_utf8_lossy(&app_run.stdout).replace("\r\n", "\n"),
         "137:hello:world\n"
     );
 
-    // Run `qedc build` -> must produce `build/my_app` automatically!
+    // Run `qedc build` -> must produce `build/my_app` (or `build/my_app.exe` on Windows) automatically!
     let app_build = Command::new(qedc)
         .arg("build")
         .current_dir(&app_dir)
@@ -2061,14 +2183,17 @@ fn main(argc: int, argv: *str) -> int {
         "qedc build failed: {}",
         String::from_utf8_lossy(&app_build.stderr)
     );
-    let built_bin = app_dir.join("build/my_app");
+    let built_bin = bin_path(&app_dir.join("build"), "my_app");
     assert!(built_bin.exists(), "expected build/my_app to be created");
     let bin_run = Command::new(&built_bin)
         .args(["foo", "bar"])
         .output()
         .expect("failed to execute built binary");
     assert!(bin_run.status.success());
-    assert_eq!(String::from_utf8_lossy(&bin_run.stdout), "137:foo:bar\n");
+    assert_eq!(
+        String::from_utf8_lossy(&bin_run.stdout).replace("\r\n", "\n"),
+        "137:foo:bar\n"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

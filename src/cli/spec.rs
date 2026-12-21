@@ -1,6 +1,6 @@
 pub const QED_LLM_SPEC: &str = r#"# QED Language Specification v0.2 (LLM Reference)
 
-QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems language compiling natively to **ARM64 macOS** and **x86_64 Linux** (`--target arm64-macos | x86_64-linux`, auto-detected by default) with built-in **formal verification** (`requires`, `ensures`, `invariant`, `prove`, slice bounds proofs), **direct C FFI** (`extern fn`), a **standard library (`std/`)**, and **release hardening (`--safe`)**.
+QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems language compiling natively to **ARM64 macOS**, **x86_64 Linux**, and **x86_64 Windows** (`--target arm64-macos | x86_64-linux | x86_64-windows`, aliases `win64` / `windows` / `x64-windows`, auto-detected by default) with built-in **formal verification** (`requires`, `ensures`, `invariant`, `prove`, slice bounds proofs), **direct C FFI** (`extern fn`), a **standard library (`std/`)**, and **release hardening (`--safe`)**.
 
 ## 1. CLI Commands & Projects (`qed.toml`)
 - `qedc new <name> [--lib]` / `qedc init [--lib]` — Scaffold a new QED application or library with `qed.toml` and `src/main.qed` (or `src/lib.qed`).
@@ -86,6 +86,6 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 - Hybrid mode (default): disproven obligations fail with a counterexample; unprovable ones get fast runtime checks. `--strict` requires 100% static proofs.
 
 ## 5. Optimizer & Release Hardening (`--safe`)
-- By default, `qedc` runs a multi-pass optimizing pipeline: constant folding & reassociation, algebraic/shift strength reduction, dead code & dead store elimination, control-flow-aware constant/copy propagation, small-function inlining, tail-recursion & associative accumulator-recursion elimination (TCO), loop-weighted register allocation (ARM64 `x19..x28`/`d8..d15` + leaf `x12..x15`/`d16..d31`; x86_64 `rbx`/`r12..r15` + leaf `xmm8..xmm15`), leaf-frame omission, shrink-wrapping, bottom-tested loop rotation, zero-spill fast codegen, and target assembly peephole (disable with `--no-opt`).
+- By default, `qedc` runs a multi-pass optimizing pipeline: constant folding & reassociation, algebraic/shift strength reduction, dead code & dead store elimination, control-flow-aware constant/copy propagation, small-function inlining, tail-recursion & associative accumulator-recursion elimination (TCO), loop-weighted register allocation (ARM64 `x19..x28`/`d8..d15` + leaf `x12..x15`/`d16..d31`; x86_64 Linux `rbx`/`r12..r15` + leaf `xmm8..xmm15`; x86_64 Windows `rbx`/`rsi`/`rdi`/`r12..r15` + leaf `xmm2..xmm5`, honoring the Microsoft x64 ABI positional argument registers and mandatory 32-byte shadow space), leaf-frame omission, shrink-wrapping, bottom-tested loop rotation, zero-spill fast codegen, and target assembly peephole (disable with `--no-opt`).
 - `--safe` (with optional `--safe-seed <N>`) hardens the binary: Control Flow Flattening + opaque predicates + MBA constant encoding + compile-time rolling-XOR string encryption + internal symbol hiding & linker strip + stack frame zeroing on return.
 "#;

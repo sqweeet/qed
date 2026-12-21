@@ -6,7 +6,7 @@ use crate::backend::Target;
 pub fn peephole_asm(asm: String, target: Target) -> String {
     match target {
         Target::Arm64Macos => peephole_arm64(asm),
-        Target::X86_64Linux => peephole_x86_64(asm),
+        Target::X86_64Linux | Target::X86_64Windows => peephole_x86_64(asm),
     }
 }
 

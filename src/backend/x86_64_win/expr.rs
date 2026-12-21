@@ -1,0 +1,869 @@
+use crate::sema::ir::{TExpr, TExprKind};
+use crate::syntax::ast::{BinOp, Type, UnaryOp};
+
+use super::asm::coff_sym;
+use super::Codegen;
+use super::WIN_INT_REGS;
+
+impl Codegen {
+    /// Evaluates expression: Float result in `xmm0`, all other results in `rax`.
+    pub(super) fn emit_expr(&mut self, expr: &TExpr, slot_types: &[Type]) {
+        match &expr.kind {
+            TExprKind::IntLit(v) => self.emit_load_imm("rax", *v),
+            TExprKind::EncodedInt(enc) => self.emit_encoded_int(*enc),
+            TExprKind::FloatLit(v) => self.emit_load_flt_imm("xmm0", *v),
+            TExprKind::BoolLit(b) => self.ins(if *b { "mov eax, 1" } else { "xor eax, eax" }),
+            TExprKind::NullLit => self.ins("xor eax, eax"),
+            TExprKind::StrLit(s) => {
+                let lbl = self.intern_string(s);
+                self.ins(&format!("lea rax, [rip + {}]", lbl));
+            }
+            TExprKind::EncryptedStr { bytes, key, step } => {
+                self.emit_encrypted_str(bytes, *key, *step);
+            }
+            TExprKind::LoadLocal(slot) => {
+                if slot_types.get(*slot) == Some(&Type::Float) {
+                    self.emit_load_local_flt(*slot, "xmm0");
+                } else {
+                    self.emit_load_local_int(*slot, "rax");
+                }
+            }
+            TExprKind::Unary { op, expr: inner } => {
+                self.emit_expr(inner, slot_types);
+                match op {
+                    UnaryOp::Neg => {
+                        if inner.ty == Type::Float {
+                            self.ins("movabs r10, -9223372036854775808");
+                            self.ins("movq xmm1, r10");
+                            self.ins("xorpd xmm0, xmm1");
+                        } else {
+                            self.ins("neg rax");
+                        }
+                    }
+                    UnaryOp::Not => self.ins("xor rax, 1"),
+                    UnaryOp::BitNot => {
+                        self.ins("not rax");
+                        if inner.ty == Type::U8 {
+                            self.ins("and rax, 255");
+                        }
+                    }
+                }
+            }
+            TExprKind::Cast {
+                expr: inner,
+                from_ty,
+                to_ty,
+            } => {
+                self.emit_expr(inner, slot_types);
+                match (from_ty, to_ty) {
+                    (Type::Int | Type::U8, Type::Float) => self.ins("cvtsi2sd xmm0, rax"),
+                    (Type::Float, Type::Int) => self.ins("cvttsd2si rax, xmm0"),
+                    (Type::Float, Type::U8) => {
+                        self.ins("cvttsd2si rax, xmm0");
+                        self.ins("and rax, 255");
+                    }
+                    (_, Type::U8) => self.ins("and rax, 255"),
+                    _ => {}
+                }
+            }
+            TExprKind::Binary {
+                op,
+                lhs,
+                rhs,
+                check_div_zero,
+            } => {
+                self.emit_binary(*op, lhs, rhs, *check_div_zero, slot_types);
+            }
+            TExprKind::Call {
+                target_sym,
+                args,
+                ret_is_i32,
+                runtime_requires,
+                ..
+            } => {
+                self.emit_call(target_sym, args, *ret_is_i32, runtime_requires, slot_types);
+            }
+            TExprKind::IndexLoad {
+                base,
+                index,
+                elem_ty,
+                is_slice,
+                check_bounds,
+            } => {
+                if self.opt_enabled && self.can_resolve_base_and_idx(base, index) {
+                    let breg = self.resolve_simple_base(base, "rdx").unwrap();
+                    let ireg = self.resolve_simple_int(index, "rcx", "r10").unwrap();
+                    let base_ptr = if *is_slice {
+                        if *check_bounds {
+                            let ok_lbl = self.next_label("bnd_ok");
+                            self.ins(&format!("mov r10, qword ptr [{} + 8]", breg));
+                            self.ins(&format!("cmp {}, r10", ireg));
+                            self.ins(&format!("jb {}", ok_lbl));
+                            self.emit_trap_with_message("array index out of bounds");
+                            self.line(&format!("{}:", ok_lbl));
+                        }
+                        self.ins(&format!("mov rdx, qword ptr [{}]", breg));
+                        "rdx".to_string()
+                    } else {
+                        breg
+                    };
+                    if *elem_ty == Type::U8 {
+                        self.ins(&format!("movzx rax, byte ptr [{} + {}]", base_ptr, ireg));
+                    } else if *elem_ty == Type::Float {
+                        self.ins(&format!("movsd xmm0, qword ptr [{} + {} * 8]", base_ptr, ireg));
+                    } else {
+                        self.ins(&format!("mov rax, qword ptr [{} + {} * 8]", base_ptr, ireg));
+                    }
+                    return;
+                }
+
+                self.emit_expr(base, slot_types);
+                self.ins("sub rsp, 16");
+                self.ins("mov qword ptr [rsp], rax");
+                self.emit_expr(index, slot_types);
+                self.ins("mov rdx, qword ptr [rsp]");
+                self.ins("add rsp, 16");
+                if *is_slice {
+                    if *check_bounds {
+                        let ok_lbl = self.next_label("bnd_ok");
+                        self.ins("mov r10, qword ptr [rdx + 8]");
+                        self.ins("cmp rax, r10");
+                        self.ins(&format!("jb {}", ok_lbl));
+                        self.emit_trap_with_message("array index out of bounds");
+                        self.line(&format!("{}:", ok_lbl));
+                    }
+                    self.ins("mov rdx, qword ptr [rdx]");
+                }
+                if *elem_ty == Type::U8 {
+                    self.ins("movzx rax, byte ptr [rdx + rax]");
+                } else if *elem_ty == Type::Float {
+                    self.ins("movsd xmm0, qword ptr [rdx + rax * 8]");
+                } else {
+                    self.ins("mov rax, qword ptr [rdx + rax * 8]");
+                }
+            }
+            TExprKind::FieldLoad {
+                base,
+                offset,
+                field_ty,
+            } => {
+                let breg = if self.opt_enabled {
+                    if let Some(r) = self.resolve_int_atom(base, "rax") {
+                        r
+                    } else {
+                        self.emit_expr(base, slot_types);
+                        "rax".to_string()
+                    }
+                } else {
+                    self.emit_expr(base, slot_types);
+                    "rax".to_string()
+                };
+                if *field_ty == Type::Float {
+                    self.ins(&format!("movsd xmm0, qword ptr [{} + {}]", breg, offset));
+                } else {
+                    self.ins(&format!("mov rax, qword ptr [{} + {}]", breg, offset));
+                }
+            }
+            TExprKind::SliceLen { slice } => {
+                let sreg = if self.opt_enabled {
+                    if let Some(r) = self.resolve_int_atom(slice, "rax") {
+                        r
+                    } else {
+                        self.emit_expr(slice, slot_types);
+                        "rax".to_string()
+                    }
+                } else {
+                    self.emit_expr(slice, slot_types);
+                    "rax".to_string()
+                };
+                self.ins(&format!("mov rax, qword ptr [{} + 8]", sreg));
+            }
+            TExprKind::SlicePtr { slice } => {
+                let sreg = if self.opt_enabled {
+                    if let Some(r) = self.resolve_int_atom(slice, "rax") {
+                        r
+                    } else {
+                        self.emit_expr(slice, slot_types);
+                        "rax".to_string()
+                    }
+                } else {
+                    self.emit_expr(slice, slot_types);
+                    "rax".to_string()
+                };
+                self.ins(&format!("mov rax, qword ptr [{}]", sreg));
+            }
+            TExprKind::StrLen { expr: inner } => {
+                self.emit_expr(inner, slot_types);
+                self.ins("mov rcx, rax");
+                self.emit_shadowed_call("strlen");
+            }
+            TExprKind::StrBuild { parts, arena_slot } => {
+                self.emit_str_build(parts, *arena_slot, slot_types);
+            }
+            TExprKind::NewArray {
+                elem_ty,
+                len,
+                check_non_neg,
+                arena_slot,
+            } => {
+                self.emit_expr(len, slot_types);
+                if *check_non_neg {
+                    let ok_lbl = self.next_label("len_ok");
+                    self.ins("test rax, rax");
+                    self.ins(&format!("jns {}", ok_lbl));
+                    self.emit_trap_with_message("negative allocation length");
+                    self.line(&format!("{}:", ok_lbl));
+                }
+                let stride = elem_ty.elem_size_bytes();
+                if let Some(a_slot) = arena_slot {
+                    self.ins("mov rdx, rax");
+                    if stride == 8 {
+                        self.ins("shl rdx, 3");
+                    }
+                    self.emit_arena_alloc_call(*a_slot);
+                } else {
+                    self.ins("mov rcx, rax");
+                    self.ins(&format!("mov rdx, {}", stride));
+                    self.emit_shadowed_call("calloc");
+                }
+            }
+            TExprKind::MakeSlice {
+                elem_ty,
+                len,
+                check_non_neg,
+                arena_slot,
+            } => {
+                self.emit_expr(len, slot_types);
+                if *check_non_neg {
+                    let ok_lbl = self.next_label("len_ok");
+                    self.ins("test rax, rax");
+                    self.ins(&format!("jns {}", ok_lbl));
+                    self.emit_trap_with_message("negative allocation length");
+                    self.line(&format!("{}:", ok_lbl));
+                }
+                self.ins("sub rsp, 16");
+                self.ins("mov qword ptr [rsp], rax");
+                let stride = elem_ty.elem_size_bytes();
+                if let Some(a_slot) = arena_slot {
+                    self.ins("mov rdx, rax");
+                    if stride == 8 {
+                        self.ins("shl rdx, 3");
+                    }
+                    self.emit_arena_alloc_call(*a_slot);
+                    self.ins("sub rsp, 16");
+                    self.ins("mov qword ptr [rsp], rax");
+                    self.ins("mov edx, 16");
+                    self.emit_arena_alloc_call(*a_slot);
+                } else {
+                    self.ins("mov rcx, rax");
+                    self.ins(&format!("mov rdx, {}", stride));
+                    self.emit_shadowed_call("calloc");
+                    self.ins("sub rsp, 16");
+                    self.ins("mov qword ptr [rsp], rax");
+                    self.ins("mov ecx, 1");
+                    self.ins("mov edx, 16");
+                    self.emit_shadowed_call("calloc");
+                }
+                self.ins("mov rcx, qword ptr [rsp]");
+                self.ins("add rsp, 16");
+                self.ins("mov rdx, qword ptr [rsp]");
+                self.ins("add rsp, 16");
+                self.ins("mov qword ptr [rax], rcx");
+                self.ins("mov qword ptr [rax + 8], rdx");
+            }
+            TExprKind::ArrayLit {
+                elem_ty,
+                elems,
+                arena_slot,
+            } => {
+                let n = elems.len() as i64;
+                let stride = elem_ty.elem_size_bytes() as i64;
+                if let Some(a_slot) = arena_slot {
+                    self.emit_load_imm("rdx", (n.max(1)) * stride);
+                    self.emit_arena_alloc_call(*a_slot);
+                } else {
+                    self.emit_load_imm("rcx", n.max(1));
+                    self.ins(&format!("mov rdx, {}", stride));
+                    self.emit_shadowed_call("calloc");
+                }
+                self.ins("sub rsp, 16");
+                self.ins("mov qword ptr [rsp], rax");
+
+                for (i, e) in elems.iter().enumerate() {
+                    self.emit_expr(e, slot_types);
+                    self.ins("mov rdx, qword ptr [rsp]");
+                    let off = (i as i64) * stride;
+                    if *elem_ty == Type::U8 {
+                        self.ins(&format!("mov byte ptr [rdx + {}], al", off));
+                    } else if *elem_ty == Type::Float {
+                        self.ins(&format!("movsd qword ptr [rdx + {}], xmm0", off));
+                    } else {
+                        self.ins(&format!("mov qword ptr [rdx + {}], rax", off));
+                    }
+                }
+
+                if let Some(a_slot) = arena_slot {
+                    self.ins("mov edx, 16");
+                    self.emit_arena_alloc_call(*a_slot);
+                } else {
+                    self.ins("mov ecx, 1");
+                    self.ins("mov edx, 16");
+                    self.emit_shadowed_call("calloc");
+                }
+                self.ins("mov rcx, qword ptr [rsp]");
+                self.ins("add rsp, 16");
+                self.emit_load_imm("rdx", n);
+                self.ins("mov qword ptr [rax], rcx");
+                self.ins("mov qword ptr [rax + 8], rdx");
+            }
+            TExprKind::NewStruct {
+                size_bytes,
+                field_inits,
+                arena_slot,
+                ..
+            } => {
+                if let Some(a_slot) = arena_slot {
+                    self.emit_load_imm("rdx", *size_bytes as i64);
+                    self.emit_arena_alloc_call(*a_slot);
+                } else {
+                    self.ins("mov ecx, 1");
+                    self.emit_load_imm("rdx", *size_bytes as i64);
+                    self.emit_shadowed_call("calloc");
+                }
+                self.ins("sub rsp, 16");
+                self.ins("mov qword ptr [rsp], rax");
+                for (offset, fty, fexpr) in field_inits {
+                    self.emit_expr(fexpr, slot_types);
+                    self.ins("mov rdx, qword ptr [rsp]");
+                    if *fty == Type::Float {
+                        self.ins(&format!("movsd qword ptr [rdx + {}], xmm0", offset));
+                    } else {
+                        self.ins(&format!("mov qword ptr [rdx + {}], rax", offset));
+                    }
+                }
+                self.ins("mov rax, qword ptr [rsp]");
+                self.ins("add rsp, 16");
+            }
+            TExprKind::Move { slot } => {
+                if slot_types.get(*slot) == Some(&Type::Float) {
+                    self.emit_load_local_flt(*slot, "xmm0");
+                } else {
+                    self.emit_load_local_int(*slot, "rax");
+                }
+            }
+            TExprKind::BuiltinFree { ptr_expr, is_slice } => {
+                self.emit_expr(ptr_expr, slot_types);
+                if *is_slice {
+                    let skip_lbl = self.next_label("free_skip");
+                    self.ins("test rax, rax");
+                    self.ins(&format!("jz {}", skip_lbl));
+                    self.ins("sub rsp, 16");
+                    self.ins("mov qword ptr [rsp], rax");
+                    self.ins("mov rcx, qword ptr [rax]");
+                    self.emit_shadowed_call("free");
+                    self.ins("mov rcx, qword ptr [rsp]");
+                    self.ins("add rsp, 16");
+                    self.emit_shadowed_call("free");
+                    self.line(&format!("{}:", skip_lbl));
+                } else {
+                    self.ins("mov rcx, rax");
+                    self.emit_shadowed_call("free");
+                }
+            }
+            TExprKind::BuiltinPrint { newline, args } => {
+                self.emit_print(*newline, args, slot_types);
+            }
+        }
+    }
+
+    fn is_direct_call_arg(expr: &TExpr) -> bool {
+        matches!(
+            expr.kind,
+            TExprKind::IntLit(_)
+                | TExprKind::FloatLit(_)
+                | TExprKind::BoolLit(_)
+                | TExprKind::NullLit
+                | TExprKind::StrLit(_)
+                | TExprKind::LoadLocal(_)
+        )
+    }
+
+    /// Loads a direct atom argument into the register for POSITION `pos`
+    /// (`rcx/rdx/r8/r9` for int, `xmm0..xmm3` for float — positional, not per-type).
+    fn emit_direct_arg_into(&mut self, arg: &TExpr, is_flt: bool, pos: usize) {
+        if is_flt {
+            let xmm = format!("xmm{}", pos);
+            match &arg.kind {
+                TExprKind::FloatLit(v) => self.emit_load_flt_imm(&xmm, *v),
+                TExprKind::LoadLocal(slot) => self.emit_load_local_flt(*slot, &xmm),
+                _ => unreachable!(),
+            }
+            // Microsoft x64 variadic ABI: mirror the f64 bits into the integer
+            // register of the same position (harmless for non-variadic callees).
+            self.ins(&format!("movq {}, {}", WIN_INT_REGS[pos], xmm));
+        } else {
+            let reg = WIN_INT_REGS[pos];
+            match &arg.kind {
+                TExprKind::IntLit(v) => self.emit_load_imm(reg, *v),
+                TExprKind::BoolLit(b) => self.emit_load_imm(reg, if *b { 1 } else { 0 }),
+                TExprKind::NullLit => self.emit_load_imm(reg, 0),
+                TExprKind::StrLit(s) => {
+                    let lbl = self.intern_string(s);
+                    self.ins(&format!("lea {}, [rip + {}]", reg, lbl));
+                }
+                TExprKind::LoadLocal(slot) => self.emit_load_local_int(*slot, reg),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fn emit_call_target(&mut self, target_sym: &str) {
+        // PE/COFF: direct `call` both for internal functions and CRT imports
+        // (the linker resolves externals through the import thunk automatically).
+        let clean_sym = coff_sym(target_sym);
+        self.ins(&format!("call {}", clean_sym));
+    }
+
+    fn emit_call(
+        &mut self,
+        target_sym: &str,
+        args: &[TExpr],
+        ret_is_i32: bool,
+        runtime_requires: &[(TExpr, String)],
+        slot_types: &[Type],
+    ) {
+        for (req_expr, msg) in runtime_requires {
+            let ok_lbl = self.next_label("req_ok");
+            self.emit_branch_if_true(req_expr, &ok_lbl, slot_types);
+            self.emit_trap_with_message(msg);
+            self.line(&format!("{}:", ok_lbl));
+        }
+
+        if args.is_empty() {
+            self.ins("sub rsp, 32");
+            self.emit_call_target(target_sym);
+            self.ins("add rsp, 32");
+            if ret_is_i32 {
+                self.ins("movsxd rax, eax");
+            }
+            return;
+        }
+
+        if args.len() == 1 {
+            self.emit_expr(&args[0], slot_types);
+            if args[0].ty == Type::Float {
+                // Positional slot 0: xmm0 already holds the value; mirror into rcx
+                // so variadic callees (printf-style) can read the bits.
+                self.ins("movq rcx, xmm0");
+            } else {
+                self.ins("mov rcx, rax");
+            }
+            self.ins("sub rsp, 32");
+            self.emit_call_target(target_sym);
+            self.ins("add rsp, 32");
+            if ret_is_i32 {
+                self.ins("movsxd rax, eax");
+            }
+            return;
+        }
+
+        // Fast path: every positional slot fits a register and all trailing args
+        // are direct atoms loadable straight into their positional registers.
+        if self.opt_enabled
+            && args.len() <= WIN_INT_REGS.len()
+            && args[1..].iter().all(Self::is_direct_call_arg)
+        {
+            self.emit_expr(&args[0], slot_types);
+            if args[0].ty == Type::Float {
+                self.ins("movq rcx, xmm0");
+            } else {
+                self.ins("mov rcx, rax");
+            }
+            for (j, arg) in args[1..].iter().enumerate() {
+                self.emit_direct_arg_into(arg, arg.ty == Type::Float, j + 1);
+            }
+            self.ins("sub rsp, 32");
+            self.emit_call_target(target_sym);
+            self.ins("add rsp, 32");
+            if ret_is_i32 {
+                self.ins("movsxd rax, eax");
+            }
+            return;
+        }
+
+        // General path: stage all args in a temp area on the stack, then reserve the
+        // 32-byte shadow space PLUS positional overflow area BELOW the temps, and copy
+        // everything into its final location with pure loads. This supports an
+        // arbitrary number of stack-passed arguments without register staging
+        // constraints, and keeps live temps out of the callee's shadow space.
+        let n = args.len();
+        for arg in args {
+            self.emit_expr(arg, slot_types);
+            self.ins("sub rsp, 16");
+            if arg.ty == Type::Float {
+                self.ins("movsd qword ptr [rsp], xmm0");
+            } else {
+                self.ins("mov qword ptr [rsp], rax");
+            }
+        }
+
+        let n_stack = n.saturating_sub(WIN_INT_REGS.len());
+        let overflow_bytes = ((n_stack * 8 + 15) / 16) * 16;
+        let reserve = 32 + overflow_bytes;
+        self.ins(&format!("sub rsp, {}", reserve));
+        // Temp for arg j now sits at [rsp + reserve + 16 * (n - 1 - j)].
+        for j in 0..n {
+            let src_off = reserve + 16 * (n - 1 - j);
+            if j < WIN_INT_REGS.len() {
+                if args[j].ty == Type::Float {
+                    self.ins(&format!("movsd xmm{}, qword ptr [rsp + {}]", j, src_off));
+                    self.ins(&format!("movq {}, xmm{}", WIN_INT_REGS[j], j));
+                } else {
+                    self.ins(&format!(
+                        "mov {}, qword ptr [rsp + {}]",
+                        WIN_INT_REGS[j], src_off
+                    ));
+                }
+            } else {
+                let dst_off = 32 + (j - WIN_INT_REGS.len()) * 8;
+                self.ins(&format!("mov r10, qword ptr [rsp + {}]", src_off));
+                self.ins(&format!("mov qword ptr [rsp + {}], r10", dst_off));
+            }
+        }
+
+        self.emit_call_target(target_sym);
+
+        self.ins(&format!("add rsp, {}", reserve + 16 * n));
+        if ret_is_i32 {
+            self.ins("movsxd rax, eax");
+        }
+    }
+
+    fn emit_float_op_xmm0(&mut self, op: BinOp, rhs_xmm: &str) {
+        match op {
+            BinOp::Add => self.ins(&format!("addsd xmm0, {}", rhs_xmm)),
+            BinOp::Sub => self.ins(&format!("subsd xmm0, {}", rhs_xmm)),
+            BinOp::Mul => self.ins(&format!("mulsd xmm0, {}", rhs_xmm)),
+            BinOp::Div => self.ins(&format!("divsd xmm0, {}", rhs_xmm)),
+            BinOp::Eq => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("sete al"); self.ins("movzx rax, al"); }
+            BinOp::Neq => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("setne al"); self.ins("movzx rax, al"); }
+            BinOp::Lt => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("setb al"); self.ins("movzx rax, al"); }
+            BinOp::Lte => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("setbe al"); self.ins("movzx rax, al"); }
+            BinOp::Gt => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("seta al"); self.ins("movzx rax, al"); }
+            BinOp::Gte => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("setae al"); self.ins("movzx rax, al"); }
+            _ => unreachable!(),
+        }
+    }
+
+    fn emit_binary(
+        &mut self,
+        op: BinOp,
+        lhs: &TExpr,
+        rhs: &TExpr,
+        check_div_zero: bool,
+        slot_types: &[Type],
+    ) {
+        if op == BinOp::And {
+            let end_lbl = self.next_label("and_end");
+            self.emit_expr(lhs, slot_types);
+            self.ins("test rax, rax");
+            self.ins(&format!("jz {}", end_lbl));
+            self.emit_expr(rhs, slot_types);
+            self.line(&format!("{}:", end_lbl));
+            return;
+        }
+        if op == BinOp::Or {
+            let end_lbl = self.next_label("or_end");
+            self.emit_expr(lhs, slot_types);
+            self.ins("test rax, rax");
+            self.ins(&format!("jnz {}", end_lbl));
+            self.emit_expr(rhs, slot_types);
+            self.line(&format!("{}:", end_lbl));
+            return;
+        }
+
+        if lhs.ty == Type::Float {
+            if self.opt_enabled {
+                if self.is_simple_flt_expr(rhs) {
+                    self.emit_expr(lhs, slot_types);
+                    let rreg = self.resolve_simple_flt(rhs, "xmm1").unwrap();
+                    self.emit_float_op_xmm0(op, &rreg);
+                    return;
+                }
+                if matches!(lhs.kind, TExprKind::LoadLocal(_) | TExprKind::FloatLit(_)) {
+                    self.emit_expr(rhs, slot_types);
+                    let lreg = self.resolve_simple_flt(lhs, "xmm1").unwrap();
+                    if lreg != "xmm1" {
+                        self.ins(&format!("movapd xmm1, {}", lreg));
+                    }
+                    // lhs in xmm1, rhs in xmm0
+                    match op {
+                        BinOp::Add => { self.ins("addsd xmm0, xmm1"); }
+                        BinOp::Mul => { self.ins("mulsd xmm0, xmm1"); }
+                        BinOp::Sub => { self.ins("subsd xmm1, xmm0"); self.ins("movapd xmm0, xmm1"); }
+                        BinOp::Div => { self.ins("divsd xmm1, xmm0"); self.ins("movapd xmm0, xmm1"); }
+                        BinOp::Eq => { self.ins("ucomisd xmm1, xmm0"); self.ins("sete al"); self.ins("movzx rax, al"); }
+                        BinOp::Neq => { self.ins("ucomisd xmm1, xmm0"); self.ins("setne al"); self.ins("movzx rax, al"); }
+                        BinOp::Lt => { self.ins("ucomisd xmm1, xmm0"); self.ins("setb al"); self.ins("movzx rax, al"); }
+                        BinOp::Lte => { self.ins("ucomisd xmm1, xmm0"); self.ins("setbe al"); self.ins("movzx rax, al"); }
+                        BinOp::Gt => { self.ins("ucomisd xmm1, xmm0"); self.ins("seta al"); self.ins("movzx rax, al"); }
+                        BinOp::Gte => { self.ins("ucomisd xmm1, xmm0"); self.ins("setae al"); self.ins("movzx rax, al"); }
+                        _ => unreachable!(),
+                    }
+                    return;
+                }
+            }
+
+            self.emit_expr(lhs, slot_types);
+            self.ins("sub rsp, 16");
+            self.ins("movsd qword ptr [rsp], xmm0");
+            self.emit_expr(rhs, slot_types);
+            self.ins("movsd xmm1, qword ptr [rsp]");
+            self.ins("add rsp, 16");
+            match op {
+                BinOp::Add => { self.ins("addsd xmm1, xmm0"); self.ins("movapd xmm0, xmm1"); }
+                BinOp::Sub => { self.ins("subsd xmm1, xmm0"); self.ins("movapd xmm0, xmm1"); }
+                BinOp::Mul => { self.ins("mulsd xmm1, xmm0"); self.ins("movapd xmm0, xmm1"); }
+                BinOp::Div => { self.ins("divsd xmm1, xmm0"); self.ins("movapd xmm0, xmm1"); }
+                BinOp::Eq => { self.ins("ucomisd xmm1, xmm0"); self.ins("sete al"); self.ins("movzx rax, al"); }
+                BinOp::Neq => { self.ins("ucomisd xmm1, xmm0"); self.ins("setne al"); self.ins("movzx rax, al"); }
+                BinOp::Lt => { self.ins("ucomisd xmm1, xmm0"); self.ins("setb al"); self.ins("movzx rax, al"); }
+                BinOp::Lte => { self.ins("ucomisd xmm1, xmm0"); self.ins("setbe al"); self.ins("movzx rax, al"); }
+                BinOp::Gt => { self.ins("ucomisd xmm1, xmm0"); self.ins("seta al"); self.ins("movzx rax, al"); }
+                BinOp::Gte => { self.ins("ucomisd xmm1, xmm0"); self.ins("setae al"); self.ins("movzx rax, al"); }
+                _ => unreachable!(),
+            }
+            return;
+        }
+
+        if lhs.ty == Type::Int {
+            if let TExprKind::IntLit(imm) = rhs.kind {
+                if (i32::MIN as i64..=i32::MAX as i64).contains(&imm) {
+                    match op {
+                        BinOp::Add => { self.emit_expr(lhs, slot_types); self.ins(&format!("add rax, {}", imm)); return; }
+                        BinOp::Sub => { self.emit_expr(lhs, slot_types); self.ins(&format!("sub rax, {}", imm)); return; }
+                        BinOp::Mul => { self.emit_expr(lhs, slot_types); self.ins(&format!("imul rax, rax, {}", imm)); return; }
+                        BinOp::BitAnd => { self.emit_expr(lhs, slot_types); self.ins(&format!("and rax, {}", imm)); return; }
+                        BinOp::BitOr => { self.emit_expr(lhs, slot_types); self.ins(&format!("or rax, {}", imm)); return; }
+                        BinOp::BitXor => { self.emit_expr(lhs, slot_types); self.ins(&format!("xor rax, {}", imm)); return; }
+                        BinOp::Shl if (0..64).contains(&imm) => { self.emit_expr(lhs, slot_types); self.ins(&format!("shl rax, {}", imm)); return; }
+                        BinOp::Shr if (0..64).contains(&imm) => { self.emit_expr(lhs, slot_types); self.ins(&format!("sar rax, {}", imm)); return; }
+                        BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte => {
+                            self.emit_expr(lhs, slot_types);
+                            self.ins(&format!("cmp rax, {}", imm));
+                            let set = match op {
+                                BinOp::Eq => "sete",
+                                BinOp::Neq => "setne",
+                                BinOp::Lt => "setl",
+                                BinOp::Lte => "setle",
+                                BinOp::Gt => "setg",
+                                BinOp::Gte => "setge",
+                                _ => unreachable!(),
+                            };
+                            self.ins(&format!("{} al", set));
+                            self.ins("movzx rax, al");
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if self.opt_enabled && Self::is_simple_int_expr(rhs) {
+                if matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                        | BinOp::Eq
+                        | BinOp::Neq
+                        | BinOp::Lt
+                        | BinOp::Lte
+                        | BinOp::Gt
+                        | BinOp::Gte
+                ) {
+                    self.emit_expr(lhs, slot_types);
+                    let rreg = self.resolve_simple_int(rhs, "rcx", "r10").unwrap();
+                    match op {
+                        BinOp::Add => self.ins(&format!("add rax, {}", rreg)),
+                        BinOp::Sub => self.ins(&format!("sub rax, {}", rreg)),
+                        BinOp::Mul => self.ins(&format!("imul rax, {}", rreg)),
+                        BinOp::BitAnd => self.ins(&format!("and rax, {}", rreg)),
+                        BinOp::BitOr => self.ins(&format!("or rax, {}", rreg)),
+                        BinOp::BitXor => self.ins(&format!("xor rax, {}", rreg)),
+                        BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte => {
+                            self.ins(&format!("cmp rax, {}", rreg));
+                            let set = match op {
+                                BinOp::Eq => "sete",
+                                BinOp::Neq => "setne",
+                                BinOp::Lt => "setl",
+                                BinOp::Lte => "setle",
+                                BinOp::Gt => "setg",
+                                BinOp::Gte => "setge",
+                                _ => unreachable!(),
+                            };
+                            self.ins(&format!("{} al", set));
+                            self.ins("movzx rax, al");
+                        }
+                        _ => unreachable!(),
+                    }
+                    return;
+                }
+            }
+            if self.opt_enabled
+                && Self::is_simple_int_atom(lhs)
+                && matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+                )
+            {
+                self.emit_expr(rhs, slot_types);
+                let lreg = self.resolve_int_atom(lhs, "rcx").unwrap();
+                match op {
+                    BinOp::Add => self.ins(&format!("add rax, {}", lreg)),
+                    BinOp::Mul => self.ins(&format!("imul rax, {}", lreg)),
+                    BinOp::BitAnd => self.ins(&format!("and rax, {}", lreg)),
+                    BinOp::BitOr => self.ins(&format!("or rax, {}", lreg)),
+                    BinOp::BitXor => self.ins(&format!("xor rax, {}", lreg)),
+                    BinOp::Sub => {
+                        self.ins("mov r10, rax");
+                        self.ins(&format!("mov rax, {}", lreg));
+                        self.ins("sub rax, r10");
+                    }
+                    _ => unreachable!(),
+                }
+                return;
+            }
+        }
+
+        self.emit_expr(lhs, slot_types);
+        self.ins("sub rsp, 16");
+        self.ins("mov qword ptr [rsp], rax");
+        self.emit_expr(rhs, slot_types);
+        self.ins("mov rcx, rax");
+        self.ins("mov rax, qword ptr [rsp]");
+        self.ins("add rsp, 16");
+
+        if lhs.ty == Type::Str && matches!(op, BinOp::Eq | BinOp::Neq) {
+            self.ins("mov rdx, rcx");
+            self.ins("mov rcx, rax");
+            self.emit_shadowed_call("strcmp");
+            self.ins("test eax, eax");
+            self.ins(if op == BinOp::Eq { "sete al" } else { "setne al" });
+            self.ins("movzx rax, al");
+            return;
+        }
+
+        if check_div_zero && matches!(op, BinOp::Div | BinOp::Mod) {
+            let ok_lbl = self.next_label("div_ok");
+            self.ins("test rcx, rcx");
+            self.ins(&format!("jnz {}", ok_lbl));
+            self.emit_trap_with_message("division by zero");
+            self.line(&format!("{}:", ok_lbl));
+        }
+
+        match op {
+            BinOp::Add => self.ins("add rax, rcx"),
+            BinOp::Sub => self.ins("sub rax, rcx"),
+            BinOp::Mul => self.ins("imul rax, rcx"),
+            BinOp::Div => {
+                self.ins("cqo");
+                self.ins("idiv rcx");
+            }
+            BinOp::Mod => {
+                self.ins("cqo");
+                self.ins("idiv rcx");
+                self.ins("mov rax, rdx");
+            }
+            BinOp::BitAnd => self.ins("and rax, rcx"),
+            BinOp::BitOr => self.ins("or rax, rcx"),
+            BinOp::BitXor => self.ins("xor rax, rcx"),
+            BinOp::Shl => self.ins("shl rax, cl"),
+            BinOp::Shr => {
+                self.ins(if lhs.ty == Type::U8 { "shr rax, cl" } else { "sar rax, cl" });
+            }
+            BinOp::Eq => { self.ins("cmp rax, rcx"); self.ins("sete al"); self.ins("movzx rax, al"); }
+            BinOp::Neq => { self.ins("cmp rax, rcx"); self.ins("setne al"); self.ins("movzx rax, al"); }
+            BinOp::Lt => { self.ins("cmp rax, rcx"); self.ins("setl al"); self.ins("movzx rax, al"); }
+            BinOp::Lte => { self.ins("cmp rax, rcx"); self.ins("setle al"); self.ins("movzx rax, al"); }
+            BinOp::Gt => { self.ins("cmp rax, rcx"); self.ins("setg al"); self.ins("movzx rax, al"); }
+            BinOp::Gte => { self.ins("cmp rax, rcx"); self.ins("setge al"); self.ins("movzx rax, al"); }
+            BinOp::And | BinOp::Or => unreachable!(),
+        }
+
+        if lhs.ty == Type::U8
+            && matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+            )
+        {
+            self.ins("and rax, 255");
+        }
+    }
+
+    fn emit_print(&mut self, newline: bool, args: &[TExpr], slot_types: &[Type]) {
+        for (i, arg) in args.iter().enumerate() {
+            if i > 0 {
+                self.ins("mov ecx, 32");
+                self.emit_shadowed_call("putchar");
+            }
+            self.emit_expr(arg, slot_types);
+            match arg.ty {
+                Type::Int | Type::U8 | Type::Enum(_, _) => {
+                    self.uses_fmt_int = true;
+                    self.ins("mov rdx, rax");
+                    self.ins("lea rcx, [rip + .Lqed_fmt_int]");
+                    self.emit_shadowed_call("printf");
+                }
+                Type::Float => {
+                    self.uses_fmt_flt = true;
+                    // printf("%.6g", x): f64 in positional slot 1 -> xmm1, mirrored
+                    // into rdx per the Microsoft x64 variadic ABI.
+                    self.ins("movapd xmm1, xmm0");
+                    self.ins("movq rdx, xmm0");
+                    self.ins("lea rcx, [rip + .Lqed_fmt_flt]");
+                    self.emit_shadowed_call("printf");
+                }
+                Type::Str => {
+                    self.uses_fmt_str = true;
+                    self.ins("mov rdx, rax");
+                    self.ins("lea rcx, [rip + .Lqed_fmt_str]");
+                    self.emit_shadowed_call("printf");
+                }
+                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Null => {
+                    self.uses_fmt_ptr = true;
+                    self.ins("mov rdx, rax");
+                    self.ins("lea rcx, [rip + .Lqed_fmt_ptr]");
+                    self.emit_shadowed_call("printf");
+                }
+                Type::Bool => {
+                    self.uses_fmt_str = true;
+                    self.uses_bool_strs = true;
+                    self.ins("lea r8, [rip + .Lqed_true]");
+                    self.ins("lea r9, [rip + .Lqed_false]");
+                    self.ins("test rax, rax");
+                    self.ins("cmovne rdx, r8");
+                    self.ins("cmove rdx, r9");
+                    self.ins("lea rcx, [rip + .Lqed_fmt_str]");
+                    self.emit_shadowed_call("printf");
+                }
+                Type::Void | Type::CInt32 | Type::Struct(_, _) | Type::Generic(_, _, _) => {
+                    unreachable!()
+                }
+            }
+        }
+        if newline {
+            self.ins("mov ecx, 10");
+            self.emit_shadowed_call("putchar");
+        }
+    }
+}

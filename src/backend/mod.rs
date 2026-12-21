@@ -1,5 +1,6 @@
 pub mod arm64;
 pub mod x86_64;
+pub mod x86_64_win;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ static TMP_ASM_COUNTER: AtomicUsize = AtomicUsize::new(0);
 pub enum Target {
     Arm64Macos,
     X86_64Linux,
+    X86_64Windows,
 }
 
 impl Target {
@@ -23,7 +25,14 @@ impl Target {
         {
             Target::X86_64Linux
         }
-        #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+        #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+        {
+            Target::X86_64Windows
+        }
+        #[cfg(not(any(
+            all(target_arch = "x86_64", target_os = "linux"),
+            all(target_arch = "x86_64", target_os = "windows")
+        )))]
         {
             Target::Arm64Macos
         }
@@ -35,8 +44,11 @@ impl Target {
             "x86_64-linux" | "x64-linux" | "amd64-linux" | "x64" | "x86_64" => {
                 Ok(Target::X86_64Linux)
             }
+            "x86_64-windows" | "win64" | "windows" | "x64-windows" => {
+                Ok(Target::X86_64Windows)
+            }
             other => Err(format!(
-                "unknown target '{}' (supported: arm64-macos, x86_64-linux)",
+                "unknown target '{}' (supported: arm64-macos, x86_64-linux, x86_64-windows)",
                 other
             )),
         }
@@ -46,6 +58,7 @@ impl Target {
         match self {
             Target::Arm64Macos => "arm64-macos",
             Target::X86_64Linux => "x86_64-linux",
+            Target::X86_64Windows => "x86_64-windows",
         }
     }
 }
@@ -59,6 +72,7 @@ pub fn emit_asm(
     match target {
         Target::Arm64Macos => arm64::emit_arm64_macos(program, test_mode, opt_enabled),
         Target::X86_64Linux => x86_64::emit_x86_64_linux(program, test_mode, opt_enabled),
+        Target::X86_64Windows => x86_64_win::emit_x86_64_windows(program, test_mode, opt_enabled),
     }
 }
 
@@ -104,6 +118,15 @@ pub fn link_binary(
         }
         Target::X86_64Linux => {
             let mut c = Command::new("cc");
+            if strip {
+                c.arg("-s");
+            }
+            c
+        }
+        Target::X86_64Windows => {
+            // MinGW-w64/UCRT gcc: assembles Intel-syntax .s into COFF and links PE64 .exe.
+            // `-lm` is valid on MinGW-w64 (libm is part of the CRT), so link flags pass through.
+            let mut c = Command::new("gcc");
             if strip {
                 c.arg("-s");
             }

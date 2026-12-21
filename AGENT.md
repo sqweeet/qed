@@ -92,23 +92,29 @@ src/
 │   ├── symbols.rs             # Скрытие внутренних имён функций (`Lfn_<hex>`) + затирание стека
 │   └── flatten.rs             # Control Flow Flattening (диспетчер, decoy-блоки, перемешивание)
 └── backend/
-    ├── mod.rs                 # Target (arm64-macos, x86_64-linux), emit_asm, линковка
+    ├── mod.rs                 # Target (arm64-macos, x86_64-linux, x86_64-windows), emit_asm, линковка
     ├── arm64/
     │   ├── mod.rs             # Пролог/эпилог, функции, секция строк, test runner
     │   ├── asm.rs             # Низкоуровневые ARM64-хелперы (immediates, locals, escaping)
     │   ├── stmt.rs            # Кодогенерация инструкций и циклов
     │   ├── expr.rs            # Кодогенерация выражений, SIMD float, print и C FFI
     │   └── protect.rs         # Кодогенерация CFF-диспетчера, MBA-констант и предикатов
-    └── x86_64/                # Linux ELF бэкенд (System V AMD64 ABI, Intel syntax, PIE/PLT)
+    ├── x86_64/                # Linux ELF бэкенд (System V AMD64 ABI, Intel syntax, PIE/PLT)
         ├── mod.rs             # Пролог/эпилог, функции, .rodata, .note.GNU-stack, test runner
         ├── asm.rs             # Хелперы x86_64 (elf_sym, immediates, locals, traps)
         ├── stmt.rs            # Кодогенерация инструкций и циклов
         ├── expr.rs            # Выражения, SSE2 float (xmm0..xmm7), SysV C FFI, printf
         └── protect.rs         # Кодогенерация CFF-диспетчера, MBA-констант и предикатов
+    └── x86_64_win/            # Windows PE64/COFF бэкенд (Microsoft x64 ABI, Intel syntax)
+        ├── mod.rs             # Пролог/эпилог, функции, .rdata, test runner
+        ├── asm.rs             # Хелперы (coff_sym, immediates, locals, shadow-space call wrap)
+        ├── stmt.rs            # Кодогенерация инструкций и циклов
+        ├── expr.rs            # Выражения, SSE2 float, позиционные аргументы, variadic printf
+        ├── memory.rs          # Arena-хелперы, DropPtr/DropSlice, StrBuild под MS x64 ABI
+        └── protect.rs         # Кодогенерация CFF-диспетчера, MBA-констант и предикатов
 ```
 
 ### Куда добавлять новые подсистемы в будущем (Roadmap)
-- **Windows x64 бэкенд:** `src/backend/x86_64_win/` (Windows x64 ABI: `rcx, rdx, r8, r9` + 32-байтовый shadow space).
 - **Расширение оптимизатора (`src/opt/`):** регистровая аллокация для hot-локалов, инлайнинг мелких функций, хвостовая рекурсия (TCO).
 - **Расширение `--safe`:** anti-debug / integrity checks, полиморфная перегенерация ключей.
 - **Расширение стандартной библиотеки (`std/`):** `std/vec`, `std/map`, `std/net`, `std/json`.
@@ -128,6 +134,14 @@ src/
 4. **C FFI (`i32`):** при возврате C-шного `int` (`Type::CInt32`) из `extern fn` обязательно делать `sxtw x0, w0` (иначе отрицательные 32-битные значения испортятся).
 5. **Раскладка памяти:** все примитивы, указатели и поля `struct` занимают ровно **8 байт** — это гарантирует прямую бинарную совместимость с C-структурами из 64-битных полей (`double`, `int64_t`, указатели).
 6. **Параллельная сборка:** временные `.s` и бинарники обязаны включать `pid` + `AtomicUsize` счётчик, иначе параллельные потоки `cargo test` перезапишут файлы друг друга.
+
+### Windows x64 (`x86_64-windows`, PE64/COFF, Microsoft x64 ABI)
+1. **Позиционные регистры аргументов:** слот `i` (считая ВСЕ аргументы, включая float!) использует `rcx/rdx/r8/r9` для int/ptr или `xmm0..xmm3` для f64. Если 0-й int и 1-й float — это `rcx` и `xmm1`, а НЕ `xmm0`! Аргументы 4+ идут на стеке ВЫШЕ shadow space: `[rsp + 32]`, `[rsp + 40]`, ... в момент `call` (в кадре callee это `[rbp + 48]` для первого стекового параметра).
+2. **Shadow space:** перед КАЖДЫМ `call` выделяются 32 байта (`sub rsp, 32` / `add rsp, 32` вокруг вызова) и `rsp` выровнен по 16 байтам. Все временные значения на стеке лежат ВЫШЕ свежего shadow space — иначе callee их затрёт.
+3. **Variadic-вызовы (`printf`, `snprintf`):** f64-аргументы в слотах 0..3 дублируются из `xmmN` в соответствующий целочисленный регистр (`movq rcx/rdx/r8/r9, xmmN`).
+4. **Callee-saved:** `rbx, rbp, rsi, rdi, r12..r15` и `xmm6..xmm15` — `xmm6+` НИКОГДА не используются регистровым аллокатором (иначе пришлось бы сохранять/восстанавливать); scratch — только volatile `rax, rcx, rdx, r8..r11` и `xmm0..xmm5`.
+5. **COFF-синтаксис:** `.intel_syntax noprefix`, секции `.text` / `.section .rdata,"dr"` / `.data`, без `@PLT`, без `.type`, без `.note.GNU-stack`; символы без ведущего `_`; скрытые функции — `.Lfn_*` (стрипаются как локальные метки).
+6. **Расширение `.exe`:** временные и выходные бинарники на Windows обязаны заканчиваться на `.exe` (`src/cli/mod.rs`, `tests/integration.rs`); stdout Windows CRT в text mode переводит `\n` в `\r\n` — сравнения вывода в тестах нормализуются.
 
 ### Математический верификатор (Soundness)
 1. **Никаких ложных `PROVEN`:** `Proven` возвращается только когда отрицание цели в DNF даёт `Unsat` на каждой конъюнкции.
