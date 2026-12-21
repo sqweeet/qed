@@ -46,13 +46,20 @@ match mode {
 ```
 - Bitwise operators (on `int` / `u8`): `&`, `|`, `^`, `~`, `<<`, `>>`, plus `&=`, `|=`, `^=`, `<<=`, `>>=`.
 
-### Safe Slices (`T[]`) vs Raw C Buffers (`*T`)
+### Safe Slices (`T[]`), Ownership (RAII), `defer` & `arena`
 ```
-let nums = [10, 20, 30];       // int[], nums.len == 3
-let buf = make float[16];      // zeroed float[], buf.len == 16, buf.ptr is *float for C FFI
-let raw = new u8[64];          // raw *u8 (1-byte elements, calloc)
-free(nums); free(buf); free(raw);
+let nums = [10, 20, 30];       // int[], nums.len == 3 — auto-freed on scope exit / early return!
+let buf = make float[16];      // zeroed float[], buf.ptr is *float for C FFI — auto-freed!
+let raw = new u8[64];          // raw *u8 (1-byte elements, calloc) — auto-freed!
+let moved = move nums;         // transfers ownership (using `nums` after move is E0406!)
 ```
+- **Zero-GC Lexical Ownership (RAII):** heap values (`T[]`, `new T[n]`, `new Struct`) are automatically freed on every scope exit, early `return`, `break`, and `continue` (no manual `free()` needed; manual `free()` is still supported and statically checked!).
+- **Borrow by default, `own` to consume:** function params borrow by default; mark `fn take(own x: int[])` to transfer ownership.
+- **Struct field ownership (`own` vs raw `*T`):** `T[]` slice fields and `own field: *T` fields are **owning** — QED recursively auto-drops them on struct destruction AND drops the old value whenever the field is overwritten (`s.field = new_val`). Plain `field: *T` (without `own`) is a **raw non-owning C pointer** (for linked lists `next: *Node`, views, and C FFI) and is NOT auto-freed when the struct drops.
+- **Escaping borrow checks:** storing a borrow into an outer variable (`{ let a = ...; keep = a; }`), returning a borrowed alias / local `.ptr`, or using an alias after its owner is freed/moved/overwritten are rejected at compile time (`E0406`); use `move` to transfer ownership.
+- **`defer <stmt>` / `defer { ... }`:** deterministic LIFO cleanup for OS/C resources (`defer fclose(f);`).
+- **`arena [name] { ... }`:** O(1) bump-pointer region allocator (auto-grows in 64KB chunks, freed in bulk on exit; returning or escaping an arena pointer is a compile-time error `E0408`).
+- **Static Memory Safety Proofs:** Use-After-Free / Use-After-Move (`E0406`), Double-Free / Free-of-Arena (`E0407`), Arena Escape (`E0408`). Under `--safe`, dropped slices/structs/arenas are zeroed before `free`.
 
 ### Entry Points, Structs, C FFI & Tests
 - `fn main()` / `fn main() -> int` / `fn main(argc: int, argv: *str) -> int`
@@ -67,6 +74,6 @@ free(nums); free(buf); free(raw);
 - Hybrid mode (default): disproven obligations fail with a counterexample; unprovable ones get fast runtime checks. `--strict` requires 100% static proofs.
 
 ## 5. Optimizer & Release Hardening (`--safe`)
-- By default, `qedc` runs IR constant folding, algebraic simplification, power-of-two shift reduction, dead code elimination, register fast paths, and assembly peephole optimization (disable with `--no-opt`).
+- By default, `qedc` runs a multi-pass optimizing pipeline: constant folding & reassociation, algebraic/shift strength reduction, dead code & dead store elimination, control-flow-aware constant/copy propagation, small-function inlining, tail-recursion & associative accumulator-recursion elimination (TCO), loop-weighted register allocation (ARM64 `x19..x28`/`d8..d15` + leaf `x12..x15`/`d16..d31`; x86_64 `rbx`/`r12..r15` + leaf `xmm8..xmm15`), leaf-frame omission, shrink-wrapping, bottom-tested loop rotation, zero-spill fast codegen, and target assembly peephole (disable with `--no-opt`).
 - `--safe` (with optional `--safe-seed <N>`) hardens the binary: Control Flow Flattening + opaque predicates + MBA constant encoding + compile-time rolling-XOR string encryption + internal symbol hiding & linker strip + stack frame zeroing on return.
 "#;

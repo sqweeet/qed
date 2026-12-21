@@ -35,6 +35,10 @@ pub enum TokenKind {
     Ensures,
     Invariant,
     Prove,
+    Defer,
+    Arena,
+    Move,
+    Own,
 
     // Punctuation
     LParen,

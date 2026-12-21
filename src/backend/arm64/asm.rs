@@ -1,5 +1,9 @@
 use std::fmt::Write;
 
+use crate::opt::regalloc::SlotLoc;
+use crate::sema::ir::{TExpr, TExprKind};
+use crate::syntax::ast::{BinOp, Type, UnaryOp};
+
 use super::Codegen;
 
 impl Codegen {
@@ -50,40 +54,92 @@ impl Codegen {
         self.ins("bl _exit");
     }
 
-    pub(super) fn slot_offset(slot: usize) -> i64 {
-        -((slot as i64 + 1) * 8)
+    pub(super) fn stack_slot_offset(&self, spill_idx: usize) -> i64 {
+        if self.cur_use_pos_frame {
+            16 + self.cur_save_total as i64 + (spill_idx as i64) * 8
+        } else {
+            -(self.cur_save_total as i64) - ((spill_idx as i64 + 1) * 8)
+        }
     }
 
     pub(super) fn emit_load_local(&mut self, slot: usize, dst_reg: &str) {
-        let off = Self::slot_offset(slot);
-        if (-256..=255).contains(&off) {
-            self.ins(&format!("ldur {}, [x29, #{}]", dst_reg, off));
-        } else {
-            let pos = -off;
-            if pos <= 4095 {
-                self.ins(&format!("sub x9, x29, #{}", pos));
-            } else {
-                self.emit_load_imm("x9", pos);
-                self.ins("sub x9, x29, x9");
+        match self.cur_plan.loc(slot) {
+            SlotLoc::Reg(r) => {
+                if r != dst_reg {
+                    if dst_reg.starts_with('d') {
+                        self.ins(&format!("fmov {}, {}", dst_reg, r));
+                    } else {
+                        self.ins(&format!("mov {}, {}", dst_reg, r));
+                    }
+                }
             }
-            self.ins(&format!("ldr {}, [x9]", dst_reg));
+            SlotLoc::Stack(spill_idx) => {
+                let off = self.stack_slot_offset(spill_idx);
+                if off >= 0 && off % 8 == 0 && off <= 32760 {
+                    self.ins(&format!("ldr {}, [x29, #{}]", dst_reg, off));
+                } else if (-256..=255).contains(&off) {
+                    self.ins(&format!("ldur {}, [x29, #{}]", dst_reg, off));
+                } else {
+                    let pos = -off;
+                    if pos <= 4095 {
+                        self.ins(&format!("sub x9, x29, #{}", pos));
+                    } else {
+                        self.emit_load_imm("x9", pos);
+                        self.ins("sub x9, x29, x9");
+                    }
+                    self.ins(&format!("ldr {}, [x9]", dst_reg));
+                }
+            }
+            SlotLoc::Unused => {
+                if dst_reg.starts_with('d') {
+                    self.ins(&format!("fmov {}, xzr", dst_reg));
+                } else {
+                    self.ins(&format!("mov {}, #0", dst_reg));
+                }
+            }
         }
     }
 
     pub(super) fn emit_store_local(&mut self, slot: usize, src_reg: &str) {
-        let off = Self::slot_offset(slot);
-        if (-256..=255).contains(&off) {
-            self.ins(&format!("stur {}, [x29, #{}]", src_reg, off));
-        } else {
-            let pos = -off;
-            if pos <= 4095 {
-                self.ins(&format!("sub x9, x29, #{}", pos));
-            } else {
-                self.emit_load_imm("x9", pos);
-                self.ins("sub x9, x29, x9");
+        match self.cur_plan.loc(slot) {
+            SlotLoc::Reg(r) => {
+                if r != src_reg {
+                    if r.starts_with('d') {
+                        self.ins(&format!("fmov {}, {}", r, src_reg));
+                    } else {
+                        self.ins(&format!("mov {}, {}", r, src_reg));
+                    }
+                }
             }
-            self.ins(&format!("str {}, [x9]", src_reg));
+            SlotLoc::Stack(spill_idx) => {
+                let off = self.stack_slot_offset(spill_idx);
+                if off >= 0 && off % 8 == 0 && off <= 32760 {
+                    self.ins(&format!("str {}, [x29, #{}]", src_reg, off));
+                } else if (-256..=255).contains(&off) {
+                    self.ins(&format!("stur {}, [x29, #{}]", src_reg, off));
+                } else {
+                    let pos = -off;
+                    if pos <= 4095 {
+                        self.ins(&format!("sub x9, x29, #{}", pos));
+                    } else {
+                        self.emit_load_imm("x9", pos);
+                        self.ins("sub x9, x29, x9");
+                    }
+                    self.ins(&format!("str {}, [x9]", src_reg));
+                }
+            }
+            SlotLoc::Unused => {}
         }
+    }
+
+    /// Returns true if `val` is a contiguous run of 1..=63 set bits (always valid ARM64 logical imm).
+    pub(super) fn is_arm64_bitmask_imm(val: i64) -> bool {
+        let u = val as u64;
+        if u == 0 || u == u64::MAX {
+            return false;
+        }
+        let shifted = u >> u.trailing_zeros();
+        (shifted & shifted.wrapping_add(1)) == 0
     }
 
     pub(super) fn emit_load_imm(&mut self, reg: &str, val: i64) {
@@ -111,6 +167,374 @@ impl Codegen {
         }
         if c3 != 0 {
             self.ins(&format!("movk {}, #{}, lsl #48", reg, c3));
+        }
+    }
+
+    /// Loads an f64 literal into `dreg` using single-instruction `fmov` where possible,
+    /// using `x9` (never `x0`) as scratch for arbitrary bit patterns.
+    pub(super) fn emit_load_flt_imm(&mut self, dreg: &str, val: f64) {
+        let bits = val.to_bits();
+        if bits == 0 {
+            self.ins(&format!("fmov {}, xzr", dreg));
+            return;
+        }
+        let imm_str = match bits {
+            0x3ff0_0000_0000_0000 => Some("1.0"),
+            0xbff0_0000_0000_0000 => Some("-1.0"),
+            0x4000_0000_0000_0000 => Some("2.0"),
+            0xc000_0000_0000_0000 => Some("-2.0"),
+            0x3fe0_0000_0000_0000 => Some("0.5"),
+            0xbfe0_0000_0000_0000 => Some("-0.5"),
+            0x3fd0_0000_0000_0000 => Some("0.25"),
+            0xbfd0_0000_0000_0000 => Some("-0.25"),
+            0x3fc0_0000_0000_0000 => Some("0.125"),
+            0x4008_0000_0000_0000 => Some("3.0"),
+            0x4010_0000_0000_0000 => Some("4.0"),
+            0x4020_0000_0000_0000 => Some("8.0"),
+            0x4024_0000_0000_0000 => Some("10.0"),
+            0x4030_0000_0000_0000 => Some("16.0"),
+            0x3ff8_0000_0000_0000 => Some("1.5"),
+            0x3fe8_0000_0000_0000 => Some("0.75"),
+            _ => None,
+        };
+        if let Some(s) = imm_str {
+            self.ins(&format!("fmov {}, #{}", dreg, s));
+            return;
+        }
+        self.emit_load_imm("x9", bits as i64);
+        self.ins(&format!("fmov {}, x9", dreg));
+    }
+
+    /// Resolves a trivial integer/pointer operand into a register without touching `x0`
+    /// (returns the local's own register directly with 0 instructions if register-allocated).
+    pub(super) fn resolve_int_atom(&mut self, expr: &TExpr, scratch: &str) -> Option<String> {
+        match &expr.kind {
+            TExprKind::LoadLocal(slot) => {
+                if let Some(r) = self.cur_plan.reg_of(*slot) {
+                    Some(r.to_string())
+                } else {
+                    self.emit_load_local(*slot, scratch);
+                    Some(scratch.to_string())
+                }
+            }
+            TExprKind::IntLit(v) => {
+                self.emit_load_imm(scratch, *v);
+                Some(scratch.to_string())
+            }
+            TExprKind::BoolLit(b) => {
+                self.ins(&format!("mov {}, #{}", scratch, if *b { 1 } else { 0 }));
+                Some(scratch.to_string())
+            }
+            TExprKind::NullLit => {
+                self.ins(&format!("mov {}, #0", scratch));
+                Some(scratch.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Evaluates a simple call-free integer expression directly into `dst` (or returns its own
+    /// register if `LoadLocal` in a reg). Uses ONLY `dst`, `tmp`, and `x9` — never touches `x0` or `sp`.
+    pub(super) fn resolve_simple_int(
+        &mut self,
+        expr: &TExpr,
+        dst: &str,
+        tmp: &str,
+    ) -> Option<String> {
+        if let Some(r) = self.resolve_int_atom(expr, dst) {
+            return Some(r);
+        }
+        match &expr.kind {
+            TExprKind::Unary { op, expr: inner } if inner.ty == Type::Int => {
+                let src = self.resolve_int_atom(inner, dst)?;
+                match op {
+                    UnaryOp::Neg => self.ins(&format!("neg {}, {}", dst, src)),
+                    UnaryOp::BitNot => self.ins(&format!("mvn {}, {}", dst, src)),
+                    UnaryOp::Not => self.ins(&format!("eor {}, {}, #1", dst, src)),
+                }
+                Some(dst.to_string())
+            }
+            TExprKind::FieldLoad {
+                base,
+                offset,
+                field_ty,
+            } if *field_ty != Type::Float && *offset % 8 == 0 && *offset <= 32760 => {
+                let breg = self.resolve_int_atom(base, dst)?;
+                self.ins(&format!("ldr {}, [{}, #{}]", dst, breg, offset));
+                Some(dst.to_string())
+            }
+            TExprKind::SliceLen { slice } => {
+                let sreg = self.resolve_int_atom(slice, dst)?;
+                self.ins(&format!("ldr {}, [{}, #8]", dst, sreg));
+                Some(dst.to_string())
+            }
+            TExprKind::SlicePtr { slice } => {
+                let sreg = self.resolve_int_atom(slice, dst)?;
+                self.ins(&format!("ldr {}, [{}]", dst, sreg));
+                Some(dst.to_string())
+            }
+            TExprKind::Binary { op, lhs, rhs, .. } if lhs.ty == Type::Int => {
+                // Allow 1-level nested LHS like `i * n + k` or `j * 2 + 1`
+                if let Some(lreg) = self.resolve_int_atom_or_mul_shift(lhs, dst, tmp) {
+                    if let TExprKind::IntLit(imm) = rhs.kind {
+                        match op {
+                            BinOp::Add if (0..=4095).contains(&imm) => {
+                                self.ins(&format!("add {}, {}, #{}", dst, lreg, imm));
+                                return Some(dst.to_string());
+                            }
+                            BinOp::Sub if (0..=4095).contains(&imm) => {
+                                self.ins(&format!("sub {}, {}, #{}", dst, lreg, imm));
+                                return Some(dst.to_string());
+                            }
+                            BinOp::Shl if (0..64).contains(&imm) => {
+                                self.ins(&format!("lsl {}, {}, #{}", dst, lreg, imm));
+                                return Some(dst.to_string());
+                            }
+                            BinOp::Shr if (0..64).contains(&imm) => {
+                                self.ins(&format!("asr {}, {}, #{}", dst, lreg, imm));
+                                return Some(dst.to_string());
+                            }
+                            BinOp::BitAnd if Self::is_arm64_bitmask_imm(imm) => {
+                                self.ins(&format!("and {}, {}, #{}", dst, lreg, imm));
+                                return Some(dst.to_string());
+                            }
+                            BinOp::BitOr if Self::is_arm64_bitmask_imm(imm) => {
+                                self.ins(&format!("orr {}, {}, #{}", dst, lreg, imm));
+                                return Some(dst.to_string());
+                            }
+                            BinOp::BitXor if Self::is_arm64_bitmask_imm(imm) => {
+                                self.ins(&format!("eor {}, {}, #{}", dst, lreg, imm));
+                                return Some(dst.to_string());
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(rreg) = self.resolve_int_atom(rhs, tmp) {
+                        let mnem = match op {
+                            BinOp::Add => Some("add"),
+                            BinOp::Sub => Some("sub"),
+                            BinOp::Mul => Some("mul"),
+                            BinOp::BitAnd => Some("and"),
+                            BinOp::BitOr => Some("orr"),
+                            BinOp::BitXor => Some("eor"),
+                            BinOp::Shl => Some("lsl"),
+                            BinOp::Shr => Some("asr"),
+                            _ => None,
+                        };
+                        if let Some(m) = mnem {
+                            self.ins(&format!("{} {}, {}, {}", m, dst, lreg, rreg));
+                            return Some(dst.to_string());
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_int_atom_or_mul_shift(
+        &mut self,
+        expr: &TExpr,
+        dst: &str,
+        tmp: &str,
+    ) -> Option<String> {
+        if let Some(r) = self.resolve_int_atom(expr, dst) {
+            return Some(r);
+        }
+        if let TExprKind::Binary { op, lhs, rhs, .. } = &expr.kind {
+            if lhs.ty == Type::Int {
+                let lreg = self.resolve_int_atom(lhs, dst)?;
+                if let TExprKind::IntLit(imm) = rhs.kind {
+                    if *op == BinOp::Shl && (0..64).contains(&imm) {
+                        self.ins(&format!("lsl {}, {}, #{}", dst, lreg, imm));
+                        return Some(dst.to_string());
+                    }
+                    if *op == BinOp::Add && (0..=4095).contains(&imm) {
+                        self.ins(&format!("add {}, {}, #{}", dst, lreg, imm));
+                        return Some(dst.to_string());
+                    }
+                    if *op == BinOp::Sub && (0..=4095).contains(&imm) {
+                        self.ins(&format!("sub {}, {}, #{}", dst, lreg, imm));
+                        return Some(dst.to_string());
+                    }
+                }
+                let rreg = self.resolve_int_atom(rhs, tmp)?;
+                match op {
+                    BinOp::Mul => {
+                        self.ins(&format!("mul {}, {}, {}", dst, lreg, rreg));
+                        return Some(dst.to_string());
+                    }
+                    BinOp::Add => {
+                        self.ins(&format!("add {}, {}, {}", dst, lreg, rreg));
+                        return Some(dst.to_string());
+                    }
+                    BinOp::Sub => {
+                        self.ins(&format!("sub {}, {}, {}", dst, lreg, rreg));
+                        return Some(dst.to_string());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolves a simple float operand directly into a D-register without touching `d0` or `sp`.
+    /// Uses only `d_scratch`, `x9`, `x10`, `x11`.
+    pub(super) fn resolve_simple_flt(&mut self, expr: &TExpr, d_scratch: &str) -> Option<String> {
+        match &expr.kind {
+            TExprKind::LoadLocal(slot) => {
+                if let Some(r) = self.cur_plan.reg_of(*slot) {
+                    Some(r.to_string())
+                } else {
+                    self.emit_load_local(*slot, d_scratch);
+                    Some(d_scratch.to_string())
+                }
+            }
+            TExprKind::FloatLit(v) => {
+                self.emit_load_flt_imm(d_scratch, *v);
+                Some(d_scratch.to_string())
+            }
+            TExprKind::FieldLoad {
+                base,
+                offset,
+                field_ty: Type::Float,
+            } if *offset % 8 == 0 && *offset <= 32760 => {
+                let breg = self.resolve_int_atom(base, "x10")?;
+                self.ins(&format!("ldr {}, [{}, #{}]", d_scratch, breg, offset));
+                Some(d_scratch.to_string())
+            }
+            TExprKind::IndexLoad {
+                base,
+                index,
+                elem_ty: Type::Float,
+                is_slice,
+                check_bounds: false,
+            } => {
+                if !self.can_resolve_base_and_idx(base, index) {
+                    return None;
+                }
+                let breg = self.resolve_simple_base(base, "x11")?;
+                let base_ptr = if *is_slice {
+                    self.ins(&format!("ldr x11, [{}]", breg));
+                    "x11".to_string()
+                } else {
+                    breg
+                };
+                if let TExprKind::IntLit(k) = index.kind {
+                    if k >= 0 && k * 8 <= 32760 {
+                        self.ins(&format!("ldr {}, [{}, #{}]", d_scratch, base_ptr, k * 8));
+                        return Some(d_scratch.to_string());
+                    }
+                }
+                let ireg = self.resolve_simple_int(index, "x10", "x9")?;
+                self.ins(&format!("ldr {}, [{}, {}, lsl #3]", d_scratch, base_ptr, ireg));
+                Some(d_scratch.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn can_resolve_base_and_idx(&self, base: &TExpr, index: &TExpr) -> bool {
+        let base_ok = match &base.kind {
+            TExprKind::LoadLocal(_) => true,
+            TExprKind::FieldLoad {
+                base: inner,
+                offset,
+                field_ty,
+            } => {
+                *field_ty != Type::Float
+                    && *offset % 8 == 0
+                    && *offset <= 32760
+                    && matches!(inner.kind, TExprKind::LoadLocal(_))
+            }
+            _ => false,
+        };
+        if !base_ok {
+            return false;
+        }
+        Self::is_simple_int_expr(index)
+    }
+
+    pub(super) fn resolve_simple_base(&mut self, base: &TExpr, scratch: &str) -> Option<String> {
+        match &base.kind {
+            TExprKind::LoadLocal(_) => self.resolve_int_atom(base, scratch),
+            TExprKind::FieldLoad {
+                base: inner,
+                offset,
+                field_ty,
+            } if *field_ty != Type::Float && *offset % 8 == 0 && *offset <= 32760 => {
+                let b = self.resolve_int_atom(inner, scratch)?;
+                self.ins(&format!("ldr {}, [{}, #{}]", scratch, b, offset));
+                Some(scratch.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_simple_int_atom(expr: &TExpr) -> bool {
+        matches!(
+            expr.kind,
+            TExprKind::LoadLocal(_)
+                | TExprKind::IntLit(_)
+                | TExprKind::BoolLit(_)
+                | TExprKind::NullLit
+        )
+    }
+
+    pub(super) fn is_simple_int_expr(expr: &TExpr) -> bool {
+        if Self::is_simple_int_atom(expr) {
+            return true;
+        }
+        match &expr.kind {
+            TExprKind::Unary { expr: i, .. } => i.ty == Type::Int && Self::is_simple_int_atom(i),
+            TExprKind::FieldLoad {
+                base,
+                offset,
+                field_ty,
+            } => {
+                *field_ty != Type::Float
+                    && *offset % 8 == 0
+                    && *offset <= 32760
+                    && Self::is_simple_int_atom(base)
+            }
+            TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => {
+                Self::is_simple_int_atom(slice)
+            }
+            TExprKind::Binary { op, lhs, rhs, .. } if lhs.ty == Type::Int => {
+                let op_ok = matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                        | BinOp::Shl
+                        | BinOp::Shr
+                );
+                if !op_ok || !Self::is_simple_int_atom(rhs) {
+                    return false;
+                }
+                if Self::is_simple_int_atom(lhs) {
+                    return true;
+                }
+                if let TExprKind::Binary {
+                    op: inner_op,
+                    lhs: il,
+                    rhs: ir,
+                    ..
+                } = &lhs.kind
+                {
+                    return il.ty == Type::Int
+                        && matches!(inner_op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl)
+                        && Self::is_simple_int_atom(il)
+                        && Self::is_simple_int_atom(ir);
+                }
+                false
+            }
+            _ => false,
         }
     }
 }

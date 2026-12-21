@@ -23,7 +23,9 @@ impl<'a> FnVerifier<'a> {
             TExprKind::IntLit(v) => SymVal::Lin(LinExpr::constant(*v as i128)),
             TExprKind::BoolLit(true) => SymVal::Bool(Form::True),
             TExprKind::BoolLit(false) => SymVal::Bool(Form::False),
-            TExprKind::LoadLocal(slot) => state.env.get(slot).cloned().unwrap_or(SymVal::Opaque),
+            TExprKind::LoadLocal(slot) | TExprKind::Move { slot } => {
+                state.env.get(slot).cloned().unwrap_or(SymVal::Opaque)
+            }
             TExprKind::SliceLen { slice } => match self.eval_expr_pure(slice, state) {
                 SymVal::Slice(len_expr) => SymVal::Lin(len_expr),
                 _ => SymVal::Opaque,
@@ -63,7 +65,9 @@ impl<'a> FnVerifier<'a> {
             | TExprKind::EncryptedStr { .. }
             | TExprKind::NullLit
             | TExprKind::EncodedInt(_) => Ok(SymVal::Opaque),
-            TExprKind::LoadLocal(slot) => Ok(state.env.get(slot).cloned().unwrap_or(SymVal::Opaque)),
+            TExprKind::LoadLocal(slot) | TExprKind::Move { slot } => {
+                Ok(state.env.get(slot).cloned().unwrap_or(SymVal::Opaque))
+            }
             TExprKind::Unary { op, expr: inner } => {
                 let v = self.eval_expr(inner, state)?;
                 match (*op, v) {

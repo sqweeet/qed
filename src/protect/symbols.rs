@@ -119,13 +119,18 @@ fn rewrite_stmt(stmt: &mut TStmt, map: &HashMap<String, String>) {
                 rewrite_expr(&mut ens.expr, map);
             }
         }
-        TStmt::Block(stmts) => rewrite_stmts(stmts, map),
+        TStmt::Block(stmts) | TStmt::Arena { body: stmts, .. } => rewrite_stmts(stmts, map),
+        TStmt::Defer { stmt: inner, .. } => rewrite_stmt(inner, map),
         TStmt::StateMachine { blocks, .. } => {
             for blk in blocks.iter_mut() {
                 rewrite_block(blk, map);
             }
         }
-        TStmt::Break | TStmt::Continue => {}
+        TStmt::Break
+        | TStmt::Continue
+        | TStmt::ArenaDestroy { .. }
+        | TStmt::DropPtr { .. }
+        | TStmt::DropSlice { .. } => {}
     }
 }
 
@@ -193,6 +198,7 @@ fn rewrite_expr(expr: &mut TExpr, map: &HashMap<String, String>) {
         | TExprKind::StrLit(_)
         | TExprKind::EncryptedStr { .. }
         | TExprKind::NullLit
-        | TExprKind::LoadLocal(_) => {}
+        | TExprKind::LoadLocal(_)
+        | TExprKind::Move { .. } => {}
     }
 }

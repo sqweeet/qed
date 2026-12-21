@@ -147,6 +147,23 @@ impl<'a> FnChecker<'a> {
                 }
                 Ok(TStmt::Continue)
             }
+            Stmt::Defer { stmt, span } => {
+                let tstmt = self.check_stmt(stmt)?;
+                Ok(TStmt::Defer {
+                    stmt: Box::new(tstmt),
+                    span: *span,
+                })
+            }
+            Stmt::Arena { name, body, span } => {
+                let label = name.as_deref().unwrap_or("__arena");
+                let arena_slot = self.alloc_anon_slot(label, Type::Ptr);
+                let tbody = self.check_block_stmts(body)?;
+                Ok(TStmt::Arena {
+                    arena_slot,
+                    body: tbody,
+                    span: *span,
+                })
+            }
             Stmt::Block(b) => Ok(TStmt::Block(self.check_block_stmts(b)?)),
         }
     }

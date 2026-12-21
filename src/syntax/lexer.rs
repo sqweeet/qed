@@ -418,6 +418,10 @@ impl<'a> Lexer<'a> {
             "ensures" => TokenKind::Ensures,
             "invariant" => TokenKind::Invariant,
             "prove" => TokenKind::Prove,
+            "defer" => TokenKind::Defer,
+            "arena" => TokenKind::Arena,
+            "move" => TokenKind::Move,
+            "own" => TokenKind::Own,
             text => TokenKind::Ident(text.to_string()),
         }
     }

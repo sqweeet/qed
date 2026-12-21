@@ -172,6 +172,7 @@ impl<'a> FnChecker<'a> {
                     kind: TExprKind::NewArray {
                         elem_ty: resolved_elem.clone(),
                         len: Box::new(tlen),
+                        arena_slot: None,
                     },
                     ty: Type::Pointer(Box::new(resolved_elem)),
                     span,
@@ -199,6 +200,7 @@ impl<'a> FnChecker<'a> {
                     kind: TExprKind::MakeSlice {
                         elem_ty: resolved_elem.clone(),
                         len: Box::new(tlen),
+                        arena_slot: None,
                     },
                     ty: Type::Slice(Box::new(resolved_elem)),
                     span,
@@ -235,6 +237,7 @@ impl<'a> FnChecker<'a> {
                     kind: TExprKind::ArrayLit {
                         elem_ty: elem_ty.clone(),
                         elems: telems,
+                        arena_slot: None,
                     },
                     ty: Type::Slice(Box::new(elem_ty)),
                     span,
@@ -242,6 +245,19 @@ impl<'a> FnChecker<'a> {
             }
             ExprKind::NewStruct { module: mod_alias, name, fields } => {
                 self.check_new_struct(mod_alias, name, fields, span)
+            }
+            ExprKind::Move(inner) => {
+                let tinner = self.check_expr(inner)?;
+                match tinner.kind {
+                    TExprKind::LoadLocal(slot) => Ok(TExpr {
+                        kind: TExprKind::Move { slot },
+                        ty: tinner.ty,
+                        span,
+                    }),
+                    _ => Err(self
+                        .err("E0321", inner.span, "'move' can only be applied to a local variable")
+                        .with_hint("bind the value to a variable first or pass it directly")),
+                }
             }
             ExprKind::Call { module, name, args } => self.check_call(module, name, args, span),
         }
@@ -525,8 +541,10 @@ impl<'a> FnChecker<'a> {
 
         Ok(TExpr {
             kind: TExprKind::NewStruct {
+                struct_key: key,
                 size_bytes: layout.size_bytes,
                 field_inits,
+                arena_slot: None,
             },
             ty: Type::Pointer(Box::new(Type::Struct(
                 Some(format!("m{}", target_mod)),

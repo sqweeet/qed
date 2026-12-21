@@ -299,7 +299,12 @@ impl<'a> FnVerifier<'a> {
                 state.terminated = true;
             }
             TStmt::Break | TStmt::Continue | TStmt::StateMachine { .. } => state.terminated = true,
-            TStmt::Block(stmts) => self.verify_stmts(stmts, state)?,
+            TStmt::Arena { body, .. } | TStmt::Block(body) => self.verify_stmts(body, state)?,
+            TStmt::Defer { stmt: inner, .. } => {
+                let mut defer_state = state.clone();
+                self.verify_stmt(inner, &mut defer_state)?;
+            }
+            TStmt::ArenaDestroy { .. } | TStmt::DropPtr { .. } | TStmt::DropSlice { .. } => {}
         }
         Ok(())
     }
@@ -332,7 +337,7 @@ fn collect_modified_slots_stmt(stmt: &TStmt, out: &mut HashSet<usize>) {
             }
             collect_modified_slots(body, out);
         }
-        TStmt::Block(stmts) => collect_modified_slots(stmts, out),
+        TStmt::Block(stmts) | TStmt::Arena { body: stmts, .. } => collect_modified_slots(stmts, out),
         _ => {}
     }
 }

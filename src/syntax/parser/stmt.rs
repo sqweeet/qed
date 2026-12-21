@@ -90,6 +90,8 @@ impl<'a> Parser<'a> {
                 )?;
                 Ok(Stmt::Continue { span })
             }
+            TokenKind::Defer => self.parse_defer_stmt(),
+            TokenKind::Arena => self.parse_arena_stmt(),
             TokenKind::LBrace => Ok(Stmt::Block(self.parse_block()?)),
             _ => self.parse_assign_or_expr_stmt(true),
         }
@@ -349,5 +351,30 @@ impl<'a> Parser<'a> {
             value: Some(value),
             span,
         })
+    }
+
+    fn parse_defer_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let span = self.expect_kind(&TokenKind::Defer, "E0225", "expected 'defer'")?.span;
+        let stmt = if self.check(&TokenKind::LBrace) {
+            Stmt::Block(self.parse_block()?)
+        } else {
+            self.parse_stmt()?
+        };
+        Ok(Stmt::Defer {
+            stmt: Box::new(stmt),
+            span,
+        })
+    }
+
+    fn parse_arena_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let span = self.expect_kind(&TokenKind::Arena, "E0226", "expected 'arena'")?.span;
+        let name = if let TokenKind::Ident(n) = self.peek_kind().clone() {
+            self.advance();
+            Some(n)
+        } else {
+            None
+        };
+        let body = self.parse_block()?;
+        Ok(Stmt::Arena { name, body, span })
     }
 }

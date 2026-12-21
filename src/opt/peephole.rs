@@ -1,7 +1,8 @@
 use crate::backend::Target;
 
-/// Lightweight target-aware peephole pass on generated assembly:
-/// eliminates redundant stack push/pop roundtrips and no-op moves.
+/// Target-aware peephole pass on generated assembly:
+/// eliminates redundant stack push/pop roundtrips, redundant moves,
+/// consecutive store-then-load pairs, and jump-to-next-label branches.
 pub fn peephole_asm(asm: String, target: Target) -> String {
     match target {
         Target::Arm64Macos => peephole_arm64(asm),
@@ -55,7 +56,64 @@ fn peephole_arm64(asm: String) -> String {
             }
         }
 
-        // Pattern 3: `stur x0, [x29, #OFF]` immediately followed by `ldur x0, [x29, #OFF]`
+        // Pattern 3: self-move `mov r, r` / `fmov d, d`
+        if let Some(rest) = cur.strip_prefix("mov ").or_else(|| cur.strip_prefix("fmov ")) {
+            if let Some((a, b)) = rest.split_once(", ") {
+                if a == b {
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+
+        // Pattern 4: `<op> x0, ...` immediately followed by `mov xR, x0` -> `<op> xR, ...`
+        // (only when xR is a local register and the op writes x0 cleanly)
+        if i + 1 < lines.len() {
+            let next = lines[i + 1].trim();
+            if let Some(dst) = next
+                .strip_prefix("mov ")
+                .and_then(|s| s.strip_suffix(", x0"))
+            {
+                if dst.starts_with('x') && dst != "x0" && dst != "sp" {
+                    let rewritable = cur.starts_with("add x0, ")
+                        || cur.starts_with("sub x0, ")
+                        || cur.starts_with("mul x0, ")
+                        || cur.starts_with("and x0, ")
+                        || cur.starts_with("orr x0, ")
+                        || cur.starts_with("eor x0, ")
+                        || cur.starts_with("lsl x0, ")
+                        || cur.starts_with("asr x0, ")
+                        || cur.starts_with("lsr x0, ")
+                        || cur.starts_with("ldr x0, ")
+                        || cur.starts_with("ldrb w0, ")
+                        || cur.starts_with("movz x0, ")
+                        || cur.starts_with("movn x0, ");
+                    if rewritable && !cur.starts_with("ldrb ") {
+                        if let Some((op, args)) = cur.split_once(" x0, ") {
+                            // Make sure the instruction AFTER `mov dst, x0` does NOT read `x0`
+                            let x0_dead = i + 2 >= lines.len() || {
+                                let after = lines[i + 2].trim();
+                                after.ends_with(':')
+                                    || after.starts_with("b ")
+                                    || after.starts_with("cmp ") && !after.contains("x0")
+                                    || after.starts_with("mov x0,")
+                                    || after.starts_with("movz x0,")
+                                    || after.starts_with("ldr x0,")
+                                    || after.starts_with("add x0,") && !after.ends_with("x0")
+                                    || after.starts_with("sub x0,") && !after.ends_with("x0")
+                            };
+                            if x0_dead {
+                                out.push(format!("    {} {}, {}", op, dst, args));
+                                i += 2;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pattern 5: `stur x0, [x29, #OFF]` or `str x0, [x29, #OFF]` immediately followed by reload into x0
         if let Some(rest) = cur.strip_prefix("stur x0, ") {
             if i + 1 < lines.len() && lines[i + 1].trim() == format!("ldur x0, {}", rest) {
                 out.push(lines[i].to_string());
@@ -63,8 +121,26 @@ fn peephole_arm64(asm: String) -> String {
                 continue;
             }
         }
+        if let Some(rest) = cur.strip_prefix("str x0, [x29, ") {
+            if i + 1 < lines.len() && lines[i + 1].trim() == format!("ldr x0, [x29, {}", rest) {
+                out.push(lines[i].to_string());
+                i += 2;
+                continue;
+            }
+        }
 
-        // Pattern 4: redundant `b Lxxx` directly before `Lxxx:`
+        // Pattern 6: `mov R, x0` immediately followed by `mov x0, R`
+        if let Some(rest) = cur.strip_prefix("mov ") {
+            if let Some((a, b)) = rest.split_once(", ") {
+                if i + 1 < lines.len() && lines[i + 1].trim() == format!("mov {}, {}", b, a) {
+                    out.push(lines[i].to_string());
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+
+        // Pattern 7: redundant `b Lxxx` directly before `Lxxx:`
         if let Some(target) = cur.strip_prefix("b ") {
             if i + 1 < lines.len() && lines[i + 1].trim() == format!("{}:", target) {
                 i += 1;
@@ -89,11 +165,7 @@ fn peephole_x86_64(asm: String) -> String {
     while i < lines.len() {
         let cur = lines[i].trim();
 
-        // Pattern 1: 4-instruction 16-byte stack push/pop roundtrip:
-        //   sub rsp, 16
-        //   mov qword ptr [rsp], rax
-        //   mov REG, qword ptr [rsp]
-        //   add rsp, 16
+        // Pattern 1: 4-instruction 16-byte stack push/pop roundtrip
         if cur == "sub rsp, 16" && i + 3 < lines.len() {
             let l1 = lines[i + 1].trim();
             let l2 = lines[i + 2].trim();
@@ -124,7 +196,31 @@ fn peephole_x86_64(asm: String) -> String {
             }
         }
 
-        // Pattern 2: redundant `jmp .Lxxx` directly before `.Lxxx:`
+        // Pattern 2: self-move `mov r, r` / `movapd x, x`
+        if let Some(rest) = cur
+            .strip_prefix("mov ")
+            .or_else(|| cur.strip_prefix("movapd "))
+        {
+            if let Some((a, b)) = rest.split_once(", ") {
+                if a == b {
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+
+        // Pattern 3: `mov R, rax` immediately followed by `mov rax, R`
+        if let Some(rest) = cur.strip_prefix("mov ") {
+            if let Some((a, b)) = rest.split_once(", ") {
+                if i + 1 < lines.len() && lines[i + 1].trim() == format!("mov {}, {}", b, a) {
+                    out.push(lines[i].to_string());
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+
+        // Pattern 4: redundant `jmp .Lxxx` directly before `.Lxxx:`
         if let Some(target) = cur.strip_prefix("jmp ") {
             if i + 1 < lines.len() && lines[i + 1].trim() == format!("{}:", target) {
                 i += 1;

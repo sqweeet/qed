@@ -22,6 +22,7 @@ pub(crate) struct FuncSig {
     pub sym_name: String,
     pub display_name: String,
     pub params: Vec<(String, Type)>,
+    pub param_owned: Vec<bool>,
     pub return_type: Type,
     pub ret_is_i32: bool,
 }
@@ -123,6 +124,7 @@ fn check_all_bodies(
 
             let is_entry_main = module.id == 0 && func.name == "main";
             typed_functions.push(TFunction {
+                key: sig.key.clone(),
                 name: sig.display_name.clone(),
                 sym_name: sig.sym_name.clone(),
                 file: module.display_name.clone(),
@@ -134,6 +136,7 @@ fn check_all_bodies(
                 is_test: false,
                 test_title: None,
                 params,
+                param_owned: sig.param_owned.clone(),
                 slot_names: checker.slot_names,
                 slot_types: checker.slot_types,
                 result_slot,
@@ -156,6 +159,7 @@ fn check_all_bodies(
             );
             let body = checker.check_block_stmts(&td.body)?;
             typed_tests.push(TFunction {
+                key: format!("m{}::__test_{}", module.id, t_idx),
                 name: format!("test \"{}\"", td.name),
                 sym_name: format!("_{}__test_{}", module.sym_prefix, t_idx),
                 file: module.display_name.clone(),
@@ -167,6 +171,7 @@ fn check_all_bodies(
                 is_test: true,
                 test_title: Some(td.name.clone()),
                 params: Vec::new(),
+                param_owned: Vec::new(),
                 slot_names: checker.slot_names,
                 slot_types: checker.slot_types,
                 result_slot: None,
@@ -185,7 +190,7 @@ fn guarantees_return(stmts: &[TStmt]) -> bool {
     for stmt in stmts {
         match stmt {
             TStmt::Return { .. } => return true,
-            TStmt::Block(inner) => {
+            TStmt::Block(inner) | TStmt::Arena { body: inner, .. } => {
                 if guarantees_return(inner) {
                     return true;
                 }

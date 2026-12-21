@@ -68,6 +68,11 @@ src/
 │       ├── mod.rs             # SymState, FnVerifier, merge/havoc, обязательства
 │       ├── stmt.rs            # Символьное исполнение инструкций и индукция Хоара
 │       └── expr.rs            # Вычисление выражений, деление на 0, модульные вызовы
+├── memory/
+│   ├── mod.rs                 # MemoryConfig (zeroize) и analyze_and_lower() (после prover, до opt)
+│   ├── summary.rs             # Межпроцедурный анализ: returns_owned и consumes_param (`own`/free)
+│   ├── state.rs               # Решётка состояний владения (Owned/MaybeOwned/Arena/Moved/Freed)
+│   └── analyzer.rs            # Проверка UAF/Double-Free/Escape (E0406–E0408), RAII, defer, arena
 ├── opt/
 │   ├── mod.rs                 # OptConfig и optimize_program() (после prover, до protect/backend)
 │   ├── fold.rs                # Constant folding, алгебраические тождества, shift-редукция, отсечение мёртвых веток
@@ -132,7 +137,7 @@ src/
 - `E01xx` — лексер
 - `E02xx` — парсер и загрузчик модулей (`import`, `std/`)
 - `E03xx` — тайпчекер и семантика (`E0319` non-exhaustive match, `E0320` const eval)
-- `E04xx` — формальный верификатор (`E0400` prove, `E0401` ensures, `E0402` requires, `E0403` invariant, `E0404` division by zero, `E0405` array bounds out of range)
+- `E04xx` — формальный верификатор и анализ памяти (`E0400` prove, `E0401` ensures, `E0402` requires, `E0403` invariant, `E0404` division by zero, `E0405` array bounds, `E0406` use-after-free/move, `E0407` double-free/arena-free, `E0408` arena escape)
 - `E05xx` — ассемблер и линковка (`clang`)
 
 ---
@@ -153,3 +158,5 @@ cargo test && cargo build --release
 ./target/release/qedc run examples/c_ffi/main.qed examples/c_ffi/native.c -lm --strict
 ./target/release/qedc run examples/neural_net/xor_net.qed -lm
 ```
+
+*и коммить плиз каждую фичу адекватно там чтобы воркало и типо fix(): .... ну ты понял

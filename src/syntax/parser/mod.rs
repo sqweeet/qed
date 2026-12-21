@@ -186,6 +186,7 @@ impl<'a> Parser<'a> {
         let mut fields = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.is_eof() {
             let f_span = self.peek().span;
+            let is_owned = self.eat(&TokenKind::Own);
             let f_name = self.expect_ident("E0203", "expected field name")?;
             self.expect_kind(&TokenKind::Colon, "E0203", "expected ':' after field name")?;
             let f_ty = self.parse_type()?;
@@ -200,6 +201,7 @@ impl<'a> Parser<'a> {
             fields.push(StructField {
                 name: f_name,
                 ty: f_ty,
+                is_owned,
                 span: f_span,
             });
         }
@@ -287,12 +289,14 @@ impl<'a> Parser<'a> {
         if !self.check(&TokenKind::RParen) {
             loop {
                 let p_span = self.peek().span;
+                let is_owned = self.eat(&TokenKind::Own);
                 let p_name = self.expect_ident("E0205", "expected parameter name")?;
                 self.expect_kind(&TokenKind::Colon, "E0205", "expected ':' after parameter name")?;
                 let p_ty = self.parse_type()?;
                 params.push(Param {
                     name: p_name,
                     ty: p_ty,
+                    is_owned,
                     span: p_span,
                 });
                 if !self.eat(&TokenKind::Comma) || self.check(&TokenKind::RParen) {

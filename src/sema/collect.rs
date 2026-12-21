@@ -230,6 +230,7 @@ pub(crate) fn build_struct_layouts(
     for module in &program.modules {
         for sd in &module.ast.structs {
             let mut fields = Vec::new();
+            let mut owned_fields = Vec::new();
             let mut seen = HashMap::new();
             for (idx, f) in sd.fields.iter().enumerate() {
                 if seen.insert(f.name.clone(), ()).is_some() {
@@ -260,7 +261,11 @@ pub(crate) fn build_struct_layouts(
                     )
                     .with_hint(hint));
                 }
-                fields.push((f.name.clone(), resolved, idx * 8));
+                let offset = idx * 8;
+                if f.is_owned || matches!(resolved, Type::Slice(_)) {
+                    owned_fields.push((offset, resolved.clone()));
+                }
+                fields.push((f.name.clone(), resolved, offset));
             }
             let key = canonical_struct_key(module.id, &sd.name);
             let size_bytes = (fields.len().max(1)) * 8;
@@ -270,6 +275,7 @@ pub(crate) fn build_struct_layouts(
                     canonical_key: key,
                     display_name: sd.name.clone(),
                     fields,
+                    owned_fields,
                     size_bytes,
                 },
             );
@@ -299,10 +305,12 @@ pub(crate) fn collect_function_sigs(
             }
             check_param_count(module, &ext.name, &ext.params, ext.span)?;
             let mut params = Vec::new();
+            let mut param_owned = Vec::new();
             for p in &ext.params {
                 let ty = resolve_type(module, &p.ty, p.span, struct_exists, enums, true)?;
                 validate_value_type(module, &ty, p.span, true)?;
                 params.push((p.name.clone(), ty));
+                param_owned.push(p.is_owned);
             }
             let ret_raw =
                 resolve_type(module, &ext.return_type, ext.span, struct_exists, enums, true)?;
@@ -322,6 +330,7 @@ pub(crate) fn collect_function_sigs(
                     sym_name: format!("_{}", raw_sym),
                     display_name: ext.name.clone(),
                     params,
+                    param_owned,
                     return_type,
                     ret_is_i32,
                 },
@@ -340,6 +349,7 @@ pub(crate) fn collect_function_sigs(
             }
             check_param_count(module, &func.name, &func.params, func.span)?;
             let mut params = Vec::new();
+            let mut param_owned = Vec::new();
             let mut seen_p = HashMap::new();
             for p in &func.params {
                 if seen_p.insert(p.name.clone(), ()).is_some() {
@@ -354,6 +364,7 @@ pub(crate) fn collect_function_sigs(
                 let ty = resolve_type(module, &p.ty, p.span, struct_exists, enums, false)?;
                 validate_value_type(module, &ty, p.span, false)?;
                 params.push((p.name.clone(), ty));
+                param_owned.push(p.is_owned);
             }
             let return_type =
                 resolve_type(module, &func.return_type, func.span, struct_exists, enums, false)?;
@@ -408,6 +419,7 @@ pub(crate) fn collect_function_sigs(
                     sym_name,
                     display_name,
                     params,
+                    param_owned,
                     return_type,
                     ret_is_i32: false,
                 },
@@ -451,6 +463,7 @@ pub(crate) fn build_func_registry(
                     display_name: sig.display_name.clone(),
                     param_types: sig.params.iter().map(|(_, t)| t.clone()).collect(),
                     param_names: sig.params.iter().map(|(n, _)| n.clone()).collect(),
+                    param_owned: sig.param_owned.clone(),
                     return_type: sig.return_type.clone(),
                     ret_is_i32: sig.ret_is_i32,
                     requires: req,
@@ -481,6 +494,7 @@ pub(crate) fn build_func_registry(
                     display_name: sig.display_name.clone(),
                     param_types: sig.params.iter().map(|(_, t)| t.clone()).collect(),
                     param_names: sig.params.iter().map(|(n, _)| n.clone()).collect(),
+                    param_owned: sig.param_owned.clone(),
                     return_type: sig.return_type.clone(),
                     ret_is_i32: false,
                     requires: req,

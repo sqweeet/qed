@@ -1,0 +1,1694 @@
+use std::collections::HashMap;
+
+use crate::diagnostics::{CompileError, Span};
+use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFunction, TStmt};
+use crate::syntax::ast::{BinOp, Type};
+
+use super::state::{merge_slot_states, DropKind, ExprOrigin, ScopeCleanup, ScopeFrame, SlotState};
+use super::summary::FnMemSummary;
+use super::MemoryConfig;
+
+pub(super) fn analyze_function(
+    func: &mut TFunction,
+    summaries: &HashMap<String, FnMemSummary>,
+    layouts: &HashMap<String, StructLayout>,
+    cfg: &MemoryConfig,
+) -> Result<(), CompileError> {
+    let mut analyzer = FnMemAnalyzer::new(func, summaries, layouts, *cfg);
+    let body = std::mem::take(&mut func.body);
+    let mut lowered = analyzer.lower_block_stmts(body, false, false, None)?;
+
+    // Flush root-scope cleanups for functions whose body can fall off the end (void functions / tests)
+    if !ends_with_terminator(&lowered) {
+        let root_cleanups = analyzer.emit_scope_cleanups(0);
+        lowered.extend(root_cleanups);
+    }
+
+    func.body = lowered;
+    func.slot_names = analyzer.slot_names;
+    func.slot_types = analyzer.slot_types;
+    Ok(())
+}
+
+struct FnMemAnalyzer<'a> {
+    file: String,
+    source: String,
+    slot_names: Vec<String>,
+    slot_types: Vec<Type>,
+    slot_states: Vec<SlotState>,
+    slot_decl_depth: Vec<Option<usize>>,
+    slot_registered_drop: Vec<bool>,
+    scopes: Vec<ScopeFrame>,
+    summaries: &'a HashMap<String, FnMemSummary>,
+    layouts: &'a HashMap<String, StructLayout>,
+    cfg: MemoryConfig,
+}
+
+impl<'a> FnMemAnalyzer<'a> {
+    fn new(
+        func: &TFunction,
+        summaries: &'a HashMap<String, FnMemSummary>,
+        layouts: &'a HashMap<String, StructLayout>,
+        cfg: MemoryConfig,
+    ) -> Self {
+        let n = func.slot_types.len();
+        let mut slot_states = vec![SlotState::Unowned; n];
+        let mut slot_decl_depth = vec![None; n];
+        let mut slot_registered_drop = vec![false; n];
+        let mut root_scope = ScopeFrame::new(false, None);
+
+        for (idx, (_, slot, ty)) in func.params.iter().enumerate() {
+            slot_decl_depth[*slot] = Some(0);
+            let is_owned = func.param_owned.get(idx).copied().unwrap_or(false);
+            if is_owned {
+                if let Some(drop) = DropKind::from_type(ty, layouts) {
+                    slot_states[*slot] = SlotState::Owned { drop };
+                    slot_registered_drop[*slot] = true;
+                    root_scope.cleanups.push(ScopeCleanup::DropSlot(*slot));
+                }
+            }
+        }
+
+        Self {
+            file: func.file.clone(),
+            source: func.source.clone(),
+            slot_names: func.slot_names.clone(),
+            slot_types: func.slot_types.clone(),
+            slot_states,
+            slot_decl_depth,
+            slot_registered_drop,
+            scopes: vec![root_scope],
+            summaries,
+            layouts,
+            cfg,
+        }
+    }
+
+    fn err(&self, code: &'static str, span: Span, msg: impl Into<String>) -> CompileError {
+        CompileError::with_span(code, &self.file, &self.source, span, msg)
+    }
+
+    fn alloc_temp_slot(&mut self, name: &str, ty: Type) -> usize {
+        let slot = self.slot_types.len();
+        self.slot_names.push(name.to_string());
+        self.slot_types.push(ty);
+        self.slot_states.push(SlotState::Unowned);
+        self.slot_decl_depth.push(Some(self.current_depth()));
+        self.slot_registered_drop.push(false);
+        slot
+    }
+
+    fn current_depth(&self) -> usize {
+        self.scopes.len() - 1
+    }
+
+    fn active_arena(&self) -> Option<(usize, usize)> {
+        for (depth, frame) in self.scopes.iter().enumerate().rev() {
+            if let Some(a_slot) = frame.arena_slot {
+                return Some((a_slot, depth));
+            }
+        }
+        None
+    }
+
+    fn register_drop_in_decl_scope(&mut self, slot: usize) {
+        if self.slot_registered_drop[slot] {
+            return;
+        }
+        let depth = self.slot_decl_depth[slot].unwrap_or_else(|| self.current_depth());
+        self.slot_registered_drop[slot] = true;
+        self.scopes[depth]
+            .cleanups
+            .push(ScopeCleanup::DropSlot(slot));
+    }
+
+    fn lower_block_stmts(
+        &mut self,
+        stmts: Vec<TStmt>,
+        push_scope: bool,
+        is_loop_body: bool,
+        arena_slot: Option<usize>,
+    ) -> Result<Vec<TStmt>, CompileError> {
+        if push_scope {
+            self.scopes.push(ScopeFrame::new(is_loop_body, arena_slot));
+        }
+        let depth = self.current_depth();
+
+        let mut out = Vec::new();
+        if let Some(a_slot) = arena_slot {
+            out.push(TStmt::StoreLocal {
+                slot: a_slot,
+                value: TExpr {
+                    kind: TExprKind::NullLit,
+                    ty: Type::Ptr,
+                    span: Span::dummy(),
+                },
+                span: Span::dummy(),
+            });
+            self.scopes[depth]
+                .cleanups
+                .push(ScopeCleanup::DestroyArena(a_slot));
+        }
+
+        let mut terminated = false;
+        for stmt in stmts {
+            let mut emitted = self.lower_stmt(stmt)?;
+            let is_term = ends_with_terminator(&emitted);
+            out.append(&mut emitted);
+            if is_term {
+                terminated = true;
+                break;
+            }
+        }
+
+        if push_scope {
+            if !terminated {
+                let cleanups = self.emit_scope_cleanups(depth);
+                out.extend(cleanups);
+            }
+            // Invalidate any surviving aliases that borrowed from owners declared in this exited scope
+            let popped_depth = depth;
+            for i in 0..self.slot_states.len() {
+                if let SlotState::BorrowedFrom { owner } = self.slot_states[i] {
+                    if self.slot_decl_depth.get(owner).copied().flatten() == Some(popped_depth) {
+                        self.slot_states[i] = SlotState::Freed {
+                            span: Span::dummy(),
+                        };
+                    }
+                }
+            }
+            self.scopes.pop();
+        }
+        Ok(out)
+    }
+
+    fn lower_stmt(&mut self, stmt: TStmt) -> Result<Vec<TStmt>, CompileError> {
+        match stmt {
+            TStmt::Defer { stmt: deferred, .. } => {
+                let d = self.current_depth();
+                self.scopes[d]
+                    .cleanups
+                    .push(ScopeCleanup::DeferStmt(*deferred));
+                Ok(Vec::new())
+            }
+            TStmt::Arena {
+                arena_slot, body, ..
+            } => {
+                let lowered = self.lower_block_stmts(body, true, false, Some(arena_slot))?;
+                Ok(vec![TStmt::Block(lowered)])
+            }
+            TStmt::Block(inner) => {
+                let lowered = self.lower_block_stmts(inner, true, false, None)?;
+                Ok(vec![TStmt::Block(lowered)])
+            }
+            TStmt::StoreLocal { slot, value, span } => self.lower_store_local(slot, value, span),
+            TStmt::StoreIndex {
+                base,
+                index,
+                elem_ty,
+                is_slice,
+                check_bounds,
+                value,
+                span,
+            } => {
+                let mut pre = Vec::new();
+                let base_local = match base.kind {
+                    TExprKind::LoadLocal(s) => Some(s),
+                    _ => None,
+                };
+                let val_local = match value.kind {
+                    TExprKind::LoadLocal(s) => Some(s),
+                    _ => None,
+                };
+                let (tbase, base_origin) = self.lower_expr(base, &mut pre)?;
+                let (tidx, _) = self.lower_expr(index, &mut pre)?;
+                let (mut tval, val_origin) = self.lower_expr(value, &mut pre)?;
+                self.check_store_arena_escape(&base_origin, &val_origin, span)?;
+
+                // Storing an owned local variable into an array/slice of pointers transfers ownership
+                let mut moved_val = false;
+                if let Some(vs) = val_local {
+                    if matches!(
+                        self.slot_states[vs],
+                        SlotState::Owned { .. } | SlotState::MaybeOwned { .. }
+                    ) {
+                        let (ms, _) = self.consume_slot(vs, span, &mut pre);
+                        tval.kind = TExprKind::LoadLocal(ms);
+                        moved_val = true;
+                    }
+                }
+                if !moved_val {
+                    self.check_store_borrow_escape(base_local, &base_origin, &val_origin, false, span)?;
+                }
+
+                pre.push(TStmt::StoreIndex {
+                    base: tbase,
+                    index: tidx,
+                    elem_ty,
+                    is_slice,
+                    check_bounds,
+                    value: tval,
+                    span,
+                });
+                Ok(pre)
+            }
+            TStmt::StoreField {
+                base,
+                offset,
+                field_ty,
+                value,
+                span,
+            } => self.lower_store_field(base, offset, field_ty, value, span),
+            TStmt::Expr(e) => {
+                let mut pre = Vec::new();
+                let (te, _) = self.lower_expr(e, &mut pre)?;
+                pre.push(TStmt::Expr(te));
+                Ok(pre)
+            }
+            TStmt::Prove {
+                cond,
+                raw_text,
+                message,
+                span,
+                emit_runtime_check,
+            } => {
+                let mut pre = Vec::new();
+                let (tc, _) = self.lower_expr(cond, &mut pre)?;
+                pre.push(TStmt::Prove {
+                    cond: tc,
+                    raw_text,
+                    message,
+                    span,
+                    emit_runtime_check,
+                });
+                Ok(pre)
+            }
+            TStmt::Assert {
+                cond,
+                message,
+                location,
+                span,
+            } => {
+                let mut pre = Vec::new();
+                let (tc, _) = self.lower_expr(cond, &mut pre)?;
+                pre.push(TStmt::Assert {
+                    cond: tc,
+                    message,
+                    location,
+                    span,
+                });
+                Ok(pre)
+            }
+            TStmt::If {
+                cond,
+                then_body,
+                else_body,
+                span,
+            } => self.lower_if(cond, then_body, else_body, span),
+            TStmt::While {
+                cond,
+                invariants,
+                body,
+                span,
+            } => {
+                let mut pre = Vec::new();
+                let (tc, _) = self.lower_expr(cond, &mut pre)?;
+                let saved = self.slot_states.clone();
+                let lowered_body = self.lower_block_stmts(body, true, true, None)?;
+                self.merge_loop_states(&saved);
+                pre.push(TStmt::While {
+                    cond: tc,
+                    invariants,
+                    body: lowered_body,
+                    span,
+                });
+                Ok(pre)
+            }
+            TStmt::For {
+                init,
+                cond,
+                step,
+                invariants,
+                body,
+                span,
+            } => {
+                self.scopes.push(ScopeFrame::new(false, None));
+                let for_scope_depth = self.current_depth();
+
+                let mut pre = Vec::new();
+                let lowered_init = match init {
+                    Some(init_stmt) => {
+                        let mut v = self.lower_stmt(*init_stmt)?;
+                        if v.len() == 1 {
+                            Some(Box::new(v.pop().unwrap()))
+                        } else {
+                            Some(Box::new(TStmt::Block(v)))
+                        }
+                    }
+                    None => None,
+                };
+                let lowered_cond = match cond {
+                    Some(c) => {
+                        let (tc, _) = self.lower_expr(c, &mut pre)?;
+                        Some(tc)
+                    }
+                    None => None,
+                };
+                let saved = self.slot_states.clone();
+                let lowered_body = self.lower_block_stmts(body, true, true, None)?;
+                let lowered_step = match step {
+                    Some(step_stmt) => {
+                        let mut v = self.lower_stmt(*step_stmt)?;
+                        if v.len() == 1 {
+                            Some(Box::new(v.pop().unwrap()))
+                        } else {
+                            Some(Box::new(TStmt::Block(v)))
+                        }
+                    }
+                    None => None,
+                };
+                self.merge_loop_states(&saved);
+
+                pre.push(TStmt::For {
+                    init: lowered_init,
+                    cond: lowered_cond,
+                    step: lowered_step,
+                    invariants,
+                    body: lowered_body,
+                    span,
+                });
+                let for_cleanups = self.emit_scope_cleanups(for_scope_depth);
+                pre.extend(for_cleanups);
+                self.scopes.pop();
+                Ok(pre)
+            }
+            TStmt::Return {
+                value,
+                span,
+                runtime_ensures,
+            } => self.lower_return(value, span, runtime_ensures),
+            TStmt::Break => {
+                let mut out = self.emit_loop_exit_cleanups();
+                out.push(TStmt::Break);
+                Ok(out)
+            }
+            TStmt::Continue => {
+                let mut out = self.emit_loop_exit_cleanups();
+                out.push(TStmt::Continue);
+                Ok(out)
+            }
+            other => Ok(vec![other]),
+        }
+    }
+
+    fn lower_store_local(
+        &mut self,
+        slot: usize,
+        value: TExpr,
+        span: Span,
+    ) -> Result<Vec<TStmt>, CompileError> {
+        let is_first_decl = self.slot_decl_depth[slot].is_none();
+        if is_first_decl {
+            self.slot_decl_depth[slot] = Some(self.current_depth());
+        }
+        let target_decl_depth = self.slot_decl_depth[slot].unwrap();
+
+        let mut out = Vec::new();
+        let (tval, origin) = self.lower_expr(value, &mut out)?;
+
+        // Arena escape check: cannot assign an arena-allocated value into an outer variable!
+        if let ExprOrigin::Arena(arena_depth) = origin {
+            if target_decl_depth < arena_depth {
+                return Err(self
+                    .err(
+                        "E0408",
+                        span,
+                        format!(
+                            "arena-allocated value cannot escape into outer variable '{}'",
+                            self.slot_names[slot]
+                        ),
+                    )
+                    .with_hint("keep arena pointers inside the `arena` block or allocate on the heap outside"));
+            }
+        }
+
+        // Borrow escape check: cannot store a borrow of an inner-scope owned variable into an outer variable!
+        if let ExprOrigin::BorrowedFrom(owner) = origin {
+            let owner_depth = self.slot_decl_depth.get(owner).copied().flatten().unwrap_or(0);
+            if target_decl_depth < owner_depth {
+                return Err(self
+                    .err(
+                        "E0406",
+                        span,
+                        format!(
+                            "borrowed value '{}' does not live long enough to be stored in outer variable '{}'",
+                            self.slot_names[owner], self.slot_names[slot]
+                        ),
+                    )
+                    .with_hint(format!(
+                        "transfer ownership out of the inner block with `{} = move {};`",
+                        self.slot_names[slot], self.slot_names[owner]
+                    )));
+            }
+        }
+
+        // If reassigning a slot that currently owns a heap allocation, drop the old value first
+        // and invalidate any aliases that borrowed from the old allocation!
+        let old_state = self.slot_states[slot].clone();
+        let needs_old_drop = matches!(old_state, SlotState::Owned { .. } | SlotState::MaybeOwned { .. });
+        if !is_first_decl && needs_old_drop {
+            for i in 0..self.slot_states.len() {
+                if i != slot && self.slot_states[i] == (SlotState::BorrowedFrom { owner: slot }) {
+                    self.slot_states[i] = SlotState::Freed { span };
+                }
+            }
+            let tmp = self.alloc_temp_slot("__reassign_tmp", tval.ty.clone());
+            out.push(TStmt::StoreLocal {
+                slot: tmp,
+                value: tval,
+                span,
+            });
+            out.extend(self.build_drop_for_slot(slot, &old_state));
+            out.push(TStmt::StoreLocal {
+                slot,
+                value: TExpr {
+                    kind: TExprKind::LoadLocal(tmp),
+                    ty: self.slot_types[slot].clone(),
+                    span,
+                },
+                span,
+            });
+        } else {
+            out.push(TStmt::StoreLocal {
+                slot,
+                value: tval,
+                span,
+            });
+        }
+
+        // Update destination slot ownership state
+        match origin {
+            ExprOrigin::Owned(drop) => {
+                self.slot_states[slot] = SlotState::Owned { drop };
+                self.register_drop_in_decl_scope(slot);
+            }
+            ExprOrigin::BorrowedFrom(owner) => {
+                self.slot_states[slot] = SlotState::BorrowedFrom { owner };
+            }
+            ExprOrigin::Arena(scope_depth) => {
+                self.slot_states[slot] = SlotState::Arena { scope_depth };
+            }
+            ExprOrigin::Unowned => {
+                self.slot_states[slot] = SlotState::Unowned;
+            }
+        }
+
+        Ok(out)
+    }
+
+    fn lower_if(
+        &mut self,
+        cond: TExpr,
+        then_body: Vec<TStmt>,
+        else_body: Option<Vec<TStmt>>,
+        span: Span,
+    ) -> Result<Vec<TStmt>, CompileError> {
+        let mut pre = Vec::new();
+        let (tcond, _) = self.lower_expr(cond, &mut pre)?;
+
+        let before = self.slot_states.clone();
+        let lowered_then = self.lower_block_stmts(then_body, true, false, None)?;
+        let then_term = ends_with_terminator(&lowered_then);
+        let after_then = self.slot_states.clone();
+
+        self.slot_states = before.clone();
+        let (lowered_else, else_term, after_else) = match else_body {
+            Some(eb) => {
+                let le = self.lower_block_stmts(eb, true, false, None)?;
+                let term = ends_with_terminator(&le);
+                let st = self.slot_states.clone();
+                (Some(le), term, st)
+            }
+            None => (None, false, before),
+        };
+
+        // Ensure vector lengths match (temp slots may have been added during branches)
+        let max_slots = self.slot_types.len();
+        let mut merged = vec![SlotState::Unowned; max_slots];
+        for i in 0..max_slots {
+            let st_t = after_then.get(i).unwrap_or(&SlotState::Unowned);
+            let st_e = after_else.get(i).unwrap_or(&SlotState::Unowned);
+            merged[i] = match (then_term, else_term) {
+                (true, false) => st_e.clone(),
+                (false, true) => st_t.clone(),
+                _ => merge_slot_states(st_t, st_e),
+            };
+        }
+        self.slot_states = merged;
+
+        pre.push(TStmt::If {
+            cond: tcond,
+            then_body: lowered_then,
+            else_body: lowered_else,
+            span,
+        });
+        Ok(pre)
+    }
+
+    fn lower_return(
+        &mut self,
+        value: Option<TExpr>,
+        span: Span,
+        runtime_ensures: Vec<crate::sema::ir::TContract>,
+    ) -> Result<Vec<TStmt>, CompileError> {
+        let mut out = Vec::new();
+        let mut returned_val = None;
+
+        if let Some(expr) = value {
+            // Check if returning a local directly (or via cast like `buf as str`): move ownership out!
+            let moved_slot = extract_returned_local_slot(&expr);
+            let (texpr, origin) = self.lower_expr(expr, &mut out)?;
+
+            if let ExprOrigin::Arena(_) = origin {
+                return Err(self
+                    .err(
+                        "E0408",
+                        span,
+                        "cannot return a value allocated inside an `arena` block",
+                    )
+                    .with_hint("arena memory is freed when the `arena` block exits; allocate outside the arena to return it"));
+            }
+
+            let mut moved_owner = None;
+            if let Some(mslot) = moved_slot {
+                if matches!(
+                    self.slot_states[mslot],
+                    SlotState::Owned { .. } | SlotState::MaybeOwned { .. }
+                ) {
+                    self.slot_states[mslot] = SlotState::Moved { span };
+                    moved_owner = Some(mslot);
+                }
+            }
+            if let ExprOrigin::BorrowedFrom(owner) = origin {
+                if moved_owner != Some(owner) {
+                    return Err(self
+                        .err(
+                            "E0406",
+                            span,
+                            format!(
+                                "cannot return borrowed reference to local variable '{}' (freed on function exit)",
+                                self.slot_names[owner]
+                            ),
+                        )
+                        .with_hint(format!(
+                            "return '{}' directly or transfer ownership with `move {}`",
+                            self.slot_names[owner], self.slot_names[owner]
+                        )));
+                }
+            }
+            returned_val = Some(texpr);
+        }
+
+        // Collect cleanups across ALL active scopes (innermost -> outermost, LIFO)
+        let cleanups = self.emit_all_scopes_cleanups();
+        if cleanups.is_empty() {
+            out.push(TStmt::Return {
+                value: returned_val,
+                span,
+                runtime_ensures,
+            });
+            return Ok(out);
+        }
+
+        // Preserve return value in a temporary slot BEFORE running defers / drops / arena destroys!
+        let final_val = match returned_val {
+            Some(v) => {
+                let rty = v.ty.clone();
+                let ret_tmp = self.alloc_temp_slot("__ret_val", rty.clone());
+                out.push(TStmt::StoreLocal {
+                    slot: ret_tmp,
+                    value: v,
+                    span,
+                });
+                Some(TExpr {
+                    kind: TExprKind::LoadLocal(ret_tmp),
+                    ty: rty,
+                    span,
+                })
+            }
+            None => None,
+        };
+
+        out.extend(cleanups);
+        out.push(TStmt::Return {
+            value: final_val,
+            span,
+            runtime_ensures,
+        });
+        Ok(out)
+    }
+
+    fn lower_expr(
+        &mut self,
+        expr: TExpr,
+        pre: &mut Vec<TStmt>,
+    ) -> Result<(TExpr, ExprOrigin), CompileError> {
+        let span = expr.span;
+        let ty = expr.ty.clone();
+        match expr.kind {
+            TExprKind::LoadLocal(slot) => {
+                self.check_slot_usable(slot, span)?;
+                let origin = match &self.slot_states[slot] {
+                    SlotState::Arena { scope_depth } => ExprOrigin::Arena(*scope_depth),
+                    SlotState::Owned { .. } | SlotState::MaybeOwned { .. } => {
+                        ExprOrigin::BorrowedFrom(slot)
+                    }
+                    SlotState::BorrowedFrom { owner } => ExprOrigin::BorrowedFrom(*owner),
+                    _ => ExprOrigin::Unowned,
+                };
+                Ok((
+                    TExpr {
+                        kind: TExprKind::LoadLocal(slot),
+                        ty,
+                        span,
+                    },
+                    origin,
+                ))
+            }
+            TExprKind::Move { slot } => {
+                self.check_slot_usable(slot, span)?;
+                let (moved_slot, origin) = self.consume_slot(slot, span, pre);
+                Ok((
+                    TExpr {
+                        kind: TExprKind::LoadLocal(moved_slot),
+                        ty,
+                        span,
+                    },
+                    origin,
+                ))
+            }
+            TExprKind::BuiltinFree { ptr_expr, is_slice } => {
+                let freed_slot = match ptr_expr.kind {
+                    TExprKind::LoadLocal(s) | TExprKind::Move { slot: s } => Some(s),
+                    _ => None,
+                };
+                if let Some(s) = freed_slot {
+                    match &self.slot_states[s] {
+                        SlotState::Freed { span: prev } => {
+                            return Err(self
+                                .err(
+                                    "E0407",
+                                    span,
+                                    format!(
+                                        "double free of '{}' (already freed at line {})",
+                                        self.slot_names[s], prev.line
+                                    ),
+                                )
+                                .with_hint("remove the duplicate `free(...)` call; QED also frees owned values automatically"));
+                        }
+                        SlotState::Moved { span: prev } => {
+                            return Err(self
+                                .err(
+                                    "E0406",
+                                    span,
+                                    format!(
+                                        "cannot free '{}' after its ownership was moved at line {}",
+                                        self.slot_names[s], prev.line
+                                    ),
+                                )
+                                .with_hint("ownership was already transferred; the new owner will free it"));
+                        }
+                        SlotState::Arena { .. } => {
+                            return Err(self
+                                .err(
+                                    "E0407",
+                                    span,
+                                    format!(
+                                        "cannot manually `free({})` because it was allocated inside an `arena`",
+                                        self.slot_names[s]
+                                    ),
+                                )
+                                .with_hint("arena allocations are freed automatically in bulk when the `arena` block exits"));
+                        }
+                        SlotState::BorrowedFrom { owner } => {
+                            let owner_name = self.slot_names[*owner].clone();
+                            return Err(self
+                                .err(
+                                    "E0407",
+                                    span,
+                                    format!(
+                                        "cannot `free({})` because it is a borrowed alias of owned variable '{}'",
+                                        self.slot_names[s], owner_name
+                                    ),
+                                )
+                                .with_hint(format!(
+                                    "transfer ownership with `let {} = move {};` or let '{}' auto-drop at scope exit",
+                                    self.slot_names[s], owner_name, owner_name
+                                )));
+                        }
+                        _ => {}
+                    }
+                }
+                let (tptr, ptr_origin) = self.lower_expr(*ptr_expr, pre)?;
+                if matches!(ptr_origin, ExprOrigin::Arena(_)) {
+                    return Err(self
+                        .err("E0407", span, "cannot manually `free` a value allocated inside an `arena`")
+                        .with_hint("arena memory is freed automatically when the `arena` block exits"));
+                }
+                if let Some(s) = freed_slot {
+                    self.slot_states[s] = SlotState::Freed { span };
+                    // Emit free, then null out the slot so conditional merges (MaybeOwned) are null-safe!
+                    pre.push(TStmt::Expr(TExpr {
+                        kind: TExprKind::BuiltinFree {
+                            ptr_expr: Box::new(tptr),
+                            is_slice,
+                        },
+                        ty: Type::Void,
+                        span,
+                    }));
+                    pre.push(TStmt::StoreLocal {
+                        slot: s,
+                        value: TExpr {
+                            kind: TExprKind::NullLit,
+                            ty: self.slot_types[s].clone(),
+                            span,
+                        },
+                        span,
+                    });
+                    // Return a harmless no-op expression (we already emitted the free + null store)
+                    return Ok((
+                        TExpr {
+                            kind: TExprKind::IntLit(0),
+                            ty: Type::Int,
+                            span,
+                        },
+                        ExprOrigin::Unowned,
+                    ));
+                }
+                Ok((
+                    TExpr {
+                        kind: TExprKind::BuiltinFree {
+                            ptr_expr: Box::new(tptr),
+                            is_slice,
+                        },
+                        ty: Type::Void,
+                        span,
+                    },
+                    ExprOrigin::Unowned,
+                ))
+            }
+            TExprKind::NewArray { elem_ty, len, .. } => {
+                let (tlen, _) = self.lower_expr(*len, pre)?;
+                let arena_info = self.active_arena();
+                let origin = match arena_info {
+                    Some((_, depth)) => ExprOrigin::Arena(depth),
+                    None => ExprOrigin::Owned(DropKind::Ptr { zero_bytes: None }),
+                };
+                Ok((
+                    TExpr {
+                        kind: TExprKind::NewArray {
+                            elem_ty,
+                            len: Box::new(tlen),
+                            arena_slot: arena_info.map(|(s, _)| s),
+                        },
+                        ty,
+                        span,
+                    },
+                    origin,
+                ))
+            }
+            TExprKind::MakeSlice { elem_ty, len, .. } => {
+                let (tlen, _) = self.lower_expr(*len, pre)?;
+                let arena_info = self.active_arena();
+                let elem_size = elem_ty.elem_size_bytes();
+                let origin = match arena_info {
+                    Some((_, depth)) => ExprOrigin::Arena(depth),
+                    None => ExprOrigin::Owned(DropKind::Slice { elem_size }),
+                };
+                Ok((
+                    TExpr {
+                        kind: TExprKind::MakeSlice {
+                            elem_ty,
+                            len: Box::new(tlen),
+                            arena_slot: arena_info.map(|(s, _)| s),
+                        },
+                        ty,
+                        span,
+                    },
+                    origin,
+                ))
+            }
+            TExprKind::ArrayLit { elem_ty, elems, .. } => {
+                let mut telems = Vec::with_capacity(elems.len());
+                for e in elems {
+                    let (te, _) = self.lower_expr(e, pre)?;
+                    telems.push(te);
+                }
+                let arena_info = self.active_arena();
+                let elem_size = elem_ty.elem_size_bytes();
+                let origin = match arena_info {
+                    Some((_, depth)) => ExprOrigin::Arena(depth),
+                    None => ExprOrigin::Owned(DropKind::Slice { elem_size }),
+                };
+                Ok((
+                    TExpr {
+                        kind: TExprKind::ArrayLit {
+                            elem_ty,
+                            elems: telems,
+                            arena_slot: arena_info.map(|(s, _)| s),
+                        },
+                        ty,
+                        span,
+                    },
+                    origin,
+                ))
+            }
+            TExprKind::NewStruct {
+                struct_key,
+                size_bytes,
+                field_inits,
+                ..
+            } => {
+                let arena_info = self.active_arena();
+                let mut tfields = Vec::with_capacity(field_inits.len());
+                for (off, fty, fexpr) in field_inits {
+                    // Placing an owned local variable into a struct field transfers ownership into the struct!
+                    let moved_local = match fexpr.kind {
+                        TExprKind::LoadLocal(s) => Some(s),
+                        _ => None,
+                    };
+                    let (mut tf, f_origin) = self.lower_expr(fexpr, pre)?;
+                    let mut moved = false;
+                    if let Some(s) = moved_local {
+                        if matches!(
+                            self.slot_states[s],
+                            SlotState::Owned { .. } | SlotState::MaybeOwned { .. }
+                        ) {
+                            let (ms, _) = self.consume_slot(s, tf.span, pre);
+                            tf.kind = TExprKind::LoadLocal(ms);
+                            moved = true;
+                        }
+                    }
+                    // Owned struct field (`own` or `T[]`) cannot hold a non-moving borrow (would double-free!)
+                    let field_is_owned = self
+                        .layouts
+                        .get(&struct_key)
+                        .map(|l| l.owned_fields.iter().any(|(o, _)| *o == off))
+                        .unwrap_or(false);
+                    if !moved && field_is_owned {
+                        if let ExprOrigin::BorrowedFrom(owner) = f_origin {
+                            return Err(self
+                                .err(
+                                    "E0406",
+                                    tf.span,
+                                    format!(
+                                        "cannot store borrowed reference to '{}' in owned struct field",
+                                        self.slot_names[owner]
+                                    ),
+                                )
+                                .with_hint(format!(
+                                    "transfer ownership with `move {}`",
+                                    self.slot_names[owner]
+                                )));
+                        }
+                    }
+                    // If arena struct holds arena value, fine; if heap struct holds arena value -> escape!
+                    if arena_info.is_none() {
+                        if let ExprOrigin::Arena(_) = f_origin {
+                            return Err(self
+                                .err(
+                                    "E0408",
+                                    tf.span,
+                                    "cannot store arena-allocated value inside a heap-allocated struct",
+                                )
+                                .with_hint("allocate the struct inside the same `arena` block"));
+                        }
+                    }
+                    tfields.push((off, fty, tf));
+                }
+                let origin = match arena_info {
+                    Some((_, depth)) => ExprOrigin::Arena(depth),
+                    None => ExprOrigin::Owned(DropKind::Struct {
+                        key: struct_key.clone(),
+                        size_bytes,
+                    }),
+                };
+                Ok((
+                    TExpr {
+                        kind: TExprKind::NewStruct {
+                            struct_key,
+                            size_bytes,
+                            field_inits: tfields,
+                            arena_slot: arena_info.map(|(s, _)| s),
+                        },
+                        ty,
+                        span,
+                    },
+                    origin,
+                ))
+            }
+            TExprKind::Call {
+                target_sym,
+                callee_key,
+                args,
+                ret_is_i32,
+                runtime_requires,
+            } => {
+                let summary = self.summaries.get(&callee_key);
+                let mut targs = Vec::with_capacity(args.len());
+                for (idx, a) in args.into_iter().enumerate() {
+                    let consumes = summary
+                        .and_then(|s| s.consumes_param.get(idx).copied())
+                        .unwrap_or(false);
+                    let arg_slot = match a.kind {
+                        TExprKind::LoadLocal(s) => Some(s),
+                        _ => None,
+                    };
+                    let (mut ta, a_origin) = self.lower_expr(a, pre)?;
+                    if consumes {
+                        if matches!(a_origin, ExprOrigin::Arena(_)) {
+                            return Err(self
+                                .err(
+                                    "E0407",
+                                    ta.span,
+                                    "cannot pass arena-allocated value to a consuming `own`/freeing parameter",
+                                )
+                                .with_hint("arena allocations are freed automatically when the `arena` block exits"));
+                        }
+                        if let Some(s) = arg_slot {
+                            let (ms, _) = self.consume_slot(s, ta.span, pre);
+                            ta.kind = TExprKind::LoadLocal(ms);
+                        }
+                    }
+                    targs.push(ta);
+                }
+                let mut treqs = Vec::with_capacity(runtime_requires.len());
+                for (r, msg) in runtime_requires {
+                    let (tr, _) = self.lower_expr(r, pre)?;
+                    treqs.push((tr, msg));
+                }
+                let origin = if summary.map(|s| s.returns_owned).unwrap_or(false) {
+                    DropKind::from_type(&ty, self.layouts)
+                        .map(ExprOrigin::Owned)
+                        .unwrap_or(ExprOrigin::Unowned)
+                } else {
+                    ExprOrigin::Unowned
+                };
+                Ok((
+                    TExpr {
+                        kind: TExprKind::Call {
+                            target_sym,
+                            callee_key,
+                            args: targs,
+                            ret_is_i32,
+                            runtime_requires: treqs,
+                        },
+                        ty,
+                        span,
+                    },
+                    origin,
+                ))
+            }
+            TExprKind::Unary { op, expr: inner } => {
+                let (ti, _) = self.lower_expr(*inner, pre)?;
+                Ok((
+                    TExpr {
+                        kind: TExprKind::Unary {
+                            op,
+                            expr: Box::new(ti),
+                        },
+                        ty,
+                        span,
+                    },
+                    ExprOrigin::Unowned,
+                ))
+            }
+            TExprKind::Binary {
+                op,
+                lhs,
+                rhs,
+                check_div_zero,
+            } => {
+                let (tl, _) = self.lower_expr(*lhs, pre)?;
+                let (tr, _) = self.lower_expr(*rhs, pre)?;
+                Ok((
+                    TExpr {
+                        kind: TExprKind::Binary {
+                            op,
+                            lhs: Box::new(tl),
+                            rhs: Box::new(tr),
+                            check_div_zero,
+                        },
+                        ty,
+                        span,
+                    },
+                    ExprOrigin::Unowned,
+                ))
+            }
+            TExprKind::Cast {
+                expr: inner,
+                from_ty,
+                to_ty,
+            } => {
+                let (ti, origin) = self.lower_expr(*inner, pre)?;
+                // Preserve Arena and BorrowedFrom taint across pointer casts (e.g. `buf as *u8`)
+                let propagated = match origin {
+                    ExprOrigin::Arena(d) => ExprOrigin::Arena(d),
+                    ExprOrigin::BorrowedFrom(o) => ExprOrigin::BorrowedFrom(o),
+                    _ => ExprOrigin::Unowned,
+                };
+                Ok((
+                    TExpr {
+                        kind: TExprKind::Cast {
+                            expr: Box::new(ti),
+                            from_ty,
+                            to_ty,
+                        },
+                        ty,
+                        span,
+                    },
+                    propagated,
+                ))
+            }
+            TExprKind::BuiltinPrint { newline, args } => {
+                let mut targs = Vec::with_capacity(args.len());
+                for a in args {
+                    let (ta, _) = self.lower_expr(a, pre)?;
+                    targs.push(ta);
+                }
+                Ok((
+                    TExpr {
+                        kind: TExprKind::BuiltinPrint {
+                            newline,
+                            args: targs,
+                        },
+                        ty,
+                        span,
+                    },
+                    ExprOrigin::Unowned,
+                ))
+            }
+            TExprKind::IndexLoad {
+                base,
+                index,
+                elem_ty,
+                is_slice,
+                check_bounds,
+            } => {
+                let (tb, _) = self.lower_expr(*base, pre)?;
+                let (ti, _) = self.lower_expr(*index, pre)?;
+                Ok((
+                    TExpr {
+                        kind: TExprKind::IndexLoad {
+                            base: Box::new(tb),
+                            index: Box::new(ti),
+                            elem_ty,
+                            is_slice,
+                            check_bounds,
+                        },
+                        ty,
+                        span,
+                    },
+                    ExprOrigin::Unowned,
+                ))
+            }
+            TExprKind::FieldLoad {
+                base,
+                offset,
+                field_ty,
+            } => {
+                let (tb, b_origin) = self.lower_expr(*base, pre)?;
+                let propagated = match b_origin {
+                    ExprOrigin::Arena(d) => ExprOrigin::Arena(d),
+                    _ => ExprOrigin::Unowned,
+                };
+                Ok((
+                    TExpr {
+                        kind: TExprKind::FieldLoad {
+                            base: Box::new(tb),
+                            offset,
+                            field_ty,
+                        },
+                        ty,
+                        span,
+                    },
+                    propagated,
+                ))
+            }
+            TExprKind::SliceLen { slice } => {
+                let (ts, _) = self.lower_expr(*slice, pre)?;
+                Ok((
+                    TExpr {
+                        kind: TExprKind::SliceLen {
+                            slice: Box::new(ts),
+                        },
+                        ty,
+                        span,
+                    },
+                    ExprOrigin::Unowned,
+                ))
+            }
+            TExprKind::SlicePtr { slice } => {
+                let (ts, origin) = self.lower_expr(*slice, pre)?;
+                let propagated = match origin {
+                    ExprOrigin::Arena(d) => ExprOrigin::Arena(d),
+                    ExprOrigin::BorrowedFrom(o) => ExprOrigin::BorrowedFrom(o),
+                    _ => ExprOrigin::Unowned,
+                };
+                Ok((
+                    TExpr {
+                        kind: TExprKind::SlicePtr {
+                            slice: Box::new(ts),
+                        },
+                        ty,
+                        span,
+                    },
+                    propagated,
+                ))
+            }
+            leaf @ (TExprKind::IntLit(_)
+            | TExprKind::EncodedInt(_)
+            | TExprKind::FloatLit(_)
+            | TExprKind::BoolLit(_)
+            | TExprKind::StrLit(_)
+            | TExprKind::EncryptedStr { .. }
+            | TExprKind::NullLit) => Ok((
+                TExpr {
+                    kind: leaf,
+                    ty,
+                    span,
+                },
+                ExprOrigin::Unowned,
+            )),
+        }
+    }
+
+    fn check_slot_usable(&self, slot: usize, span: Span) -> Result<(), CompileError> {
+        match &self.slot_states[slot] {
+            SlotState::Freed { span: freed_at } => Err(self
+                .err(
+                    "E0406",
+                    span,
+                    format!(
+                        "use after free of '{}' (freed at line {})",
+                        self.slot_names[slot], freed_at.line
+                    ),
+                )
+                .with_hint("do not access a value after `free(...)`; or let QED free it automatically at scope exit")),
+            SlotState::Moved { span: moved_at } => Err(self
+                .err(
+                    "E0406",
+                    span,
+                    format!(
+                        "use of moved value '{}' (ownership transferred at line {})",
+                        self.slot_names[slot], moved_at.line
+                    ),
+                )
+                .with_hint("value ownership was moved; borrow it instead of moving if you still need it here")),
+            SlotState::BorrowedFrom { owner } => match &self.slot_states[*owner] {
+                SlotState::Freed { span: freed_at } => Err(self
+                    .err(
+                        "E0406",
+                        span,
+                        format!(
+                            "use of dangling reference '{}' (owner '{}' was freed at line {})",
+                            self.slot_names[slot], self.slot_names[*owner], freed_at.line
+                        ),
+                    )
+                    .with_hint("do not use a borrowed alias after its owner is freed or overwritten")),
+                SlotState::Moved { span: moved_at } => Err(self
+                    .err(
+                        "E0406",
+                        span,
+                        format!(
+                            "use of invalidated reference '{}' (owner '{}' was moved at line {})",
+                            self.slot_names[slot], self.slot_names[*owner], moved_at.line
+                        ),
+                    )
+                    .with_hint("do not use a borrowed alias after its owner's ownership was moved")),
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    fn is_owned_struct_field(&self, base_ty: &Type, offset: usize) -> bool {
+        if let Type::Pointer(inner) = base_ty {
+            if let Type::Struct(Some(m), sname) = inner.as_ref() {
+                let key = format!("{}::{}", m, sname);
+                if let Some(layout) = self.layouts.get(&key) {
+                    return layout.owned_fields.iter().any(|(off, _)| *off == offset);
+                }
+            }
+        }
+        false
+    }
+
+    fn lower_store_field(
+        &mut self,
+        base: TExpr,
+        offset: usize,
+        field_ty: Type,
+        value: TExpr,
+        span: Span,
+    ) -> Result<Vec<TStmt>, CompileError> {
+        let mut pre = Vec::new();
+        let base_local = match base.kind {
+            TExprKind::LoadLocal(s) => Some(s),
+            _ => None,
+        };
+        let val_local = match value.kind {
+            TExprKind::LoadLocal(s) => Some(s),
+            _ => None,
+        };
+
+        let (tbase, base_origin) = self.lower_expr(base, &mut pre)?;
+        let (mut tval, val_origin) = self.lower_expr(value, &mut pre)?;
+        self.check_store_arena_escape(&base_origin, &val_origin, span)?;
+
+        let field_is_owned = self.is_owned_struct_field(&tbase.ty, offset);
+
+        // Assigning an owned local directly into a struct field transfers ownership into the struct
+        let mut moved_val = false;
+        if let Some(vs) = val_local {
+            if matches!(
+                self.slot_states[vs],
+                SlotState::Owned { .. } | SlotState::MaybeOwned { .. }
+            ) {
+                let (ms, _) = self.consume_slot(vs, span, &mut pre);
+                tval.kind = TExprKind::LoadLocal(ms);
+                moved_val = true;
+            }
+        }
+        if !moved_val {
+            self.check_store_borrow_escape(
+                base_local,
+                &base_origin,
+                &val_origin,
+                field_is_owned,
+                span,
+            )?;
+        }
+
+        // If overwriting an owned field (`own *T` or `T[]`) of a non-arena struct, drop the old value first!
+        if field_is_owned && !matches!(base_origin, ExprOrigin::Arena(_)) {
+            if let Some(fdrop) = DropKind::from_type(&field_ty, self.layouts) {
+                let base_ty = tbase.ty.clone();
+                let base_tmp = self.alloc_temp_slot("__field_base", base_ty.clone());
+                let val_tmp = self.alloc_temp_slot("__field_val", field_ty.clone());
+                let old_tmp = self.alloc_temp_slot("__field_old", field_ty.clone());
+
+                pre.push(TStmt::StoreLocal {
+                    slot: base_tmp,
+                    value: tbase,
+                    span,
+                });
+                pre.push(TStmt::StoreLocal {
+                    slot: val_tmp,
+                    value: tval,
+                    span,
+                });
+                pre.push(TStmt::StoreLocal {
+                    slot: old_tmp,
+                    value: TExpr {
+                        kind: TExprKind::FieldLoad {
+                            base: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(base_tmp),
+                                ty: base_ty.clone(),
+                                span,
+                            }),
+                            offset,
+                            field_ty: field_ty.clone(),
+                        },
+                        ty: field_ty.clone(),
+                        span,
+                    },
+                    span,
+                });
+
+                let drop_stmts = self.build_drop_for_kind(old_tmp, &fdrop, 0);
+                if !drop_stmts.is_empty() {
+                    let not_same = TExpr {
+                        kind: TExprKind::Binary {
+                            op: BinOp::Neq,
+                            lhs: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(old_tmp),
+                                ty: field_ty.clone(),
+                                span,
+                            }),
+                            rhs: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(val_tmp),
+                                ty: field_ty.clone(),
+                                span,
+                            }),
+                            check_div_zero: false,
+                        },
+                        ty: Type::Bool,
+                        span,
+                    };
+                    pre.push(TStmt::If {
+                        cond: not_same,
+                        then_body: drop_stmts,
+                        else_body: None,
+                        span,
+                    });
+                }
+
+                pre.push(TStmt::StoreField {
+                    base: TExpr {
+                        kind: TExprKind::LoadLocal(base_tmp),
+                        ty: base_ty,
+                        span,
+                    },
+                    offset,
+                    field_ty,
+                    value: TExpr {
+                        kind: TExprKind::LoadLocal(val_tmp),
+                        ty: self.slot_types[val_tmp].clone(),
+                        span,
+                    },
+                    span,
+                });
+                return Ok(pre);
+            }
+        }
+
+        pre.push(TStmt::StoreField {
+            base: tbase,
+            offset,
+            field_ty,
+            value: tval,
+            span,
+        });
+        Ok(pre)
+    }
+
+    fn check_store_borrow_escape(
+        &self,
+        base_local: Option<usize>,
+        base_origin: &ExprOrigin,
+        val_origin: &ExprOrigin,
+        target_is_owned: bool,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        let ExprOrigin::BorrowedFrom(owner) = val_origin else {
+            return Ok(());
+        };
+        if target_is_owned {
+            return Err(self
+                .err(
+                    "E0406",
+                    span,
+                    format!(
+                        "cannot store borrowed reference to '{}' into an owning field",
+                        self.slot_names[*owner]
+                    ),
+                )
+                .with_hint(format!(
+                    "transfer ownership with `move {}`",
+                    self.slot_names[*owner]
+                )));
+        }
+        let owner_depth = self.slot_decl_depth.get(*owner).copied().flatten().unwrap_or(0);
+        // Determine whether `base` can outlive `owner`:
+        // - If `base` is an unowned parameter/external pointer, it outlives EVERY local variable.
+        // - If `base` is a local owned/arena variable, compare declaration scope depths.
+        let base_lives_longer = match (base_local, base_origin) {
+            (Some(b), _)
+                if matches!(
+                    self.slot_states[b],
+                    SlotState::Owned { .. } | SlotState::MaybeOwned { .. } | SlotState::Arena { .. }
+                ) =>
+            {
+                let b_depth = self.slot_decl_depth.get(b).copied().flatten().unwrap_or(0);
+                b_depth < owner_depth
+            }
+            (_, ExprOrigin::BorrowedFrom(b_owner)) => {
+                let b_depth = self
+                    .slot_decl_depth
+                    .get(*b_owner)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(0);
+                b_depth < owner_depth
+            }
+            _ => true,
+        };
+        if base_lives_longer {
+            return Err(self
+                .err(
+                    "E0406",
+                    span,
+                    format!(
+                        "borrowed value '{}' does not live long enough to be stored here",
+                        self.slot_names[*owner]
+                    ),
+                )
+                .with_hint(format!(
+                    "transfer ownership with `move {}`",
+                    self.slot_names[*owner]
+                )));
+        }
+        Ok(())
+    }
+
+    fn consume_slot(
+        &mut self,
+        slot: usize,
+        span: Span,
+        pre: &mut Vec<TStmt>,
+    ) -> (usize, ExprOrigin) {
+        let prev = self.slot_states[slot].clone();
+        match prev {
+            SlotState::Owned { drop } | SlotState::MaybeOwned { drop } => {
+                // Save pointer into a temp slot and null out `slot` so conditional merges are null-safe!
+                let ty = self.slot_types[slot].clone();
+                let tmp = self.alloc_temp_slot("__moved", ty.clone());
+                pre.push(TStmt::StoreLocal {
+                    slot: tmp,
+                    value: TExpr {
+                        kind: TExprKind::LoadLocal(slot),
+                        ty: ty.clone(),
+                        span,
+                    },
+                    span,
+                });
+                pre.push(TStmt::StoreLocal {
+                    slot,
+                    value: TExpr {
+                        kind: TExprKind::NullLit,
+                        ty,
+                        span,
+                    },
+                    span,
+                });
+                self.slot_states[slot] = SlotState::Moved { span };
+                (tmp, ExprOrigin::Owned(drop))
+            }
+            SlotState::Arena { scope_depth } => {
+                self.slot_states[slot] = SlotState::Moved { span };
+                (slot, ExprOrigin::Arena(scope_depth))
+            }
+            _ => (slot, ExprOrigin::Unowned),
+        }
+    }
+
+    fn check_store_arena_escape(
+        &self,
+        base_origin: &ExprOrigin,
+        val_origin: &ExprOrigin,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        if let ExprOrigin::Arena(val_depth) = val_origin {
+            let allowed = match base_origin {
+                ExprOrigin::Arena(base_depth) => *base_depth >= *val_depth,
+                _ => false,
+            };
+            if !allowed {
+                return Err(self
+                    .err(
+                        "E0408",
+                        span,
+                        "arena-allocated value cannot be stored into outer/heap memory",
+                    )
+                    .with_hint("allocate both containers in the same `arena` or use heap allocation"));
+            }
+        }
+        Ok(())
+    }
+
+    fn merge_loop_states(&mut self, before: &[SlotState]) {
+        for i in 0..before.len() {
+            self.slot_states[i] = merge_slot_states(&before[i], &self.slot_states[i]);
+        }
+    }
+
+    fn emit_scope_cleanups(&mut self, depth: usize) -> Vec<TStmt> {
+        let cleanups = self.scopes[depth].cleanups.clone();
+        let mut out = Vec::new();
+        for item in cleanups.into_iter().rev() {
+            match item {
+                ScopeCleanup::DropSlot(slot) => {
+                    let st = self.slot_states[slot].clone();
+                    if matches!(st, SlotState::Owned { .. } | SlotState::MaybeOwned { .. }) {
+                        out.extend(self.build_drop_for_slot(slot, &st));
+                    }
+                }
+                ScopeCleanup::DeferStmt(stmt) => {
+                    if let Ok(lowered) = self.lower_stmt(stmt) {
+                        out.extend(lowered);
+                    }
+                }
+                ScopeCleanup::DestroyArena(arena_slot) => {
+                    out.push(TStmt::ArenaDestroy {
+                        arena_slot,
+                        zeroize: self.cfg.zeroize,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn emit_all_scopes_cleanups(&mut self) -> Vec<TStmt> {
+        let mut out = Vec::new();
+        for depth in (0..self.scopes.len()).rev() {
+            out.extend(self.emit_scope_cleanups(depth));
+        }
+        out
+    }
+
+    fn emit_loop_exit_cleanups(&mut self) -> Vec<TStmt> {
+        let mut out = Vec::new();
+        for depth in (0..self.scopes.len()).rev() {
+            out.extend(self.emit_scope_cleanups(depth));
+            if self.scopes[depth].is_loop_body {
+                break;
+            }
+        }
+        out
+    }
+
+    fn build_drop_for_slot(&mut self, slot: usize, state: &SlotState) -> Vec<TStmt> {
+        let drop = match state {
+            SlotState::Owned { drop } | SlotState::MaybeOwned { drop } => drop.clone(),
+            _ => return Vec::new(),
+        };
+        self.build_drop_for_kind(slot, &drop, 0)
+    }
+
+    fn build_drop_for_kind(&mut self, slot: usize, drop: &DropKind, depth: usize) -> Vec<TStmt> {
+        if depth > 16 {
+            return Vec::new();
+        }
+        match drop {
+            DropKind::Ptr { zero_bytes } => vec![TStmt::DropPtr {
+                slot,
+                zero_bytes: if self.cfg.zeroize { *zero_bytes } else { None },
+            }],
+            DropKind::Slice { elem_size } => vec![TStmt::DropSlice {
+                slot,
+                elem_size: *elem_size,
+                zeroize: self.cfg.zeroize,
+            }],
+            DropKind::Struct { key, size_bytes } => {
+                let owned_fields = self
+                    .layouts
+                    .get(key)
+                    .map(|l| l.owned_fields.clone())
+                    .unwrap_or_default();
+
+                if owned_fields.is_empty() {
+                    return vec![TStmt::DropPtr {
+                        slot,
+                        zero_bytes: if self.cfg.zeroize {
+                            Some(*size_bytes)
+                        } else {
+                            None
+                        },
+                    }];
+                }
+
+                // Deep recursive drop: if slot != null { drop owned fields; free(slot); }
+                let mut body = Vec::new();
+                for (offset, fty) in owned_fields {
+                    if let Some(fdrop) = DropKind::from_type(&fty, self.layouts) {
+                        let fslot = self.alloc_temp_slot("__drop_field", fty.clone());
+                        body.push(TStmt::StoreLocal {
+                            slot: fslot,
+                            value: TExpr {
+                                kind: TExprKind::FieldLoad {
+                                    base: Box::new(TExpr {
+                                        kind: TExprKind::LoadLocal(slot),
+                                        ty: self.slot_types[slot].clone(),
+                                        span: Span::dummy(),
+                                    }),
+                                    offset,
+                                    field_ty: fty,
+                                },
+                                ty: self.slot_types[fslot].clone(),
+                                span: Span::dummy(),
+                            },
+                            span: Span::dummy(),
+                        });
+                        body.extend(self.build_drop_for_kind(fslot, &fdrop, depth + 1));
+                    }
+                }
+                body.push(TStmt::DropPtr {
+                    slot,
+                    zero_bytes: if self.cfg.zeroize {
+                        Some(*size_bytes)
+                    } else {
+                        None
+                    },
+                });
+
+                let not_null = TExpr {
+                    kind: TExprKind::Binary {
+                        op: BinOp::Neq,
+                        lhs: Box::new(TExpr {
+                            kind: TExprKind::LoadLocal(slot),
+                            ty: self.slot_types[slot].clone(),
+                            span: Span::dummy(),
+                        }),
+                        rhs: Box::new(TExpr {
+                            kind: TExprKind::NullLit,
+                            ty: self.slot_types[slot].clone(),
+                            span: Span::dummy(),
+                        }),
+                        check_div_zero: false,
+                    },
+                    ty: Type::Bool,
+                    span: Span::dummy(),
+                };
+                vec![TStmt::If {
+                    cond: not_null,
+                    then_body: body,
+                    else_body: None,
+                    span: Span::dummy(),
+                }]
+            }
+        }
+    }
+}
+
+fn extract_returned_local_slot(expr: &TExpr) -> Option<usize> {
+    match &expr.kind {
+        TExprKind::LoadLocal(s) | TExprKind::Move { slot: s } => Some(*s),
+        TExprKind::Cast { expr: inner, .. } => extract_returned_local_slot(inner),
+        _ => None,
+    }
+}
+
+fn ends_with_terminator(stmts: &[TStmt]) -> bool {
+    match stmts.last() {
+        Some(TStmt::Return { .. } | TStmt::Break | TStmt::Continue) => true,
+        Some(TStmt::Block(inner)) => ends_with_terminator(inner),
+        Some(TStmt::If {
+            then_body,
+            else_body: Some(eb),
+            ..
+        }) => ends_with_terminator(then_body) && ends_with_terminator(eb),
+        _ => false,
+    }
+}

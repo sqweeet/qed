@@ -50,10 +50,15 @@ impl Target {
     }
 }
 
-pub fn emit_asm(program: &CheckedProgram, target: Target, test_mode: bool) -> String {
+pub fn emit_asm(
+    program: &CheckedProgram,
+    target: Target,
+    test_mode: bool,
+    opt_enabled: bool,
+) -> String {
     match target {
-        Target::Arm64Macos => arm64::emit_arm64_macos(program, test_mode),
-        Target::X86_64Linux => x86_64::emit_x86_64_linux(program, test_mode),
+        Target::Arm64Macos => arm64::emit_arm64_macos(program, test_mode, opt_enabled),
+        Target::X86_64Linux => x86_64::emit_x86_64_linux(program, test_mode, opt_enabled),
     }
 }
 

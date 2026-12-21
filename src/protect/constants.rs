@@ -91,13 +91,20 @@ fn obfuscate_stmt_constants(stmt: &mut TStmt, rng: &mut Prng) {
                 obfuscate_expr(&mut ens.expr, rng);
             }
         }
-        TStmt::Block(stmts) => obfuscate_stmts_constants(stmts, rng),
+        TStmt::Block(stmts) | TStmt::Arena { body: stmts, .. } => {
+            obfuscate_stmts_constants(stmts, rng)
+        }
+        TStmt::Defer { stmt: inner, .. } => obfuscate_stmt_constants(inner, rng),
         TStmt::StateMachine { blocks, .. } => {
             for blk in blocks.iter_mut() {
                 obfuscate_block(blk, rng);
             }
         }
-        TStmt::Break | TStmt::Continue => {}
+        TStmt::Break
+        | TStmt::Continue
+        | TStmt::ArenaDestroy { .. }
+        | TStmt::DropPtr { .. }
+        | TStmt::DropSlice { .. } => {}
     }
 }
 
@@ -160,6 +167,7 @@ fn obfuscate_expr(expr: &mut TExpr, rng: &mut Prng) {
         | TExprKind::StrLit(_)
         | TExprKind::EncryptedStr { .. }
         | TExprKind::NullLit
-        | TExprKind::LoadLocal(_) => {}
+        | TExprKind::LoadLocal(_)
+        | TExprKind::Move { .. } => {}
     }
 }

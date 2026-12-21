@@ -668,8 +668,12 @@ fn main() -> int {
         "dead code after return was not eliminated!"
     );
     assert!(
-        opt_asm.contains("lsl x0, x0, #3") || opt_asm.contains("shl rax, 3"),
-        "expected x * 8 to be strength-reduced to shift by 3!"
+        !opt_asm.contains("mul ") && !opt_asm.contains("imul "),
+        "expected x * 8 to be strength-reduced (no mul/imul instruction)!"
+    );
+    assert!(
+        opt_asm.contains("lsl") || opt_asm.contains("shl"),
+        "expected shift instruction for x * 8!"
     );
 
     let (c1, out_opt) = compile_and_run(&dir, "main.qed", BuildOptions::default());
@@ -745,6 +749,801 @@ fn main() -> int {
     assert!(out.status.success(), "hardened binary crashed: {:?}", out);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(stdout, "QED_SUPER_SECRET_TOKEN_998877 true 1307\n");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_smart_memory_raii_auto_drop_deep_struct_and_conditional_free() {
+    let dir = temp_test_dir("smart_raii");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+struct Bag {
+    items: int[];
+    own raw: *int;
+    tag: int;
+}
+
+fn make_bag(tag: int) -> *Bag {
+    let items = [10, 20, 30];
+    let raw = new int[2];
+    raw[0] = tag;
+    raw[1] = tag * 2;
+    return new Bag { items: items, raw: raw, tag: tag };
+}
+
+fn consume_slice(own s: int[]) -> int {
+    return s[0] + s[1];
+}
+
+fn test_cond_free(do_free: bool) -> int {
+    let a = [7, 8, 9];
+    let res = a[0] + a[2];
+    if do_free {
+        free(a);
+    }
+    return res;
+}
+
+fn main() -> int {
+    // Deep struct auto-drop (no manual free needed!)
+    let b = make_bag(5);
+    let total = b.items[0] + b.items[1] + b.items[2] + b.raw[0] + b.raw[1];
+
+    // Move + own parameter consumption
+    let s1 = [100, 200];
+    let s2 = move s1;
+    let c = consume_slice(s2);
+
+    // Reassignment drops old owned value automatically without leaking
+    let buf = [1, 2];
+    buf = [3, 4, 5];
+    let r = buf[0] + buf[2];
+
+    // Conditional free must neither leak nor double-free!
+    let cf1 = test_cond_free(true);
+    let cf2 = test_cond_free(false);
+
+    println(total, c, r, cf1, cf2);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    // Test both normal mode and --safe (with zeroize before free!)
+    let (c1, out1) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(c1, 0);
+    assert_eq!(out1, "75 300 8 16 16\n");
+
+    let (c2, out2) = compile_and_run(
+        &dir,
+        "main.qed",
+        BuildOptions {
+            protect: ProtectConfig {
+                enabled: true,
+                seed: Some(123),
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(c2, 0);
+    assert_eq!(out2, "75 300 8 16 16\n");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_defer_lifo_on_return_break_and_continue() {
+    let dir = temp_test_dir("defer_lifo");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+fn early_ret() -> int {
+    let arr = [40, 2];
+    defer println("D1");
+    defer println("D2");
+    if arr[0] == 40 {
+        defer println("D3");
+        return arr[0] + arr[1];
+    }
+    return 0;
+}
+
+fn main() -> int {
+    let v = early_ret();
+    println("RET", v);
+
+    for (let i = 0; i < 3; i += 1) {
+        defer println("L", i);
+        if i == 1 {
+            continue;
+        }
+        if i == 2 {
+            break;
+        }
+        println("B", i);
+    }
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    // early_ret runs D3, D2, D1 in LIFO order before returning 42;
+    // loop runs: B 0, L 0 (normal), L 1 (continue), L 2 (break)
+    assert_eq!(out, "D3\nD2\nD1\nRET 42\nB 0\nL 0\nL 1\nL 2\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_arena_bump_allocator_multichunk_and_safe_zeroize() {
+    let dir = temp_test_dir("arena_bump");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+struct Node {
+    val: int;
+    next: *Node;
+}
+
+fn run_arena() -> int {
+    let sum = 0;
+    arena scratch {
+        // Allocate > 100KB across multiple chunks (default chunk = 64KB)
+        let head: *Node = null;
+        for (let i = 0; i < 5000; i += 1) {
+            let n = new Node { val: i, next: head };
+            head = n;
+        }
+        let cur = head;
+        while cur != null {
+            sum += cur.val;
+            cur = cur.next;
+        }
+
+        // Also allocate slices & raw arrays in the same arena
+        let sl = [1, 2, 3, 4];
+        prove(sl.len == 4);
+        let big = make int[2000];
+        big[1999] = 77;
+        sum += sl[0] + sl[3] + big[1999];
+    }
+    return sum;
+}
+
+fn main() -> int {
+    println(run_arena());
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    // Verify in --strict mode + run normal AND --safe (arena zeroize!)
+    let (c1, out1) = compile_and_run(
+        &dir,
+        "main.qed",
+        BuildOptions {
+            verify_mode: Some(VerifyMode::Strict),
+            ..Default::default()
+        },
+    );
+    assert_eq!(c1, 0);
+    // sum(0..5000) = 4999*5000/2 = 12497500; + 1 + 4 + 77 = 12497582
+    assert_eq!(out1, "12497582\n");
+
+    let (c2, out2) = compile_and_run(
+        &dir,
+        "main.qed",
+        BuildOptions {
+            verify_mode: Some(VerifyMode::Strict),
+            protect: ProtectConfig {
+                enabled: true,
+                seed: Some(909),
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(c2, 0);
+    assert_eq!(out2, "12497582\n");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_compile_time_memory_safety_errors_uaf_double_free_and_arena_escape() {
+    let dir = temp_test_dir("mem_errors");
+
+    // 1. Use-After-Free (E0406)
+    fs::write(
+        dir.join("uaf.qed"),
+        r#"
+fn main() -> int {
+    let a = [1, 2, 3];
+    free(a);
+    return a[0];
+}
+"#,
+    )
+    .unwrap();
+    let e_uaf = qed::verify_file(&dir.join("uaf.qed"), VerifyMode::Hybrid, true)
+        .expect_err("use-after-free must fail at compile time");
+    assert_eq!(e_uaf.code, "E0406");
+
+    // 2. Use-After-Move (E0406)
+    fs::write(
+        dir.join("uam.qed"),
+        r#"
+fn main() -> int {
+    let a = [1, 2, 3];
+    let b = move a;
+    return a[0] + b[0];
+}
+"#,
+    )
+    .unwrap();
+    let e_uam = qed::verify_file(&dir.join("uam.qed"), VerifyMode::Hybrid, true)
+        .expect_err("use-after-move must fail at compile time");
+    assert_eq!(e_uam.code, "E0406");
+
+    // 3. Double-Free (E0407)
+    fs::write(
+        dir.join("dfree.qed"),
+        r#"
+fn main() -> int {
+    let a = [1, 2, 3];
+    free(a);
+    free(a);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let e_df = qed::verify_file(&dir.join("dfree.qed"), VerifyMode::Hybrid, true)
+        .expect_err("double-free must fail at compile time");
+    assert_eq!(e_df.code, "E0407");
+
+    // 4. Arena Escape via return (E0408)
+    fs::write(
+        dir.join("esc_ret.qed"),
+        r#"
+fn leak() -> int[] {
+    arena tmp {
+        let a = [1, 2, 3];
+        return a;
+    }
+    return [0];
+}
+fn main() -> int { return 0; }
+"#,
+    )
+    .unwrap();
+    let e_esc1 = qed::verify_file(&dir.join("esc_ret.qed"), VerifyMode::Hybrid, true)
+        .expect_err("returning arena slice must fail with E0408");
+    assert_eq!(e_esc1.code, "E0408");
+
+    // 5. Arena Escape via outer variable assignment (E0408)
+    fs::write(
+        dir.join("esc_var.qed"),
+        r#"
+fn main() -> int {
+    let outer: *int = null;
+    arena tmp {
+        let inner = new int[4];
+        outer = inner;
+    }
+    return outer[0];
+}
+"#,
+    )
+    .unwrap();
+    let e_esc2 = qed::verify_file(&dir.join("esc_var.qed"), VerifyMode::Hybrid, true)
+        .expect_err("assigning arena pointer to outer variable must fail with E0408");
+    assert_eq!(e_esc2.code, "E0408");
+
+    // 6. Manual free of arena allocation (E0407)
+    fs::write(
+        dir.join("free_arena.qed"),
+        r#"
+fn main() -> int {
+    arena tmp {
+        let a = [1, 2, 3];
+        free(a);
+    }
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let e_fa = qed::verify_file(&dir.join("free_arena.qed"), VerifyMode::Hybrid, true)
+        .expect_err("manual free of arena allocation must fail with E0407");
+    assert_eq!(e_fa.code, "E0407");
+
+    // 7. Freeing a borrowed alias of an owned variable (E0407)
+    fs::write(
+        dir.join("free_alias.qed"),
+        r#"
+fn main() -> int {
+    let head = [1, 2, 3];
+    let alias = head;
+    free(alias);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let e_alias = qed::verify_file(&dir.join("free_alias.qed"), VerifyMode::Hybrid, true)
+        .expect_err("freeing borrowed alias must fail with E0407");
+    assert_eq!(e_alias.code, "E0407");
+
+    // 8. Escaping borrow into outer variable (E0406)
+    fs::write(
+        dir.join("escape_outer.qed"),
+        r#"
+fn main() -> int {
+    let keep = new float[4];
+    {
+        let a = new float[4];
+        a[0] = 42.5;
+        keep = a;
+    }
+    println(keep[0]);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let e_outer = qed::verify_file(&dir.join("escape_outer.qed"), VerifyMode::Hybrid, true)
+        .expect_err("storing inner borrow into outer variable must fail with E0406");
+    assert_eq!(e_outer.code, "E0406");
+
+    // 9. Dangling alias after owner freed or overwritten (E0406)
+    fs::write(
+        dir.join("dangling_alias.qed"),
+        r#"
+fn main() -> int {
+    let a = [10, 20];
+    let b = a;
+    free(a);
+    return b[0];
+}
+"#,
+    )
+    .unwrap();
+    let e_dang = qed::verify_file(&dir.join("dangling_alias.qed"), VerifyMode::Hybrid, true)
+        .expect_err("reading alias after owner freed must fail with E0406");
+    assert_eq!(e_dang.code, "E0406");
+
+    // 10. Returning borrowed alias / local slice.ptr (E0406)
+    fs::write(
+        dir.join("ret_borrow.qed"),
+        r#"
+fn bad_ret() -> *int {
+    let a = [1, 2, 3];
+    return a.ptr;
+}
+fn main() -> int { return 0; }
+"#,
+    )
+    .unwrap();
+    let e_rb = qed::verify_file(&dir.join("ret_borrow.qed"), VerifyMode::Hybrid, true)
+        .expect_err("returning pointer into local owned slice must fail with E0406");
+    assert_eq!(e_rb.code, "E0406");
+
+    // 11. Using local after moving it into a struct field (E0406)
+    fs::write(
+        dir.join("uam_field.qed"),
+        r#"
+struct View { p: *float; }
+fn fill(v: *View) -> float {
+    let tmp = new float[4];
+    tmp[0] = 3.5;
+    v.p = tmp;
+    return tmp[0];
+}
+fn main() -> int { return 0; }
+"#,
+    )
+    .unwrap();
+    let e_uam_f = qed::verify_file(&dir.join("uam_field.qed"), VerifyMode::Hybrid, true)
+        .expect_err("reading local after moving it into struct field must fail with E0406");
+    assert_eq!(e_uam_f.code, "E0406");
+
+    // 12. Storing non-moving borrow alias into external struct field (E0406)
+    fs::write(
+        dir.join("borrow_into_field.qed"),
+        r#"
+struct View { p: *float; }
+fn fill(v: *View) {
+    let tmp = new float[4];
+    let alias = tmp;
+    v.p = alias;
+}
+fn main() -> int { return 0; }
+"#,
+    )
+    .unwrap();
+    let e_bf = qed::verify_file(&dir.join("borrow_into_field.qed"), VerifyMode::Hybrid, true)
+        .expect_err("storing borrowed alias into external struct field must fail with E0406");
+    assert_eq!(e_bf.code, "E0406");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_move_to_outer_var_field_transfer_and_own_field_overwrite_drop() {
+    let dir = temp_test_dir("mem_fixes");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+struct Holder {
+    own p: *float;
+    items: int[];
+}
+
+fn fill_holder(h: *Holder) {
+    let tmp = new float[4];
+    tmp[0] = 123.5;
+    h.p = tmp; // moves ownership into h.p (old h.p dropped, tmp NOT freed on return!)
+}
+
+fn main() -> int {
+    // 1. Explicit `keep = move a;` safely transfers ownership out of inner scope
+    let keep = new float[4];
+    keep[0] = 1.0;
+    {
+        let a = new float[4];
+        a[0] = 77.25;
+        keep = move a;
+    }
+
+    // 2. Field transfer from helper + clobbering allocation to prove no UAF!
+    let h = new Holder { p: new float[4], items: [1, 2] };
+    fill_holder(h);
+    let clobber = new float[4];
+    clobber[0] = 999.0;
+    let after_fill = h.p[0];
+
+    // 3. Overwriting own pointer & slice fields in a loop drops old values (no leak!)
+    for (let i = 0; i < 500; i += 1) {
+        let next = new float[8];
+        next[0] = (i as float) + 0.5;
+        h.p = next;
+        h.items = [i, i + 1];
+    }
+
+    // 4. Self-assignment of own field must NOT UAF!
+    h.p = h.p;
+
+    println(keep[0], after_fill, h.p[0], h.items[0], h.items[1], clobber[0]);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    // Verify generated asm for `main` drops old fields on overwrite (contains `_free` / `free@PLT`)
+    let (asm, _) = qed::compile_to_asm(
+        &dir.join("main.qed"),
+        VerifyMode::Hybrid,
+        false,
+        &ProtectConfig::default(),
+    )
+    .unwrap();
+    let free_calls = asm.matches("bl _free").count() + asm.matches("call free@PLT").count();
+    assert!(
+        free_calls >= 4,
+        "expected field overwrite drops to emit free calls, found only {}",
+        free_calls
+    );
+
+    let (c1, out1) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(c1, 0);
+    assert_eq!(out1, "77.25 123.5 499.5 499 500 999\n");
+
+    let (c2, out2) = compile_and_run(
+        &dir,
+        "main.qed",
+        BuildOptions {
+            protect: ProtectConfig {
+                enabled: true,
+                seed: Some(777),
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(c2, 0);
+    assert_eq!(out2, "77.25 123.5 499.5 499 500 999\n");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_optimizer_tail_recursion_o1_stack_and_accumulator_tco() {
+    let dir = temp_test_dir("opt_tco");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+fn sum_tail(n: int, acc: int) -> int {
+    if n <= 0 { return acc; }
+    return sum_tail(n - 1, acc + (n ^ 7));
+}
+
+fn gcd(a: int, b: int) -> int {
+    if b == 0 { return a; }
+    return gcd(b, a % b);
+}
+
+fn fact(n: int) -> int {
+    if n <= 1 { return 1; }
+    return n * fact(n - 1);
+}
+
+fn fib(n: int) -> int {
+    if n <= 1 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main() -> int {
+    // 500,000 depth would easily overflow a thread stack without TCO!
+    println(sum_tail(500000, 0), gcd(1071, 462), fact(12), fib(20));
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    let (opt_asm, _) = qed::compile_to_asm_with_opt(
+        &dir.join("main.qed"),
+        Target::host(),
+        VerifyMode::Hybrid,
+        false,
+        &OptConfig { enabled: true },
+        &ProtectConfig::default(),
+    )
+    .unwrap();
+
+    // Verify sum_tail, gcd, and fact were converted into iterative loops with zero self-calls
+    for fn_name in ["sum_tail", "gcd", "fact"] {
+        let marker = format!("__{}:", fn_name);
+        let start = opt_asm
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing function {} in asm", fn_name));
+        let rest = &opt_asm[start + marker.len()..];
+        let body = rest.split("\n\n").next().unwrap_or(rest);
+        assert!(
+            !body.contains(&format!("bl _qed_m0_main__{}", fn_name))
+                && !body.contains(&format!("call qed_m0_main__{}", fn_name)),
+            "expected {} to have self-recursion eliminated by TCO!\n{}",
+            fn_name,
+            body
+        );
+    }
+
+    let (code, out_opt) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    // sum(n ^ 7 for n in 1..=500000) = 500000*499999/2 - (0^7) + (500000^7) = 125000250000
+    assert_eq!(out_opt, "125000250000 21 479001600 6765\n");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_optimizer_inlining_early_returns_branchless_and_eval_order() {
+    let dir = temp_test_dir("opt_inline_csel");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+fn clamp(x: int, lo: int, hi: int) -> int {
+    if x < lo { return lo; }
+    if x > hi { return hi; }
+    return x;
+}
+
+fn mix(a: int, b: int) -> int {
+    return ((a * 31 + b) ^ (a >> 3)) & 0xFFFF;
+}
+
+fn bump(arr: *int, idx: int, delta: int) -> int {
+    arr[idx] += delta;
+    return arr[idx];
+}
+
+fn main() -> int {
+    let acc = 12345;
+    for (let i = 0; i < 1000; i += 1) {
+        acc = mix(acc, clamp(i & 255, 50, 200));
+    }
+
+    // Verify left-to-right evaluation order is preserved when inlining nested calls with side effects
+    let arr = new int[2];
+    arr[0] = 10;
+    let r = bump(arr, 0, 5) * 100 + bump(arr, 0, 7);
+    println(acc, r, arr[0]);
+    free(arr);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    let (opt_asm, _) = qed::compile_to_asm_with_opt(
+        &dir.join("main.qed"),
+        Target::host(),
+        VerifyMode::Hybrid,
+        false,
+        &OptConfig { enabled: true },
+        &ProtectConfig::default(),
+    )
+    .unwrap();
+
+    // Verify `clamp` and `mix` were inlined into `_main` / `main` and branchless select emitted!
+    let main_marker = if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        "\nmain:\n"
+    } else {
+        "\n_main:\n"
+    };
+    let main_asm = opt_asm
+        .split(main_marker)
+        .nth(1)
+        .expect("missing main in asm");
+    assert!(
+        !main_asm.contains("__clamp") && !main_asm.contains("__mix"),
+        "expected clamp and mix to be inlined into main!"
+    );
+    assert!(
+        main_asm.contains("csel ") || main_asm.contains("cmov"),
+        "expected branchless csel/cmov for inlined clamp!"
+    );
+
+    let (c1, out_opt) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    let (c2, out_no_opt) = compile_and_run(
+        &dir,
+        "main.qed",
+        BuildOptions {
+            opt: OptConfig { enabled: false },
+            ..Default::default()
+        },
+    );
+    assert_eq!(c1, 0);
+    assert_eq!(c2, 0);
+    assert_eq!(out_opt, out_no_opt);
+    // bump #1: 10+5=15, bump #2: 15+7=22 => 15*100 + 22 = 1522, arr[0] = 22
+    assert!(out_opt.ends_with(" 1522 22\n"), "got: {}", out_opt);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_optimizer_regalloc_spilling_floats_and_matmul_equivalence() {
+    let dir = temp_test_dir("opt_regalloc");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+fn leaf_many_regs(a: int, b: int, c: int, d: int, e: float, f: float) -> float {
+    let i0 = a + 1; let i1 = b + 2; let i2 = c + 3; let i3 = d + 4;
+    let i4 = i0 + i1; let i5 = i2 + i3; let i6 = i4 * 2; let i7 = i5 * 3;
+    let i8 = i6 - i7; let i9 = i8 + a; let i10 = i9 + b; let i11 = i10 + c;
+    let i12 = i11 + d; let i13 = i12 + i0; let i14 = i13 + i1; let i15 = i14 + i2;
+    let f0 = e + 1.0; let f1 = f + 2.0; let f2 = f0 * f1; let f3 = f2 - e;
+    let f4 = f3 + f; let f5 = f4 * 0.5; let f6 = f5 + f0; let f7 = f6 - f1;
+    let f8 = f7 + f2; let f9 = f8 + f3; let f10 = f9 + f4; let f11 = f10 + f5;
+    return f11 + ((i0 + i1 + i2 + i3 + i4 + i5 + i6 + i7 + i8 + i9 + i10 + i11 + i12 + i13 + i14 + i15) as float);
+}
+
+fn nonleaf_preserves_regs(n: int, x: float) -> float {
+    let a = n + 1;
+    let b = n * 2;
+    let c = n * 3;
+    let d = n + 4;
+    let f0 = x * 1.5;
+    let f1 = x + 2.5;
+    let f2 = x - 0.5;
+    let f3 = x * 2.0;
+    let f4 = f0 + f1;
+    let f5 = f2 + f3;
+    let f6 = f4 * 0.25;
+    let f7 = f5 * 0.5;
+    let f8 = f6 + f7;
+    let sub = leaf_many_regs(a, b, c, d, f0, f1);
+    let mat = new float[16];
+    for (let i = 0; i < 4; i += 1) {
+        for (let j = 0; j < 4; j += 1) {
+            mat[i * 4 + j] = ((i + j) as float) * 0.5;
+        }
+    }
+    for (let i = 0; i < 4; i += 1) {
+        let row = i * 4;
+        for (let j = 0; j < 4; j += 1) {
+            mat[row + j] += f8 * ((j + 1) as float);
+        }
+    }
+    let total = sub + mat[0] + mat[15] + f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + ((a + b + c + d) as float);
+    free(mat);
+    return total;
+}
+
+fn main() -> int {
+    println(nonleaf_preserves_regs(7, 3.25));
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    let (c1, out_opt) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    let (c2, out_no_opt) = compile_and_run(
+        &dir,
+        "main.qed",
+        BuildOptions {
+            opt: OptConfig { enabled: false },
+            ..Default::default()
+        },
+    );
+    assert_eq!(c1, 0);
+    assert_eq!(c2, 0);
+    assert_eq!(out_opt, out_no_opt);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_x86_64_linux_optimized_codegen_features() {
+    let dir = temp_test_dir("opt_x64");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+fn fib(n: int) -> int {
+    if n <= 1 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn clamp(x: int, lo: int, hi: int) -> int {
+    if x < lo { return lo; }
+    if x > hi { return hi; }
+    return x;
+}
+
+fn dot(a: *float, b: *float, n: int) -> float {
+    let s = 0.0;
+    for (let i = 0; i < n; i += 1) {
+        s += a[i] * b[i];
+    }
+    return s;
+}
+
+fn main() -> int {
+    let x = clamp(fib(10), 0, 100);
+    let a = new float[4];
+    let b = new float[4];
+    println(x, dot(a, b, 4));
+    free(a);
+    free(b);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    let (asm, _) = qed::compile_to_asm_with_opt(
+        &dir.join("main.qed"),
+        Target::X86_64Linux,
+        VerifyMode::Hybrid,
+        false,
+        &OptConfig { enabled: true },
+        &ProtectConfig::default(),
+    )
+    .unwrap();
+
+    // Verify x86_64 register allocation (callee-saved rbx/r12 + leaf xmm8), shrink-wrap, and cmov
+    assert!(asm.contains(".Lsw_body_"), "expected shrink-wrap on x86_64 fib!");
+    assert!(asm.contains("push rbx"), "expected callee-saved rbx regalloc on x86_64!");
+    assert!(asm.contains("xmm8"), "expected leaf float regalloc (xmm8) on x86_64 dot!");
+    assert!(asm.contains("cmov"), "expected branchless cmov on x86_64 clamp!");
 
     let _ = fs::remove_dir_all(&dir);
 }

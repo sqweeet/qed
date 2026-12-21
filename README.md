@@ -9,7 +9,8 @@
 - **Compile-time mathematical proofs** — write `requires`, `ensures`, `invariant`, and `prove` right in your code. A built-in linear arithmetic & integer branch-and-bound solver verifies contracts, division safety (`E0404`), and slice bounds (`E0405`), printing **concrete counterexamples** when a bug exists.
 - **Real native binaries, no VM, no LLVM dependency** — `qedc` emits native **ARM64 Mach-O** (Apple Silicon) and **x86_64 Linux ELF** (System V AMD64 ABI) assembly directly, with an IR + assembly optimizer (`src/opt/`).
 - **Direct C interoperability** — call any `libc`/POSIX or custom C library via `extern fn`, link `.c` files and `-l<lib>` / `-framework <Name>` directly on the command line.
-- **Built-in binary hardening (`--safe`)** — optional release protection pass featuring Control Flow Flattening (CFF), opaque predicates, MBA constant encoding, compile-time rolling-XOR string encryption, internal symbol hiding + linker stripping, and stack frame zeroing on return.
+- **Smart Zero-GC Memory Management** — deterministic lexical ownership (auto-free on every scope exit, early `return`, `break`, `continue`), deep struct drops (`own` fields & slices), `defer` for OS/C handles, O(1) bump-pointer `arena` blocks, and compile-time checks for Use-After-Free/Move (`E0406`), Double-Free (`E0407`), and Arena Escape (`E0408`).
+- **Built-in binary hardening (`--safe`)** — optional release protection pass featuring Control Flow Flattening (CFF), opaque predicates, MBA constant encoding, compile-time rolling-XOR string encryption, internal symbol hiding + linker stripping, stack frame zeroing, and heap zeroization before `free`.
 - **LLM-first developer experience** — `qedc spec` outputs a compact language reference; `--json` emits machine-readable diagnostics (`code`, `file`, `line`, `col`, `hint`, `counterexample`); built-in `test "..."` runner requires no external framework.
 
 ---
@@ -41,11 +42,29 @@ fn sum_slice(arr: int[]) -> int {
 }
 
 fn main() -> int {
-    let nums = [10, 20, 30, 40];
+    let nums = [10, 20, 30, 40]; // auto-freed on scope exit!
     prove(nums.len == 4);
     println(clamp(150, 0, 100), sum_slice(nums));
-    free(nums);
     return 0;
+}
+```
+
+### Zero-GC Ownership, `defer` & `arena`
+
+```qed
+fn process_batch() -> int {
+    let f = fopen("data.bin", "rb");
+    if f == null { return -1; }
+    defer fclose(f); // guaranteed LIFO execution on every exit path
+
+    let sum = 0;
+    arena scratch {
+        // O(1) bump-pointer allocations; entire arena freed in bulk on exit
+        let buf = make int[4096];
+        buf[0] = 42;
+        sum = buf[0];
+    } // returning a pointer from `scratch` is rejected at compile time (E0408)!
+    return sum;
 }
 ```
 
@@ -65,6 +84,7 @@ error[E0401]: postcondition `result >= lo && result <= hi` could not be verified
 | **Targets** | `arm64-macos` (Apple Silicon Mach-O), `x86_64-linux` (ELF PIE/PLT), auto-detected or `--target <t>` |
 | **Type System** | `int` (i64), `u8`/`byte`, `float` (f64), `bool`, `str`, `ptr`, `*T`, safe length-tracked slices `T[]`, `struct`, `enum`, exhaustive `match` (`E0319`), `const`, `i32` FFI |
 | **Formal Prover** | `requires`, `ensures`, `invariant`, `prove`, automatic division-by-zero (`E0404`) & slice bounds (`E0405`), `Hybrid` (default) and `--strict` (100% static proofs) modes |
+| **Smart Memory** | Lexical RAII auto-drop (no GC, no `'a` lifetimes), owning struct fields (`own *T` & `T[]` auto-drop on destroy & overwrite; plain `*T` is raw C non-owning), `move`, `defer`, O(1) `arena` bump allocator, static UAF/escaping-borrow (`E0406`), Double-Free (`E0407`) & Arena Escape (`E0408`) checks |
 | **Optimizer** | IR constant folding, algebraic simplification, power-of-two shift reduction, dead code elimination, register fast paths, ARM64/x86_64 assembly peephole (`--no-opt` to disable) |
 | **Hardening (`--safe`)** | Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR integer encoding, rolling-XOR string encryption, internal symbol hiding (`Lfn_*`) + strip, stack zeroing |
 | **C FFI** | `extern fn`, `extern "sym" fn`, direct `.c` compilation/linking, `-l<lib>`, `-L<dir>`, `-framework <Name>` |
@@ -169,6 +189,7 @@ src/
 ├── syntax/            # Lexer, AST, recursive-descent parser, module/std loader
 ├── sema/              # Symbol collection, type checker, typed IR
 ├── prover/            # Symbolic execution, exact rational linear algebra, SMT-lite solver
+├── memory/            # Ownership analysis, UAF/Double-Free/Escape checks, RAII/defer/arena lowering
 ├── opt/               # Constant folding, algebraic simplification, DCE, asm peephole
 ├── protect/           # `--safe` hardening: CFF, opaque predicates, MBA, string crypto, symbol hiding
 └── backend/

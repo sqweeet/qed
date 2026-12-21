@@ -8,6 +8,7 @@ pub struct StructLayout {
     pub canonical_key: String,
     pub display_name: String,
     pub fields: Vec<(String, Type, usize)>,
+    pub owned_fields: Vec<(usize, Type)>,
     pub size_bytes: usize,
 }
 
@@ -54,6 +55,7 @@ pub struct TFuncRef {
     pub display_name: String,
     pub param_types: Vec<Type>,
     pub param_names: Vec<String>,
+    pub param_owned: Vec<bool>,
     pub return_type: Type,
     pub ret_is_i32: bool,
     pub requires: Vec<TContract>,
@@ -71,6 +73,7 @@ pub struct CheckedProgram {
 
 #[derive(Debug, Clone)]
 pub struct TFunction {
+    pub key: String,
     pub name: String,
     pub sym_name: String,
     pub file: String,
@@ -82,6 +85,7 @@ pub struct TFunction {
     pub is_test: bool,
     pub test_title: Option<String>,
     pub params: Vec<(String, usize, Type)>,
+    pub param_owned: Vec<bool>,
     pub slot_names: Vec<String>,
     pub slot_types: Vec<Type>,
     pub result_slot: Option<usize>,
@@ -155,6 +159,28 @@ pub enum TStmt {
     },
     Break,
     Continue,
+    Defer {
+        stmt: Box<TStmt>,
+        span: Span,
+    },
+    Arena {
+        arena_slot: usize,
+        body: Vec<TStmt>,
+        span: Span,
+    },
+    ArenaDestroy {
+        arena_slot: usize,
+        zeroize: bool,
+    },
+    DropPtr {
+        slot: usize,
+        zero_bytes: Option<usize>,
+    },
+    DropSlice {
+        slot: usize,
+        elem_size: usize,
+        zeroize: bool,
+    },
     Block(Vec<TStmt>),
     StateMachine {
         state_slot: usize,
@@ -272,17 +298,25 @@ pub enum TExprKind {
     NewArray {
         elem_ty: Type,
         len: Box<TExpr>,
+        arena_slot: Option<usize>,
     },
     MakeSlice {
         elem_ty: Type,
         len: Box<TExpr>,
+        arena_slot: Option<usize>,
     },
     ArrayLit {
         elem_ty: Type,
         elems: Vec<TExpr>,
+        arena_slot: Option<usize>,
     },
     NewStruct {
+        struct_key: String,
         size_bytes: usize,
         field_inits: Vec<(usize, Type, TExpr)>,
+        arena_slot: Option<usize>,
+    },
+    Move {
+        slot: usize,
     },
 }

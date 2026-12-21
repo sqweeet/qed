@@ -107,6 +107,7 @@ pub struct EnumDecl {
 pub struct StructField {
     pub name: String,
     pub ty: Type,
+    pub is_owned: bool,
     pub span: Span,
 }
 
@@ -121,6 +122,7 @@ pub struct StructDecl {
 pub struct Param {
     pub name: String,
     pub ty: Type,
+    pub is_owned: bool,
     pub span: Span,
 }
 
@@ -238,6 +240,15 @@ pub enum Stmt {
     Continue {
         span: Span,
     },
+    Defer {
+        stmt: Box<Stmt>,
+        span: Span,
+    },
+    Arena {
+        name: Option<String>,
+        body: Block,
+        span: Span,
+    },
     Block(Block),
 }
 
@@ -324,6 +335,7 @@ pub enum ExprKind {
         name: String,
         fields: Vec<(String, Expr, Span)>,
     },
+    Move(Box<Expr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

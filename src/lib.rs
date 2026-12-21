@@ -1,6 +1,7 @@
 pub mod backend;
 pub mod cli;
 pub mod diagnostics;
+pub mod memory;
 pub mod opt;
 pub mod protect;
 pub mod prover;
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::backend::Target;
 use crate::diagnostics::CompileError;
+use crate::memory::MemoryConfig;
 use crate::opt::OptConfig;
 use crate::protect::ProtectConfig;
 use crate::prover::{VerificationReport, VerifyMode};
@@ -34,7 +36,9 @@ pub fn verify_file(
 ) -> Result<VerificationReport, CompileError> {
     let program = syntax::loader::load_program(entry_path)?;
     let mut checked = sema::check_program(&program, require_main)?;
-    prover::verify_program(&mut checked, mode)
+    let report = prover::verify_program(&mut checked, mode)?;
+    memory::analyze_and_lower(&mut checked, &MemoryConfig::default())?;
+    Ok(report)
 }
 
 pub fn compile_to_asm(
@@ -74,10 +78,17 @@ pub fn compile_to_asm_with_opt(
     let program = syntax::loader::load_program(entry_path)?;
     let mut checked = sema::check_program(&program, !test_mode)?;
     let report = prover::verify_program(&mut checked, mode)?;
+    memory::analyze_and_lower(
+        &mut checked,
+        &MemoryConfig {
+            zeroize: protect_cfg.enabled,
+        },
+    )?;
     opt::optimize_program(&mut checked, opt_cfg);
     protect::apply_protection(&mut checked, protect_cfg);
-    let mut asm = backend::emit_asm(&checked, target, test_mode);
-    if opt_cfg.enabled && !protect_cfg.enabled {
+    let backend_opt = opt_cfg.enabled && !protect_cfg.enabled;
+    let mut asm = backend::emit_asm(&checked, target, test_mode, backend_opt);
+    if backend_opt {
         asm = opt::peephole::peephole_asm(asm, target);
     }
     Ok((asm, report))

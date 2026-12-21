@@ -1,0 +1,189 @@
+use crate::opt::regalloc::SlotLoc;
+
+use super::Codegen;
+
+impl Codegen {
+    pub(super) fn emit_local_addr(&mut self, slot: usize, dst_reg: &str) {
+        let spill_idx = match self.cur_plan.loc(slot) {
+            SlotLoc::Stack(idx) => idx,
+            _ => unreachable!("arena slot {} must be pinned on stack", slot),
+        };
+        let off = self.stack_slot_offset(spill_idx);
+        if off >= 0 {
+            if off <= 4095 {
+                self.ins(&format!("add {}, x29, #{}", dst_reg, off));
+            } else {
+                self.emit_load_imm("x9", off);
+                self.ins(&format!("add {}, x29, x9", dst_reg));
+            }
+        } else {
+            let pos = -off;
+            if pos <= 4095 {
+                self.ins(&format!("sub {}, x29, #{}", dst_reg, pos));
+            } else {
+                self.emit_load_imm("x9", pos);
+                self.ins(&format!("sub {}, x29, x9", dst_reg));
+            }
+        }
+    }
+
+    /// Allocates `x1` bytes from the arena whose head chunk pointer lives in `arena_slot`.
+    /// Result pointer returned in `x0`.
+    pub(super) fn emit_arena_alloc_call(&mut self, arena_slot: usize) {
+        self.uses_arena = true;
+        self.emit_local_addr(arena_slot, "x0");
+        self.ins("bl Lqed_arena_alloc");
+    }
+
+    pub(super) fn emit_arena_destroy(&mut self, arena_slot: usize, zeroize: bool) {
+        self.uses_arena = true;
+        self.emit_load_local(arena_slot, "x0");
+        self.ins(&format!("mov x1, #{}", if zeroize { 1 } else { 0 }));
+        self.ins("bl Lqed_arena_destroy");
+        self.emit_store_local(arena_slot, "xzr");
+    }
+
+    pub(super) fn emit_drop_ptr(&mut self, slot: usize, zero_bytes: Option<usize>) {
+        let skip = self.next_label("drop_skip");
+        self.emit_load_local(slot, "x0");
+        self.ins(&format!("cbz x0, {}", skip));
+        if let Some(n) = zero_bytes {
+            if n > 0 {
+                let zloop = self.next_label("zptr_loop");
+                let zdone = self.next_label("zptr_done");
+                self.ins("mov x9, x0");
+                self.emit_load_imm("x10", n as i64);
+                self.ins("add x10, x9, x10");
+                self.line(&format!("{}:", zloop));
+                self.ins("cmp x9, x10");
+                self.ins(&format!("b.hs {}", zdone));
+                self.ins("strb wzr, [x9], #1");
+                self.ins(&format!("b {}", zloop));
+                self.line(&format!("{}:", zdone));
+            }
+        }
+        self.ins("bl _free");
+        self.emit_store_local(slot, "xzr");
+        self.line(&format!("{}:", skip));
+    }
+
+    pub(super) fn emit_drop_slice(&mut self, slot: usize, elem_size: usize, zeroize: bool) {
+        let skip = self.next_label("dropsl_skip");
+        self.emit_load_local(slot, "x0");
+        self.ins(&format!("cbz x0, {}", skip));
+        self.ins("str x0, [sp, #-16]!"); // save header ptr
+        self.ins("ldr x9, [x0]"); // data ptr
+        if zeroize {
+            let zskip = self.next_label("zsl_skip");
+            let zloop = self.next_label("zsl_loop");
+            self.ins(&format!("cbz x9, {}", zskip));
+            self.ins("ldr x10, [x0, #8]"); // len
+            if elem_size == 8 {
+                self.ins("lsl x10, x10, #3");
+            }
+            self.ins("mov x11, x9");
+            self.ins("add x12, x11, x10");
+            self.line(&format!("{}:", zloop));
+            self.ins("cmp x11, x12");
+            self.ins(&format!("b.hs {}", zskip));
+            self.ins("strb wzr, [x11], #1");
+            self.ins(&format!("b {}", zloop));
+            self.line(&format!("{}:", zskip));
+        }
+        self.ins("mov x0, x9");
+        self.ins("bl _free");
+        self.ins("ldr x0, [sp], #16");
+        if zeroize {
+            self.ins("stp xzr, xzr, [x0]");
+        }
+        self.ins("bl _free");
+        self.emit_store_local(slot, "xzr");
+        self.line(&format!("{}:", skip));
+    }
+
+    pub(super) fn emit_arena_runtime_helpers(&mut self) {
+        // Chunk header layout (24 bytes):
+        //   [chunk + 0]  = prev_chunk
+        //   [chunk + 8]  = cursor
+        //   [chunk + 16] = capacity
+        self.line(".p2align 2");
+        self.line("Lqed_arena_alloc:");
+        self.ins("stp x29, x30, [sp, #-16]!");
+        self.ins("mov x29, sp");
+        self.ins("stp x19, x20, [sp, #-16]!");
+        self.ins("mov x19, x0"); // &arena_slot
+        self.ins("mov x9, #8");
+        self.ins("cmp x1, #8");
+        self.ins("csel x1, x1, x9, ge");
+        self.ins("add x20, x1, #7");
+        self.ins("and x20, x20, #-8"); // aligned size >= 8
+
+        // Fast path: bump cursor in current chunk
+        self.ins("ldr x9, [x19]");
+        self.ins("cbz x9, Lqed_arena_grow");
+        self.ins("ldr x10, [x9, #8]"); // cursor
+        self.ins("ldr x11, [x9, #16]"); // capacity
+        self.ins("add x12, x10, x20");
+        self.ins("cmp x12, x11");
+        self.ins("b.gt Lqed_arena_grow");
+        self.ins("str x12, [x9, #8]");
+        self.ins("add x0, x9, x10");
+        self.ins("ldp x19, x20, [sp], #16");
+        self.ins("ldp x29, x30, [sp], #16");
+        self.ins("ret");
+
+        // Slow path: allocate new chunk via calloc(1, max(65536, bytes + 24))
+        self.line("Lqed_arena_grow:");
+        self.ins("add x0, x20, #24");
+        self.ins("movz x1, #0");
+        self.ins("movk x1, #1, lsl #16"); // 65536
+        self.ins("cmp x0, x1");
+        self.ins("csel x1, x0, x1, gt");
+        self.ins("str x1, [sp, #-16]!");
+        self.ins("mov x0, #1");
+        self.ins("bl _calloc");
+        self.ins("ldr x1, [sp], #16");
+        self.ins("ldr x9, [x19]");
+        self.ins("str x9, [x0]"); // prev
+        self.ins("add x10, x20, #24");
+        self.ins("str x10, [x0, #8]"); // cursor
+        self.ins("str x1, [x0, #16]"); // capacity
+        self.ins("str x0, [x19]");
+        self.ins("add x0, x0, #24");
+        self.ins("ldp x19, x20, [sp], #16");
+        self.ins("ldp x29, x30, [sp], #16");
+        self.ins("ret");
+        self.line("");
+
+        self.line(".p2align 2");
+        self.line("Lqed_arena_destroy:");
+        self.ins("stp x29, x30, [sp, #-16]!");
+        self.ins("mov x29, sp");
+        self.ins("stp x19, x20, [sp, #-16]!");
+        self.ins("mov x19, x0"); // cur chunk
+        self.ins("mov x20, x1"); // zeroize flag
+        self.line("Lqed_arena_dloop:");
+        self.ins("cbz x19, Lqed_arena_ddone");
+        self.ins("ldr x9, [x19]"); // prev
+        self.ins("str x9, [sp, #-16]!");
+        self.ins("cbz x20, Lqed_arena_dfree");
+        self.ins("ldr x10, [x19, #16]"); // capacity (multiple of 8)
+        self.ins("mov x11, #0");
+        self.line("Lqed_arena_zloop:");
+        self.ins("cmp x11, x10");
+        self.ins("b.hs Lqed_arena_dfree");
+        self.ins("str xzr, [x19, x11]");
+        self.ins("add x11, x11, #8");
+        self.ins("b Lqed_arena_zloop");
+        self.line("Lqed_arena_dfree:");
+        self.ins("mov x0, x19");
+        self.ins("bl _free");
+        self.ins("ldr x19, [sp], #16");
+        self.ins("b Lqed_arena_dloop");
+        self.line("Lqed_arena_ddone:");
+        self.ins("ldp x19, x20, [sp], #16");
+        self.ins("ldp x29, x30, [sp], #16");
+        self.ins("ret");
+        self.line("");
+    }
+}

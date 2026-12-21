@@ -87,13 +87,18 @@ fn encrypt_stmt(stmt: &mut TStmt, rng: &mut Prng) {
                 encrypt_expr(&mut ens.expr, rng);
             }
         }
-        TStmt::Block(stmts) => encrypt_stmts_strings(stmts, rng),
+        TStmt::Block(stmts) | TStmt::Arena { body: stmts, .. } => encrypt_stmts_strings(stmts, rng),
+        TStmt::Defer { stmt: inner, .. } => encrypt_stmt(inner, rng),
         TStmt::StateMachine { blocks, .. } => {
             for blk in blocks.iter_mut() {
                 encrypt_block(blk, rng);
             }
         }
-        TStmt::Break | TStmt::Continue => {}
+        TStmt::Break
+        | TStmt::Continue
+        | TStmt::ArenaDestroy { .. }
+        | TStmt::DropPtr { .. }
+        | TStmt::DropSlice { .. } => {}
     }
 }
 
@@ -168,6 +173,7 @@ fn encrypt_expr(expr: &mut TExpr, rng: &mut Prng) {
         | TExprKind::BoolLit(_)
         | TExprKind::EncryptedStr { .. }
         | TExprKind::NullLit
-        | TExprKind::LoadLocal(_) => {}
+        | TExprKind::LoadLocal(_)
+        | TExprKind::Move { .. } => {}
     }
 }
