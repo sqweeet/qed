@@ -1,0 +1,552 @@
+# QED Language Documentation
+
+Complete reference for the **QED** programming language (`.qed`, compiler `qedc`).
+
+## Table of Contents
+
+1. [Lexical Rules & Literals](#1-lexical-rules--literals)
+2. [Types & Explicit Casts](#2-types--explicit-casts)
+3. [Variables, Constants & Operators](#3-variables-constants--operators)
+4. [Control Flow & Loops](#4-control-flow--loops)
+5. [Functions, Entry Points & Built-ins](#5-functions-entry-points--built-ins)
+6. [Structs, Methods (`impl`), Enums & Generics](#6-structs-methods-impl-enums--generics)
+7. [Strings & Format Strings](#7-strings--format-strings)
+8. [Memory Management (Zero-GC RAII, `move`, `defer`, `arena`)](#8-memory-management-zero-gc-raii-move-defer-arena)
+9. [Formal Verification (`requires`, `ensures`, `invariant`, `prove`)](#9-formal-verification-requires-ensures-invariant-prove)
+10. [Modules, Imports & `qed.toml` Projects](#10-modules-imports--qedtoml-projects)
+11. [C Interoperability (FFI)](#11-c-interoperability-ffi)
+12. [Standard Library (`std/`)](#12-standard-library-std)
+13. [Built-in Tests (`test`)](#13-built-in-tests-test)
+14. [CLI, Targets, Optimizer & `--safe` Hardening](#14-cli-targets-optimizer----safe-hardening)
+15. [Error Codes Reference](#15-error-codes-reference)
+
+---
+
+## 1. Lexical Rules & Literals
+
+- **Semicolons are required** at the end of statements (`let`, assignments, expressions, `return`, `break`, `continue`, `import`, `const`, `extern fn`, struct fields).
+- **Comments:** single-line `// ...` and block `/* ... */`.
+- **Integer literals (`int`):** decimal (`42`, `1_000_000`), hex (`0xFF_00`), binary (`0b1010_0101`).
+- **Float literals (`float`):** `3.14`, `1e-5`, `2.5e3`.
+- **Character literals (`int`):** `'a'`, `'\n'`, `'\r'`, `'\t'`, `'\\'`, `'\''`, `'\0'` (evaluates to ASCII byte value as `int`).
+- **Boolean literals (`bool`):** `true`, `false`.
+- **Null literal (`null`):** compatible with `ptr`, `*T`, and `str`.
+- **String literals (`str`):** `"hello\n"` (supports `\n`, `\r`, `\t`, `\\`, `\"`, `\0`).
+- **Format strings (`str`):** `f"x={x}, sum={a + b}"` (use `{{` and `}}` for literal braces).
+
+---
+
+## 2. Types & Explicit Casts
+
+### Primitive Types
+
+| Type | Aliases | Representation | Notes |
+| :--- | :--- | :--- | :--- |
+| `int` | `i64` | Signed 64-bit integer | Default integer type |
+| `u8` | `byte` | Unsigned 8-bit integer (0..255) | 1-byte stride in `*u8` and `u8[]` |
+| `float` | `f64` | IEEE 754 64-bit float | Default floating-point type |
+| `bool` | — | Boolean (`0` / `1`) | Required for conditions and contracts |
+| `str` | — | C null-terminated `const char*` | `.len`, `+`, `f"..."` built in |
+| `ptr` | — | Opaque C `void*` | Use `ptr` instead of `*void` |
+| `void` | — | No return value | Functions only |
+| `i32` | — | Signed 32-bit C `int` | **Valid only in `extern fn` signatures** |
+
+### Compound Types
+
+- **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` uses 1-byte stride for `*u8` and 8-byte stride for all other types. No bounds checking on raw pointers.
+- **Safe slices (`T[]`):** e.g. `int[]`, `float[]`, `u8[]`. Length-tracked heap buffers created with `[a, b, c]` or `make T[n]`.
+  - `arr.len` → `int` (always `>= 0`)
+  - `arr.ptr` → `*T` (direct pointer for C FFI)
+  - `arr[i]` is bounds-checked (`0 <= i < arr.len`), proven statically when possible.
+- **Structs:** always heap-allocated and referenced as `*StructName` (cannot be passed by value).
+- **Enums:** strongly typed named integer variants (`enum Color { Red, Green = 5, Blue }`).
+
+### Explicit Casts (`as`)
+
+QED never implicitly widens or converts between numeric types (`int`, `u8`, `float`). Use `as`:
+
+- Numeric ↔ numeric: `x as float`, `f as int`, `n as u8`, `b as int`
+- `bool` → integer: `flag as int`, `flag as u8`
+- `enum` ↔ `int`: `mode as int`, `1 as Mode`
+- Pointer ↔ pointer / `ptr` / `str`: `s as *u8`, `buf as str`, `p as ptr`, `raw as *float`
+
+---
+
+## 3. Variables, Constants & Operators
+
+```qed
+const MAX_ITEMS: int = 1024;
+const MASK = 0xFF;               // type inferred
+const DOUBLE_MAX = MAX_ITEMS * 2; // compile-time arithmetic supported
+```
+
+Local variables are mutable and infer their type from the initializer:
+
+```qed
+let x = 10;                      // int
+let y: float = 3.5;              // explicit annotation
+let p: *int = null;              // required when initializing with null
+```
+
+### Operators (by precedence, highest to lowest)
+
+1. Postfix: `f(...)`, `x.field`, `x.method(...)`, `a[i]`
+2. Unary: `-x`, `!b`, `~bits`, `move x`
+3. Cast: `expr as Type`
+4. Multiplicative: `*`, `/`, `%`
+5. Additive: `+`, `-` (`+` also concatenates `str + str`)
+6. Shift: `<<`, `>>`
+7. Bitwise AND: `&`
+8. Bitwise XOR: `^`
+9. Bitwise OR: `|`
+10. Comparison: `<`, `<=`, `>`, `>=`
+11. Equality: `==`, `!=`
+12. Logical AND: `&&` (short-circuiting)
+13. Logical OR: `||` (short-circuiting)
+
+Compound assignments: `=`, `+=`, `-=`, `*=`, `/=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
+
+Bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`) require matching `int` or `u8` operands.
+
+---
+
+## 4. Control Flow & Loops
+
+### `if` / `else if` / `else`
+
+```qed
+if x < 0 {
+    println("negative");
+} else if x == 0 {
+    println("zero");
+} else {
+    println("positive");
+}
+```
+
+### `match` (Exhaustive on Enums)
+
+```qed
+enum State { Idle, Running, Done }
+
+match state {
+    State.Idle => { println("idle"); }
+    State.Running => { println("running"); }
+    State.Done => { println("done"); }
+}
+```
+
+- Missing an enum variant without a wildcard `_ => { ... }` arm is a compile error (`E0319`).
+- `match` also works on `int`, `u8`, `bool`, and `str` (wildcard `_` recommended).
+
+### Loops
+
+```qed
+// 1. Half-open range loop [start, end) — auto-synthesizes `0 <= i` and `i < end` invariants!
+for i in 0..arr.len {
+    arr[i] = i * 2; // bounds proven statically even in --strict mode
+}
+
+// 2. Slice element iteration — auto-synthesizes bounds invariants!
+for x in arr {
+    total += x;
+}
+
+// 3. C-style for loop (parentheses required around header)
+for (let i = 0; i < n; i += 1)
+    invariant i >= 0 && i <= n
+{
+    total += i;
+}
+
+// 4. While loop
+while i < n
+    invariant i >= 0
+{
+    i += 1;
+}
+```
+
+Both `break;` and `continue;` are supported (and run all active `defer` / RAII drops for exited scopes).
+
+---
+
+## 5. Functions, Entry Points & Built-ins
+
+```qed
+fn add(a: int, b: int) -> int {
+    return a + b;
+}
+
+fn log_msg(msg: str) { // omitting `-> Type` means `-> void`
+    println(msg);
+}
+```
+
+- **Parameter limit:** up to 8 integer/pointer arguments and 8 float arguments per function.
+- **Return checking:** every control-flow path of a non-`void` function must return a value (`E0305`).
+
+### Entry Point (`main`)
+
+Valid signatures for the entry module's `main`:
+
+- `fn main()`
+- `fn main() -> int`
+- `fn main(argc: int, argv: *str) -> int`
+
+### Built-in Functions
+
+- `print(a, b, ...)` / `println(a, b, ...)` — prints any number of values (space-separated; `println` appends `\n`). Supports `int`, `u8`, `float`, `bool`, `str`, `ptr`, `*T`, `enum`.
+- `assert(cond, "message");` — aborts with an error message if `cond` is false (used in runtime checks and `test` blocks).
+- `prove(cond);` / `prove(cond, "message");` — compile-time formal proof obligation.
+- `free(p);` — optional manual deallocation of a heap pointer or slice (statically verified against double-free and use-after-free).
+
+---
+
+## 6. Structs, Methods (`impl`), Enums & Generics
+
+### Structs & Methods
+
+```qed
+struct Vec2 {
+    x: float;
+    y: float;
+}
+
+impl Vec2 {
+    fn len_sq(self) -> float {
+        return self.x * self.x + self.y * self.y;
+    }
+
+    fn add(self, other: *Vec2) -> *Vec2 {
+        return new Vec2 { x: self.x + other.x, y: self.y + other.y };
+    }
+}
+
+let a = new Vec2 { x: 3.0, y: 4.0 };
+let b = new Vec2 { x: 1.0, y: 2.0 };
+let d = a.add(b).len_sq(); // method chaining works directly
+```
+
+- All fields must be specified in `new Struct { ... }`.
+- Inside `impl`, `self` without a type annotation automatically has type `*StructName`.
+- Use `own self` if a method consumes/takes ownership of the receiver.
+- **Memory layout:** every struct field occupies exactly 8 bytes in declaration order, matching C structs of `int64_t` / `double` / pointers directly.
+
+### Enums
+
+```qed
+enum HttpCode {
+    Ok = 200,
+    NotFound = 404,
+    ServerError = 500,
+}
+```
+
+Variants without explicit values auto-increment from `0` (or `prev + 1`).
+
+### Compile-Time Generics (Monomorphized)
+
+```qed
+struct Pair<A, B> {
+    first: A;
+    second: B;
+}
+
+impl<A, B> Pair<A, B> {
+    fn get_first(self) -> A {
+        return self.first;
+    }
+}
+
+fn pick_second<T>(a: T, b: T) -> T {
+    return b;
+}
+
+let p = new Pair<int, float> { first: 7, second: 3.5 };
+let v = pick_second<int>(10, 99);
+```
+
+- Type arguments are always explicit at instantiation (`Pair<int, float>`, `pick_second<int>(...)`, `vec.new_vec<int>()`).
+- Generics are monomorphized at compile time with zero runtime overhead.
+
+---
+
+## 7. Strings & Format Strings
+
+- `s.len` returns the byte length as `int` (`strlen`).
+- `"hello " + name` allocates a concatenated `str` (auto-freed via RAII, or bump-allocated inside an active `arena`).
+- `f"count={v.len}, ok={flag}, braces={{}}"` formats any combination of `int`, `u8`, `float`, `bool`, `str`, `ptr`, and `enum` expressions into a `str` (auto-freed via RAII or allocated in the active `arena`).
+- Because `str` is a C `const char*`, it passes directly to C functions (`fopen`, `puts`, `strlen`) and casts to `*u8` for byte-level indexing.
+
+---
+
+## 8. Memory Management (Zero-GC RAII, `move`, `defer`, `arena`)
+
+QED has **no garbage collector** and **no lifetime annotations (`'a`)**. Memory is managed deterministically at compile time.
+
+### Lexical RAII (Auto-Drop)
+
+Heap allocations (`[a, b]`, `make T[n]`, `new T[n]`, `new Struct { ... }`, `a + b`, `f"..."`) are automatically freed when their owning variable leaves scope — including on early `return`, `break`, `continue`, and before overwriting the variable with a new value:
+
+```qed
+fn work() -> int {
+    let a = [1, 2, 3];
+    if a[0] == 1 {
+        return 42; // `a` is automatically freed here
+    }
+    a = [4, 5];    // old `[1, 2, 3]` is automatically freed before reassignment
+    return a[0];   // `[4, 5]` is automatically freed here
+}
+```
+
+### Borrowing, `own` & `move`
+
+- **Parameters borrow by default:** passing `x` to `fn sum(arr: int[])` does **not** transfer ownership; the caller still owns and frees `x`.
+- **`own` consumes:** `fn take(own buf: int[])` transfers ownership into `take`. Using `buf` in the caller afterward is a compile-time error (`E0406`).
+- **`move x`:** explicitly transfers ownership between variables:
+  ```qed
+  let keep = new float[4];
+  {
+      let tmp = new float[4];
+      keep = move tmp; // old `keep` freed; `tmp` moved out safely
+  }
+  ```
+- **Returning an owned local:** `return buf;` automatically moves ownership to the caller (no drop inside the returning function).
+
+### Struct Field Ownership (`own` vs Raw `*T`)
+
+```qed
+struct Holder {
+    items: int[];     // OWNING slice (always owned)
+    own raw: *float;  // OWNING pointer (marked with `own`)
+    next: *Holder;    // RAW non-owning C pointer (views, linked lists, FFI)
+}
+```
+
+- **`T[]` fields and `own field: *T` fields** are **owning**:
+  1. Recursively freed automatically when the parent struct is dropped.
+  2. Automatically freed whenever overwritten (`h.raw = new_ptr;`, with an `old != new` self-assignment guard).
+- **Plain `field: *T` (without `own`)** is a **non-owning raw pointer** and is NOT freed when the struct drops.
+- Storing an owned local into a struct field (`h.raw = tmp;`) moves ownership out of `tmp`. Storing a borrowed alias into an external struct field or outer variable is rejected at compile time (`E0406`).
+
+### Static Memory Safety Errors
+
+| Error | Caught Condition |
+| :--- | :--- |
+| `E0406` | Use-after-free, use-after-move, reading a dangling alias after owner freed/moved/overwritten, escaping borrow into outer scope or return (`return a.ptr;`) |
+| `E0407` | Double-free, freeing a borrowed alias, manually calling `free()` on an `arena` allocation |
+| `E0408` | Returning an arena-allocated value or storing it into a variable declared outside the `arena` |
+
+### `defer`
+
+Executes cleanup statements in strict **LIFO** order on every exit path of the enclosing block (`return`, `break`, `continue`, or normal fallthrough):
+
+```qed
+let f = fopen("data.bin", "rb");
+if f == null { return -1; }
+defer fclose(f);
+```
+
+### `arena`
+
+O(1) bump-pointer region allocator (64 KB auto-growing chunks). Every allocation (`make`, `new`, `new Struct`, `f"..."`, `a + b`) inside `arena { ... }` comes from the arena and is freed in bulk on exit:
+
+```qed
+let total = 0;
+arena scratch {
+    let tmp = make int[4096];
+    let msg = f"ready:{tmp.len}";
+    total = tmp.len + msg.len;
+} // entire arena freed in bulk here (zeroed first under --safe)
+```
+
+---
+
+## 9. Formal Verification (`requires`, `ensures`, `invariant`, `prove`)
+
+QED embeds a symbolic executor and exact rational linear-arithmetic + integer branch-and-bound solver.
+
+### Contracts
+
+```qed
+fn clamp(x: int, lo: int, hi: int) -> int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+{
+    if x < lo { return lo; }
+    if x > hi { return hi; }
+    return x;
+}
+```
+
+- `requires <bool>` — preconditions verified at every call site (`E0402`).
+- `ensures <bool>` — postconditions verified on every `return` (`result` binds the return value, `E0401`).
+- `invariant <bool>` — loop invariants checked on entry (base case) and preserved across loop body (inductive step, `E0403`).
+- `prove(<bool>);` — inline compile-time assertion (`E0400`).
+
+### Automatic Safety Obligations
+
+Even without writing contracts, the prover automatically checks:
+- **Division / modulo by zero (`E0404`):** `divisor != 0` on `/` and `%`.
+- **Slice bounds (`E0405`):** `0 <= i && i < arr.len` on `arr[i]`.
+- **Non-negative allocation size (`E0405`):** `n >= 0` on `make T[n]` and `new T[n]`.
+- **Null pointer dereference (`E0409`):** indexing or accessing fields on a statically known `null` pointer.
+
+### `Hybrid` vs `--strict` Mode
+
+- **Hybrid mode (default):**
+  - `Proven` → zero runtime overhead.
+  - `Disproven` (with concrete counterexample) → **compile error**.
+  - `Unknown` (e.g. nonlinear math, floats, unannotated loops) → emits a fast runtime check.
+- **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
+
+### Tips for `--strict` Proofs
+
+- Prefer `for i in 0..arr.len` and `for x in arr` — QED automatically injects the bounds invariants.
+- For manual `while` / `for` loops, any variable modified inside the loop loses its prior facts unless you state them in `invariant` clauses.
+- You can attach contracts to `extern fn` declarations (e.g. `extern fn strlen(s: str) -> int ensures result >= 0;`) so the prover knows their postconditions.
+
+---
+
+## 10. Modules, Imports & `qed.toml` Projects
+
+### Import Syntax
+
+All of the following forms are supported (both `/` and `.` separators work identically):
+
+```qed
+import std/vec;                     // namespace import -> vec.new_vec<int>()
+import std.str as s;                // aliased namespace -> s.contains(...)
+import std/math { clamp_i, PI };    // selective direct import -> clamp_i(...), PI
+import std.vec { Vec, new_vec };    // works with generic structs & functions too
+import std/math as m { PI };        // both alias AND selective symbols
+import "relative/helper.qed";       // explicit file path
+import mydep;                       // package from qed.toml [dependencies]
+import mydep.submod { helper };     // submodule inside a dependency
+```
+
+Importing a non-existent symbol in `{ ... }` fails with `E0253`.
+
+### Resolution Order
+
+For `import a/b;` (or `import a.b;`):
+1. `std/...` → standard library (`QED_STD_PATH` env var → `./std/` → near `qedc` executable → compiler source dir).
+2. `a` matches a key in `qed.toml` `[dependencies]` → `<dep_root>/src/b.qed` or `<dep_root>/b.qed` (or `[package].entry` / `src/lib.qed` when no submodule is given).
+3. Relative to the importing file's directory (`<current_dir>/a/b.qed`).
+4. Relative to the owning dependency's `src/` (when inside a dependency).
+5. Relative to `<project_root>/src/a/b.qed` or `<project_root>/a/b.qed`.
+
+### `qed.toml` Manifest
+
+```toml
+[package]
+name = "myapp"
+version = "0.1.0"
+entry = "src/main.qed"   # default: src/main.qed (libs use src/lib.qed)
+
+[build]
+strict = false           # default: false
+safe = false             # default: false
+# target = "x86_64-linux"
+c_files = ["c_src/helper.c"]
+libs = ["m"]             # passed as -lm (or raw -L... / -Wl,... flags)
+frameworks = []          # macOS only: passed as -framework <Name>
+
+[dependencies]
+utils = { path = "../utils" }
+json = { git = "https://github.com/user/qed-json.git", rev = "main" }
+# `branch = "..."` and `tag = "..."` are also accepted for git deps
+```
+
+- Git dependencies are cloned into `.qed/deps/<name>` and pinned in `qed.lock`.
+- If a dependency has its own `qed.toml` with `c_files`, `libs`, or `frameworks`, they are automatically linked into your binary.
+- When you omit `<file.qed>` in `qedc build/run/test/verify/asm`, `qedc` walks upward from the current directory to find `qed.toml`.
+- `qedc build` without `-o` writes `build/<name>` (or `build/<name>.exe` for `x86_64-windows`).
+
+---
+
+## 11. C Interoperability (FFI)
+
+Declare C functions with `extern fn` (or `extern "actual_c_symbol" fn qed_name`):
+
+```qed
+extern fn sqrt(x: float) -> float;
+extern "exit" fn c_exit(code: i32);
+extern fn my_c_helper(buf: *float, n: i32) -> i32;
+```
+
+- `i32` converts automatically to/from QED `int` (including proper sign extension on return).
+- Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`.
+- Pass slices to C functions using `slice.ptr` and `slice.len`.
+
+---
+
+## 12. Standard Library (`std/`)
+
+| Module | Constants & Functions |
+| :--- | :--- |
+| **`std/math`** | `PI`, `E`, `sqrt`, `sin`, `cos`, `exp`, `log`, `pow`, `fabs`, `floor`, `ceil`, `abs_i(x)`, `min_i(a, b)`, `max_i(a, b)`, `clamp_i(x, lo, hi)` |
+| **`std/str`** | `len(s)`, `byte_at(s, i)`, `concat(a, b)`, `starts_with(s, prefix)`, `contains(s, needle)`, `to_int(s)`, `to_float(s)` |
+| **`std/fs`** | `exists(path)`, `read_file(path) -> str`, `write_file(path, content) -> bool` (+ C `fopen`/`fclose`/`fread`/`fwrite`/`fseek`/`ftell`) |
+| **`std/os`** | `exit(code)`, `getenv_or(name, fallback) -> str`, `unix_time() -> int` |
+| **`std/io`** | `read_line(max_len) -> str`, `write_byte(b: u8)` |
+| **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>() -> *Vec<T>`, methods: `v.push(x)`, `v.get(i)`, `v.set(i, x)`, `v.pop()`, `v.clear()` |
+
+Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqrt`, `sin`, etc.), pass `-lm` or add `libs = ["m"]` in `qed.toml`.
+
+---
+
+## 13. Built-in Tests (`test`)
+
+Write tests directly in any `.qed` file alongside your code:
+
+```qed
+test "clamp bounds" {
+    assert(clamp(150, 0, 100) == 100, "upper clamp");
+    assert(clamp(-5, 0, 100) == 0, "lower clamp");
+}
+```
+
+Run with `qedc test [file.qed] [--strict] [--safe]`. Test files do not require a `main` function; `qedc test` generates a native test runner binary that executes every `test` block across all loaded modules and exits non-zero on failure.
+
+---
+
+## 14. CLI, Targets, Optimizer & `--safe` Hardening
+
+### Commands
+
+| Command | Description |
+| :--- | :--- |
+| `qedc new <name> [--lib]` | Create a new project directory with `qed.toml` and starter code |
+| `qedc init [--lib]` | Initialize `qed.toml` in the current directory |
+| `qedc run [file.qed] ... [-- <args...>]` | Verify, compile to a temp binary, execute with optional program args |
+| `qedc build [file.qed] ... [-o <out>]` | Verify, compile, and link a native binary (`build/<name>` in projects) |
+| `qedc test [file.qed] ...` | Verify and run all `test "..."` blocks |
+| `qedc verify [file.qed] [--strict] [--json]` | Run type checker, formal prover, and memory analyzer without linking |
+| `qedc asm [file.qed] [--target <t>]` | Print generated native assembly to stdout |
+| `qedc spec` | Print compact LLM reference specification |
+
+### Flags
+
+- `--strict` — require 100% static proofs (no runtime fallback checks).
+- `--json` — output structured JSON diagnostics / verification report.
+- `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).
+- `--no-opt` — disable the optimization pipeline (constant folding, DCE, copy propagation, inlining, TCO, register allocation, loop rotation, peephole).
+- `--safe` — enable binary hardening: Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR constant encoding, rolling-XOR runtime string encryption, internal symbol hiding + linker strip, stack frame zeroing on return, and heap zeroing before `free`.
+- `--safe-seed <u64>` — deterministic PRNG seed for `--safe` builds (implies `--safe`).
+- `--emit-asm <file.s>` — save generated assembly alongside `qedc build`.
+- `-o <path>` — output binary path.
+- `-l<lib>`, `-L<dir>`, `-Wl,<arg>`, `-framework <Name>` — linker flags.
+
+---
+
+## 15. Error Codes Reference
+
+| Range | Category | Key Codes |
+| :--- | :--- | :--- |
+| `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
+| `E02xx` | Parser, Imports & Packages | `E0200`–`E0228` syntax errors; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
+| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0322` generic instantiation error |
+| `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference |
+| `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |

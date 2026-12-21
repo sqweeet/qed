@@ -108,6 +108,10 @@ Targets (`--target`): `arm64-macos`, `x86_64-linux`, `x86_64-windows` (`win64`).
 - **Standard Library** — `std/math`, `std/str`, `std/fs`, `std/os`, `std/io`, `std/vec` (`Vec<T>`).
 - **LLM Tooling** — `qedc spec` and structured `--json` diagnostics (`code`, `file`, `line`, `col`, `hint`, `counterexample`).
 
+## Documentation
+
+See [`DOC.md`](DOC.md) for the complete language reference (types, memory/ownership rules, formal verification, `qed.toml`, C FFI, standard library, `--safe`, and error codes).
+
 ## License
 
 [Apache-2.0](LICENSE)
