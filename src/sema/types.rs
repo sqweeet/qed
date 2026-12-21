@@ -122,20 +122,7 @@ pub fn resolve_type(
         Type::Pointer(inner) => {
             let resolved_inner = match inner.as_ref() {
                 Type::Struct(mod_alias, sname) => {
-                    let target_mod = resolve_named_module(module, mod_alias, span)?;
-                    if struct_exists.contains_key(&(target_mod, sname.clone())) {
-                        Type::Struct(Some(format!("m{}", target_mod)), sname.clone())
-                    } else if let Some(edef) = enums.get(&(target_mod, sname.clone())) {
-                        Type::Enum(edef.canonical_key.clone(), edef.display_name.clone())
-                    } else {
-                        return Err(CompileError::with_span(
-                            "E0307",
-                            &module.display_name,
-                            &module.source,
-                            span,
-                            format!("unknown type '{}'", sname),
-                        ));
-                    }
+                    resolve_named_type(module, mod_alias, sname, span, struct_exists, enums)?
                 }
                 other => resolve_type(module, other, span, struct_exists, enums, false)?,
             };
@@ -151,24 +138,7 @@ pub fn resolve_type(
             Ok(Type::Pointer(Box::new(resolved_inner)))
         }
         Type::Struct(mod_alias, sname) => {
-            let target_mod = resolve_named_module(module, mod_alias, span)?;
-            if struct_exists.contains_key(&(target_mod, sname.clone())) {
-                Ok(Type::Struct(Some(format!("m{}", target_mod)), sname.clone()))
-            } else if let Some(edef) = enums.get(&(target_mod, sname.clone())) {
-                Ok(Type::Enum(
-                    edef.canonical_key.clone(),
-                    edef.display_name.clone(),
-                ))
-            } else {
-                Err(CompileError::with_span(
-                    "E0307",
-                    &module.display_name,
-                    &module.source,
-                    span,
-                    format!("unknown type '{}'", sname),
-                )
-                .with_hint("valid primitive types: int, u8, float, bool, str, ptr, void"))
-            }
+            resolve_named_type(module, mod_alias, sname, span, struct_exists, enums)
         }
         Type::Generic(_, name, _) => Err(CompileError::with_span(
             "E0322",
@@ -178,6 +148,53 @@ pub fn resolve_type(
             format!("unexpanded generic type '{}'", name),
         )),
     }
+}
+
+fn resolve_named_type(
+    module: &LoadedModule,
+    mod_alias: &Option<String>,
+    sname: &str,
+    span: Span,
+    struct_exists: &HashMap<(usize, String), Span>,
+    enums: &HashMap<(usize, String), EnumDef>,
+) -> Result<Type, CompileError> {
+    let target_mod = resolve_named_module(module, mod_alias, span)?;
+    if struct_exists.contains_key(&(target_mod, sname.to_string())) {
+        return Ok(Type::Struct(
+            Some(format!("m{}", target_mod)),
+            sname.to_string(),
+        ));
+    }
+    if let Some(edef) = enums.get(&(target_mod, sname.to_string())) {
+        return Ok(Type::Enum(
+            edef.canonical_key.clone(),
+            edef.display_name.clone(),
+        ));
+    }
+    if mod_alias.is_none() {
+        if let Some(&(imp_mod, _)) = module.imported_symbols.get(sname) {
+            if struct_exists.contains_key(&(imp_mod, sname.to_string())) {
+                return Ok(Type::Struct(
+                    Some(format!("m{}", imp_mod)),
+                    sname.to_string(),
+                ));
+            }
+            if let Some(edef) = enums.get(&(imp_mod, sname.to_string())) {
+                return Ok(Type::Enum(
+                    edef.canonical_key.clone(),
+                    edef.display_name.clone(),
+                ));
+            }
+        }
+    }
+    Err(CompileError::with_span(
+        "E0307",
+        &module.display_name,
+        &module.source,
+        span,
+        format!("unknown type '{}'", sname),
+    )
+    .with_hint("valid primitive types: int, u8, float, bool, str, ptr, void"))
 }
 
 fn resolve_named_module(

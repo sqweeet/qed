@@ -3,11 +3,12 @@ use std::path::PathBuf;
 use crate::backend::Target;
 
 pub struct ParsedArgs {
-    pub input: PathBuf,
+    pub input: Option<PathBuf>,
     pub output: Option<PathBuf>,
     pub emit_asm: Option<PathBuf>,
     pub extra_c_files: Vec<PathBuf>,
     pub link_flags: Vec<String>,
+    pub program_args: Vec<String>,
     pub target: Option<Target>,
     pub strict: bool,
     pub json: bool,
@@ -22,6 +23,7 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
     let mut emit_asm = None;
     let mut extra_c_files = Vec::new();
     let mut link_flags = Vec::new();
+    let mut program_args = Vec::new();
     let mut target = None;
     let mut strict = false;
     let mut json = false;
@@ -32,6 +34,10 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
+        if a == "--" {
+            program_args.extend(args[i + 1..].iter().cloned());
+            break;
+        }
         match a {
             "--strict" => strict = true,
             "--json" => json = true,
@@ -40,7 +46,9 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
             "--target" => {
                 i += 1;
                 if i >= args.len() {
-                    return Err("missing target after --target (arm64-macos, x86_64-linux)".to_string());
+                    return Err(
+                        "missing target after --target (arm64-macos, x86_64-linux)".to_string(),
+                    );
                 }
                 target = Some(Target::parse(&args[i])?);
             }
@@ -94,16 +102,13 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
         i += 1;
     }
 
-    let Some(input) = input else {
-        return Err("missing input .qed file".to_string());
-    };
-
     Ok(ParsedArgs {
         input,
         output,
         emit_asm,
         extra_c_files,
         link_flags,
+        program_args,
         target,
         strict,
         json,

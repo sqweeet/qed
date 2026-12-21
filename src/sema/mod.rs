@@ -29,6 +29,7 @@ pub(crate) struct FuncSig {
 }
 
 pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedProgram, CompileError> {
+    validate_selective_imports(program)?;
     let mut program = program.clone();
     mono::monomorphize_and_lower_impls(&mut program)?;
     let enums = collect_enums(&program)?;
@@ -187,6 +188,54 @@ fn check_all_bodies(
     }
 
     Ok((typed_functions, typed_tests))
+}
+
+fn validate_selective_imports(program: &Program) -> Result<(), CompileError> {
+    use std::collections::HashSet;
+    let exports_by_mod: Vec<HashSet<&str>> = program
+        .modules
+        .iter()
+        .map(|m| {
+            let mut set = HashSet::new();
+            for c in &m.ast.consts {
+                set.insert(c.name.as_str());
+            }
+            for e in &m.ast.enums {
+                set.insert(e.name.as_str());
+            }
+            for s in &m.ast.structs {
+                set.insert(s.name.as_str());
+            }
+            for ext in &m.ast.externs {
+                set.insert(ext.name.as_str());
+            }
+            for f in &m.ast.functions {
+                set.insert(f.name.as_str());
+            }
+            set
+        })
+        .collect();
+
+    for module in &program.modules {
+        for (sym_name, &(target_mod, span)) in &module.imported_symbols {
+            if !exports_by_mod[target_mod].contains(sym_name.as_str()) {
+                return Err(CompileError::with_span(
+                    "E0253",
+                    &module.display_name,
+                    &module.source,
+                    span,
+                    format!(
+                        "module '{}' has no symbol '{}'",
+                        program.modules[target_mod].display_name, sym_name
+                    ),
+                )
+                .with_hint(
+                    "check the spelling of the imported function, const, struct, or enum name",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn guarantees_return(stmts: &[TStmt]) -> bool {

@@ -1815,3 +1815,326 @@ fn main() -> int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_selective_and_dot_imports_for_fns_consts_structs_enums_and_generics() {
+    let dir = temp_test_dir("selective_imports");
+    fs::write(
+        dir.join("geo.qed"),
+        r#"
+const SCALE: int = 10;
+
+enum Axis { X = 1, Y = 2 }
+
+struct Pt {
+    x: int;
+    y: int;
+}
+
+impl Pt {
+    fn sum(self) -> int {
+        return self.x + self.y;
+    }
+}
+
+fn pick_first<T>(a: T, b: T) -> T {
+    return a;
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+import std.math { clamp_i, PI };
+import std.vec { Vec, new_vec };
+import geo { SCALE, Axis, Pt, pick_first };
+
+const DOUBLE_SCALE: int = SCALE * 2;
+
+fn sum_pt(p: *Pt) -> int {
+    return p.sum();
+}
+
+fn main() -> int {
+    let v: *Vec<int> = new_vec<int>();
+    v.push(clamp_i(150, 0, 100));
+    v.push(DOUBLE_SCALE);
+    let p = new Pt { x: pick_first<int>(7, 99), y: (Axis.Y as int) };
+    let pi_int = PI as int;
+    println(v.get(0), v.get(1), sum_pt(p), pi_int);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "100 20 9 3\n");
+
+    // Missing selectively imported symbol must fail with E0253
+    fs::write(
+        dir.join("bad.qed"),
+        r#"
+import std.math { does_not_exist };
+fn main() -> int { return 0; }
+"#,
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("bad.qed"), VerifyMode::Hybrid, true)
+        .expect_err("missing selective import symbol must fail");
+    assert_eq!(err.code, "E0253");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_qed_toml_project_deps_c_helper_and_cli_workflow() {
+    let dir = temp_test_dir("pkg_cli_workflow");
+    let qedc = env!("CARGO_BIN_EXE_qedc");
+
+    // 1. Test `qedc new demo_app` + `qedc test` + `qedc run`
+    let new_out = Command::new(qedc)
+        .args(["new", "demo_app"])
+        .current_dir(&dir)
+        .output()
+        .expect("failed to run qedc new");
+    assert!(
+        new_out.status.success(),
+        "qedc new failed: {}",
+        String::from_utf8_lossy(&new_out.stderr)
+    );
+    let demo_dir = dir.join("demo_app");
+    assert!(demo_dir.join("qed.toml").exists());
+    assert!(demo_dir.join("src/main.qed").exists());
+
+    let test_out = Command::new(qedc)
+        .arg("test")
+        .current_dir(&demo_dir)
+        .output()
+        .expect("failed to run qedc test");
+    assert!(
+        test_out.status.success(),
+        "qedc test on scaffolded app failed: {}",
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+
+    let run_out = Command::new(qedc)
+        .arg("run")
+        .current_dir(&demo_dir)
+        .output()
+        .expect("failed to run qedc run");
+    assert!(run_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&run_out.stdout).contains("Hello from demo_app! count=5, first=10")
+    );
+
+    // 2. Create a local path dependency `mathkit` with its own `qed.toml` and C helper!
+    let lib_dir = dir.join("mathkit");
+    fs::create_dir_all(lib_dir.join("src")).unwrap();
+    fs::write(
+        lib_dir.join("native_mul.c"),
+        "long long mk_triple(long long x) { return x * 3; }\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("qed.toml"),
+        r#"
+[package]
+name = "mathkit"
+version = "0.1.0"
+entry = "src/lib.qed"
+
+[build]
+c_files = ["native_mul.c"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("src/lib.qed"),
+        r#"
+extern fn mk_triple(x: int) -> int;
+
+fn triple_plus_one(x: int) -> int {
+    return mk_triple(x) + 1;
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("src/bonus.qed"),
+        r#"
+const BONUS: int = 100;
+"#,
+    )
+    .unwrap();
+
+    // 3. Create app project using `[dependencies]`, project-root `src/` import, and `-- <args>`
+    let app_dir = dir.join("my_app");
+    fs::create_dir_all(app_dir.join("src/utils")).unwrap();
+    fs::create_dir_all(app_dir.join("src/net")).unwrap();
+    fs::write(
+        app_dir.join("qed.toml"),
+        r#"
+[package]
+name = "my_app"
+version = "0.1.0"
+entry = "src/main.qed"
+
+[build]
+strict = true
+
+[dependencies]
+mathkit = { path = "../mathkit" }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/utils/num.qed"),
+        r#"
+fn add_two(x: int) -> int
+    ensures result == x + 2
+{
+    return x + 2;
+}
+"#,
+    )
+    .unwrap();
+    // Nested module `src/net/worker.qed` imports `utils/num` via `<project_root>/src/`!
+    fs::write(
+        app_dir.join("src/net/worker.qed"),
+        r#"
+import utils/num { add_two };
+import mathkit { triple_plus_one };
+import mathkit.bonus { BONUS };
+
+fn compute(x: int) -> int {
+    return triple_plus_one(add_two(x)) + BONUS;
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.qed"),
+        r#"
+import net.worker { compute };
+
+fn main(argc: int, argv: *str) -> int {
+    let val = compute(10); // triple_plus_one(12) + 100 = 37 + 100 = 137
+    if argc >= 3 {
+        println(f"{val}:{argv[1]}:{argv[2]}");
+    } else {
+        println(val);
+    }
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    // Run with forwarded args (`qedc run -- hello world`) from inside a subdirectory (`src/net`)!
+    let app_run = Command::new(qedc)
+        .args(["run", "--", "hello", "world"])
+        .current_dir(app_dir.join("src/net"))
+        .output()
+        .expect("failed to run qedc run with -- args");
+    assert!(
+        app_run.status.success(),
+        "qedc run failed: {}",
+        String::from_utf8_lossy(&app_run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&app_run.stdout),
+        "137:hello:world\n"
+    );
+
+    // Run `qedc build` -> must produce `build/my_app` automatically!
+    let app_build = Command::new(qedc)
+        .arg("build")
+        .current_dir(&app_dir)
+        .output()
+        .expect("failed to run qedc build");
+    assert!(
+        app_build.status.success(),
+        "qedc build failed: {}",
+        String::from_utf8_lossy(&app_build.stderr)
+    );
+    let built_bin = app_dir.join("build/my_app");
+    assert!(built_bin.exists(), "expected build/my_app to be created");
+    let bin_run = Command::new(&built_bin)
+        .args(["foo", "bar"])
+        .output()
+        .expect("failed to execute built binary");
+    assert!(bin_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&bin_run.stdout), "137:foo:bar\n");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_qed_toml_git_dependency_and_lockfile() {
+    let dir = temp_test_dir("pkg_git_dep");
+
+    // Create a local git repo to act as a git dependency (works completely offline!)
+    let repo_dir = dir.join("tiny_git_lib");
+    fs::create_dir_all(repo_dir.join("src")).unwrap();
+    fs::write(
+        repo_dir.join("src/lib.qed"),
+        "fn magic() -> int { return 777; }\n",
+    )
+    .unwrap();
+
+    let git_init = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&repo_dir)
+        .status()
+        .expect("git must be installed");
+    assert!(git_init.success());
+    let _ = Command::new("git")
+        .args(["config", "user.email", "test@qed.local"])
+        .current_dir(&repo_dir)
+        .status();
+    let _ = Command::new("git")
+        .args(["config", "user.name", "QED Test"])
+        .current_dir(&repo_dir)
+        .status();
+    let _ = Command::new("git")
+        .args(["add", "."])
+        .current_dir(&repo_dir)
+        .status();
+    let git_commit = Command::new("git")
+        .args(["commit", "--quiet", "-m", "initial"])
+        .current_dir(&repo_dir)
+        .status()
+        .unwrap();
+    assert!(git_commit.success());
+
+    let app_dir = dir.join("consumer");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    let repo_url = repo_dir.display().to_string().replace('\\', "/");
+    fs::write(
+        app_dir.join("qed.toml"),
+        format!(
+            "[package]\nname = \"consumer\"\nentry = \"src/main.qed\"\n\n[dependencies]\ntiny = {{ git = \"{}\" }}\n",
+            repo_url
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.qed"),
+        "import tiny { magic };\nfn main() -> int { println(magic()); return 0; }\n",
+    )
+    .unwrap();
+
+    let (code, out) = compile_and_run(&app_dir, "src/main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "777\n");
+    assert!(app_dir.join(".qed/deps/tiny").exists());
+    assert!(app_dir.join("qed.lock").exists());
+    let lock_txt = fs::read_to_string(app_dir.join("qed.lock")).unwrap();
+    assert!(lock_txt.contains("[package.tiny]"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

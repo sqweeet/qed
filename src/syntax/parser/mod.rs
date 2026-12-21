@@ -148,8 +148,11 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(first) => {
                 self.advance();
                 let mut parts = vec![first];
-                while self.eat(&TokenKind::Slash) {
-                    let seg = self.expect_ident("E0201", "expected module path segment after '/'")?;
+                while self.eat(&TokenKind::Slash) || self.eat(&TokenKind::Dot) {
+                    let seg = self.expect_ident(
+                        "E0201",
+                        "expected module path segment after '/' or '.'",
+                    )?;
                     parts.push(seg);
                 }
                 let last = parts.last().unwrap().clone();
@@ -163,10 +166,41 @@ impl<'a> Parser<'a> {
             }
         };
 
-        let alias = if self.eat(&TokenKind::As) {
-            self.expect_ident("E0201", "expected alias name after 'as'")?
+        let explicit_alias = if self.eat(&TokenKind::As) {
+            Some(self.expect_ident("E0201", "expected alias name after 'as'")?)
         } else {
-            default_alias
+            None
+        };
+
+        let mut symbols = Vec::new();
+        if self.eat(&TokenKind::LBrace) {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                let sym_span = self.peek().span;
+                let sym_name = self.expect_ident("E0201", "expected symbol name in import list")?;
+                symbols.push((sym_name, sym_span));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            if symbols.is_empty() {
+                return Err(self.error_here(
+                    "E0201",
+                    "expected at least one symbol name inside '{ ... }'",
+                ));
+            }
+            self.expect_kind(
+                &TokenKind::RBrace,
+                "E0201",
+                "expected '}' after import symbol list",
+            )?;
+        }
+
+        let alias = if let Some(a) = explicit_alias {
+            Some(a)
+        } else if symbols.is_empty() {
+            Some(default_alias)
+        } else {
+            None
         };
 
         self.expect_kind(
@@ -179,6 +213,7 @@ impl<'a> Parser<'a> {
             target,
             is_string_path,
             alias,
+            symbols,
             span: start_span,
         })
     }

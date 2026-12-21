@@ -21,6 +21,8 @@ struct Monomorphizer {
     instantiated_structs: HashSet<(usize, String)>,
     instantiated_fns: HashSet<(usize, String)>,
     imports_by_mod: Vec<HashMap<String, usize>>,
+    imported_symbols_by_mod: Vec<HashMap<String, usize>>,
+    local_types_by_mod: Vec<HashSet<String>>,
     mod_meta: Vec<(String, String)>,
 }
 
@@ -30,10 +32,26 @@ impl Monomorphizer {
         let mut impl_templates: HashMap<(usize, String), Vec<ImplDecl>> = HashMap::new();
         let mut fn_templates = HashMap::new();
         let mut imports_by_mod = Vec::with_capacity(program.modules.len());
+        let mut imported_symbols_by_mod = Vec::with_capacity(program.modules.len());
+        let mut local_types_by_mod = Vec::with_capacity(program.modules.len());
         let mut mod_meta = Vec::with_capacity(program.modules.len());
 
         for m in &program.modules {
             imports_by_mod.push(m.imports.clone());
+            imported_symbols_by_mod.push(
+                m.imported_symbols
+                    .iter()
+                    .map(|(k, &(tid, _))| (k.clone(), tid))
+                    .collect(),
+            );
+            let mut ltypes = HashSet::new();
+            for s in &m.ast.structs {
+                ltypes.insert(s.name.clone());
+            }
+            for e in &m.ast.enums {
+                ltypes.insert(e.name.clone());
+            }
+            local_types_by_mod.push(ltypes);
             mod_meta.push((m.display_name.clone(), m.source.clone()));
             for s in &m.ast.structs {
                 if !s.type_params.is_empty() {
@@ -62,6 +80,8 @@ impl Monomorphizer {
             instantiated_structs: HashSet::new(),
             instantiated_fns: HashSet::new(),
             imports_by_mod,
+            imported_symbols_by_mod,
+            local_types_by_mod,
             mod_meta,
         }
     }
@@ -167,13 +187,39 @@ impl Monomorphizer {
         }
     }
 
+    fn resolve_target_mod_for_symbol(
+        &self,
+        cur_mod: usize,
+        mod_alias: &Option<String>,
+        sym_name: &str,
+        is_local: bool,
+        span: Span,
+    ) -> Result<usize, CompileError> {
+        if mod_alias.is_none() && !is_local {
+            if let Some(&tid) = self.imported_symbols_by_mod[cur_mod].get(sym_name) {
+                return Ok(tid);
+            }
+        }
+        self.resolve_target_mod(cur_mod, mod_alias, span)
+    }
+
     /// Canonicalizes any unqualified local struct/enum type from `caller_mod` so it stays
     /// valid when substituted into a generic template living in a different module!
     fn canonicalize_arg_type(&self, caller_mod: usize, ty: &Type) -> Type {
         match ty {
             Type::Pointer(inner) => Type::Pointer(Box::new(self.canonicalize_arg_type(caller_mod, inner))),
             Type::Slice(inner) => Type::Slice(Box::new(self.canonicalize_arg_type(caller_mod, inner))),
-            Type::Struct(None, name) => Type::Struct(Some(format!("__m{}", caller_mod)), name.clone()),
+            Type::Struct(None, name) => {
+                let tid = if self.local_types_by_mod[caller_mod].contains(name) {
+                    caller_mod
+                } else {
+                    self.imported_symbols_by_mod[caller_mod]
+                        .get(name)
+                        .copied()
+                        .unwrap_or(caller_mod)
+                };
+                Type::Struct(Some(format!("__m{}", tid)), name.clone())
+            }
             Type::Struct(Some(alias), name) => {
                 if let Some(&tid) = self.imports_by_mod[caller_mod].get(alias) {
                     Type::Struct(Some(format!("__m{}", tid)), name.clone())
@@ -187,7 +233,17 @@ impl Monomorphizer {
                     .map(|a| self.canonicalize_arg_type(caller_mod, a))
                     .collect();
                 let cmod = match mod_alias {
-                    None => Some(format!("__m{}", caller_mod)),
+                    None => {
+                        let tid = if self.struct_templates.contains_key(&(caller_mod, name.clone())) {
+                            caller_mod
+                        } else {
+                            self.imported_symbols_by_mod[caller_mod]
+                                .get(name)
+                                .copied()
+                                .unwrap_or(caller_mod)
+                        };
+                        Some(format!("__m{}", tid))
+                    }
                     Some(alias) => self.imports_by_mod[caller_mod]
                         .get(alias)
                         .map(|tid| format!("__m{}", tid))
@@ -208,8 +264,10 @@ impl Monomorphizer {
         span: Span,
         new_structs: &mut Vec<(usize, StructDecl)>,
         new_impls: &mut Vec<(usize, ImplDecl)>,
-    ) -> Result<String, CompileError> {
-        let target_mod = self.resolve_target_mod(caller_mod, mod_alias, span)?;
+    ) -> Result<(usize, String), CompileError> {
+        let is_local = self.struct_templates.contains_key(&(caller_mod, name.to_string()));
+        let target_mod =
+            self.resolve_target_mod_for_symbol(caller_mod, mod_alias, name, is_local, span)?;
         let Some(tmpl) = self.struct_templates.get(&(target_mod, name.to_string())).cloned() else {
             return Err(self.err(
                 caller_mod,
@@ -290,7 +348,7 @@ impl Monomorphizer {
                 }
             }
         }
-        Ok(mangled)
+        Ok((target_mod, mangled))
     }
 
     fn instantiate_fn(
@@ -303,8 +361,10 @@ impl Monomorphizer {
         new_structs: &mut Vec<(usize, StructDecl)>,
         new_impls: &mut Vec<(usize, ImplDecl)>,
         new_fns: &mut Vec<(usize, FunctionDecl)>,
-    ) -> Result<String, CompileError> {
-        let target_mod = self.resolve_target_mod(caller_mod, mod_alias, span)?;
+    ) -> Result<(usize, String), CompileError> {
+        let is_local = self.fn_templates.contains_key(&(caller_mod, name.to_string()));
+        let target_mod =
+            self.resolve_target_mod_for_symbol(caller_mod, mod_alias, name, is_local, span)?;
         let Some(tmpl) = self.fn_templates.get(&(target_mod, name.to_string())).cloned() else {
             return Err(self.err(
                 caller_mod,
@@ -348,7 +408,7 @@ impl Monomorphizer {
             subst_fn(&mut cf, &subst);
             new_fns.push((target_mod, cf));
         }
-        Ok(mangled)
+        Ok((target_mod, mangled))
     }
 
     fn rewrite_type(
@@ -367,7 +427,7 @@ impl Monomorphizer {
                 let mod_clone = mod_alias.clone();
                 let name_clone = name.clone();
                 let args_clone = args.clone();
-                let mangled = self.instantiate_struct(
+                let (target_mod, mangled) = self.instantiate_struct(
                     cur_mod,
                     &mod_clone,
                     &name_clone,
@@ -376,7 +436,12 @@ impl Monomorphizer {
                     new_structs,
                     new_impls,
                 )?;
-                *ty = Type::Struct(mod_clone, mangled);
+                let resolved_mod = if mod_clone.is_none() && target_mod != cur_mod {
+                    Some(format!("__m{}", target_mod))
+                } else {
+                    mod_clone
+                };
+                *ty = Type::Struct(resolved_mod, mangled);
                 Ok(())
             }
             _ => Ok(()),
@@ -606,7 +671,7 @@ impl Monomorphizer {
                     self.rewrite_expr(cur_mod, fe, new_structs, new_impls, new_fns)?;
                 }
                 if !type_args.is_empty() {
-                    let mangled = self.instantiate_struct(
+                    let (target_mod, mangled) = self.instantiate_struct(
                         cur_mod,
                         module,
                         name,
@@ -615,6 +680,9 @@ impl Monomorphizer {
                         new_structs,
                         new_impls,
                     )?;
+                    if module.is_none() && target_mod != cur_mod {
+                        *module = Some(format!("__m{}", target_mod));
+                    }
                     *name = mangled;
                     type_args.clear();
                 }
@@ -630,7 +698,7 @@ impl Monomorphizer {
                     self.rewrite_expr(cur_mod, a, new_structs, new_impls, new_fns)?;
                 }
                 if !type_args.is_empty() {
-                    let mangled = self.instantiate_fn(
+                    let (target_mod, mangled) = self.instantiate_fn(
                         cur_mod,
                         module,
                         name,
@@ -640,6 +708,9 @@ impl Monomorphizer {
                         new_impls,
                         new_fns,
                     )?;
+                    if module.is_none() && target_mod != cur_mod {
+                        *module = Some(format!("__m{}", target_mod));
+                    }
                     *name = mangled;
                     type_args.clear();
                 }
@@ -659,7 +730,7 @@ impl Monomorphizer {
                 if !type_args.is_empty() {
                     if let ExprKind::Var(alias) = &base.kind {
                         if self.imports_by_mod[cur_mod].contains_key(alias) {
-                            let mangled = self.instantiate_fn(
+                            let (_, mangled) = self.instantiate_fn(
                                 cur_mod,
                                 &Some(alias.clone()),
                                 name,

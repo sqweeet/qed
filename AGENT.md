@@ -33,9 +33,13 @@ src/
 ├── main.rs                    # Точка входа (вызывает cli::run)
 ├── lib.rs                     # Публичный фасад: verify_file, compile_to_asm, compile_to_binary
 ├── cli/
-│   ├── mod.rs                 # Команды: verify, build, run, test, asm, spec
-│   ├── args.rs                # Разбор флагов (--strict, --json, -o, -l, -framework, .c)
+│   ├── mod.rs                 # Команды: new, init, verify, build, run, test, asm, spec
+│   ├── args.rs                # Разбор флагов (--strict, --json, -o, -l, -framework, .c, -- args)
 │   └── spec.rs                # Краткая полная спецификация языка (`qedc spec`)
+├── pkg/
+│   ├── mod.rs                 # ProjectManifest (`qed.toml`), find_manifest_from, scaffold_project
+│   ├── toml.rs                # Zero-dependency мини-парсер TOML (секции, массивы, inline-таблицы)
+│   └── deps.rs                # Резолвинг `path` и `git` зависимостей (`.qed/deps/`, `qed.lock`)
 ├── diagnostics/
 │   ├── mod.rs
 │   ├── span.rs                # Позиции в исходнике (Span)
@@ -136,7 +140,7 @@ src/
 
 ### Коды ошибок (`src/diagnostics/error.rs`)
 - `E01xx` — лексер
-- `E02xx` — парсер и загрузчик модулей (`import`, `std/`)
+- `E02xx` — парсер, загрузчик модулей и пакетный менеджер (`import`, `E0253` selective symbol, `E026x` `qed.toml`/deps)
 - `E03xx` — тайпчекер и семантика (`E0319` non-exhaustive match, `E0320` const eval)
 - `E04xx` — формальный верификатор и анализ памяти (`E0400` prove, `E0401` ensures, `E0402` requires, `E0403` invariant, `E0404` division by zero, `E0405` array bounds / `len >= 0`, `E0406` use-after-free/move/escaping borrow, `E0407` double-free/arena-free, `E0408` arena escape, `E0409` null pointer dereference)
 - `E05xx` — ассемблер и линковка (`clang`)

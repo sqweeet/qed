@@ -23,6 +23,11 @@ impl<'a> FnChecker<'a> {
                 if let Some(cv) = self.consts.get(&(self.module.id, name.clone())) {
                     return Ok(self.const_val_to_expr(cv, span));
                 }
+                if let Some(&(target_mod, _)) = self.module.imported_symbols.get(name) {
+                    if let Some(cv) = self.consts.get(&(target_mod, name.clone())) {
+                        return Ok(self.const_val_to_expr(cv, span));
+                    }
+                }
                 Err(self.err("E0309", span, format!("undefined variable or constant '{}'", name)))
             }
             ExprKind::Unary { op, expr: inner } => {
@@ -312,11 +317,16 @@ impl<'a> FnChecker<'a> {
         field: &str,
         span: Span,
     ) -> Result<TExpr, CompileError> {
-        // 1. Enum variant in local module: `EnumName.Variant`
+        // 1. Enum variant in local or selectively imported module: `EnumName.Variant`
         if let ExprKind::Var(ident) = &base.kind {
             if self.lookup_var(ident).is_none() {
                 if let Some(edef) = self.enums.get(&(self.module.id, ident.clone())) {
                     return self.resolve_enum_variant(edef, field, span);
+                }
+                if let Some(&(target_mod, _)) = self.module.imported_symbols.get(ident) {
+                    if let Some(edef) = self.enums.get(&(target_mod, ident.clone())) {
+                        return self.resolve_enum_variant(edef, field, span);
+                    }
                 }
                 // 2. Imported module constant: `mod.CONST_NAME`
                 if let Some(&target_mod) = self.module.imports.get(ident) {
@@ -537,7 +547,7 @@ impl<'a> FnChecker<'a> {
         fields: &[(String, Expr, Span)],
         span: Span,
     ) -> Result<TExpr, CompileError> {
-        let target_mod = match mod_alias {
+        let mut target_mod = match mod_alias {
             None => self.module.id,
             Some(alias) => {
                 if let Some(id) = alias.strip_prefix("__m").and_then(|s| s.parse::<usize>().ok()) {
@@ -549,7 +559,13 @@ impl<'a> FnChecker<'a> {
                 }
             }
         };
-        let key = canonical_struct_key(target_mod, name);
+        let mut key = canonical_struct_key(target_mod, name);
+        if mod_alias.is_none() && !self.struct_layouts.contains_key(&key) {
+            if let Some(&(imp_mod, _)) = self.module.imported_symbols.get(name) {
+                target_mod = imp_mod;
+                key = canonical_struct_key(target_mod, name);
+            }
+        }
         let Some(layout) = self.struct_layouts.get(&key).cloned() else {
             return Err(self.err("E0307", span, format!("unknown struct '{}'", name)));
         };
@@ -672,10 +688,24 @@ impl<'a> FnChecker<'a> {
         }
 
         let target_mod_id = match module {
-            None => self.module.id,
-            Some(alias) => *self.module.imports.get(alias).ok_or_else(|| {
-                self.err("E0307", span, format!("unknown imported module '{}'", alias))
-            })?,
+            None => {
+                if self.sigs[self.module.id].contains_key(name) {
+                    self.module.id
+                } else if let Some(&(imp_mod, _)) = self.module.imported_symbols.get(name) {
+                    imp_mod
+                } else {
+                    self.module.id
+                }
+            }
+            Some(alias) => {
+                if let Some(id) = alias.strip_prefix("__m").and_then(|s| s.parse::<usize>().ok()) {
+                    id
+                } else {
+                    *self.module.imports.get(alias).ok_or_else(|| {
+                        self.err("E0307", span, format!("unknown imported module '{}'", alias))
+                    })?
+                }
+            }
         };
 
         let Some(sig) = self.sigs[target_mod_id].get(name) else {

@@ -93,7 +93,8 @@ pub struct ModuleAst {
 pub struct ImportDecl {
     pub target: String,
     pub is_string_path: bool,
-    pub alias: String,
+    pub alias: Option<String>,
+    pub symbols: Vec<(String, Span)>,
     pub span: Span,
 }
 

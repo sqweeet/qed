@@ -2,6 +2,7 @@ pub mod args;
 pub mod spec;
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,13 +11,24 @@ use std::time::Instant;
 use crate::backend::Target;
 use crate::diagnostics::CompileError;
 use crate::opt::OptConfig;
+use crate::pkg::{self, ProjectManifest};
 use crate::protect::ProtectConfig;
 use crate::prover::VerifyMode;
 use crate::BuildOptions;
 
-use self::args::parse_common_args;
+use self::args::{parse_common_args, ParsedArgs};
 
 static RUN_BIN_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+struct ResolvedCli {
+    input: PathBuf,
+    manifest: Option<ProjectManifest>,
+    strict: bool,
+    safe: bool,
+    target: Option<Target>,
+    extra_c_files: Vec<PathBuf>,
+    link_flags: Vec<String>,
+}
 
 pub fn run() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -27,6 +39,8 @@ pub fn run() {
 
     match args[0].as_str() {
         "spec" => print!("{}", spec::QED_LLM_SPEC),
+        "new" => cmd_new(&args[1..]),
+        "init" => cmd_init(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "asm" => cmd_asm(&args[1..]),
         "build" => cmd_build(&args[1..]),
@@ -45,21 +59,149 @@ fn print_usage() {
     eprintln!("qedc - QED programming language compiler & formal verifier (ARM64 macOS / x86_64 Linux)");
     eprintln!();
     eprintln!("Usage:");
-    eprintln!("  qedc verify <file.qed> [--strict] [--json]");
-    eprintln!("  qedc build  <file.qed> [extra.c ...] [-o <out>] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-L<dir>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--json]");
-    eprintln!("  qedc run    <file.qed> [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--json]");
-    eprintln!("  qedc test   <file.qed> [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--json]");
-    eprintln!("  qedc asm    <file.qed> [--target <t>] [--strict] [--safe] [--safe-seed <N>] [--no-opt]");
+    eprintln!("  qedc new    <name> [--lib]");
+    eprintln!("  qedc init   [--lib]");
+    eprintln!("  qedc verify [file.qed] [--strict] [--json]");
+    eprintln!("  qedc build  [file.qed] [extra.c ...] [-o <out>] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-L<dir>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--json]");
+    eprintln!("  qedc run    [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--json] [-- <program args...>]");
+    eprintln!("  qedc test   [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--json]");
+    eprintln!("  qedc asm    [file.qed] [--target <t>] [--strict] [--safe] [--safe-seed <N>] [--no-opt]");
     eprintln!("  qedc spec   (prints compact LLM reference specification)");
+    eprintln!();
+    eprintln!("When [file.qed] is omitted, qedc automatically discovers qed.toml in the current or parent directory.");
 }
 
-fn parse_or_exit(args: &[String]) -> args::ParsedArgs {
+fn cmd_new(args: &[String]) {
+    let mut name: Option<String> = None;
+    let mut is_lib = false;
+    for a in args {
+        match a.as_str() {
+            "--lib" => is_lib = true,
+            s if s.starts_with('-') => {
+                eprintln!("error: unknown flag '{}' for 'qedc new'", s);
+                process::exit(1);
+            }
+            s => {
+                if name.is_none() {
+                    name = Some(s.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{}' for 'qedc new'", s);
+                    process::exit(1);
+                }
+            }
+        }
+    }
+    let Some(name) = name else {
+        eprintln!("error: missing project name (usage: qedc new <name> [--lib])");
+        process::exit(1);
+    };
+    let dir = PathBuf::from(&name);
+    let pkg_name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&name);
+    if let Err(e) = pkg::scaffold_project(&dir, pkg_name, is_lib) {
+        report_error_and_exit(&e, false);
+    }
+    let kind = if is_lib { "library" } else { "application" };
+    eprintln!("Created QED {} '{}' in {}/", kind, pkg_name, dir.display());
+    if !is_lib {
+        eprintln!("  cd {} && qedc run", dir.display());
+    }
+}
+
+fn cmd_init(args: &[String]) {
+    let mut is_lib = false;
+    for a in args {
+        match a.as_str() {
+            "--lib" => is_lib = true,
+            s => {
+                eprintln!("error: unknown argument '{}' for 'qedc init'", s);
+                process::exit(1);
+            }
+        }
+    }
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let pkg_name = cwd
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("qed_app")
+        .to_string();
+    if let Err(e) = pkg::scaffold_project(&cwd, &pkg_name, is_lib) {
+        report_error_and_exit(&e, false);
+    }
+    let kind = if is_lib { "library" } else { "application" };
+    eprintln!("Initialized QED {} '{}' in {}", kind, pkg_name, cwd.display());
+}
+
+fn parse_or_exit(args: &[String]) -> ParsedArgs {
     match parse_common_args(args) {
         Ok(p) => p,
         Err(msg) => {
             eprintln!("error: {}", msg);
             process::exit(1);
         }
+    }
+}
+
+fn resolve_cli_project(parsed: &ParsedArgs) -> ResolvedCli {
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+
+    let (input, manifest) = match &parsed.input {
+        Some(path) => {
+            let abs = if path.is_absolute() {
+                path.clone()
+            } else {
+                cwd.join(path)
+            };
+            let start = abs.parent().unwrap_or(&cwd);
+            let m = pkg::find_manifest_from(start).map(|mp| {
+                ProjectManifest::load(&mp).unwrap_or_else(|e| report_error_and_exit(&e, parsed.json))
+            });
+            (path.clone(), m)
+        }
+        None => {
+            let Some(mpath) = pkg::find_manifest_from(&cwd) else {
+                eprintln!("error: missing input .qed file (and no qed.toml found in current or parent directories)");
+                eprintln!("  hint: pass <file.qed>, or run `qedc new <name>` / `qedc init`");
+                process::exit(1);
+            };
+            let m = ProjectManifest::load(&mpath)
+                .unwrap_or_else(|e| report_error_and_exit(&e, parsed.json));
+            let entry = m.entry_path();
+            (entry, Some(m))
+        }
+    };
+
+    let mut strict = parsed.strict;
+    let mut safe = parsed.safe;
+    let mut target = parsed.target;
+    let mut extra_c_files = Vec::new();
+    let mut link_flags = Vec::new();
+
+    if let Some(ref m) = manifest {
+        strict = strict || m.build.strict;
+        safe = safe || m.build.safe;
+        if target.is_none() {
+            target = m.build.target;
+        }
+        for cf in &m.build.c_files {
+            extra_c_files.push(m.root_dir.join(cf));
+        }
+        link_flags.extend(m.build.to_link_flags());
+    }
+
+    extra_c_files.extend(parsed.extra_c_files.iter().cloned());
+    link_flags.extend(parsed.link_flags.iter().cloned());
+
+    ResolvedCli {
+        input,
+        manifest,
+        strict,
+        safe,
+        target,
+        extra_c_files,
+        link_flags,
     }
 }
 
@@ -74,17 +216,18 @@ fn report_error_and_exit(err: &CompileError, json: bool) -> ! {
 
 fn cmd_verify(args: &[String]) {
     let parsed = parse_or_exit(args);
-    let mode = if parsed.strict {
+    let resolved = resolve_cli_project(&parsed);
+    let mode = if resolved.strict {
         VerifyMode::Strict
     } else {
         VerifyMode::Hybrid
     };
-    match crate::verify_file(&parsed.input, mode, false) {
+    match crate::verify_file(&resolved.input, mode, false) {
         Ok(report) => {
             if parsed.json {
                 println!("{}", report.to_json());
             } else {
-                let name = parsed
+                let name = resolved
                     .input
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -98,21 +241,28 @@ fn cmd_verify(args: &[String]) {
 
 fn cmd_asm(args: &[String]) {
     let parsed = parse_or_exit(args);
-    let mode = if parsed.strict {
+    let resolved = resolve_cli_project(&parsed);
+    let mode = if resolved.strict {
         VerifyMode::Strict
     } else {
         VerifyMode::Hybrid
     };
-    let target = parsed.target.unwrap_or_else(Target::host);
+    let target = resolved.target.unwrap_or_else(Target::host);
     let opt_cfg = OptConfig {
         enabled: !parsed.no_opt,
     };
     let protect_cfg = ProtectConfig {
-        enabled: parsed.safe,
+        enabled: resolved.safe,
         seed: parsed.safe_seed,
     };
-    match crate::compile_to_asm_with_opt(&parsed.input, target, mode, false, &opt_cfg, &protect_cfg)
-    {
+    match crate::compile_to_asm_with_opt(
+        &resolved.input,
+        target,
+        mode,
+        false,
+        &opt_cfg,
+        &protect_cfg,
+    ) {
         Ok((asm, _)) => print!("{}", asm),
         Err(e) => report_error_and_exit(&e, parsed.json),
     }
@@ -120,17 +270,28 @@ fn cmd_asm(args: &[String]) {
 
 fn cmd_build(args: &[String]) {
     let parsed = parse_or_exit(args);
+    let resolved = resolve_cli_project(&parsed);
     let out = parsed.output.unwrap_or_else(|| {
-        let stem = parsed
+        if let Some(ref m) = resolved.manifest {
+            if parsed.input.is_none() {
+                return m.default_output_bin();
+            }
+        }
+        let stem = resolved
             .input
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("a.out");
         PathBuf::from(stem)
     });
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
     let opts = BuildOptions {
-        target: parsed.target,
-        verify_mode: Some(if parsed.strict {
+        target: resolved.target,
+        verify_mode: Some(if resolved.strict {
             VerifyMode::Strict
         } else {
             VerifyMode::Hybrid
@@ -140,21 +301,21 @@ fn cmd_build(args: &[String]) {
             enabled: !parsed.no_opt,
         },
         protect: ProtectConfig {
-            enabled: parsed.safe,
+            enabled: resolved.safe,
             seed: parsed.safe_seed,
         },
-        extra_c_files: parsed.extra_c_files,
-        link_flags: parsed.link_flags,
+        extra_c_files: resolved.extra_c_files,
+        link_flags: resolved.link_flags,
         keep_asm_path: parsed.emit_asm,
     };
     let t0 = Instant::now();
-    match crate::compile_to_binary(&parsed.input, &out, &opts) {
+    match crate::compile_to_binary(&resolved.input, &out, &opts) {
         Ok(report) => {
             if parsed.json {
                 println!("{}", report.to_json());
             } else {
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                let tag = if parsed.safe { ", safe" } else { "" };
+                let tag = if resolved.safe { ", safe" } else { "" };
                 eprintln!(
                     "Built {} in {:.1}ms (Q.E.D.: {} proven, {} runtime-checked{})",
                     out.display(),
@@ -171,13 +332,14 @@ fn cmd_build(args: &[String]) {
 
 fn cmd_exec(args: &[String], is_test: bool) {
     let parsed = parse_or_exit(args);
+    let resolved = resolve_cli_project(&parsed);
     let pid = process::id();
     let seq = RUN_BIN_SEQ.fetch_add(1, Ordering::SeqCst);
     let tmp_bin = env::temp_dir().join(format!("qed_exec_{}_{}", pid, seq));
 
     let opts = BuildOptions {
-        target: parsed.target,
-        verify_mode: Some(if parsed.strict {
+        target: resolved.target,
+        verify_mode: Some(if resolved.strict {
             VerifyMode::Strict
         } else {
             VerifyMode::Hybrid
@@ -187,21 +349,21 @@ fn cmd_exec(args: &[String], is_test: bool) {
             enabled: !parsed.no_opt,
         },
         protect: ProtectConfig {
-            enabled: parsed.safe,
+            enabled: resolved.safe,
             seed: parsed.safe_seed,
         },
-        extra_c_files: parsed.extra_c_files,
-        link_flags: parsed.link_flags,
+        extra_c_files: resolved.extra_c_files,
+        link_flags: resolved.link_flags,
         keep_asm_path: None,
     };
 
-    let report = match crate::compile_to_binary(&parsed.input, &tmp_bin, &opts) {
+    let report = match crate::compile_to_binary(&resolved.input, &tmp_bin, &opts) {
         Ok(r) => r,
         Err(e) => report_error_and_exit(&e, parsed.json),
     };
 
     if is_test && !parsed.json {
-        let name = Path::new(&parsed.input)
+        let name = Path::new(&resolved.input)
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("test");
@@ -213,8 +375,8 @@ fn cmd_exec(args: &[String], is_test: bool) {
         );
     }
 
-    let status = Command::new(&tmp_bin).status();
-    let _ = std::fs::remove_file(&tmp_bin);
+    let status = Command::new(&tmp_bin).args(&parsed.program_args).status();
+    let _ = fs::remove_file(&tmp_bin);
 
     match status {
         Ok(s) => {

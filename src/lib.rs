@@ -3,6 +3,7 @@ pub mod cli;
 pub mod diagnostics;
 pub mod memory;
 pub mod opt;
+pub mod pkg;
 pub mod protect;
 pub mod prover;
 pub mod sema;
@@ -29,12 +30,28 @@ pub struct BuildOptions {
     pub keep_asm_path: Option<PathBuf>,
 }
 
+fn load_project_for_entry(entry_path: &Path) -> Result<pkg::ResolvedProject, CompileError> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let abs_entry = if entry_path.is_absolute() {
+        entry_path.to_path_buf()
+    } else {
+        cwd.join(entry_path)
+    };
+    let start_dir = abs_entry.parent().unwrap_or(&cwd);
+    if let Some(manifest_path) = pkg::find_manifest_from(start_dir) {
+        let manifest = pkg::ProjectManifest::load(&manifest_path)?;
+        return pkg::resolve_dependencies(&manifest);
+    }
+    Ok(pkg::ResolvedProject::default())
+}
+
 pub fn verify_file(
     entry_path: &Path,
     mode: VerifyMode,
     require_main: bool,
 ) -> Result<VerificationReport, CompileError> {
-    let program = syntax::loader::load_program(entry_path)?;
+    let project = load_project_for_entry(entry_path)?;
+    let program = syntax::loader::load_program_with_project(entry_path, &project)?;
     let mut checked = sema::check_program(&program, require_main)?;
     let report = prover::verify_program(&mut checked, mode)?;
     memory::analyze_and_lower(&mut checked, &MemoryConfig::default())?;
@@ -75,7 +92,28 @@ pub fn compile_to_asm_with_opt(
     opt_cfg: &OptConfig,
     protect_cfg: &ProtectConfig,
 ) -> Result<(String, VerificationReport), CompileError> {
-    let program = syntax::loader::load_program(entry_path)?;
+    let project = load_project_for_entry(entry_path)?;
+    compile_to_asm_with_project(
+        entry_path,
+        &project,
+        target,
+        mode,
+        test_mode,
+        opt_cfg,
+        protect_cfg,
+    )
+}
+
+fn compile_to_asm_with_project(
+    entry_path: &Path,
+    project: &pkg::ResolvedProject,
+    target: Target,
+    mode: VerifyMode,
+    test_mode: bool,
+    opt_cfg: &OptConfig,
+    protect_cfg: &ProtectConfig,
+) -> Result<(String, VerificationReport), CompileError> {
+    let program = syntax::loader::load_program_with_project(entry_path, project)?;
     let mut checked = sema::check_program(&program, !test_mode)?;
     let report = prover::verify_program(&mut checked, mode)?;
     memory::analyze_and_lower(
@@ -99,23 +137,35 @@ pub fn compile_to_binary(
     output_bin: &Path,
     opts: &BuildOptions,
 ) -> Result<VerificationReport, CompileError> {
+    let project = load_project_for_entry(entry_path)?;
     let target = opts.target.unwrap_or_else(Target::host);
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
-    let (asm, report) = compile_to_asm_with_opt(
+    let (asm, report) = compile_to_asm_with_project(
         entry_path,
+        &project,
         target,
         mode,
         opts.test_mode,
         &opts.opt,
         &opts.protect,
     )?;
+
+    let mut all_c_files = opts.extra_c_files.clone();
+    for cf in &project.dep_c_files {
+        if !all_c_files.contains(cf) {
+            all_c_files.push(cf.clone());
+        }
+    }
+    let mut all_link_flags = opts.link_flags.clone();
+    all_link_flags.extend(project.dep_link_flags.iter().cloned());
+
     backend::link_binary(
         entry_path,
         &asm,
         target,
         output_bin,
-        &opts.extra_c_files,
-        &opts.link_flags,
+        &all_c_files,
+        &all_link_flags,
         opts.keep_asm_path.as_deref(),
         opts.protect.enabled,
     )?;

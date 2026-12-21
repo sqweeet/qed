@@ -2,13 +2,16 @@ pub const QED_LLM_SPEC: &str = r#"# QED Language Specification v0.2 (LLM Referen
 
 QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems language compiling natively to **ARM64 macOS** and **x86_64 Linux** (`--target arm64-macos | x86_64-linux`, auto-detected by default) with built-in **formal verification** (`requires`, `ensures`, `invariant`, `prove`, slice bounds proofs), **direct C FFI** (`extern fn`), a **standard library (`std/`)**, and **release hardening (`--safe`)**.
 
-## 1. CLI Commands
-- `qedc verify <file.qed> [--strict] [--json]` — Type-check & formally verify contracts/proofs/bounds.
-- `qedc build <file.qed> [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--json]`
-- `qedc run <file.qed> [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--json]`
-- `qedc test <file.qed> [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--json]` — Run all `test "..."` blocks.
-- `qedc asm <file.qed> [--target <t>] [--strict] [--safe] [--no-opt]` — Print generated native assembly.
+## 1. CLI Commands & Projects (`qed.toml`)
+- `qedc new <name> [--lib]` / `qedc init [--lib]` — Scaffold a new QED application or library with `qed.toml` and `src/main.qed` (or `src/lib.qed`).
+- `qedc verify [file.qed] [--strict] [--json]` — Type-check & formally verify contracts/proofs/bounds.
+- `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--json]`
+- `qedc run [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--json] [-- <program args...>]`
+- `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--json]` — Run all `test "..."` blocks.
+- `qedc asm [file.qed] [--target <t>] [--strict] [--safe] [--no-opt]` — Print generated native assembly.
 - `qedc spec` — Print this specification.
+
+When `[file.qed]` is omitted, `qedc` automatically walks upward to find `qed.toml` (using `[package].entry`, `[build]` defaults `strict`/`safe`/`target`/`c_files`/`libs`/`frameworks`, and `[dependencies]` with `path = "..."` or `git = "..."` + optional `rev`/`branch`/`tag`). `qedc build` outputs `build/<name>` by default.
 
 Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line`, `col`, `message`, `hint`, `counterexample`).
 
@@ -21,15 +24,17 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 - Explicit casts: `x as float`, `f as int`, `n as u8`, `b as int`, `s as *u8`, `buf as str`, `p as ptr`.
 
 ## 3. Syntax (C-like, semicolons required)
-### Imports & Standard Library
+### Imports, Packages & Standard Library
 ```
-import std/fs;                // fs.read_file, fs.write_file, fs.exists
-import std/str as s;          // s.len, s.concat, s.starts_with, s.contains, s.to_int, s.byte_at
-import std/math;              // math.PI, math.sqrt, math.clamp_i, math.abs_i, math.min_i, math.max_i
-import std/vec;               // generic Vec<T>: vec.new_vec<T>(), v.push(x), v.get(i), v.set(i, x), v.pop(), v.clear()
-import std/io;                // io.read_line, io.write_byte
-import std/os;                // os.exit, os.getenv_or, os.unix_time
-import local_mod;             // loads local_mod.qed
+import std/fs;                          // namespace import: fs.read_file, fs.write_file, fs.exists
+import std.str as s;                    // dot or slash paths + alias: s.len, s.contains
+import std/math { clamp_i, PI };        // selective direct imports (functions, consts, structs, enums, generics)
+import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<int>(), v.push(x), v.get(i), v.pop()
+import std/io;                          // io.read_line, io.write_byte
+import std/os;                          // os.exit, os.getenv_or, os.unix_time
+import mydep;                           // package from qed.toml [dependencies] (resolves src/lib.qed)
+import mydep/submod { helper };         // submodule from dependency package
+import utils/log;                       // resolves relative to current file OR <project_root>/src/
 ```
 
 ### Constants, Enums, Match & Bitwise

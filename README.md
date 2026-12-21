@@ -84,6 +84,7 @@ error[E0401]: postcondition `result >= lo && result <= hi` could not be verified
 | **Optimizer** | IR constant folding, algebraic simplification, power-of-two shift reduction, dead code elimination, register fast paths, ARM64/x86_64 assembly peephole (`--no-opt` to disable) |
 | **Hardening (`--safe`)** | Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR integer encoding, rolling-XOR string encryption, internal symbol hiding (`Lfn_*`) + strip, stack zeroing |
 | **C FFI** | `extern fn`, `extern "sym" fn`, direct `.c` compilation/linking, `-l<lib>`, `-L<dir>`, `-framework <Name>` |
+| **Projects & Imports** | Cargo-like `qed.toml` manifest (`qedc new`/`init`/`build`/`run`/`test`), local `path` & `git` dependencies (`.qed/deps/` + `qed.lock`), dot/slash paths (`std.vec`/`std/vec`), selective imports (`import std/math { clamp_i, PI };`), `src/`-root resolution |
 | **Standard Library** | `std/math`, `std/str`, `std/fs`, `std/os`, `std/io`, `std/vec` (`Vec<T>`) |
 | **Editor Support** | Tree-sitter grammar (ABI 14) and Zed extension in [`editors/`](editors/) |
 
@@ -109,14 +110,59 @@ The compiled compiler binary is at `./target/release/qedc`. Optionally add it to
 
 ---
 
+## Projects & Package Management (`qed.toml`)
+
+QED includes a zero-dependency Cargo-like project workflow:
+
+```bash
+qedc new myapp
+cd myapp
+qedc run                  # auto-discovers qed.toml and runs src/main.qed
+qedc run -- arg1 arg2     # forwards arguments to main(argc, argv)
+qedc test                 # runs all test "..." blocks
+qedc build                # outputs build/myapp
+```
+
+Example `qed.toml`:
+
+```toml
+[package]
+name = "myapp"
+version = "0.1.0"
+entry = "src/main.qed"
+
+[build]
+strict = true
+safe = false
+c_files = ["c_src/helper.c"]
+libs = ["m"]
+
+[dependencies]
+utils = { path = "../utils" }
+# json = { git = "https://github.com/user/qed-json.git", rev = "main" }
+```
+
+Imports support both `/` and `.` separators, namespace aliases, selective direct symbol imports, project-root `src/` paths, and `qed.toml` dependencies:
+
+```qed
+import std/vec { Vec, new_vec };     // bring symbols directly into scope
+import std.math { clamp_i, PI };     // dot or slash separators both work
+import utils;                        // resolves [dependencies].utils (auto-links its c_files/libs)
+import net/http as http;             // resolves relative to current dir or <project>/src/
+```
+
+---
+
 ## CLI Reference
 
 ```bash
-qedc verify <file.qed> [--strict] [--json]
-qedc build  <file.qed> [extra.c ...] [-o <out>] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--json]
-qedc run    <file.qed> [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--json]
-qedc test   <file.qed> [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--json]
-qedc asm    <file.qed> [--target <t>] [--strict] [--safe] [--safe-seed <N>] [--no-opt]
+qedc new    <name> [--lib]
+qedc init   [--lib]
+qedc verify [file.qed] [--strict] [--json]
+qedc build  [file.qed] [extra.c ...] [-o <out>] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--json]
+qedc run    [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--json] [-- <program args...>]
+qedc test   [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--json]
+qedc asm    [file.qed] [--target <t>] [--strict] [--safe] [--safe-seed <N>] [--no-opt]
 qedc spec   # Prints compact LLM-friendly language specification
 ```
 
@@ -180,7 +226,8 @@ The compiler follows a clean modular pipeline with zero external crates:
 src/
 ├── main.rs            # Entry point
 ├── lib.rs             # Public API (verify_file, compile_to_asm, compile_to_binary)
-├── cli/               # Subcommands, flag parsing, and `qedc spec`
+├── cli/               # Subcommands (new/init/build/run/test/verify/asm/spec), flag parsing
+├── pkg/               # Zero-dep TOML parser, qed.toml manifest, path/git dep resolver & lockfile
 ├── diagnostics/       # Source spans, structured errors (E01xx–E05xx), JSON output
 ├── syntax/            # Lexer, AST, recursive-descent parser, module/std loader
 ├── sema/              # Symbol collection, type checker, typed IR

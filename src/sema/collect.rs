@@ -70,7 +70,7 @@ pub(crate) fn collect_consts(
     enums: &HashMap<(usize, String), EnumDef>,
 ) -> Result<HashMap<(usize, String), ConstVal>, CompileError> {
     let mut consts = HashMap::new();
-    for module in &program.modules {
+    for module in program.modules.iter().rev() {
         for cd in &module.ast.consts {
             if consts.contains_key(&(module.id, cd.name.clone())) {
                 return Err(CompileError::with_span(
@@ -120,15 +120,39 @@ fn eval_const_expr(
         ExprKind::FloatLit(v) => Ok(ConstVal::Float(*v)),
         ExprKind::BoolLit(b) => Ok(ConstVal::Bool(*b)),
         ExprKind::StrLit(s) => Ok(ConstVal::Str(s.clone())),
-        ExprKind::Var(name) => consts.get(&(module.id, name.clone())).cloned().ok_or_else(|| {
-            CompileError::with_span(
+        ExprKind::Var(name) => {
+            if let Some(cv) = consts.get(&(module.id, name.clone())) {
+                return Ok(cv.clone());
+            }
+            if let Some(&(target_mod, _)) = module.imported_symbols.get(name) {
+                if let Some(cv) = consts.get(&(target_mod, name.clone())) {
+                    return Ok(cv.clone());
+                }
+            }
+            Err(CompileError::with_span(
                 "E0320",
                 &module.display_name,
                 &module.source,
                 expr.span,
                 format!("unknown constant '{}' in const expression", name),
-            )
-        }),
+            ))
+        }
+        ExprKind::FieldAccess { base, field } => {
+            if let ExprKind::Var(alias) = &base.kind {
+                if let Some(&target_mod) = module.imports.get(alias) {
+                    if let Some(cv) = consts.get(&(target_mod, field.clone())) {
+                        return Ok(cv.clone());
+                    }
+                }
+            }
+            Err(CompileError::with_span(
+                "E0320",
+                &module.display_name,
+                &module.source,
+                expr.span,
+                "const value must be a compile-time constant expression",
+            ))
+        }
         ExprKind::Unary { op, expr: inner } => {
             let v = eval_const_expr(module, inner, consts)?;
             match (op, v) {

@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::diagnostics::{CompileError, Span};
+use crate::pkg::ResolvedProject;
 use crate::syntax::ast::{ImportDecl, ModuleAst};
 use crate::syntax::lexer::Lexer;
 use crate::syntax::parser::Parser;
@@ -16,6 +17,8 @@ pub struct LoadedModule {
     pub source: String,
     pub ast: ModuleAst,
     pub imports: HashMap<String, usize>,
+    /// Selectively imported symbols (`import mod { foo, Bar };`): symbol name -> (target_mod_id, import_span)
+    pub imported_symbols: HashMap<String, (usize, Span)>,
 }
 
 #[derive(Debug, Clone)]
@@ -24,9 +27,18 @@ pub struct Program {
 }
 
 pub fn load_program(entry_path: &Path) -> Result<Program, CompileError> {
+    let project = ResolvedProject::default();
+    load_program_with_project(entry_path, &project)
+}
+
+pub fn load_program_with_project(
+    entry_path: &Path,
+    project: &ResolvedProject,
+) -> Result<Program, CompileError> {
     let mut loader = Loader {
         modules: Vec::new(),
         path_to_id: HashMap::new(),
+        project,
     };
     loader.load_module(entry_path, None)?;
     Ok(Program {
@@ -34,12 +46,13 @@ pub fn load_program(entry_path: &Path) -> Result<Program, CompileError> {
     })
 }
 
-struct Loader {
+struct Loader<'a> {
     modules: Vec<LoadedModule>,
     path_to_id: HashMap<PathBuf, usize>,
+    project: &'a ResolvedProject,
 }
 
-impl Loader {
+impl<'a> Loader<'a> {
     fn load_module(
         &mut self,
         path: &Path,
@@ -49,7 +62,7 @@ impl Loader {
             let msg = format!("cannot find module file '{}'", path.display());
             if let Some((file, src, span)) = from_err {
                 CompileError::with_span("E0250", file, src, span, msg)
-                    .with_hint("check the relative path, std/ module name, and '.qed' extension")
+                    .with_hint("check the relative path, std/ module name, qed.toml [dependencies], and '.qed' extension")
             } else {
                 CompileError::new("E0250", path.display().to_string(), msg)
             }
@@ -97,53 +110,129 @@ impl Loader {
             source: source.clone(),
             ast,
             imports: HashMap::new(),
+            imported_symbols: HashMap::new(),
         });
 
         let base_dir = canonical.parent().unwrap_or_else(|| Path::new("."));
         let mut resolved_imports = HashMap::new();
+        let mut resolved_symbols: HashMap<String, (usize, Span)> = HashMap::new();
 
         for imp in &import_decls {
-            if resolved_imports.contains_key(&imp.alias) {
-                return Err(CompileError::with_span(
-                    "E0252",
-                    &display_name,
-                    &source,
-                    imp.span,
-                    format!("duplicate import alias '{}'", imp.alias),
-                )
-                .with_hint("use `import path as unique_name;` to rename one of the imports"));
+            if let Some(ref alias) = imp.alias {
+                if resolved_imports.contains_key(alias) {
+                    return Err(CompileError::with_span(
+                        "E0252",
+                        &display_name,
+                        &source,
+                        imp.span,
+                        format!("duplicate import alias '{}'", alias),
+                    )
+                    .with_hint("use `import path as unique_name;` to rename one of the imports"));
+                }
             }
-            let target_path = resolve_import_path(base_dir, imp);
+            let target_path = resolve_import_path(base_dir, imp, self.project);
             let target_id =
                 self.load_module(&target_path, Some((&display_name, &source, imp.span)))?;
-            resolved_imports.insert(imp.alias.clone(), target_id);
+            if let Some(ref alias) = imp.alias {
+                resolved_imports.insert(alias.clone(), target_id);
+            }
+            for (sym_name, sym_span) in &imp.symbols {
+                if resolved_symbols.contains_key(sym_name) {
+                    return Err(CompileError::with_span(
+                        "E0252",
+                        &display_name,
+                        &source,
+                        *sym_span,
+                        format!("duplicate selectively imported symbol '{}'", sym_name),
+                    )
+                    .with_hint("remove the duplicate symbol or import the module with an alias"));
+                }
+                resolved_symbols.insert(sym_name.clone(), (target_id, *sym_span));
+            }
         }
 
         self.modules[id].imports = resolved_imports;
+        self.modules[id].imported_symbols = resolved_symbols;
         Ok(id)
     }
 }
 
-fn resolve_import_path(base_dir: &Path, imp: &ImportDecl) -> PathBuf {
-    if !imp.is_string_path && imp.target.starts_with("std/") {
-        let rel = format!("{}.qed", imp.target);
-        if let Some(found) = find_std_file(&rel) {
-            return found;
+fn resolve_import_path(base_dir: &Path, imp: &ImportDecl, project: &ResolvedProject) -> PathBuf {
+    if !imp.is_string_path {
+        // 1. Standard library (`std/...`)
+        if imp.target.starts_with("std/") {
+            let rel = format!("{}.qed", imp.target);
+            if let Some(found) = find_std_file(&rel) {
+                return found;
+            }
         }
+
+        // 2. Named package dependency from `qed.toml` `[dependencies]`
+        let (first, rest) = match imp.target.split_once('/') {
+            Some((f, r)) => (f, Some(r)),
+            None => (imp.target.as_str(), None),
+        };
+        if let Some(dep_root) = project.dep_roots.get(first) {
+            return crate::pkg::resolve_package_entry(first, dep_root, rest);
+        }
+
+        // 3. Relative to the importing module's directory
+        let rel_cand = base_dir.join(format!("{}.qed", imp.target));
+        if rel_cand.exists() {
+            return rel_cand;
+        }
+
+        // 4. Relative to the owning dependency's `src/` (if this module lives inside a dep)
+        for dep_root in project.dep_roots.values() {
+            if base_dir.starts_with(dep_root) {
+                let dep_src = dep_root.join("src").join(format!("{}.qed", imp.target));
+                if dep_src.exists() {
+                    return dep_src;
+                }
+            }
+        }
+
+        // 5. Relative to `<project_root>/src/` or `<project_root>/`
+        if let Some(ref root) = project.project_root {
+            let in_src = root.join("src").join(format!("{}.qed", imp.target));
+            if in_src.exists() {
+                return in_src;
+            }
+            let in_root = root.join(format!("{}.qed", imp.target));
+            if in_root.exists() {
+                return in_root;
+            }
+        }
+
+        return rel_cand;
     }
 
-    if imp.is_string_path {
-        let p = base_dir.join(&imp.target);
-        if p.exists() {
-            return p;
+    // String-path import: `import "path/to/file.qed";`
+    let p = base_dir.join(&imp.target);
+    if p.exists() {
+        return p;
+    }
+    if p.extension().is_none() {
+        let with_ext = p.with_extension("qed");
+        if with_ext.exists() {
+            return with_ext;
         }
-        if p.extension().is_none() {
-            return p.with_extension("qed");
+    }
+    if let Some(ref root) = project.project_root {
+        let rp = root.join(&imp.target);
+        if rp.exists() {
+            return rp;
         }
-        p
+        if rp.extension().is_none() {
+            let with_ext = rp.with_extension("qed");
+            if with_ext.exists() {
+                return with_ext;
+            }
+        }
+    }
+    if p.extension().is_none() {
+        p.with_extension("qed")
     } else {
-        let mut p = base_dir.join(&imp.target);
-        p.set_extension("qed");
         p
     }
 }
