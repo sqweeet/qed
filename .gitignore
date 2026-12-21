@@ -1,0 +1,12 @@
+/target
+/Cargo.lock
+.DS_Store
+*.o
+*.out
+*.a
+*.dylib
+*.so
+*.s
+editors/tree-sitter-qed/node_modules/
+editors/tree-sitter-qed/build/
+editors/zed/grammars/

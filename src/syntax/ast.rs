@@ -1,0 +1,356 @@
+use std::fmt;
+
+use crate::diagnostics::Span;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Type {
+    Int,   // i64
+    U8,    // unsigned byte (0..255)
+    Float, // f64
+    Bool,
+    Str, // const char*
+    Ptr, // opaque void*
+    Void,
+    CInt32,
+    Pointer(Box<Type>),
+    /// Bounds-checked slice with `.len` and `.ptr` (`int[]`, `float[]`, `u8[]`)
+    Slice(Box<Type>),
+    /// Struct or unresolved named type (resolved to Struct or Enum in sema)
+    Struct(Option<String>, String),
+    /// Resolved enum type
+    Enum(String, String),
+    Null,
+}
+
+impl Type {
+    pub fn is_pointer_like(&self) -> bool {
+        matches!(self, Type::Ptr | Type::Pointer(_) | Type::Null)
+    }
+
+    pub fn is_numeric(&self) -> bool {
+        matches!(self, Type::Int | Type::U8 | Type::Float)
+    }
+
+    pub fn is_integer(&self) -> bool {
+        matches!(self, Type::Int | Type::U8)
+    }
+
+    /// Memory element stride in bytes when stored in a contiguous buffer (`*T` or `T[]`).
+    pub fn elem_size_bytes(&self) -> usize {
+        if *self == Type::U8 { 1 } else { 8 }
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::Int => write!(f, "int"),
+            Type::U8 => write!(f, "u8"),
+            Type::Float => write!(f, "float"),
+            Type::Bool => write!(f, "bool"),
+            Type::Str => write!(f, "str"),
+            Type::Ptr => write!(f, "ptr"),
+            Type::Void => write!(f, "void"),
+            Type::CInt32 => write!(f, "i32"),
+            Type::Pointer(inner) => write!(f, "*{}", inner),
+            Type::Slice(inner) => write!(f, "{}[]", inner),
+            Type::Struct(Some(m), name) => write!(f, "{}.{}", m, name),
+            Type::Struct(None, name) => write!(f, "{}", name),
+            Type::Enum(_, name) => write!(f, "{}", name),
+            Type::Null => write!(f, "null"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ModuleAst {
+    pub imports: Vec<ImportDecl>,
+    pub consts: Vec<ConstDecl>,
+    pub enums: Vec<EnumDecl>,
+    pub structs: Vec<StructDecl>,
+    pub externs: Vec<ExternFnDecl>,
+    pub functions: Vec<FunctionDecl>,
+    pub tests: Vec<TestDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportDecl {
+    pub target: String,
+    pub is_string_path: bool,
+    pub alias: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConstDecl {
+    pub name: String,
+    pub ty: Option<Type>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumVariant {
+    pub name: String,
+    pub value: Option<i64>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDecl {
+    pub name: String,
+    pub variants: Vec<EnumVariant>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructField {
+    pub name: String,
+    pub ty: Type,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructDecl {
+    pub name: String,
+    pub fields: Vec<StructField>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub ty: Type,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContractClause {
+    pub expr: Expr,
+    pub raw_text: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternFnDecl {
+    pub name: String,
+    pub link_name: Option<String>,
+    pub params: Vec<Param>,
+    pub return_type: Type,
+    pub requires: Vec<ContractClause>,
+    pub ensures: Vec<ContractClause>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct FunctionDecl {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub return_type: Type,
+    pub requires: Vec<ContractClause>,
+    pub ensures: Vec<ContractClause>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TestDecl {
+    pub name: String,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: MatchPattern,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum MatchPattern {
+    Wildcard,
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Let {
+        name: String,
+        ty: Option<Type>,
+        init: Expr,
+        span: Span,
+    },
+    Assign {
+        target: AssignTarget,
+        op: AssignOp,
+        value: Expr,
+        span: Span,
+    },
+    Expr {
+        expr: Expr,
+        span: Span,
+    },
+    Prove {
+        cond: Expr,
+        raw_text: String,
+        message: Option<String>,
+        span: Span,
+    },
+    If {
+        cond: Expr,
+        then_block: Block,
+        else_branch: Option<ElseBranch>,
+        span: Span,
+    },
+    Match {
+        scrutinee: Expr,
+        arms: Vec<MatchArm>,
+        span: Span,
+    },
+    While {
+        cond: Expr,
+        invariants: Vec<ContractClause>,
+        body: Block,
+        span: Span,
+    },
+    For {
+        init: Option<Box<Stmt>>,
+        cond: Option<Expr>,
+        step: Option<Box<Stmt>>,
+        invariants: Vec<ContractClause>,
+        body: Block,
+        span: Span,
+    },
+    Return {
+        value: Option<Expr>,
+        span: Span,
+    },
+    Break {
+        span: Span,
+    },
+    Continue {
+        span: Span,
+    },
+    Block(Block),
+}
+
+#[derive(Debug, Clone)]
+pub enum AssignTarget {
+    Var(String),
+    Index { base: Expr, index: Expr },
+    Field { base: Expr, field: String },
+}
+
+#[derive(Debug, Clone)]
+pub enum ElseBranch {
+    ElseIf(Box<Stmt>),
+    Else(Block),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignOp {
+    Assign,
+    AddAssign,
+    SubAssign,
+    MulAssign,
+    DivAssign,
+    BitAndAssign,
+    BitOrAssign,
+    BitXorAssign,
+    ShlAssign,
+    ShrAssign,
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    IntLit(i64),
+    FloatLit(f64),
+    BoolLit(bool),
+    StrLit(String),
+    NullLit,
+    Var(String),
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    Cast {
+        expr: Box<Expr>,
+        target_ty: Type,
+    },
+    Call {
+        module: Option<String>,
+        name: String,
+        args: Vec<Expr>,
+    },
+    FieldAccess {
+        base: Box<Expr>,
+        field: String,
+    },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    NewArray {
+        elem_ty: Type,
+        len: Box<Expr>,
+    },
+    MakeSlice {
+        elem_ty: Type,
+        len: Box<Expr>,
+    },
+    ArrayLit {
+        elems: Vec<Expr>,
+    },
+    NewStruct {
+        module: Option<String>,
+        name: String,
+        fields: Vec<(String, Expr, Span)>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Not,
+    BitNot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Eq,
+    Neq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    And,
+    Or,
+}

@@ -1,0 +1,327 @@
+================================================================================
+Imports and constants
+================================================================================
+
+// Line comment
+/* Block comment */
+
+import std/fs;
+import std/str as s;
+import "local/mod.qed" as lm;
+
+const MASK: int = 0xFF_00;
+const BITS = 0b1010_0101;
+const NL = '\n';
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (line_comment)
+  (block_comment)
+  (import_declaration
+    source: (module_path
+      (identifier)
+      (identifier)))
+  (import_declaration
+    source: (module_path
+      (identifier)
+      (identifier))
+    alias: (identifier))
+  (import_declaration
+    source: (string_literal)
+    alias: (identifier))
+  (const_declaration
+    name: (identifier)
+    type: (primitive_type)
+    value: (int_literal))
+  (const_declaration
+    name: (identifier)
+    value: (int_literal))
+  (const_declaration
+    name: (identifier)
+    value: (char_literal
+      (escape_sequence))))
+
+================================================================================
+Enums, structs, and extern functions
+================================================================================
+
+enum Mode {
+    Fast,
+    Safe = 5,
+    Neg = -1,
+}
+
+struct Vec2 {
+    x: float;
+    y: float;
+}
+
+extern "exit" fn c_exit(code: i32);
+extern fn sqrt(x: float) -> float
+    requires x >= 0.0
+    ensures result >= 0.0;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    name: (type_identifier)
+    body: (enum_body
+      (enum_variant
+        name: (identifier))
+      (enum_variant
+        name: (identifier)
+        value: (int_literal))
+      (enum_variant
+        name: (identifier)
+        value: (int_literal))))
+  (struct_declaration
+    name: (type_identifier)
+    body: (struct_body
+      (struct_field
+        name: (field_identifier)
+        type: (primitive_type))
+      (struct_field
+        name: (field_identifier)
+        type: (primitive_type))))
+  (extern_function_declaration
+    link_name: (string_literal)
+    name: (identifier)
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (primitive_type))))
+  (extern_function_declaration
+    name: (identifier)
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (primitive_type)))
+    return_type: (primitive_type)
+    (requires_clause
+      condition: (binary_expression
+        left: (identifier)
+        right: (float_literal)))
+    (ensures_clause
+      condition: (binary_expression
+        left: (identifier)
+        right: (float_literal)))))
+
+================================================================================
+Functions, contracts, loops, match, allocations, and tests
+================================================================================
+
+fn process(arr: int[], m: Mode) -> int
+    requires arr.len >= 0
+    ensures result >= 0
+{
+    let total = 0;
+    let i = 0;
+    while i < arr.len
+        invariant i >= 0 && i <= arr.len
+    {
+        total += arr[i];
+        i += 1;
+    }
+    for (let j = 0; j < 4; j += 1)
+        invariant j >= 0
+    {
+        total = (total << 1) | (~j & 1);
+    }
+    match m {
+        Mode.Fast => {
+            prove(total >= 0, "non-negative\n");
+        }
+        _ => return 0;
+    }
+    let v = new Vec2 { x: 1.0, y: 2.0 };
+    let buf = make float[16];
+    let raw = new u8[64];
+    let lit = [1, 2, 3];
+    let p = raw as ptr;
+    free(v);
+    free(buf);
+    free(raw);
+    free(lit);
+    if p == null {
+        return 0;
+    }
+    return total;
+}
+
+test "basic check" {
+    assert(true, "ok");
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (slice_type
+          element: (primitive_type)))
+      (parameter
+        name: (identifier)
+        type: (type_identifier)))
+    return_type: (primitive_type)
+    (requires_clause
+      condition: (binary_expression
+        left: (field_expression
+          object: (identifier)
+          field: (field_identifier))
+        right: (int_literal)))
+    (ensures_clause
+      condition: (binary_expression
+        left: (identifier)
+        right: (int_literal)))
+    body: (block
+      (let_statement
+        name: (identifier)
+        value: (int_literal))
+      (let_statement
+        name: (identifier)
+        value: (int_literal))
+      (while_statement
+        condition: (binary_expression
+          left: (identifier)
+          right: (field_expression
+            object: (identifier)
+            field: (field_identifier)))
+        (invariant_clause
+          condition: (binary_expression
+            left: (binary_expression
+              left: (identifier)
+              right: (int_literal))
+            right: (binary_expression
+              left: (identifier)
+              right: (field_expression
+                object: (identifier)
+                field: (field_identifier)))))
+        body: (block
+          (assignment_statement
+            left: (identifier)
+            right: (index_expression
+              object: (identifier)
+              index: (identifier)))
+          (assignment_statement
+            left: (identifier)
+            right: (int_literal))))
+      (for_statement
+        initializer: (let_statement
+          name: (identifier)
+          value: (int_literal))
+        condition: (binary_expression
+          left: (identifier)
+          right: (int_literal))
+        update: (assignment_expression
+          left: (identifier)
+          right: (int_literal))
+        (invariant_clause
+          condition: (binary_expression
+            left: (identifier)
+            right: (int_literal)))
+        body: (block
+          (assignment_statement
+            left: (identifier)
+            right: (binary_expression
+              left: (parenthesized_expression
+                (binary_expression
+                  left: (identifier)
+                  right: (int_literal)))
+              right: (parenthesized_expression
+                (binary_expression
+                  left: (unary_expression
+                    operand: (identifier))
+                  right: (int_literal)))))))
+      (match_statement
+        value: (identifier)
+        body: (match_body
+          (match_arm
+            pattern: (field_expression
+              object: (identifier)
+              field: (field_identifier))
+            body: (block
+              (prove_statement
+                condition: (binary_expression
+                  left: (identifier)
+                  right: (int_literal))
+                message: (string_literal
+                  (escape_sequence)))))
+          (match_arm
+            pattern: (wildcard_pattern)
+            body: (return_statement
+              value: (int_literal)))))
+      (let_statement
+        name: (identifier)
+        value: (new_struct_expression
+          type: (type_identifier)
+          body: (struct_initializer
+            (field_initializer
+              name: (field_identifier)
+              value: (float_literal))
+            (field_initializer
+              name: (field_identifier)
+              value: (float_literal)))))
+      (let_statement
+        name: (identifier)
+        value: (make_slice_expression
+          type: (primitive_type)
+          length: (int_literal)))
+      (let_statement
+        name: (identifier)
+        value: (new_array_expression
+          type: (primitive_type)
+          length: (int_literal)))
+      (let_statement
+        name: (identifier)
+        value: (array_literal
+          (int_literal)
+          (int_literal)
+          (int_literal)))
+      (let_statement
+        name: (identifier)
+        value: (cast_expression
+          value: (identifier)
+          type: (primitive_type)))
+      (expression_statement
+        (call_expression
+          function: (identifier)
+          arguments: (argument_list
+            (identifier))))
+      (expression_statement
+        (call_expression
+          function: (identifier)
+          arguments: (argument_list
+            (identifier))))
+      (expression_statement
+        (call_expression
+          function: (identifier)
+          arguments: (argument_list
+            (identifier))))
+      (expression_statement
+        (call_expression
+          function: (identifier)
+          arguments: (argument_list
+            (identifier))))
+      (if_statement
+        condition: (binary_expression
+          left: (identifier)
+          right: (null_literal))
+        consequence: (block
+          (return_statement
+            value: (int_literal))))
+      (return_statement
+        value: (identifier))))
+  (test_declaration
+    name: (string_literal)
+    body: (block
+      (expression_statement
+        (call_expression
+          function: (identifier)
+          arguments: (argument_list
+            (boolean_literal)
+            (string_literal)))))))

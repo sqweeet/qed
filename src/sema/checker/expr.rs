@@ -1,0 +1,659 @@
+use std::collections::HashMap;
+
+use crate::diagnostics::{CompileError, Span};
+use crate::sema::ir::*;
+use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
+use crate::syntax::ast::*;
+
+use super::FnChecker;
+
+impl<'a> FnChecker<'a> {
+    pub fn check_expr(&mut self, expr: &Expr) -> Result<TExpr, CompileError> {
+        let span = expr.span;
+        match &expr.kind {
+            ExprKind::IntLit(v) => Ok(TExpr { kind: TExprKind::IntLit(*v), ty: Type::Int, span }),
+            ExprKind::FloatLit(v) => Ok(TExpr { kind: TExprKind::FloatLit(*v), ty: Type::Float, span }),
+            ExprKind::BoolLit(b) => Ok(TExpr { kind: TExprKind::BoolLit(*b), ty: Type::Bool, span }),
+            ExprKind::StrLit(s) => Ok(TExpr { kind: TExprKind::StrLit(s.clone()), ty: Type::Str, span }),
+            ExprKind::NullLit => Ok(TExpr { kind: TExprKind::NullLit, ty: Type::Null, span }),
+            ExprKind::Var(name) => {
+                if let Some((slot, ty)) = self.lookup_var(name) {
+                    return Ok(TExpr { kind: TExprKind::LoadLocal(slot), ty, span });
+                }
+                if let Some(cv) = self.consts.get(&(self.module.id, name.clone())) {
+                    return Ok(self.const_val_to_expr(cv, span));
+                }
+                Err(self.err("E0309", span, format!("undefined variable or constant '{}'", name)))
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                let tinner = self.check_expr(inner)?;
+                match op {
+                    UnaryOp::Neg => {
+                        if !matches!(tinner.ty, Type::Int | Type::Float) {
+                            return Err(self.err(
+                                "E0301",
+                                span,
+                                format!("unary '-' requires 'int' or 'float', found '{}'", tinner.ty),
+                            ));
+                        }
+                        let ty = tinner.ty.clone();
+                        Ok(TExpr {
+                            kind: TExprKind::Unary { op: UnaryOp::Neg, expr: Box::new(tinner) },
+                            ty,
+                            span,
+                        })
+                    }
+                    UnaryOp::Not => {
+                        if tinner.ty != Type::Bool {
+                            return Err(self.err(
+                                "E0301",
+                                span,
+                                format!("unary '!' requires 'bool', found '{}'", tinner.ty),
+                            ));
+                        }
+                        Ok(TExpr {
+                            kind: TExprKind::Unary { op: UnaryOp::Not, expr: Box::new(tinner) },
+                            ty: Type::Bool,
+                            span,
+                        })
+                    }
+                    UnaryOp::BitNot => {
+                        if !tinner.ty.is_integer() {
+                            return Err(self.err(
+                                "E0301",
+                                span,
+                                format!("unary '~' requires 'int' or 'u8', found '{}'", tinner.ty),
+                            ));
+                        }
+                        let ty = tinner.ty.clone();
+                        Ok(TExpr {
+                            kind: TExprKind::Unary { op: UnaryOp::BitNot, expr: Box::new(tinner) },
+                            ty,
+                            span,
+                        })
+                    }
+                }
+            }
+            ExprKind::Binary { op, lhs, rhs } => self.check_binary(*op, lhs, rhs, span),
+            ExprKind::Cast { expr: inner, target_ty } => {
+                let tinner = self.check_expr(inner)?;
+                let resolved = resolve_type(
+                    self.module,
+                    target_ty,
+                    span,
+                    self.struct_exists,
+                    self.enums,
+                    false,
+                )?;
+                validate_value_type(self.module, &resolved, span, false)?;
+
+                let valid = tinner.ty == resolved
+                    || (tinner.ty.is_numeric() && resolved.is_numeric())
+                    || (tinner.ty == Type::Bool && resolved.is_integer())
+                    || (matches!(tinner.ty, Type::Enum(_, _)) && resolved == Type::Int)
+                    || (tinner.ty == Type::Int && matches!(resolved, Type::Enum(_, _)))
+                    || (tinner.ty.is_pointer_like() && resolved.is_pointer_like())
+                    || (tinner.ty == Type::Str && resolved.is_pointer_like())
+                    || (tinner.ty.is_pointer_like() && resolved == Type::Str);
+
+                if !valid {
+                    return Err(self.err(
+                        "E0314",
+                        span,
+                        format!("cannot cast '{}' to '{}'", tinner.ty, resolved),
+                    ));
+                }
+                let from_ty = tinner.ty.clone();
+                Ok(TExpr {
+                    kind: TExprKind::Cast {
+                        expr: Box::new(tinner),
+                        from_ty,
+                        to_ty: resolved.clone(),
+                    },
+                    ty: resolved,
+                    span,
+                })
+            }
+            ExprKind::Index { base, index } => {
+                let tbase = self.check_expr(base)?;
+                let tidx = self.check_expr(index)?;
+                if tidx.ty != Type::Int {
+                    return Err(self.err(
+                        "E0301",
+                        index.span,
+                        format!("array index must be 'int', found '{}'", tidx.ty),
+                    ));
+                }
+                let (elem_ty, is_slice) = match &tbase.ty {
+                    Type::Pointer(inner) if !matches!(inner.as_ref(), Type::Struct(_, _)) => {
+                        (inner.as_ref().clone(), false)
+                    }
+                    Type::Slice(inner) => (inner.as_ref().clone(), true),
+                    other => {
+                        return Err(self.err(
+                            "E0315",
+                            base.span,
+                            format!("cannot index value of type '{}'", other),
+                        ));
+                    }
+                };
+                Ok(TExpr {
+                    kind: TExprKind::IndexLoad {
+                        base: Box::new(tbase),
+                        index: Box::new(tidx),
+                        elem_ty: elem_ty.clone(),
+                        is_slice,
+                        check_bounds: false,
+                    },
+                    ty: elem_ty,
+                    span,
+                })
+            }
+            ExprKind::FieldAccess { base, field } => self.check_field_or_const_or_enum(base, field, span),
+            ExprKind::NewArray { elem_ty, len } => {
+                let resolved_elem = resolve_type(
+                    self.module,
+                    elem_ty,
+                    span,
+                    self.struct_exists,
+                    self.enums,
+                    false,
+                )?;
+                validate_value_type(self.module, &resolved_elem, span, false)?;
+                let tlen = self.check_expr(len)?;
+                if tlen.ty != Type::Int {
+                    return Err(self.err(
+                        "E0301",
+                        len.span,
+                        format!("array length must be 'int', found '{}'", tlen.ty),
+                    ));
+                }
+                Ok(TExpr {
+                    kind: TExprKind::NewArray {
+                        elem_ty: resolved_elem.clone(),
+                        len: Box::new(tlen),
+                    },
+                    ty: Type::Pointer(Box::new(resolved_elem)),
+                    span,
+                })
+            }
+            ExprKind::MakeSlice { elem_ty, len } => {
+                let resolved_elem = resolve_type(
+                    self.module,
+                    elem_ty,
+                    span,
+                    self.struct_exists,
+                    self.enums,
+                    false,
+                )?;
+                validate_value_type(self.module, &resolved_elem, span, false)?;
+                let tlen = self.check_expr(len)?;
+                if tlen.ty != Type::Int {
+                    return Err(self.err(
+                        "E0301",
+                        len.span,
+                        format!("slice length must be 'int', found '{}'", tlen.ty),
+                    ));
+                }
+                Ok(TExpr {
+                    kind: TExprKind::MakeSlice {
+                        elem_ty: resolved_elem.clone(),
+                        len: Box::new(tlen),
+                    },
+                    ty: Type::Slice(Box::new(resolved_elem)),
+                    span,
+                })
+            }
+            ExprKind::ArrayLit { elems } => {
+                if elems.is_empty() {
+                    return Err(self
+                        .err("E0301", span, "cannot infer element type of empty array literal '[]'")
+                        .with_hint("use `make int[0]` to create an empty typed slice"));
+                }
+                let mut telems = Vec::with_capacity(elems.len());
+                let first = self.check_expr(&elems[0])?;
+                let elem_ty = first.ty.clone();
+                if elem_ty == Type::Void || elem_ty == Type::Null {
+                    return Err(self.err("E0301", elems[0].span, "invalid array element type"));
+                }
+                telems.push(first);
+                for e in &elems[1..] {
+                    let te = self.check_expr(e)?;
+                    if te.ty != elem_ty {
+                        return Err(self.err(
+                            "E0301",
+                            e.span,
+                            format!(
+                                "array literal element expects '{}', found '{}'",
+                                elem_ty, te.ty
+                            ),
+                        ));
+                    }
+                    telems.push(te);
+                }
+                Ok(TExpr {
+                    kind: TExprKind::ArrayLit {
+                        elem_ty: elem_ty.clone(),
+                        elems: telems,
+                    },
+                    ty: Type::Slice(Box::new(elem_ty)),
+                    span,
+                })
+            }
+            ExprKind::NewStruct { module: mod_alias, name, fields } => {
+                self.check_new_struct(mod_alias, name, fields, span)
+            }
+            ExprKind::Call { module, name, args } => self.check_call(module, name, args, span),
+        }
+    }
+
+    fn check_field_or_const_or_enum(
+        &mut self,
+        base: &Expr,
+        field: &str,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        // 1. Enum variant in local module: `EnumName.Variant`
+        if let ExprKind::Var(ident) = &base.kind {
+            if self.lookup_var(ident).is_none() {
+                if let Some(edef) = self.enums.get(&(self.module.id, ident.clone())) {
+                    return self.resolve_enum_variant(edef, field, span);
+                }
+                // 2. Imported module constant: `mod.CONST_NAME`
+                if let Some(&target_mod) = self.module.imports.get(ident) {
+                    if let Some(cv) = self.consts.get(&(target_mod, field.to_string())) {
+                        return Ok(self.const_val_to_expr(cv, span));
+                    }
+                    return Err(self.err(
+                        "E0309",
+                        span,
+                        format!("module '{}' has no constant '{}'", ident, field),
+                    ));
+                }
+            }
+        }
+
+        // 3. Imported module enum variant: `mod.EnumName.Variant`
+        if let ExprKind::FieldAccess { base: mod_base, field: enum_name } = &base.kind {
+            if let ExprKind::Var(mod_alias) = &mod_base.kind {
+                if self.lookup_var(mod_alias).is_none() {
+                    if let Some(&target_mod) = self.module.imports.get(mod_alias) {
+                        if let Some(edef) = self.enums.get(&(target_mod, enum_name.clone())) {
+                            return self.resolve_enum_variant(edef, field, span);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Slice properties: `arr.len` and `arr.ptr`
+        let tbase = self.check_expr(base)?;
+        if let Type::Slice(inner) = tbase.ty.clone() {
+            return match field {
+                "len" => Ok(TExpr {
+                    kind: TExprKind::SliceLen { slice: Box::new(tbase) },
+                    ty: Type::Int,
+                    span,
+                }),
+                "ptr" => Ok(TExpr {
+                    kind: TExprKind::SlicePtr { slice: Box::new(tbase) },
+                    ty: Type::Pointer(inner),
+                    span,
+                }),
+                _ => Err(self
+                    .err(
+                        "E0313",
+                        span,
+                        format!("slice '{}' has no property '{}'", tbase.ty, field),
+                    )
+                    .with_hint("available slice properties: len, ptr")),
+            };
+        }
+
+        // 5. Struct field access
+        let (offset, field_ty) = self.lookup_struct_field(&tbase.ty, field, span)?;
+        Ok(TExpr {
+            kind: TExprKind::FieldLoad {
+                base: Box::new(tbase),
+                offset,
+                field_ty: field_ty.clone(),
+            },
+            ty: field_ty,
+            span,
+        })
+    }
+
+    fn resolve_enum_variant(
+        &self,
+        edef: &EnumDef,
+        variant: &str,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        for (vname, val) in &edef.variants {
+            if vname == variant {
+                return Ok(TExpr {
+                    kind: TExprKind::IntLit(*val),
+                    ty: Type::Enum(edef.canonical_key.clone(), edef.display_name.clone()),
+                    span,
+                });
+            }
+        }
+        let avail: Vec<&str> = edef.variants.iter().map(|(n, _)| n.as_str()).collect();
+        Err(self
+            .err(
+                "E0313",
+                span,
+                format!("enum '{}' has no variant '{}'", edef.display_name, variant),
+            )
+            .with_hint(format!("available variants: {}", avail.join(", "))))
+    }
+
+    fn check_binary(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let tlhs = self.check_expr(lhs)?;
+        let trhs = self.check_expr(rhs)?;
+        let ty = match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                if !tlhs.ty.is_numeric() || tlhs.ty != trhs.ty {
+                    let mut err = self.err(
+                        "E0301",
+                        span,
+                        format!(
+                            "arithmetic operator requires matching numeric operands, found '{}' and '{}'",
+                            tlhs.ty, trhs.ty
+                        ),
+                    );
+                    if let Some(h) = self.mismatch_hint(&tlhs.ty, &trhs.ty) {
+                        err = err.with_hint(h);
+                    }
+                    return Err(err);
+                }
+                tlhs.ty.clone()
+            }
+            BinOp::Mod
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Shl
+            | BinOp::Shr => {
+                if !tlhs.ty.is_integer() || tlhs.ty != trhs.ty {
+                    let mut err = self.err(
+                        "E0301",
+                        span,
+                        format!(
+                            "integer/bitwise operator requires matching 'int' or 'u8' operands, found '{}' and '{}'",
+                            tlhs.ty, trhs.ty
+                        ),
+                    );
+                    if let Some(h) = self.mismatch_hint(&tlhs.ty, &trhs.ty) {
+                        err = err.with_hint(h);
+                    }
+                    return Err(err);
+                }
+                tlhs.ty.clone()
+            }
+            BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte => {
+                if !tlhs.ty.is_numeric() || tlhs.ty != trhs.ty {
+                    let mut err = self.err(
+                        "E0301",
+                        span,
+                        format!(
+                            "comparison requires matching numeric operands, found '{}' and '{}'",
+                            tlhs.ty, trhs.ty
+                        ),
+                    );
+                    if let Some(h) = self.mismatch_hint(&tlhs.ty, &trhs.ty) {
+                        err = err.with_hint(h);
+                    }
+                    return Err(err);
+                }
+                Type::Bool
+            }
+            BinOp::Eq | BinOp::Neq => {
+                let ok = (tlhs.ty == trhs.ty && tlhs.ty != Type::Void)
+                    || (tlhs.ty.is_pointer_like() && trhs.ty.is_pointer_like());
+                if !ok {
+                    return Err(self.err(
+                        "E0301",
+                        span,
+                        format!("cannot compare '{}' and '{}'", tlhs.ty, trhs.ty),
+                    ));
+                }
+                Type::Bool
+            }
+            BinOp::And | BinOp::Or => {
+                if tlhs.ty != Type::Bool || trhs.ty != Type::Bool {
+                    return Err(self.err(
+                        "E0301",
+                        span,
+                        format!(
+                            "logical operator requires 'bool' operands, found '{}' and '{}'",
+                            tlhs.ty, trhs.ty
+                        ),
+                    ));
+                }
+                Type::Bool
+            }
+        };
+        Ok(TExpr {
+            kind: TExprKind::Binary {
+                op,
+                lhs: Box::new(tlhs),
+                rhs: Box::new(trhs),
+                check_div_zero: false,
+            },
+            ty,
+            span,
+        })
+    }
+
+    fn check_new_struct(
+        &mut self,
+        mod_alias: &Option<String>,
+        name: &str,
+        fields: &[(String, Expr, Span)],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let target_mod = match mod_alias {
+            None => self.module.id,
+            Some(alias) => *self.module.imports.get(alias).ok_or_else(|| {
+                self.err("E0307", span, format!("unknown imported module '{}'", alias))
+            })?,
+        };
+        let key = canonical_struct_key(target_mod, name);
+        let Some(layout) = self.struct_layouts.get(&key).cloned() else {
+            return Err(self.err("E0307", span, format!("unknown struct '{}'", name)));
+        };
+
+        let mut provided: HashMap<String, (usize, Type, TExpr)> = HashMap::new();
+        for (fname, fexpr, fspan) in fields {
+            let Some((_, expected_ty, offset)) = layout.fields.iter().find(|(n, _, _)| n == fname)
+            else {
+                return Err(self.err(
+                    "E0313",
+                    *fspan,
+                    format!("struct '{}' has no field '{}'", layout.display_name, fname),
+                ));
+            };
+            if provided.contains_key(fname) {
+                return Err(self.err(
+                    "E0313",
+                    *fspan,
+                    format!("duplicate field '{}' in struct initializer", fname),
+                ));
+            }
+            let mut te = self.check_expr(fexpr)?;
+            if !self.types_compatible(expected_ty, &te.ty) {
+                let mut err = self.err(
+                    "E0301",
+                    fexpr.span,
+                    format!(
+                        "field '{}' of '{}' expects '{}', found '{}'",
+                        fname, layout.display_name, expected_ty, te.ty
+                    ),
+                );
+                if let Some(h) = self.mismatch_hint(expected_ty, &te.ty) {
+                    err = err.with_hint(h);
+                }
+                return Err(err);
+            }
+            if te.ty == Type::Null {
+                te.ty = expected_ty.clone();
+            }
+            provided.insert(fname.clone(), (*offset, expected_ty.clone(), te));
+        }
+
+        let mut field_inits = Vec::new();
+        for (fname, _, _) in &layout.fields {
+            let Some(init) = provided.remove(fname) else {
+                return Err(self.err(
+                    "E0313",
+                    span,
+                    format!(
+                        "missing field '{}' in initializer for struct '{}'",
+                        fname, layout.display_name
+                    ),
+                ));
+            };
+            field_inits.push(init);
+        }
+
+        Ok(TExpr {
+            kind: TExprKind::NewStruct {
+                size_bytes: layout.size_bytes,
+                field_inits,
+            },
+            ty: Type::Pointer(Box::new(Type::Struct(
+                Some(format!("m{}", target_mod)),
+                name.to_string(),
+            ))),
+            span,
+        })
+    }
+
+    fn check_call(
+        &mut self,
+        module: &Option<String>,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        if module.is_none() && (name == "print" || name == "println") {
+            let mut targs = Vec::with_capacity(args.len());
+            for a in args {
+                let ta = self.check_expr(a)?;
+                if ta.ty == Type::Void {
+                    return Err(self.err("E0301", a.span, "cannot print a 'void' value"));
+                }
+                targs.push(ta);
+            }
+            return Ok(TExpr {
+                kind: TExprKind::BuiltinPrint {
+                    newline: name == "println",
+                    args: targs,
+                },
+                ty: Type::Void,
+                span,
+            });
+        }
+
+        if module.is_none() && name == "free" {
+            if args.len() != 1 {
+                return Err(self.err("E0316", span, "'free' expects exactly 1 argument"));
+            }
+            let ta = self.check_expr(&args[0])?;
+            let is_slice = matches!(ta.ty, Type::Slice(_));
+            if !ta.ty.is_pointer_like() && !is_slice {
+                return Err(self.err(
+                    "E0316",
+                    args[0].span,
+                    format!("'free' requires a pointer or slice type, found '{}'", ta.ty),
+                ));
+            }
+            return Ok(TExpr {
+                kind: TExprKind::BuiltinFree {
+                    ptr_expr: Box::new(ta),
+                    is_slice,
+                },
+                ty: Type::Void,
+                span,
+            });
+        }
+
+        let target_mod_id = match module {
+            None => self.module.id,
+            Some(alias) => *self.module.imports.get(alias).ok_or_else(|| {
+                self.err("E0307", span, format!("unknown imported module '{}'", alias))
+            })?,
+        };
+
+        let Some(sig) = self.sigs[target_mod_id].get(name) else {
+            let label = match module {
+                Some(m) => format!("{}.{}", m, name),
+                None => name.to_string(),
+            };
+            return Err(self.err("E0317", span, format!("undefined function '{}'", label)));
+        };
+
+        if args.len() != sig.params.len() {
+            return Err(self.err(
+                "E0318",
+                span,
+                format!(
+                    "function '{}' expects {} argument(s), got {}",
+                    name,
+                    sig.params.len(),
+                    args.len()
+                ),
+            ));
+        }
+
+        let mut targs = Vec::with_capacity(args.len());
+        for (i, (a, (_, expected_raw))) in args.iter().zip(sig.params.iter()).enumerate() {
+            let mut ta = self.check_expr(a)?;
+            let expected = if *expected_raw == Type::CInt32 {
+                Type::Int
+            } else {
+                expected_raw.clone()
+            };
+            if !self.types_compatible(&expected, &ta.ty) {
+                let mut err = self.err(
+                    "E0301",
+                    a.span,
+                    format!(
+                        "argument {} of '{}' expects '{}', found '{}'",
+                        i + 1,
+                        name,
+                        expected,
+                        ta.ty
+                    ),
+                );
+                if let Some(h) = self.mismatch_hint(&expected, &ta.ty) {
+                    err = err.with_hint(h);
+                }
+                return Err(err);
+            }
+            if ta.ty == Type::Null {
+                ta.ty = expected;
+            }
+            targs.push(ta);
+        }
+
+        Ok(TExpr {
+            kind: TExprKind::Call {
+                target_sym: sig.sym_name.clone(),
+                callee_key: sig.key.clone(),
+                args: targs,
+                ret_is_i32: sig.ret_is_i32,
+                runtime_requires: Vec::new(),
+            },
+            ty: sig.return_type.clone(),
+            span,
+        })
+    }
+}

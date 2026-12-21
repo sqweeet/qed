@@ -1,0 +1,272 @@
+mod expr;
+mod stmt;
+
+use std::collections::HashMap;
+
+use crate::diagnostics::{CompileError, Span};
+use crate::syntax::ast::*;
+use crate::syntax::loader::LoadedModule;
+
+use super::ir::*;
+use super::FuncSig;
+
+pub struct FnChecker<'a> {
+    pub(super) module: &'a LoadedModule,
+    pub(super) sigs: &'a [HashMap<String, FuncSig>],
+    pub(super) struct_exists: &'a HashMap<(usize, String), Span>,
+    pub(super) struct_layouts: &'a HashMap<String, StructLayout>,
+    pub(super) enums: &'a HashMap<(usize, String), EnumDef>,
+    pub(super) consts: &'a HashMap<(usize, String), ConstVal>,
+    pub(super) scopes: Vec<HashMap<String, (usize, Type)>>,
+    pub slot_names: Vec<String>,
+    pub slot_types: Vec<Type>,
+    pub(super) return_type: Type,
+    pub(super) loop_depth: usize,
+}
+
+impl<'a> FnChecker<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        module: &'a LoadedModule,
+        sigs: &'a [HashMap<String, FuncSig>],
+        struct_exists: &'a HashMap<(usize, String), Span>,
+        struct_layouts: &'a HashMap<String, StructLayout>,
+        enums: &'a HashMap<(usize, String), EnumDef>,
+        consts: &'a HashMap<(usize, String), ConstVal>,
+        return_type: Type,
+    ) -> Self {
+        Self {
+            module,
+            sigs,
+            struct_exists,
+            struct_layouts,
+            enums,
+            consts,
+            scopes: vec![HashMap::new()],
+            slot_names: Vec::new(),
+            slot_types: Vec::new(),
+            return_type,
+            loop_depth: 0,
+        }
+    }
+
+    pub(super) fn err(&self, code: &'static str, span: Span, msg: impl Into<String>) -> CompileError {
+        CompileError::with_span(code, &self.module.display_name, &self.module.source, span, msg)
+    }
+
+    pub(super) fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    pub(super) fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    pub fn alloc_anon_slot(&mut self, name: &str, ty: Type) -> usize {
+        let slot = self.slot_types.len();
+        self.slot_names.push(name.to_string());
+        self.slot_types.push(ty);
+        slot
+    }
+
+    pub fn declare_var(&mut self, name: &str, ty: Type, span: Span) -> Result<usize, CompileError> {
+        if ty == Type::Void || ty == Type::Null {
+            return Err(self
+                .err("E0301", span, format!("cannot infer concrete type for '{}'", name))
+                .with_hint("add an explicit type annotation, e.g. `let p: *float = null;`"));
+        }
+        let scope = self.scopes.last_mut().unwrap();
+        if scope.contains_key(name) {
+            return Err(self.err(
+                "E0308",
+                span,
+                format!("variable '{}' already declared in this scope", name),
+            ));
+        }
+        let slot = self.slot_types.len();
+        self.slot_names.push(name.to_string());
+        self.slot_types.push(ty.clone());
+        scope.insert(name.to_string(), (slot, ty));
+        Ok(slot)
+    }
+
+    pub(super) fn lookup_var(&self, name: &str) -> Option<(usize, Type)> {
+        for scope in self.scopes.iter().rev() {
+            if let Some((slot, ty)) = scope.get(name) {
+                return Some((*slot, ty.clone()));
+            }
+        }
+        None
+    }
+
+    pub(super) fn types_compatible(&self, expected: &Type, actual: &Type) -> bool {
+        expected == actual
+            || (*actual == Type::Null && expected.is_pointer_like())
+            || (*expected == Type::Ptr && actual.is_pointer_like())
+    }
+
+    pub(super) fn mismatch_hint(&self, expected: &Type, actual: &Type) -> Option<String> {
+        match (expected, actual) {
+            (Type::Float, Type::Int) => Some("convert explicitly with `as float`".to_string()),
+            (Type::Int, Type::Float) => Some("convert explicitly with `as int`".to_string()),
+            (Type::U8, Type::Int) => Some("convert explicitly with `as u8`".to_string()),
+            (Type::Int, Type::U8) => Some("convert explicitly with `as int`".to_string()),
+            (Type::Pointer(_), Type::Ptr) => {
+                Some(format!("cast raw pointer explicitly with `as {}`", expected))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn const_val_to_expr(&self, cv: &ConstVal, span: Span) -> TExpr {
+        match cv {
+            ConstVal::Int(n) => TExpr { kind: TExprKind::IntLit(*n), ty: Type::Int, span },
+            ConstVal::U8(b) => TExpr { kind: TExprKind::IntLit(*b as i64), ty: Type::U8, span },
+            ConstVal::Float(f) => TExpr { kind: TExprKind::FloatLit(*f), ty: Type::Float, span },
+            ConstVal::Bool(b) => TExpr { kind: TExprKind::BoolLit(*b), ty: Type::Bool, span },
+            ConstVal::Str(s) => TExpr { kind: TExprKind::StrLit(s.clone()), ty: Type::Str, span },
+        }
+    }
+
+    pub(super) fn build_assign_value(
+        &self,
+        lhs_load: TExpr,
+        lhs_ty: &Type,
+        op: AssignOp,
+        mut rhs: TExpr,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        match op {
+            AssignOp::Assign => {
+                if !self.types_compatible(lhs_ty, &rhs.ty) {
+                    let mut err = self.err(
+                        "E0301",
+                        rhs.span,
+                        format!("cannot assign '{}' to target of type '{}'", rhs.ty, lhs_ty),
+                    );
+                    if let Some(h) = self.mismatch_hint(lhs_ty, &rhs.ty) {
+                        err = err.with_hint(h);
+                    }
+                    return Err(err);
+                }
+                if rhs.ty == Type::Null {
+                    rhs.ty = lhs_ty.clone();
+                }
+                Ok(rhs)
+            }
+            AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign => {
+                if !lhs_ty.is_numeric() || lhs_ty != &rhs.ty {
+                    let mut err = self.err(
+                        "E0301",
+                        span,
+                        format!(
+                            "compound assignment requires matching numeric operands, found '{}' and '{}'",
+                            lhs_ty, rhs.ty
+                        ),
+                    );
+                    if let Some(h) = self.mismatch_hint(lhs_ty, &rhs.ty) {
+                        err = err.with_hint(h);
+                    }
+                    return Err(err);
+                }
+                let bin_op = match op {
+                    AssignOp::AddAssign => BinOp::Add,
+                    AssignOp::SubAssign => BinOp::Sub,
+                    AssignOp::MulAssign => BinOp::Mul,
+                    AssignOp::DivAssign => BinOp::Div,
+                    _ => unreachable!(),
+                };
+                Ok(TExpr {
+                    kind: TExprKind::Binary {
+                        op: bin_op,
+                        lhs: Box::new(lhs_load),
+                        rhs: Box::new(rhs),
+                        check_div_zero: false,
+                    },
+                    ty: lhs_ty.clone(),
+                    span,
+                })
+            }
+            AssignOp::BitAndAssign
+            | AssignOp::BitOrAssign
+            | AssignOp::BitXorAssign
+            | AssignOp::ShlAssign
+            | AssignOp::ShrAssign => {
+                if !lhs_ty.is_integer() || lhs_ty != &rhs.ty {
+                    return Err(self.err(
+                        "E0301",
+                        span,
+                        format!(
+                            "bitwise compound assignment requires matching integer operands, found '{}' and '{}'",
+                            lhs_ty, rhs.ty
+                        ),
+                    ));
+                }
+                let bin_op = match op {
+                    AssignOp::BitAndAssign => BinOp::BitAnd,
+                    AssignOp::BitOrAssign => BinOp::BitOr,
+                    AssignOp::BitXorAssign => BinOp::BitXor,
+                    AssignOp::ShlAssign => BinOp::Shl,
+                    AssignOp::ShrAssign => BinOp::Shr,
+                    _ => unreachable!(),
+                };
+                Ok(TExpr {
+                    kind: TExprKind::Binary {
+                        op: bin_op,
+                        lhs: Box::new(lhs_load),
+                        rhs: Box::new(rhs),
+                        check_div_zero: false,
+                    },
+                    ty: lhs_ty.clone(),
+                    span,
+                })
+            }
+        }
+    }
+
+    pub(super) fn lookup_struct_field(
+        &self,
+        base_ty: &Type,
+        field: &str,
+        span: Span,
+    ) -> Result<(usize, Type), CompileError> {
+        let key = match base_ty {
+            Type::Pointer(inner) => match inner.as_ref() {
+                Type::Struct(Some(m), sname) => format!("{}::{}", m, sname),
+                _ => {
+                    return Err(self.err(
+                        "E0313",
+                        span,
+                        format!(
+                            "cannot access field '{}' on non-struct pointer '{}'",
+                            field, base_ty
+                        ),
+                    ));
+                }
+            },
+            other => {
+                return Err(self.err(
+                    "E0313",
+                    span,
+                    format!("cannot access field '{}' on value of type '{}'", field, other),
+                ));
+            }
+        };
+        let Some(layout) = self.struct_layouts.get(&key) else {
+            return Err(self.err("E0313", span, "unknown struct layout"));
+        };
+        for (fname, fty, offset) in &layout.fields {
+            if fname == field {
+                return Ok((*offset, fty.clone()));
+            }
+        }
+        let available: Vec<&str> = layout.fields.iter().map(|(n, _, _)| n.as_str()).collect();
+        Err(self
+            .err(
+                "E0313",
+                span,
+                format!("struct '{}' has no field '{}'", layout.display_name, field),
+            )
+            .with_hint(format!("available fields: {}", available.join(", "))))
+    }
+}

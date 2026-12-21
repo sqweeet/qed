@@ -1,0 +1,79 @@
+// Настоящая CLI-утилита `wc` на QED v0.2:
+// Использует std/fs, std/str, main(argc, argv), u8, enum, match и верифицированные слайсы!
+
+import std/fs;
+import std/str as s;
+
+enum CharKind {
+    Newline,
+    Space,
+    WordChar,
+}
+
+fn classify(b: u8) -> CharKind {
+    if b == ('\n' as u8) {
+        return CharKind.Newline;
+    }
+    if b == (' ' as u8) || b == ('\t' as u8) || b == ('\r' as u8) {
+        return CharKind.Space;
+    }
+    return CharKind.WordChar;
+}
+
+fn sum_counts(counts: int[]) -> int {
+    let total = 0;
+    let i = 0;
+    while i < counts.len
+        invariant i >= 0 && i <= counts.len
+    {
+        total += counts[i]; // Доказано математически: 0 <= i < counts.len!
+        i += 1;
+    }
+    return total;
+}
+
+fn main(argc: int, argv: *str) -> int {
+    if argc < 2 {
+        println("Usage: wordcount <file>");
+        return 1;
+    }
+
+    let path = argv[1];
+    if !fs.exists(path) {
+        println("File not found:", path);
+        return 1;
+    }
+
+    let text = fs.read_file(path);
+    let n = s.len(text);
+    let bytes = text as *u8;
+
+    let lines = 0;
+    let words = 0;
+    let in_word = false;
+
+    for (let i = 0; i < n; i += 1) {
+        let kind = classify(bytes[i]);
+        match kind {
+            CharKind.Newline => {
+                lines += 1;
+                in_word = false;
+            }
+            CharKind.Space => {
+                in_word = false;
+            }
+            CharKind.WordChar => {
+                if !in_word {
+                    words += 1;
+                    in_word = true;
+                }
+            }
+        }
+    }
+
+    let stats = [lines, words, n];
+    println("lines:", stats[0], "words:", stats[1], "bytes:", stats[2], "checksum:", sum_counts(stats));
+    free(stats);
+    free(text as ptr);
+    return 0;
+}

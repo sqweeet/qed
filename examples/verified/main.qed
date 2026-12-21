@@ -1,0 +1,28 @@
+import math;
+
+fn main() -> int {
+    let v = math.clamp(150, 0, 100);
+    // Модульная верификация: компилятор знает ensures у math.clamp!
+    prove(v >= 0 && v <= 100);
+
+    let a = math.abs_val(-42);
+    prove(a >= 0);
+
+    let q = math.safe_div(100, a + 1); // a >= 0 => a + 1 >= 1 => a + 1 != 0!
+    let c = math.count_up(10);
+    prove(c == 10);
+
+    println("clamp(150, 0, 100) =", v);
+    println("abs(-42) =", a);
+    println("safe_div(100, 43) =", q);
+    println("count_up(10) =", c);
+    return 0;
+}
+
+test "verified math contracts" {
+    assert(math.clamp(-5, 0, 10) == 0, "clamp low");
+    assert(math.clamp(5, 0, 10) == 5, "clamp mid");
+    assert(math.clamp(50, 0, 10) == 10, "clamp high");
+    assert(math.abs_val(-99) == 99, "abs negative");
+    assert(math.count_up(7) == 7, "count_up");
+}

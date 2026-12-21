@@ -1,0 +1,542 @@
+use std::collections::HashSet;
+
+use crate::diagnostics::{CompileError, Span};
+use crate::sema::ir::*;
+use crate::sema::types::{resolve_type, validate_value_type};
+use crate::syntax::ast::*;
+
+use super::FnChecker;
+
+impl<'a> FnChecker<'a> {
+    pub fn check_block_stmts(&mut self, block: &Block) -> Result<Vec<TStmt>, CompileError> {
+        self.push_scope();
+        let mut out = Vec::new();
+        for stmt in &block.stmts {
+            out.push(self.check_stmt(stmt)?);
+        }
+        self.pop_scope();
+        Ok(out)
+    }
+
+    fn check_stmt(&mut self, stmt: &Stmt) -> Result<TStmt, CompileError> {
+        match stmt {
+            Stmt::Let { name, ty, init, span } => self.check_let(name, ty, init, *span),
+            Stmt::Assign { target, op, value, span } => {
+                self.check_assign(target, *op, value, *span)
+            }
+            Stmt::Match { scrutinee, arms, span } => self.check_match(scrutinee, arms, *span),
+            Stmt::Prove { cond, raw_text, message, span } => {
+                let tcond = self.check_expr(cond)?;
+                if tcond.ty != Type::Bool {
+                    return Err(self.err(
+                        "E0310",
+                        cond.span,
+                        format!("'prove' condition must be 'bool', found '{}'", tcond.ty),
+                    ));
+                }
+                Ok(TStmt::Prove {
+                    cond: tcond,
+                    raw_text: raw_text.clone(),
+                    message: message.clone(),
+                    span: *span,
+                    emit_runtime_check: false,
+                })
+            }
+            Stmt::Expr { expr, span } => {
+                if let ExprKind::Call { module: None, name, args } = &expr.kind {
+                    if name == "assert" {
+                        return self.check_assert(args, *span);
+                    }
+                }
+                Ok(TStmt::Expr(self.check_expr(expr)?))
+            }
+            Stmt::If { cond, then_block, else_branch, span } => {
+                let tcond = self.check_expr(cond)?;
+                if tcond.ty != Type::Bool {
+                    return Err(self.err(
+                        "E0301",
+                        cond.span,
+                        format!("'if' condition must be 'bool', found '{}'", tcond.ty),
+                    ));
+                }
+                let then_body = self.check_block_stmts(then_block)?;
+                let else_body = match else_branch {
+                    None => None,
+                    Some(ElseBranch::Else(b)) => Some(self.check_block_stmts(b)?),
+                    Some(ElseBranch::ElseIf(else_if_stmt)) => {
+                        Some(vec![self.check_stmt(else_if_stmt)?])
+                    }
+                };
+                Ok(TStmt::If {
+                    cond: tcond,
+                    then_body,
+                    else_body,
+                    span: *span,
+                })
+            }
+            Stmt::While { cond, invariants, body, span } => {
+                let tcond = self.check_expr(cond)?;
+                if tcond.ty != Type::Bool {
+                    return Err(self.err(
+                        "E0301",
+                        cond.span,
+                        format!("'while' condition must be 'bool', found '{}'", tcond.ty),
+                    ));
+                }
+                let tinvs = self.check_invariants(invariants)?;
+                self.loop_depth += 1;
+                let tbody = self.check_block_stmts(body)?;
+                self.loop_depth -= 1;
+                Ok(TStmt::While {
+                    cond: tcond,
+                    invariants: tinvs,
+                    body: tbody,
+                    span: *span,
+                })
+            }
+            Stmt::For { init, cond, step, invariants, body, span } => {
+                self.push_scope();
+                let tinit = match init {
+                    Some(s) => Some(Box::new(self.check_stmt(s)?)),
+                    None => None,
+                };
+                let tcond = match cond {
+                    Some(c) => {
+                        let tc = self.check_expr(c)?;
+                        if tc.ty != Type::Bool {
+                            return Err(self.err(
+                                "E0301",
+                                c.span,
+                                format!("'for' condition must be 'bool', found '{}'", tc.ty),
+                            ));
+                        }
+                        Some(tc)
+                    }
+                    None => None,
+                };
+                let tinvs = self.check_invariants(invariants)?;
+                let tstep = match step {
+                    Some(s) => Some(Box::new(self.check_stmt(s)?)),
+                    None => None,
+                };
+                self.loop_depth += 1;
+                let tbody = self.check_block_stmts(body)?;
+                self.loop_depth -= 1;
+                self.pop_scope();
+                Ok(TStmt::For {
+                    init: tinit,
+                    cond: tcond,
+                    step: tstep,
+                    invariants: tinvs,
+                    body: tbody,
+                    span: *span,
+                })
+            }
+            Stmt::Return { value, span } => self.check_return(value, *span),
+            Stmt::Break { span } => {
+                if self.loop_depth == 0 {
+                    return Err(self.err("E0312", *span, "'break' can only be used inside a loop"));
+                }
+                Ok(TStmt::Break)
+            }
+            Stmt::Continue { span } => {
+                if self.loop_depth == 0 {
+                    return Err(
+                        self.err("E0312", *span, "'continue' can only be used inside a loop"),
+                    );
+                }
+                Ok(TStmt::Continue)
+            }
+            Stmt::Block(b) => Ok(TStmt::Block(self.check_block_stmts(b)?)),
+        }
+    }
+
+    fn check_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        span: Span,
+    ) -> Result<TStmt, CompileError> {
+        let tscrut = self.check_expr(scrutinee)?;
+        let sty = tscrut.ty.clone();
+        if !matches!(
+            sty,
+            Type::Int | Type::U8 | Type::Bool | Type::Str | Type::Enum(_, _)
+        ) {
+            return Err(self.err(
+                "E0319",
+                scrutinee.span,
+                format!("cannot match on value of type '{}'", sty),
+            )
+            .with_hint("match supports enum, int, u8, bool, and str"));
+        }
+
+        let tmp_slot = self.alloc_anon_slot("__match", sty.clone());
+        let mut checked_arms: Vec<(Option<TExpr>, Vec<TStmt>, Span)> = Vec::new();
+        let mut has_wildcard = false;
+        let mut covered_enum_vals: HashSet<i64> = HashSet::new();
+
+        for arm in arms {
+            if has_wildcard {
+                return Err(self.err(
+                    "E0319",
+                    arm.span,
+                    "unreachable match arm after wildcard '_'",
+                ));
+            }
+            let pat = match &arm.pattern {
+                MatchPattern::Wildcard => {
+                    has_wildcard = true;
+                    None
+                }
+                MatchPattern::Expr(pexpr) => {
+                    let tp = self.check_expr(pexpr)?;
+                    if tp.ty != sty {
+                        return Err(self.err(
+                            "E0301",
+                            pexpr.span,
+                            format!("match pattern expects '{}', found '{}'", sty, tp.ty),
+                        ));
+                    }
+                    if let (Type::Enum(_, _), TExprKind::IntLit(v)) = (&sty, &tp.kind) {
+                        covered_enum_vals.insert(*v);
+                    }
+                    Some(tp)
+                }
+            };
+            let body = self.check_block_stmts(&arm.body)?;
+            checked_arms.push((pat, body, arm.span));
+        }
+
+        // Exhaustiveness check for enums!
+        if let Type::Enum(ref key, ref ename) = sty {
+            if !has_wildcard {
+                if let Some(edef) = self.enums.values().find(|e| &e.canonical_key == key) {
+                    let missing: Vec<&str> = edef
+                        .variants
+                        .iter()
+                        .filter(|(_, val)| !covered_enum_vals.contains(val))
+                        .map(|(n, _)| n.as_str())
+                        .collect();
+                    if !missing.is_empty() {
+                        return Err(self
+                            .err(
+                                "E0319",
+                                span,
+                                format!(
+                                    "non-exhaustive match on enum '{}': missing variant(s): {}",
+                                    ename,
+                                    missing.join(", ")
+                                ),
+                            )
+                            .with_hint("handle all variants or add a wildcard arm `_ => { ... }`"));
+                    }
+                }
+            }
+        }
+
+        // Desugar match into StoreLocal + nested If/Else chain
+        let mut chain: Option<Vec<TStmt>> = None;
+        for (pat, body, arm_span) in checked_arms.into_iter().rev() {
+            match pat {
+                None => {
+                    chain = Some(body);
+                }
+                Some(pexpr) => {
+                    let cond = TExpr {
+                        kind: TExprKind::Binary {
+                            op: BinOp::Eq,
+                            lhs: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(tmp_slot),
+                                ty: sty.clone(),
+                                span: arm_span,
+                            }),
+                            rhs: Box::new(pexpr),
+                            check_div_zero: false,
+                        },
+                        ty: Type::Bool,
+                        span: arm_span,
+                    };
+                    chain = Some(vec![TStmt::If {
+                        cond,
+                        then_body: body,
+                        else_body: chain,
+                        span: arm_span,
+                    }]);
+                }
+            }
+        }
+
+        let mut stmts = vec![TStmt::StoreLocal {
+            slot: tmp_slot,
+            value: tscrut,
+            span,
+        }];
+        if let Some(c) = chain {
+            stmts.extend(c);
+        }
+        Ok(TStmt::Block(stmts))
+    }
+
+    fn check_let(
+        &mut self,
+        name: &str,
+        ty: &Option<Type>,
+        init: &Expr,
+        span: Span,
+    ) -> Result<TStmt, CompileError> {
+        let mut init_expr = self.check_expr(init)?;
+        let var_ty = match ty {
+            Some(raw_ty) => {
+                let expected = resolve_type(
+                    self.module,
+                    raw_ty,
+                    span,
+                    self.struct_exists,
+                    self.enums,
+                    false,
+                )?;
+                validate_value_type(self.module, &expected, span, false)?;
+                if !self.types_compatible(&expected, &init_expr.ty) {
+                    let mut err = self.err(
+                        "E0301",
+                        init.span,
+                        format!(
+                            "type mismatch in 'let {}': expected '{}', found '{}'",
+                            name, expected, init_expr.ty
+                        ),
+                    );
+                    if let Some(h) = self.mismatch_hint(&expected, &init_expr.ty) {
+                        err = err.with_hint(h);
+                    }
+                    return Err(err);
+                }
+                if init_expr.ty == Type::Null {
+                    init_expr.ty = expected.clone();
+                }
+                expected
+            }
+            None => {
+                if init_expr.ty == Type::Void || init_expr.ty == Type::Null {
+                    return Err(self
+                        .err(
+                            "E0301",
+                            init.span,
+                            format!("cannot infer type of '{}' from '{}'", name, init_expr.ty),
+                        )
+                        .with_hint(
+                            "add an explicit type annotation like `let p: *float = null;`",
+                        ));
+                }
+                init_expr.ty.clone()
+            }
+        };
+        let slot = self.declare_var(name, var_ty, span)?;
+        Ok(TStmt::StoreLocal {
+            slot,
+            value: init_expr,
+            span,
+        })
+    }
+
+    fn check_assign(
+        &mut self,
+        target: &AssignTarget,
+        op: AssignOp,
+        value: &Expr,
+        span: Span,
+    ) -> Result<TStmt, CompileError> {
+        let rhs = self.check_expr(value)?;
+        match target {
+            AssignTarget::Var(name) => {
+                let Some((slot, var_ty)) = self.lookup_var(name) else {
+                    return Err(self.err("E0309", span, format!("undefined variable '{}'", name)));
+                };
+                let final_val = self.build_assign_value(
+                    TExpr {
+                        kind: TExprKind::LoadLocal(slot),
+                        ty: var_ty.clone(),
+                        span,
+                    },
+                    &var_ty,
+                    op,
+                    rhs,
+                    span,
+                )?;
+                Ok(TStmt::StoreLocal {
+                    slot,
+                    value: final_val,
+                    span,
+                })
+            }
+            AssignTarget::Index { base, index } => {
+                let tbase = self.check_expr(base)?;
+                let tidx = self.check_expr(index)?;
+                if tidx.ty != Type::Int {
+                    return Err(self.err(
+                        "E0301",
+                        index.span,
+                        format!("array index must be 'int', found '{}'", tidx.ty),
+                    ));
+                }
+                let (elem_ty, is_slice) = match &tbase.ty {
+                    Type::Pointer(inner) if !matches!(inner.as_ref(), Type::Struct(_, _)) => {
+                        (inner.as_ref().clone(), false)
+                    }
+                    Type::Slice(inner) => (inner.as_ref().clone(), true),
+                    other => {
+                        return Err(self.err(
+                            "E0315",
+                            base.span,
+                            format!("cannot index value of type '{}'", other),
+                        ));
+                    }
+                };
+                let cur_load = TExpr {
+                    kind: TExprKind::IndexLoad {
+                        base: Box::new(tbase.clone()),
+                        index: Box::new(tidx.clone()),
+                        elem_ty: elem_ty.clone(),
+                        is_slice,
+                        check_bounds: false,
+                    },
+                    ty: elem_ty.clone(),
+                    span,
+                };
+                let final_val = self.build_assign_value(cur_load, &elem_ty, op, rhs, span)?;
+                Ok(TStmt::StoreIndex {
+                    base: tbase,
+                    index: tidx,
+                    elem_ty,
+                    is_slice,
+                    check_bounds: false,
+                    value: final_val,
+                    span,
+                })
+            }
+            AssignTarget::Field { base, field } => {
+                let tbase = self.check_expr(base)?;
+                let (offset, field_ty) = self.lookup_struct_field(&tbase.ty, field, span)?;
+                let cur_load = TExpr {
+                    kind: TExprKind::FieldLoad {
+                        base: Box::new(tbase.clone()),
+                        offset,
+                        field_ty: field_ty.clone(),
+                    },
+                    ty: field_ty.clone(),
+                    span,
+                };
+                let final_val = self.build_assign_value(cur_load, &field_ty, op, rhs, span)?;
+                Ok(TStmt::StoreField {
+                    base: tbase,
+                    offset,
+                    field_ty,
+                    value: final_val,
+                    span,
+                })
+            }
+        }
+    }
+
+    fn check_return(&mut self, value: &Option<Expr>, span: Span) -> Result<TStmt, CompileError> {
+        match (value, &self.return_type.clone()) {
+            (None, Type::Void) => Ok(TStmt::Return {
+                value: None,
+                span,
+                runtime_ensures: Vec::new(),
+            }),
+            (None, expected) => Err(self.err(
+                "E0305",
+                span,
+                format!("expected return value of type '{}'", expected),
+            )),
+            (Some(expr), Type::Void) => {
+                Err(self.err("E0305", expr.span, "cannot return a value from a 'void' function"))
+            }
+            (Some(expr), expected) => {
+                let mut texpr = self.check_expr(expr)?;
+                if !self.types_compatible(expected, &texpr.ty) {
+                    let mut err = self.err(
+                        "E0301",
+                        expr.span,
+                        format!(
+                            "return type mismatch: expected '{}', found '{}'",
+                            expected, texpr.ty
+                        ),
+                    );
+                    if let Some(h) = self.mismatch_hint(expected, &texpr.ty) {
+                        err = err.with_hint(h);
+                    }
+                    return Err(err);
+                }
+                if texpr.ty == Type::Null {
+                    texpr.ty = expected.clone();
+                }
+                Ok(TStmt::Return {
+                    value: Some(texpr),
+                    span,
+                    runtime_ensures: Vec::new(),
+                })
+            }
+        }
+    }
+
+    fn check_assert(&mut self, args: &[Expr], span: Span) -> Result<TStmt, CompileError> {
+        if args.is_empty() || args.len() > 2 {
+            return Err(self.err(
+                "E0311",
+                span,
+                "assert expects 1 or 2 arguments: assert(cond) or assert(cond, \"msg\")",
+            ));
+        }
+        let tcond = self.check_expr(&args[0])?;
+        if tcond.ty != Type::Bool {
+            return Err(self.err(
+                "E0311",
+                args[0].span,
+                format!("'assert' condition must be 'bool', found '{}'", tcond.ty),
+            ));
+        }
+        let msg = if args.len() == 2 {
+            match &args[1].kind {
+                ExprKind::StrLit(s) => s.clone(),
+                _ => {
+                    return Err(self.err(
+                        "E0311",
+                        args[1].span,
+                        "second argument to 'assert' must be a string literal",
+                    ));
+                }
+            }
+        } else {
+            "assertion failed".to_string()
+        };
+        Ok(TStmt::Assert {
+            cond: tcond,
+            message: msg,
+            location: format!("{}:{}", self.module.display_name, span.line),
+            span,
+        })
+    }
+
+    fn check_invariants(&mut self, invs: &[ContractClause]) -> Result<Vec<TContract>, CompileError> {
+        let mut out = Vec::new();
+        for inv in invs {
+            let te = self.check_expr(&inv.expr)?;
+            if te.ty != Type::Bool {
+                return Err(self.err(
+                    "E0310",
+                    inv.span,
+                    format!("'invariant' must be 'bool', found '{}'", te.ty),
+                ));
+            }
+            out.push(TContract {
+                expr: te,
+                raw_text: inv.raw_text.clone(),
+                span: inv.span,
+                runtime_check: false,
+            });
+        }
+        Ok(out)
+    }
+}

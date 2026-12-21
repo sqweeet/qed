@@ -1,0 +1,353 @@
+use crate::diagnostics::CompileError;
+use crate::syntax::ast::*;
+use crate::syntax::token::TokenKind;
+
+use super::Parser;
+
+impl<'a> Parser<'a> {
+    pub(super) fn parse_fn_contracts(
+        &mut self,
+    ) -> Result<(Vec<ContractClause>, Vec<ContractClause>), CompileError> {
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        loop {
+            if self.check(&TokenKind::Requires) {
+                let kw_span = self.advance().span;
+                let expr_start = self.peek().span.start;
+                let expr = self.parse_expr()?;
+                let expr_end = self.prev_span().end;
+                requires.push(ContractClause {
+                    expr,
+                    raw_text: self.slice_raw(expr_start, expr_end),
+                    span: kw_span,
+                });
+            } else if self.check(&TokenKind::Ensures) {
+                let kw_span = self.advance().span;
+                let expr_start = self.peek().span.start;
+                let expr = self.parse_expr()?;
+                let expr_end = self.prev_span().end;
+                ensures.push(ContractClause {
+                    expr,
+                    raw_text: self.slice_raw(expr_start, expr_end),
+                    span: kw_span,
+                });
+            } else {
+                break;
+            }
+        }
+        Ok((requires, ensures))
+    }
+
+    pub(super) fn parse_invariants(&mut self) -> Result<Vec<ContractClause>, CompileError> {
+        let mut invs = Vec::new();
+        while self.check(&TokenKind::Invariant) {
+            let kw_span = self.advance().span;
+            let expr_start = self.peek().span.start;
+            let expr = self.parse_expr()?;
+            let expr_end = self.prev_span().end;
+            invs.push(ContractClause {
+                expr,
+                raw_text: self.slice_raw(expr_start, expr_end),
+                span: kw_span,
+            });
+        }
+        Ok(invs)
+    }
+
+    pub(super) fn parse_block(&mut self) -> Result<Block, CompileError> {
+        let open_span = self.expect_kind(&TokenKind::LBrace, "E0208", "expected '{'")?.span;
+        let mut stmts = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            stmts.push(self.parse_stmt()?);
+        }
+        self.expect_kind(&TokenKind::RBrace, "E0208", "expected '}'")?;
+        Ok(Block {
+            stmts,
+            span: open_span,
+        })
+    }
+
+    pub(super) fn parse_stmt(&mut self) -> Result<Stmt, CompileError> {
+        match self.peek_kind() {
+            TokenKind::Let => self.parse_let_stmt(true),
+            TokenKind::Prove => self.parse_prove_stmt(),
+            TokenKind::If => self.parse_if_stmt(),
+            TokenKind::Match => self.parse_match_stmt(),
+            TokenKind::While => self.parse_while_stmt(),
+            TokenKind::For => self.parse_for_stmt(),
+            TokenKind::Return => self.parse_return_stmt(),
+            TokenKind::Break => {
+                let span = self.advance().span;
+                self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after 'break'")?;
+                Ok(Stmt::Break { span })
+            }
+            TokenKind::Continue => {
+                let span = self.advance().span;
+                self.expect_kind(
+                    &TokenKind::Semicolon,
+                    "E0202",
+                    "expected ';' after 'continue'",
+                )?;
+                Ok(Stmt::Continue { span })
+            }
+            TokenKind::LBrace => Ok(Stmt::Block(self.parse_block()?)),
+            _ => self.parse_assign_or_expr_stmt(true),
+        }
+    }
+
+    fn parse_match_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let span = self.expect_kind(&TokenKind::Match, "E0224", "expected 'match'")?.span;
+        let scrutinee = self.parse_expr()?;
+        self.expect_kind(&TokenKind::LBrace, "E0224", "expected '{' after match expression")?;
+
+        let mut arms = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            let arm_span = self.peek().span;
+            let pattern = if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "_") {
+                self.advance();
+                MatchPattern::Wildcard
+            } else {
+                MatchPattern::Expr(self.parse_expr()?)
+            };
+            self.expect_kind(&TokenKind::FatArrow, "E0224", "expected '=>' after match pattern")?;
+            let body = if self.check(&TokenKind::LBrace) {
+                self.parse_block()?
+            } else {
+                let s = self.parse_stmt()?;
+                Block {
+                    stmts: vec![s],
+                    span: arm_span,
+                }
+            };
+            self.eat(&TokenKind::Comma);
+            arms.push(MatchArm {
+                pattern,
+                body,
+                span: arm_span,
+            });
+        }
+        self.expect_kind(&TokenKind::RBrace, "E0224", "expected '}' after match arms")?;
+        Ok(Stmt::Match {
+            scrutinee,
+            arms,
+            span,
+        })
+    }
+
+    fn parse_prove_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let span = self.expect_kind(&TokenKind::Prove, "E0209", "expected 'prove'")?.span;
+        self.expect_kind(&TokenKind::LParen, "E0209", "expected '(' after 'prove'")?;
+        let expr_start = self.peek().span.start;
+        let cond = self.parse_expr()?;
+        let expr_end = self.prev_span().end;
+        let raw_text = self.slice_raw(expr_start, expr_end);
+        let message = if self.eat(&TokenKind::Comma) {
+            match self.peek_kind().clone() {
+                TokenKind::Str(s) => {
+                    self.advance();
+                    Some(s)
+                }
+                _ => {
+                    return Err(self.error_here(
+                        "E0209",
+                        "expected string message as second argument to 'prove'",
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        self.expect_kind(&TokenKind::RParen, "E0209", "expected ')' after 'prove'")?;
+        self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after 'prove(...)'")?;
+        Ok(Stmt::Prove {
+            cond,
+            raw_text,
+            message,
+            span,
+        })
+    }
+
+    fn parse_let_stmt(&mut self, require_semi: bool) -> Result<Stmt, CompileError> {
+        let span = self.expect_kind(&TokenKind::Let, "E0210", "expected 'let'")?.span;
+        let name = self.expect_ident("E0210", "expected variable name after 'let'")?;
+        let ty = if self.eat(&TokenKind::Colon) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        self.expect_kind(&TokenKind::Eq, "E0210", "expected '=' in variable declaration")?;
+        let init = self.parse_expr()?;
+        if require_semi {
+            self.expect_kind(
+                &TokenKind::Semicolon,
+                "E0202",
+                "expected ';' after variable declaration",
+            )?;
+        }
+        Ok(Stmt::Let {
+            name,
+            ty,
+            init,
+            span,
+        })
+    }
+
+    fn parse_assign_or_expr_stmt(&mut self, require_semi: bool) -> Result<Stmt, CompileError> {
+        let lhs = self.parse_expr()?;
+        if let Some(op) = self.eat_assign_op() {
+            let span = lhs.span;
+            let target = match lhs.kind {
+                ExprKind::Var(name) => AssignTarget::Var(name),
+                ExprKind::Index { base, index } => AssignTarget::Index {
+                    base: *base,
+                    index: *index,
+                },
+                ExprKind::FieldAccess { base, field } => AssignTarget::Field { base: *base, field },
+                _ => {
+                    return Err(CompileError::with_span(
+                        "E0211",
+                        self.file,
+                        self.src,
+                        span,
+                        "invalid assignment target",
+                    )
+                    .with_hint(
+                        "only variables, array elements (a[i]), and struct fields (s.f) can be assigned",
+                    ));
+                }
+            };
+            let value = self.parse_expr()?;
+            if require_semi {
+                self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after assignment")?;
+            }
+            return Ok(Stmt::Assign {
+                target,
+                op,
+                value,
+                span,
+            });
+        }
+
+        let span = lhs.span;
+        if require_semi {
+            self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after expression")?;
+        }
+        Ok(Stmt::Expr { expr: lhs, span })
+    }
+
+    fn eat_assign_op(&mut self) -> Option<AssignOp> {
+        let op = match self.peek_kind() {
+            TokenKind::Eq => AssignOp::Assign,
+            TokenKind::PlusEq => AssignOp::AddAssign,
+            TokenKind::MinusEq => AssignOp::SubAssign,
+            TokenKind::StarEq => AssignOp::MulAssign,
+            TokenKind::SlashEq => AssignOp::DivAssign,
+            TokenKind::AmpEq => AssignOp::BitAndAssign,
+            TokenKind::PipeEq => AssignOp::BitOrAssign,
+            TokenKind::CaretEq => AssignOp::BitXorAssign,
+            TokenKind::ShlEq => AssignOp::ShlAssign,
+            TokenKind::ShrEq => AssignOp::ShrAssign,
+            _ => return None,
+        };
+        self.advance();
+        Some(op)
+    }
+
+    fn parse_if_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let span = self.expect_kind(&TokenKind::If, "E0212", "expected 'if'")?.span;
+        let cond = self.parse_expr()?;
+        let then_block = self.parse_block()?;
+        let else_branch = if self.eat(&TokenKind::Else) {
+            if self.check(&TokenKind::If) {
+                Some(ElseBranch::ElseIf(Box::new(self.parse_if_stmt()?)))
+            } else {
+                Some(ElseBranch::Else(self.parse_block()?))
+            }
+        } else {
+            None
+        };
+        Ok(Stmt::If {
+            cond,
+            then_block,
+            else_branch,
+            span,
+        })
+    }
+
+    fn parse_while_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let span = self.expect_kind(&TokenKind::While, "E0213", "expected 'while'")?.span;
+        let cond = self.parse_expr()?;
+        let invariants = self.parse_invariants()?;
+        let body = self.parse_block()?;
+        Ok(Stmt::While {
+            cond,
+            invariants,
+            body,
+            span,
+        })
+    }
+
+    fn parse_for_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let span = self.expect_kind(&TokenKind::For, "E0214", "expected 'for'")?.span;
+        let has_parens = self.eat(&TokenKind::LParen);
+
+        let init = if self.check(&TokenKind::Semicolon) {
+            self.advance();
+            None
+        } else if self.check(&TokenKind::Let) {
+            Some(Box::new(self.parse_let_stmt(true)?))
+        } else {
+            Some(Box::new(self.parse_assign_or_expr_stmt(true)?))
+        };
+
+        let cond = if self.check(&TokenKind::Semicolon) {
+            None
+        } else {
+            Some(self.parse_expr()?)
+        };
+        self.expect_kind(
+            &TokenKind::Semicolon,
+            "E0202",
+            "expected ';' after for-loop condition",
+        )?;
+
+        let stop_step = if has_parens {
+            self.check(&TokenKind::RParen)
+        } else {
+            self.check(&TokenKind::LBrace) || self.check(&TokenKind::Invariant)
+        };
+        let step = if stop_step {
+            None
+        } else {
+            Some(Box::new(self.parse_assign_or_expr_stmt(false)?))
+        };
+
+        if has_parens {
+            self.expect_kind(&TokenKind::RParen, "E0214", "expected ')' after for-loop header")?;
+        }
+
+        let invariants = self.parse_invariants()?;
+        let body = self.parse_block()?;
+        Ok(Stmt::For {
+            init,
+            cond,
+            step,
+            invariants,
+            body,
+            span,
+        })
+    }
+
+    fn parse_return_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let span = self.expect_kind(&TokenKind::Return, "E0215", "expected 'return'")?.span;
+        if self.eat(&TokenKind::Semicolon) {
+            return Ok(Stmt::Return { value: None, span });
+        }
+        let value = self.parse_expr()?;
+        self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after return value")?;
+        Ok(Stmt::Return {
+            value: Some(value),
+            span,
+        })
+    }
+}

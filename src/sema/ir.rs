@@ -1,0 +1,288 @@
+use std::collections::HashMap;
+
+use crate::diagnostics::Span;
+use crate::syntax::ast::{BinOp, Type, UnaryOp};
+
+#[derive(Debug, Clone)]
+pub struct StructLayout {
+    pub canonical_key: String,
+    pub display_name: String,
+    pub fields: Vec<(String, Type, usize)>,
+    pub size_bytes: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub canonical_key: String,
+    pub display_name: String,
+    pub variants: Vec<(String, i64)>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ConstVal {
+    Int(i64),
+    U8(u8),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+}
+
+impl ConstVal {
+    pub fn ty(&self) -> Type {
+        match self {
+            ConstVal::Int(_) => Type::Int,
+            ConstVal::U8(_) => Type::U8,
+            ConstVal::Float(_) => Type::Float,
+            ConstVal::Bool(_) => Type::Bool,
+            ConstVal::Str(_) => Type::Str,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TContract {
+    pub expr: TExpr,
+    pub raw_text: String,
+    pub span: Span,
+    pub runtime_check: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TFuncRef {
+    pub is_extern: bool,
+    pub target_sym: String,
+    pub display_name: String,
+    pub param_types: Vec<Type>,
+    pub param_names: Vec<String>,
+    pub return_type: Type,
+    pub ret_is_i32: bool,
+    pub requires: Vec<TContract>,
+    pub ensures: Vec<TContract>,
+    pub result_slot: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CheckedProgram {
+    pub functions: Vec<TFunction>,
+    pub tests: Vec<TFunction>,
+    pub struct_layouts: HashMap<String, StructLayout>,
+    pub func_registry: HashMap<String, TFuncRef>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TFunction {
+    pub name: String,
+    pub sym_name: String,
+    pub file: String,
+    pub source: String,
+    pub span: Span,
+    pub is_entry_main: bool,
+    pub main_has_args: bool,
+    pub zero_stack: bool,
+    pub is_test: bool,
+    pub test_title: Option<String>,
+    pub params: Vec<(String, usize, Type)>,
+    pub slot_names: Vec<String>,
+    pub slot_types: Vec<Type>,
+    pub result_slot: Option<usize>,
+    pub return_type: Type,
+    pub requires: Vec<TContract>,
+    pub ensures: Vec<TContract>,
+    pub body: Vec<TStmt>,
+}
+
+#[derive(Debug, Clone)]
+pub enum TStmt {
+    StoreLocal {
+        slot: usize,
+        value: TExpr,
+        span: Span,
+    },
+    StoreIndex {
+        base: TExpr,
+        index: TExpr,
+        elem_ty: Type,
+        is_slice: bool,
+        check_bounds: bool,
+        value: TExpr,
+        span: Span,
+    },
+    StoreField {
+        base: TExpr,
+        offset: usize,
+        field_ty: Type,
+        value: TExpr,
+        span: Span,
+    },
+    Expr(TExpr),
+    Prove {
+        cond: TExpr,
+        raw_text: String,
+        message: Option<String>,
+        span: Span,
+        emit_runtime_check: bool,
+    },
+    Assert {
+        cond: TExpr,
+        message: String,
+        location: String,
+        span: Span,
+    },
+    If {
+        cond: TExpr,
+        then_body: Vec<TStmt>,
+        else_body: Option<Vec<TStmt>>,
+        span: Span,
+    },
+    While {
+        cond: TExpr,
+        invariants: Vec<TContract>,
+        body: Vec<TStmt>,
+        span: Span,
+    },
+    For {
+        init: Option<Box<TStmt>>,
+        cond: Option<TExpr>,
+        step: Option<Box<TStmt>>,
+        invariants: Vec<TContract>,
+        body: Vec<TStmt>,
+        span: Span,
+    },
+    Return {
+        value: Option<TExpr>,
+        span: Span,
+        runtime_ensures: Vec<TContract>,
+    },
+    Break,
+    Continue,
+    Block(Vec<TStmt>),
+    StateMachine {
+        state_slot: usize,
+        entry_id: i64,
+        exit_id: i64,
+        xor_key: i64,
+        blocks: Vec<FlattenedBlock>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct FlattenedBlock {
+    pub state_id: i64,
+    pub stmts: Vec<TStmt>,
+    pub transition: StateTransition,
+}
+
+#[derive(Debug, Clone)]
+pub enum StateTransition {
+    Goto {
+        next: i64,
+        opaque_fake: Option<(OpaquePredKind, usize, i64)>,
+    },
+    Branch {
+        cond: TExpr,
+        then_id: i64,
+        else_id: i64,
+    },
+    Exit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpaquePredKind {
+    ConsecutiveEven,
+    SquareMod4,
+    MbaAddIdentity(i64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstEncoding {
+    XorAdd { encoded: i64, key: i64, salt: i64 },
+    AddXor { encoded: i64, key: i64, salt: i64 },
+    TripleMba { encoded: i64, k1: i64, k2: i64, k3: i64 },
+}
+
+#[derive(Debug, Clone)]
+pub struct TExpr {
+    pub kind: TExprKind,
+    pub ty: Type,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum TExprKind {
+    IntLit(i64),
+    EncodedInt(ConstEncoding),
+    FloatLit(f64),
+    BoolLit(bool),
+    StrLit(String),
+    EncryptedStr {
+        bytes: Vec<u8>,
+        key: u8,
+        step: u8,
+    },
+    NullLit,
+    LoadLocal(usize),
+    Unary {
+        op: UnaryOp,
+        expr: Box<TExpr>,
+    },
+    Binary {
+        op: BinOp,
+        lhs: Box<TExpr>,
+        rhs: Box<TExpr>,
+        check_div_zero: bool,
+    },
+    Cast {
+        expr: Box<TExpr>,
+        from_ty: Type,
+        to_ty: Type,
+    },
+    Call {
+        target_sym: String,
+        callee_key: String,
+        args: Vec<TExpr>,
+        ret_is_i32: bool,
+        runtime_requires: Vec<(TExpr, String)>,
+    },
+    BuiltinPrint {
+        newline: bool,
+        args: Vec<TExpr>,
+    },
+    BuiltinFree {
+        ptr_expr: Box<TExpr>,
+        is_slice: bool,
+    },
+    IndexLoad {
+        base: Box<TExpr>,
+        index: Box<TExpr>,
+        elem_ty: Type,
+        is_slice: bool,
+        check_bounds: bool,
+    },
+    FieldLoad {
+        base: Box<TExpr>,
+        offset: usize,
+        field_ty: Type,
+    },
+    SliceLen {
+        slice: Box<TExpr>,
+    },
+    SlicePtr {
+        slice: Box<TExpr>,
+    },
+    NewArray {
+        elem_ty: Type,
+        len: Box<TExpr>,
+    },
+    MakeSlice {
+        elem_ty: Type,
+        len: Box<TExpr>,
+    },
+    ArrayLit {
+        elem_ty: Type,
+        elems: Vec<TExpr>,
+    },
+    NewStruct {
+        size_bytes: usize,
+        field_inits: Vec<(usize, Type, TExpr)>,
+    },
+}

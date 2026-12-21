@@ -1,0 +1,25 @@
+// QED Standard Library: Standard I/O
+
+extern fn getchar() -> i32;
+extern fn putchar(c: i32) -> i32;
+
+fn write_byte(b: u8) {
+    putchar(b as int);
+}
+
+fn read_line(max_len: int) -> str
+    requires max_len >= 0
+{
+    let buf = new u8[max_len + 1];
+    let i = 0;
+    while i < max_len {
+        let ch = getchar();
+        if ch < 0 || ch == '\n' {
+            break;
+        }
+        buf[i] = ch as u8;
+        i += 1;
+    }
+    buf[i] = 0 as u8;
+    return buf as str;
+}

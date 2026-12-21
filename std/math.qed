@@ -1,0 +1,54 @@
+// QED Standard Library: Math (verified integer helpers + libm floats)
+
+const PI: float = 3.141592653589793;
+const E: float = 2.718281828459045;
+
+extern fn sqrt(x: float) -> float;
+extern fn sin(x: float) -> float;
+extern fn cos(x: float) -> float;
+extern fn exp(x: float) -> float;
+extern fn log(x: float) -> float;
+extern fn pow(x: float, y: float) -> float;
+extern fn fabs(x: float) -> float;
+extern fn floor(x: float) -> float;
+extern fn ceil(x: float) -> float;
+
+fn abs_i(x: int) -> int
+    ensures result >= 0
+{
+    if x < 0 {
+        return -x;
+    }
+    return x;
+}
+
+fn min_i(a: int, b: int) -> int
+    ensures result <= a && result <= b
+{
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+fn max_i(a: int, b: int) -> int
+    ensures result >= a && result >= b
+{
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+fn clamp_i(x: int, lo: int, hi: int) -> int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+{
+    if x < lo {
+        return lo;
+    }
+    if x > hi {
+        return hi;
+    }
+    return x;
+}

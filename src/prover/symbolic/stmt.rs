@@ -1,0 +1,338 @@
+use std::collections::HashSet;
+
+use crate::diagnostics::CompileError;
+use crate::prover::linear::Form;
+use crate::prover::report::ObligationStatus;
+use crate::prover::solver::{is_path_unsat, prove_implication, ProveOutcome};
+use crate::prover::VerifyMode;
+use crate::sema::ir::TStmt;
+
+use super::{FnVerifier, SymState, SymVal};
+
+impl<'a> FnVerifier<'a> {
+    pub(super) fn verify_stmts(
+        &mut self,
+        stmts: &mut [TStmt],
+        state: &mut SymState,
+    ) -> Result<(), CompileError> {
+        for stmt in stmts {
+            if state.terminated {
+                break;
+            }
+            self.verify_stmt(stmt, state)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_stmt(
+        &mut self,
+        stmt: &mut TStmt,
+        state: &mut SymState,
+    ) -> Result<(), CompileError> {
+        match stmt {
+            TStmt::StoreLocal { slot, value, .. } => {
+                let sv = self.eval_expr(value, state)?;
+                state.env.insert(*slot, sv);
+            }
+            TStmt::StoreIndex {
+                base,
+                index,
+                is_slice,
+                check_bounds,
+                value,
+                span,
+                ..
+            } => {
+                let bv = self.eval_expr(base, state)?;
+                let iv = self.eval_expr(index, state)?;
+                if *is_slice {
+                    self.verify_bounds_safety(&bv, &iv, state, *span, check_bounds)?;
+                }
+                self.eval_expr(value, state)?;
+            }
+            TStmt::StoreField { base, value, .. } => {
+                self.eval_expr(base, state)?;
+                self.eval_expr(value, state)?;
+            }
+            TStmt::Expr(expr) => {
+                self.eval_expr(expr, state)?;
+            }
+            TStmt::Assert { cond, .. } => {
+                if let SymVal::Bool(f) = self.eval_expr(cond, state)? {
+                    state.assume(f);
+                }
+            }
+            TStmt::Prove {
+                cond,
+                raw_text,
+                message,
+                span,
+                emit_runtime_check,
+            } => {
+                let goal = match self.eval_expr(cond, state)? {
+                    SymVal::Bool(f) => f,
+                    _ => Form::Opaque,
+                };
+                match prove_implication(&state.path_conds, state.has_opaque_assumption, &goal) {
+                    ProveOutcome::Proven => {
+                        self.record("prove", raw_text, *span, ObligationStatus::Proven, None);
+                        state.assume(goal);
+                    }
+                    ProveOutcome::Disproven(model) => {
+                        let ce = self.format_model(&model);
+                        self.record(
+                            "prove",
+                            raw_text,
+                            *span,
+                            ObligationStatus::Disproven,
+                            Some(ce.clone()),
+                        );
+                        let extra = message
+                            .as_ref()
+                            .map(|m| format!(" ({})", m))
+                            .unwrap_or_default();
+                        return Err(CompileError::with_span(
+                            "E0400",
+                            &self.file,
+                            &self.source,
+                            *span,
+                            format!("proof failed: '{}' is disproven{}", raw_text, extra),
+                        )
+                        .with_counterexample(ce)
+                        .with_hint(
+                            "strengthen preconditions ('requires'), add a branch check, or fix the logic",
+                        ));
+                    }
+                    ProveOutcome::Unknown => {
+                        if self.mode == VerifyMode::Strict {
+                            return Err(CompileError::with_span(
+                                "E0400",
+                                &self.file,
+                                &self.source,
+                                *span,
+                                format!(
+                                    "proof obligation '{}' could not be proven statically",
+                                    raw_text
+                                ),
+                            )
+                            .with_hint(
+                                "add linear 'requires'/'invariant' facts or use runtime 'assert(...)'",
+                            ));
+                        }
+                        *emit_runtime_check = true;
+                        self.record(
+                            "prove",
+                            raw_text,
+                            *span,
+                            ObligationStatus::RuntimeChecked,
+                            None,
+                        );
+                        state.assume(goal);
+                    }
+                }
+            }
+            TStmt::If { cond, then_body, else_body, .. } => {
+                let cond_form = match self.eval_expr(cond, state)? {
+                    SymVal::Bool(f) => f,
+                    _ => Form::Opaque,
+                };
+
+                let mut then_state = state.clone();
+                then_state.assume(cond_form.clone());
+                if !is_path_unsat(&then_state.path_conds) {
+                    self.verify_stmts(then_body, &mut then_state)?;
+                } else {
+                    then_state.terminated = true;
+                }
+
+                let mut else_state = state.clone();
+                else_state.assume(cond_form.negate());
+                if let Some(ebody) = else_body {
+                    if !is_path_unsat(&else_state.path_conds) {
+                        self.verify_stmts(ebody, &mut else_state)?;
+                    } else {
+                        else_state.terminated = true;
+                    }
+                }
+
+                self.merge_branches(state, then_state, else_state);
+            }
+            TStmt::While { cond, invariants, body, .. } => {
+                for inv in invariants.iter_mut() {
+                    let goal = self.eval_bool_pure(&inv.expr, state);
+                    self.check_obligation(
+                        "invariant (entry)",
+                        &inv.raw_text,
+                        inv.span,
+                        state,
+                        &goal,
+                        &mut inv.runtime_check,
+                        "E0403",
+                    )?;
+                }
+
+                let mut modified = HashSet::new();
+                collect_modified_slots(body, &mut modified);
+                self.havoc_slots(state, &modified);
+
+                let mut body_state = state.clone();
+                for inv in invariants.iter() {
+                    let f = self.eval_bool_pure(&inv.expr, &body_state);
+                    body_state.assume(f);
+                }
+                if let SymVal::Bool(cf) = self.eval_expr(cond, &mut body_state)? {
+                    body_state.assume(cf);
+                }
+
+                self.verify_stmts(body, &mut body_state)?;
+                if !body_state.terminated {
+                    for inv in invariants.iter_mut() {
+                        let goal = self.eval_bool_pure(&inv.expr, &body_state);
+                        self.check_obligation(
+                            "invariant (preserved)",
+                            &inv.raw_text,
+                            inv.span,
+                            &body_state,
+                            &goal,
+                            &mut inv.runtime_check,
+                            "E0403",
+                        )?;
+                    }
+                }
+
+                for inv in invariants.iter() {
+                    let f = self.eval_bool_pure(&inv.expr, state);
+                    state.assume(f);
+                }
+                let exit_cond = self.eval_bool_pure(cond, state);
+                state.assume(exit_cond.negate());
+            }
+            TStmt::For { init, cond, step, invariants, body, .. } => {
+                if let Some(init_stmt) = init {
+                    self.verify_stmt(init_stmt, state)?;
+                }
+                for inv in invariants.iter_mut() {
+                    let goal = self.eval_bool_pure(&inv.expr, state);
+                    self.check_obligation(
+                        "invariant (entry)",
+                        &inv.raw_text,
+                        inv.span,
+                        state,
+                        &goal,
+                        &mut inv.runtime_check,
+                        "E0403",
+                    )?;
+                }
+
+                let mut modified = HashSet::new();
+                collect_modified_slots(body, &mut modified);
+                if let Some(step_stmt) = step {
+                    collect_modified_slots_stmt(step_stmt, &mut modified);
+                }
+                self.havoc_slots(state, &modified);
+
+                let mut body_state = state.clone();
+                for inv in invariants.iter() {
+                    let f = self.eval_bool_pure(&inv.expr, &body_state);
+                    body_state.assume(f);
+                }
+                if let Some(c) = cond {
+                    if let SymVal::Bool(cf) = self.eval_expr(c, &mut body_state)? {
+                        body_state.assume(cf);
+                    }
+                }
+
+                self.verify_stmts(body, &mut body_state)?;
+                if !body_state.terminated {
+                    if let Some(step_stmt) = step {
+                        self.verify_stmt(step_stmt, &mut body_state)?;
+                    }
+                    for inv in invariants.iter_mut() {
+                        let goal = self.eval_bool_pure(&inv.expr, &body_state);
+                        self.check_obligation(
+                            "invariant (preserved)",
+                            &inv.raw_text,
+                            inv.span,
+                            &body_state,
+                            &goal,
+                            &mut inv.runtime_check,
+                            "E0403",
+                        )?;
+                    }
+                }
+
+                for inv in invariants.iter() {
+                    let f = self.eval_bool_pure(&inv.expr, state);
+                    state.assume(f);
+                }
+                if let Some(c) = cond {
+                    let exit_cond = self.eval_bool_pure(c, state);
+                    state.assume(exit_cond.negate());
+                }
+            }
+            TStmt::Return { value, span, runtime_ensures } => {
+                let mut ret_state = state.clone();
+                if let Some(val_expr) = value {
+                    let sv = self.eval_expr(val_expr, &mut ret_state)?;
+                    if let Some(res_slot) = self.result_slot {
+                        ret_state.env.insert(res_slot, sv);
+                    }
+                }
+                for ens in self.ensures.clone() {
+                    let goal = self.eval_bool_pure(&ens.expr, &ret_state);
+                    let mut needs_rt = false;
+                    self.check_obligation(
+                        "ensures",
+                        &ens.raw_text,
+                        *span,
+                        &ret_state,
+                        &goal,
+                        &mut needs_rt,
+                        "E0401",
+                    )?;
+                    if needs_rt {
+                        let mut c = ens;
+                        c.runtime_check = true;
+                        runtime_ensures.push(c);
+                    }
+                }
+                state.terminated = true;
+            }
+            TStmt::Break | TStmt::Continue | TStmt::StateMachine { .. } => state.terminated = true,
+            TStmt::Block(stmts) => self.verify_stmts(stmts, state)?,
+        }
+        Ok(())
+    }
+}
+
+fn collect_modified_slots(stmts: &[TStmt], out: &mut HashSet<usize>) {
+    for s in stmts {
+        collect_modified_slots_stmt(s, out);
+    }
+}
+
+fn collect_modified_slots_stmt(stmt: &TStmt, out: &mut HashSet<usize>) {
+    match stmt {
+        TStmt::StoreLocal { slot, .. } => {
+            out.insert(*slot);
+        }
+        TStmt::If { then_body, else_body, .. } => {
+            collect_modified_slots(then_body, out);
+            if let Some(eb) = else_body {
+                collect_modified_slots(eb, out);
+            }
+        }
+        TStmt::While { body, .. } => collect_modified_slots(body, out),
+        TStmt::For { init, step, body, .. } => {
+            if let Some(i) = init {
+                collect_modified_slots_stmt(i, out);
+            }
+            if let Some(st) = step {
+                collect_modified_slots_stmt(st, out);
+            }
+            collect_modified_slots(body, out);
+        }
+        TStmt::Block(stmts) => collect_modified_slots(stmts, out),
+        _ => {}
+    }
+}

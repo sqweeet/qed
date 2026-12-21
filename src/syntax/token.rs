@@ -1,0 +1,92 @@
+use crate::diagnostics::Span;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TokenKind {
+    // Literals & identifiers
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Ident(String),
+
+    // Keywords
+    Fn,
+    Extern,
+    Struct,
+    Enum,
+    Const,
+    Match,
+    Let,
+    If,
+    Else,
+    While,
+    For,
+    Return,
+    Break,
+    Continue,
+    Import,
+    As,
+    New,
+    Make,
+    Null,
+    True,
+    False,
+    Test,
+    Requires,
+    Ensures,
+    Invariant,
+    Prove,
+
+    // Punctuation
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Comma,
+    Semicolon,
+    Colon,
+    Dot,
+    Arrow,    // ->
+    FatArrow, // =>
+
+    // Operators
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
+    Eq,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
+    EqEq,
+    BangEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    AndAnd,
+    OrOr,
+    Bang,
+
+    Eof,
+}
+
+#[derive(Debug, Clone)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}

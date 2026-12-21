@@ -1,0 +1,21 @@
+// QED Standard Library: OS & Environment
+
+extern "exit" fn c_exit(code: i32);
+extern "getenv" fn c_getenv(name: str) -> ptr;
+extern "time" fn c_time(t: ptr) -> int;
+
+fn exit(code: int) {
+    c_exit(code);
+}
+
+fn getenv_or(name: str, fallback: str) -> str {
+    let p = c_getenv(name);
+    if p == null {
+        return fallback;
+    }
+    return p as str;
+}
+
+fn unix_time() -> int {
+    return c_time(null);
+}

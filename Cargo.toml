@@ -1,0 +1,16 @@
+[package]
+name = "qed"
+version = "0.2.0"
+edition = "2021"
+description = "A statically typed, formally verified systems programming language compiling natively to ARM64 macOS and x86_64 Linux"
+license = "Apache-2.0"
+repository = "https://github.com/sqweeet/qed"
+readme = "README.md"
+keywords = ["compiler", "programming-language", "formal-verification", "arm64", "x86_64"]
+categories = ["compilers", "development-tools"]
+
+[[bin]]
+name = "qedc"
+path = "src/main.rs"
+
+[dependencies]

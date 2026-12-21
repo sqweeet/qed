@@ -1,0 +1,136 @@
+use crate::diagnostics::escape_json;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObligationStatus {
+    Proven,
+    RuntimeChecked,
+    Disproven,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProofObligation {
+    pub function: String,
+    pub kind: String,
+    pub description: String,
+    pub file: String,
+    pub line: usize,
+    pub status: ObligationStatus,
+    pub counterexample: Option<Vec<(String, i64)>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VerificationReport {
+    pub obligations: Vec<ProofObligation>,
+}
+
+impl VerificationReport {
+    pub fn new() -> Self {
+        Self {
+            obligations: Vec::new(),
+        }
+    }
+
+    pub fn proven_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| o.status == ObligationStatus::Proven)
+            .count()
+    }
+
+    pub fn runtime_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| o.status == ObligationStatus::RuntimeChecked)
+            .count()
+    }
+
+    pub fn disproven_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| o.status == ObligationStatus::Disproven)
+            .count()
+    }
+
+    pub fn format_text(&self, title: &str) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("Q.E.D. Verification Report ({}):\n", title));
+        for o in &self.obligations {
+            let tag = match o.status {
+                ObligationStatus::Proven => "[PROVEN] ",
+                ObligationStatus::RuntimeChecked => "[RUNTIME]",
+                ObligationStatus::Disproven => "[FAILED] ",
+            };
+            out.push_str(&format!(
+                "  {} {}: {} ({}) [{}:{}]\n",
+                tag, o.function, o.kind, o.description, o.file, o.line
+            ));
+            if let Some(ce) = &o.counterexample {
+                let parts: Vec<String> = ce.iter().map(|(k, v)| format!("{} = {}", k, v)).collect();
+                out.push_str(&format!("             counterexample: {}\n", parts.join(", ")));
+            }
+        }
+        let status_tail = if self.disproven_count() == 0 && self.runtime_count() == 0 {
+            "Q.E.D."
+        } else if self.disproven_count() == 0 {
+            "OK (hybrid)"
+        } else {
+            "FAILED"
+        };
+        out.push_str(&format!(
+            "Summary: {} proven, {} runtime-checked, {} disproven — {}\n",
+            self.proven_count(),
+            self.runtime_count(),
+            self.disproven_count(),
+            status_tail
+        ));
+        out
+    }
+
+    pub fn to_json(&self) -> String {
+        let items: Vec<String> = self
+            .obligations
+            .iter()
+            .map(|o| {
+                let status = match o.status {
+                    ObligationStatus::Proven => "proven",
+                    ObligationStatus::RuntimeChecked => "runtime_checked",
+                    ObligationStatus::Disproven => "disproven",
+                };
+                let ce = match &o.counterexample {
+                    Some(entries) => {
+                        let pairs: Vec<String> = entries
+                            .iter()
+                            .map(|(k, v)| format!("\"{}\":{}", escape_json(k), v))
+                            .collect();
+                        format!("{{{}}}", pairs.join(","))
+                    }
+                    None => "null".to_string(),
+                };
+                format!(
+                    "{{\"function\":\"{}\",\"kind\":\"{}\",\"description\":\"{}\",\"file\":\"{}\",\"line\":{},\"status\":\"{}\",\"counterexample\":{}}}",
+                    escape_json(&o.function),
+                    escape_json(&o.kind),
+                    escape_json(&o.description),
+                    escape_json(&o.file),
+                    o.line,
+                    status,
+                    ce
+                )
+            })
+            .collect();
+        format!(
+            "{{\"ok\":{},\"proven\":{},\"runtime_checked\":{},\"disproven\":{},\"obligations\":[{}]}}",
+            self.disproven_count() == 0,
+            self.proven_count(),
+            self.runtime_count(),
+            self.disproven_count(),
+            items.join(",")
+        )
+    }
+}
+
+impl Default for VerificationReport {
+    fn default() -> Self {
+        Self::new()
+    }
+}

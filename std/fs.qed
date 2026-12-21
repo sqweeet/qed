@@ -1,0 +1,47 @@
+// QED Standard Library: Filesystem
+
+extern fn fopen(path: str, mode: str) -> ptr;
+extern fn fclose(file: ptr) -> i32;
+extern fn fseek(file: ptr, offset: int, whence: i32) -> i32;
+extern fn ftell(file: ptr) -> int;
+extern fn fread(buf: ptr, size: int, count: int, file: ptr) -> int;
+extern fn fwrite(buf: ptr, size: int, count: int, file: ptr) -> int;
+extern fn access(path: str, mode: i32) -> i32;
+extern fn strlen(s: str) -> int;
+
+const SEEK_SET: int = 0;
+const SEEK_END: int = 2;
+
+fn exists(path: str) -> bool {
+    return access(path, 0) == 0;
+}
+
+fn read_file(path: str) -> str {
+    let f = fopen(path, "rb");
+    if f == null {
+        return "";
+    }
+    fseek(f, 0, SEEK_END);
+    let size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if size <= 0 {
+        fclose(f);
+        return "";
+    }
+    let buf = new u8[size + 1];
+    let n = fread(buf as ptr, 1, size, f);
+    buf[n] = 0 as u8;
+    fclose(f);
+    return buf as str;
+}
+
+fn write_file(path: str, content: str) -> bool {
+    let f = fopen(path, "wb");
+    if f == null {
+        return false;
+    }
+    let n = strlen(content);
+    let written = fwrite(content as ptr, 1, n, f);
+    fclose(f);
+    return written == n;
+}

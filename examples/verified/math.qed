@@ -1,0 +1,45 @@
+// Верифицированный математический модуль (100% доказано в --strict!)
+
+fn clamp(x: int, lo: int, hi: int) -> int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+{
+    if x < lo {
+        return lo;
+    }
+    if x > hi {
+        return hi;
+    }
+    return x;
+}
+
+fn abs_val(x: int) -> int
+    ensures result >= 0
+{
+    if x < 0 {
+        return -x;
+    }
+    return x;
+}
+
+fn safe_div(a: int, b: int) -> int
+    requires b != 0
+{
+    // Прувер доказывает, что b != 0 на этапе компиляции — 0 рантайм-оверхеда!
+    return a / b;
+}
+
+fn count_up(n: int) -> int
+    requires n >= 0
+    ensures result == n
+{
+    let i = 0;
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        i += 1;
+    }
+    // Из (i >= 0 && i <= n) && !(i < n) математически следует i == n!
+    prove(i == n);
+    return i;
+}

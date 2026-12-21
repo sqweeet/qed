@@ -1,0 +1,36 @@
+// Прямой вызов C-функций из libc/libm и собственного native.c!
+
+struct Vec2 {
+    x: float;
+    y: float;
+}
+
+extern fn sqrt(x: float) -> float;
+extern fn c_vec_length(v: *Vec2) -> float;
+extern fn c_dot_product(a: *float, b: *float, n: int) -> float;
+extern fn c_sign_i32(x: i32) -> i32;
+
+fn main() -> int {
+    let v = new Vec2 { x: 3.0, y: 4.0 };
+    let len = c_vec_length(v);
+    println("Vec2(3, 4) length from C =", len);
+
+    let a = new float[4];
+    let b = new float[4];
+    a[0] = 1.0; a[1] = 2.0; a[2] = 3.0; a[3] = 4.0;
+    b[0] = 2.0; b[1] = 0.5; b[2] = 1.0; b[3] = 2.0;
+
+    let dot = c_dot_product(a, b, 4);
+    println("dot product from C =", dot);
+    println("sqrt(16.0) from libm =", sqrt(16.0));
+    println("c_sign_i32(-77) =", c_sign_i32(-77));
+
+    assert(len == 5.0, "3-4-5 triangle");
+    assert(dot == 14.0, "1*2 + 2*0.5 + 3*1 + 4*2 = 14");
+    assert(c_sign_i32(-77) == -1, "negative i32 sign-extended properly");
+
+    free(a);
+    free(b);
+    free(v);
+    return 0;
+}

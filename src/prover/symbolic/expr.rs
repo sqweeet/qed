@@ -1,0 +1,555 @@
+use std::collections::HashMap;
+
+use crate::diagnostics::{CompileError, Span};
+use crate::prover::linear::{lin_eq_zero, lin_neq_zero, Form, LinExpr, LinIneq};
+use crate::prover::report::ObligationStatus;
+use crate::prover::solver::{prove_implication, ProveOutcome};
+use crate::prover::VerifyMode;
+use crate::sema::ir::{TExpr, TExprKind};
+use crate::syntax::ast::{BinOp, Type, UnaryOp};
+
+use super::{FnVerifier, SymState, SymVal};
+
+impl<'a> FnVerifier<'a> {
+    pub(super) fn eval_bool_pure(&mut self, expr: &TExpr, state: &SymState) -> Form {
+        match self.eval_expr_pure(expr, state) {
+            SymVal::Bool(f) => f,
+            _ => Form::Opaque,
+        }
+    }
+
+    pub(super) fn eval_expr_pure(&mut self, expr: &TExpr, state: &SymState) -> SymVal {
+        match &expr.kind {
+            TExprKind::IntLit(v) => SymVal::Lin(LinExpr::constant(*v as i128)),
+            TExprKind::BoolLit(true) => SymVal::Bool(Form::True),
+            TExprKind::BoolLit(false) => SymVal::Bool(Form::False),
+            TExprKind::LoadLocal(slot) => state.env.get(slot).cloned().unwrap_or(SymVal::Opaque),
+            TExprKind::SliceLen { slice } => match self.eval_expr_pure(slice, state) {
+                SymVal::Slice(len_expr) => SymVal::Lin(len_expr),
+                _ => SymVal::Opaque,
+            },
+            TExprKind::Unary { op, expr: inner } => {
+                let v = self.eval_expr_pure(inner, state);
+                match (op, v) {
+                    (UnaryOp::Neg, SymVal::Lin(l)) => {
+                        l.scale(-1).map(SymVal::Lin).unwrap_or(SymVal::Opaque)
+                    }
+                    (UnaryOp::Not, SymVal::Bool(f)) => SymVal::Bool(f.negate()),
+                    _ => SymVal::Opaque,
+                }
+            }
+            TExprKind::Binary { op, lhs, rhs, .. } => {
+                let lv = self.eval_expr_pure(lhs, state);
+                let rv = self.eval_expr_pure(rhs, state);
+                self.combine_binary(*op, lv, rv)
+            }
+            _ => SymVal::Opaque,
+        }
+    }
+
+    pub(super) fn eval_expr(
+        &mut self,
+        expr: &mut TExpr,
+        state: &mut SymState,
+    ) -> Result<SymVal, CompileError> {
+        let span = expr.span;
+        let ty = expr.ty.clone();
+        match &mut expr.kind {
+            TExprKind::IntLit(v) => Ok(SymVal::Lin(LinExpr::constant(*v as i128))),
+            TExprKind::BoolLit(true) => Ok(SymVal::Bool(Form::True)),
+            TExprKind::BoolLit(false) => Ok(SymVal::Bool(Form::False)),
+            TExprKind::FloatLit(_)
+            | TExprKind::StrLit(_)
+            | TExprKind::EncryptedStr { .. }
+            | TExprKind::NullLit
+            | TExprKind::EncodedInt(_) => Ok(SymVal::Opaque),
+            TExprKind::LoadLocal(slot) => Ok(state.env.get(slot).cloned().unwrap_or(SymVal::Opaque)),
+            TExprKind::Unary { op, expr: inner } => {
+                let v = self.eval_expr(inner, state)?;
+                match (*op, v) {
+                    (UnaryOp::Neg, SymVal::Lin(l)) => {
+                        Ok(l.scale(-1).map(SymVal::Lin).unwrap_or(SymVal::Opaque))
+                    }
+                    (UnaryOp::Not, SymVal::Bool(f)) => Ok(SymVal::Bool(f.negate())),
+                    (UnaryOp::BitNot, _) | _ => Ok(SymVal::Opaque),
+                }
+            }
+            TExprKind::Binary {
+                op,
+                lhs,
+                rhs,
+                check_div_zero,
+            } => {
+                let lv = self.eval_expr(lhs, state)?;
+                let rv = self.eval_expr(rhs, state)?;
+                if ty == Type::Int && matches!(*op, BinOp::Div | BinOp::Mod) {
+                    self.verify_division_safety(&rv, state, span, check_div_zero)?;
+                }
+                Ok(self.combine_binary(*op, lv, rv))
+            }
+            TExprKind::Cast { expr: inner, .. } => {
+                self.eval_expr(inner, state)?;
+                Ok(SymVal::Opaque)
+            }
+            TExprKind::Call {
+                callee_key,
+                args,
+                runtime_requires,
+                ..
+            } => self.verify_call(callee_key, args, runtime_requires, &ty, span, state),
+            TExprKind::BuiltinPrint { args, .. } => {
+                for a in args.iter_mut() {
+                    self.eval_expr(a, state)?;
+                }
+                Ok(SymVal::Opaque)
+            }
+            TExprKind::BuiltinFree { ptr_expr, .. } => {
+                self.eval_expr(ptr_expr, state)?;
+                Ok(SymVal::Opaque)
+            }
+            TExprKind::IndexLoad {
+                base,
+                index,
+                is_slice,
+                check_bounds,
+                ..
+            } => {
+                let bv = self.eval_expr(base, state)?;
+                let iv = self.eval_expr(index, state)?;
+                if *is_slice {
+                    self.verify_bounds_safety(&bv, &iv, state, span, check_bounds)?;
+                }
+                Ok(SymVal::Opaque)
+            }
+            TExprKind::FieldLoad { base, .. } => {
+                self.eval_expr(base, state)?;
+                Ok(SymVal::Opaque)
+            }
+            TExprKind::SliceLen { slice } => {
+                let sv = self.eval_expr(slice, state)?;
+                match sv {
+                    SymVal::Slice(len_expr) => Ok(SymVal::Lin(len_expr)),
+                    _ => Ok(SymVal::Opaque),
+                }
+            }
+            TExprKind::SlicePtr { slice } => {
+                self.eval_expr(slice, state)?;
+                Ok(SymVal::Opaque)
+            }
+            TExprKind::NewArray { len, .. } => {
+                self.eval_expr(len, state)?;
+                Ok(SymVal::Opaque)
+            }
+            TExprKind::MakeSlice { len, .. } => {
+                let lv = self.eval_expr(len, state)?;
+                match lv {
+                    SymVal::Lin(l) => Ok(SymVal::Slice(l)),
+                    _ => {
+                        let s = self.fresh_sym("__slice_len".to_string());
+                        if let Some(neg_l) = LinExpr::var(s).scale(-1) {
+                            state.assume(Form::Le(LinIneq { expr: neg_l }));
+                        }
+                        Ok(SymVal::Slice(LinExpr::var(s)))
+                    }
+                }
+            }
+            TExprKind::ArrayLit { elems, .. } => {
+                for e in elems.iter_mut() {
+                    self.eval_expr(e, state)?;
+                }
+                Ok(SymVal::Slice(LinExpr::constant(elems.len() as i128)))
+            }
+            TExprKind::NewStruct { field_inits, .. } => {
+                for (_, _, fexpr) in field_inits.iter_mut() {
+                    self.eval_expr(fexpr, state)?;
+                }
+                Ok(SymVal::Opaque)
+            }
+        }
+    }
+
+    pub(super) fn verify_bounds_safety(
+        &mut self,
+        base_val: &SymVal,
+        idx_val: &SymVal,
+        state: &SymState,
+        span: Span,
+        check_bounds: &mut bool,
+    ) -> Result<(), CompileError> {
+        let goal = match (base_val, idx_val) {
+            (SymVal::Slice(len), SymVal::Lin(idx)) => match (
+                idx.scale(-1),
+                idx.sub(len).and_then(|d| d.add(&LinExpr::constant(1))),
+            ) {
+                (Some(ge0), Some(lt_len)) => Form::And(
+                    Box::new(Form::Le(LinIneq { expr: ge0 })),
+                    Box::new(Form::Le(LinIneq { expr: lt_len })),
+                ),
+                _ => Form::Opaque,
+            },
+            _ => Form::Opaque,
+        };
+
+        match prove_implication(&state.path_conds, state.has_opaque_assumption, &goal) {
+            ProveOutcome::Proven => {
+                *check_bounds = false;
+                self.record(
+                    "array bounds",
+                    "0 <= idx && idx < len",
+                    span,
+                    ObligationStatus::Proven,
+                    None,
+                );
+            }
+            ProveOutcome::Disproven(model) => {
+                let ce = self.format_model(&model);
+                let definitely_oob = matches!(
+                    prove_implication(
+                        &state.path_conds,
+                        state.has_opaque_assumption,
+                        &goal.negate(),
+                    ),
+                    ProveOutcome::Proven
+                );
+                if definitely_oob || self.mode == VerifyMode::Strict {
+                    self.record(
+                        "array bounds",
+                        "0 <= idx && idx < len",
+                        span,
+                        ObligationStatus::Disproven,
+                        Some(ce.clone()),
+                    );
+                    return Err(CompileError::with_span(
+                        "E0405",
+                        &self.file,
+                        &self.source,
+                        span,
+                        "array index out of bounds (0 <= idx && idx < len)",
+                    )
+                    .with_counterexample(ce)
+                    .with_hint("guard with `if i >= 0 && i < arr.len` or add a loop `invariant`"));
+                }
+                *check_bounds = true;
+                self.record(
+                    "array bounds",
+                    "0 <= idx && idx < len",
+                    span,
+                    ObligationStatus::RuntimeChecked,
+                    None,
+                );
+            }
+            ProveOutcome::Unknown => {
+                if self.mode == VerifyMode::Strict {
+                    return Err(CompileError::with_span(
+                        "E0405",
+                        &self.file,
+                        &self.source,
+                        span,
+                        "cannot statically prove array bounds in strict mode",
+                    )
+                    .with_hint("add a loop `invariant i >= 0 && i <= arr.len` or `requires` clause"));
+                }
+                *check_bounds = true;
+                self.record(
+                    "array bounds",
+                    "0 <= idx && idx < len",
+                    span,
+                    ObligationStatus::RuntimeChecked,
+                    None,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_division_safety(
+        &mut self,
+        rv: &SymVal,
+        state: &SymState,
+        span: Span,
+        check_div_zero: &mut bool,
+    ) -> Result<(), CompileError> {
+        let goal = match rv {
+            SymVal::Lin(r) => lin_neq_zero(r),
+            _ => Form::Opaque,
+        };
+        match prove_implication(&state.path_conds, state.has_opaque_assumption, &goal) {
+            ProveOutcome::Proven => {
+                *check_div_zero = false;
+                self.record(
+                    "division safety",
+                    "divisor != 0",
+                    span,
+                    ObligationStatus::Proven,
+                    None,
+                );
+            }
+            ProveOutcome::Disproven(model) => {
+                let ce = self.format_model(&model);
+                let is_definitely_zero = match rv {
+                    SymVal::Lin(r) => matches!(
+                        prove_implication(
+                            &state.path_conds,
+                            state.has_opaque_assumption,
+                            &lin_eq_zero(r),
+                        ),
+                        ProveOutcome::Proven
+                    ),
+                    _ => false,
+                };
+                if is_definitely_zero || self.mode == VerifyMode::Strict {
+                    self.record(
+                        "division safety",
+                        "divisor != 0",
+                        span,
+                        ObligationStatus::Disproven,
+                        Some(ce.clone()),
+                    );
+                    return Err(CompileError::with_span(
+                        "E0404",
+                        &self.file,
+                        &self.source,
+                        span,
+                        "possible division by zero",
+                    )
+                    .with_counterexample(ce)
+                    .with_hint("add `requires divisor != 0` or guard with `if divisor != 0`"));
+                }
+                *check_div_zero = true;
+                self.record(
+                    "division safety",
+                    "divisor != 0",
+                    span,
+                    ObligationStatus::RuntimeChecked,
+                    None,
+                );
+            }
+            ProveOutcome::Unknown => {
+                if self.mode == VerifyMode::Strict {
+                    return Err(CompileError::with_span(
+                        "E0404",
+                        &self.file,
+                        &self.source,
+                        span,
+                        "cannot statically prove divisor != 0 in strict mode",
+                    )
+                    .with_hint("guard with `if divisor != 0` or add a `requires` clause"));
+                }
+                *check_div_zero = true;
+                self.record(
+                    "division safety",
+                    "divisor != 0",
+                    span,
+                    ObligationStatus::RuntimeChecked,
+                    None,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_call(
+        &mut self,
+        callee_key: &str,
+        args: &mut [TExpr],
+        runtime_requires: &mut Vec<(TExpr, String)>,
+        ret_ty: &Type,
+        span: Span,
+        state: &mut SymState,
+    ) -> Result<SymVal, CompileError> {
+        let mut arg_vals = Vec::with_capacity(args.len());
+        for a in args.iter_mut() {
+            arg_vals.push(self.eval_expr(a, state)?);
+        }
+        let Some(callee) = self.registry.get(callee_key).cloned() else {
+            return Ok(SymVal::Opaque);
+        };
+
+        let mut call_env = HashMap::new();
+        for (idx, av) in arg_vals.iter().enumerate() {
+            call_env.insert(idx, av.clone());
+        }
+        let call_state = SymState {
+            env: call_env,
+            path_conds: state.path_conds.clone(),
+            has_opaque_assumption: state.has_opaque_assumption,
+            terminated: false,
+        };
+
+        for req in &callee.requires {
+            let goal = self.eval_bool_pure(&req.expr, &call_state);
+            let mut needs_rt = false;
+            let kind = format!("call requires {}", callee.display_name);
+            self.check_obligation(&kind, &req.raw_text, span, state, &goal, &mut needs_rt, "E0402")?;
+            if needs_rt {
+                runtime_requires.push((
+                    subst_expr_args(&req.expr, args),
+                    format!(
+                        "precondition '{}' of '{}' failed at {}:{}",
+                        req.raw_text, callee.display_name, self.file, span.line
+                    ),
+                ));
+            }
+        }
+
+        let ret_val = if *ret_ty == Type::Int {
+            SymVal::Lin(LinExpr::var(
+                self.fresh_sym(format!("__ret_{}", callee.display_name)),
+            ))
+        } else {
+            SymVal::Opaque
+        };
+
+        if !callee.ensures.is_empty() {
+            let mut post_state = call_state;
+            if let Some(res_slot) = callee.result_slot {
+                post_state.env.insert(res_slot, ret_val.clone());
+            }
+            for ens in &callee.ensures {
+                let f = self.eval_bool_pure(&ens.expr, &post_state);
+                state.assume(f);
+            }
+        }
+
+        Ok(ret_val)
+    }
+
+    fn combine_binary(&self, op: BinOp, lv: SymVal, rv: SymVal) -> SymVal {
+        match op {
+            BinOp::Add => match (lv, rv) {
+                (SymVal::Lin(a), SymVal::Lin(b)) => a.add(&b).map(SymVal::Lin).unwrap_or(SymVal::Opaque),
+                _ => SymVal::Opaque,
+            },
+            BinOp::Sub => match (lv, rv) {
+                (SymVal::Lin(a), SymVal::Lin(b)) => a.sub(&b).map(SymVal::Lin).unwrap_or(SymVal::Opaque),
+                _ => SymVal::Opaque,
+            },
+            BinOp::Mul => match (lv, rv) {
+                (SymVal::Lin(a), SymVal::Lin(b)) => {
+                    if let Some(c) = a.as_const() {
+                        b.scale(c).map(SymVal::Lin).unwrap_or(SymVal::Opaque)
+                    } else if let Some(c) = b.as_const() {
+                        a.scale(c).map(SymVal::Lin).unwrap_or(SymVal::Opaque)
+                    } else {
+                        SymVal::Opaque
+                    }
+                }
+                _ => SymVal::Opaque,
+            },
+            BinOp::Div => match (lv, rv) {
+                (SymVal::Lin(a), SymVal::Lin(b)) => match (a.as_const(), b.as_const()) {
+                    (Some(ca), Some(cb)) if cb != 0 => SymVal::Lin(LinExpr::constant(ca / cb)),
+                    _ => SymVal::Opaque,
+                },
+                _ => SymVal::Opaque,
+            },
+            BinOp::Mod => match (lv, rv) {
+                (SymVal::Lin(a), SymVal::Lin(b)) => match (a.as_const(), b.as_const()) {
+                    (Some(ca), Some(cb)) if cb != 0 => SymVal::Lin(LinExpr::constant(ca % cb)),
+                    _ => SymVal::Opaque,
+                },
+                _ => SymVal::Opaque,
+            },
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                SymVal::Opaque
+            }
+            BinOp::Lt => match (lv, rv) {
+                (SymVal::Lin(a), SymVal::Lin(b)) => a
+                    .sub(&b)
+                    .and_then(|d| d.add(&LinExpr::constant(1)))
+                    .map(|expr| SymVal::Bool(Form::Le(LinIneq { expr })))
+                    .unwrap_or(SymVal::Bool(Form::Opaque)),
+                _ => SymVal::Bool(Form::Opaque),
+            },
+            BinOp::Lte => match (lv, rv) {
+                (SymVal::Lin(a), SymVal::Lin(b)) => a
+                    .sub(&b)
+                    .map(|expr| SymVal::Bool(Form::Le(LinIneq { expr })))
+                    .unwrap_or(SymVal::Bool(Form::Opaque)),
+                _ => SymVal::Bool(Form::Opaque),
+            },
+            BinOp::Gt => match (lv, rv) {
+                (SymVal::Lin(a), SymVal::Lin(b)) => b
+                    .sub(&a)
+                    .and_then(|d| d.add(&LinExpr::constant(1)))
+                    .map(|expr| SymVal::Bool(Form::Le(LinIneq { expr })))
+                    .unwrap_or(SymVal::Bool(Form::Opaque)),
+                _ => SymVal::Bool(Form::Opaque),
+            },
+            BinOp::Gte => match (lv, rv) {
+                (SymVal::Lin(a), SymVal::Lin(b)) => b
+                    .sub(&a)
+                    .map(|expr| SymVal::Bool(Form::Le(LinIneq { expr })))
+                    .unwrap_or(SymVal::Bool(Form::Opaque)),
+                _ => SymVal::Bool(Form::Opaque),
+            },
+            BinOp::Eq => match (lv, rv) {
+                (SymVal::Lin(a), SymVal::Lin(b)) => match (a.sub(&b), b.sub(&a)) {
+                    (Some(d1), Some(d2)) => SymVal::Bool(Form::And(
+                        Box::new(Form::Le(LinIneq { expr: d1 })),
+                        Box::new(Form::Le(LinIneq { expr: d2 })),
+                    )),
+                    _ => SymVal::Bool(Form::Opaque),
+                },
+                _ => SymVal::Bool(Form::Opaque),
+            },
+            BinOp::Neq => match (lv, rv) {
+                (SymVal::Lin(a), SymVal::Lin(b)) => match (
+                    a.sub(&b).and_then(|d| d.add(&LinExpr::constant(1))),
+                    b.sub(&a).and_then(|d| d.add(&LinExpr::constant(1))),
+                ) {
+                    (Some(d1), Some(d2)) => SymVal::Bool(Form::Or(
+                        Box::new(Form::Le(LinIneq { expr: d1 })),
+                        Box::new(Form::Le(LinIneq { expr: d2 })),
+                    )),
+                    _ => SymVal::Bool(Form::Opaque),
+                },
+                _ => SymVal::Bool(Form::Opaque),
+            },
+            BinOp::And => match (lv, rv) {
+                (SymVal::Bool(a), SymVal::Bool(b)) => {
+                    SymVal::Bool(Form::And(Box::new(a), Box::new(b)))
+                }
+                _ => SymVal::Bool(Form::Opaque),
+            },
+            BinOp::Or => match (lv, rv) {
+                (SymVal::Bool(a), SymVal::Bool(b)) => {
+                    SymVal::Bool(Form::Or(Box::new(a), Box::new(b)))
+                }
+                _ => SymVal::Bool(Form::Opaque),
+            },
+        }
+    }
+}
+
+fn subst_expr_args(expr: &TExpr, args: &[TExpr]) -> TExpr {
+    let kind = match &expr.kind {
+        TExprKind::LoadLocal(slot) => {
+            if let Some(arg) = args.get(*slot) {
+                return arg.clone();
+            }
+            TExprKind::LoadLocal(*slot)
+        }
+        TExprKind::Unary { op, expr: inner } => TExprKind::Unary {
+            op: *op,
+            expr: Box::new(subst_expr_args(inner, args)),
+        },
+        TExprKind::Binary { op, lhs, rhs, check_div_zero } => TExprKind::Binary {
+            op: *op,
+            lhs: Box::new(subst_expr_args(lhs, args)),
+            rhs: Box::new(subst_expr_args(rhs, args)),
+            check_div_zero: *check_div_zero,
+        },
+        TExprKind::Cast { expr: inner, from_ty, to_ty } => TExprKind::Cast {
+            expr: Box::new(subst_expr_args(inner, args)),
+            from_ty: from_ty.clone(),
+            to_ty: to_ty.clone(),
+        },
+        other => other.clone(),
+    };
+    TExpr {
+        kind,
+        ty: expr.ty.clone(),
+        span: expr.span,
+    }
+}

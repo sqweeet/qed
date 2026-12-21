@@ -1,0 +1,429 @@
+mod expr;
+mod stmt;
+
+use crate::diagnostics::{CompileError, Span};
+use crate::syntax::ast::*;
+use crate::syntax::token::{Token, TokenKind};
+
+pub struct Parser<'a> {
+    pub(super) file: &'a str,
+    pub(super) src: &'a str,
+    pub(super) tokens: Vec<Token>,
+    pub(super) pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    pub fn new(file: &'a str, src: &'a str, tokens: Vec<Token>) -> Self {
+        Self {
+            file,
+            src,
+            tokens,
+            pos: 0,
+        }
+    }
+
+    pub fn parse_module(mut self) -> Result<ModuleAst, CompileError> {
+        let mut imports = Vec::new();
+        let mut consts = Vec::new();
+        let mut enums = Vec::new();
+        let mut structs = Vec::new();
+        let mut externs = Vec::new();
+        let mut functions = Vec::new();
+        let mut tests = Vec::new();
+
+        while !self.is_eof() {
+            match self.peek_kind() {
+                TokenKind::Import => imports.push(self.parse_import()?),
+                TokenKind::Const => consts.push(self.parse_const()?),
+                TokenKind::Enum => enums.push(self.parse_enum()?),
+                TokenKind::Struct => structs.push(self.parse_struct()?),
+                TokenKind::Extern => externs.push(self.parse_extern_fn()?),
+                TokenKind::Fn => functions.push(self.parse_function()?),
+                TokenKind::Test => tests.push(self.parse_test()?),
+                _ => {
+                    return Err(self
+                        .error_here(
+                            "E0200",
+                            "expected 'import', 'const', 'enum', 'struct', 'extern', 'fn', or 'test' at top level",
+                        )
+                        .with_hint(
+                            "top-level items must start with import, const, enum, struct, extern fn, fn, or test",
+                        ));
+                }
+            }
+        }
+
+        Ok(ModuleAst {
+            imports,
+            consts,
+            enums,
+            structs,
+            externs,
+            functions,
+            tests,
+        })
+    }
+
+    fn parse_const(&mut self) -> Result<ConstDecl, CompileError> {
+        let span = self.expect_kind(&TokenKind::Const, "E0222", "expected 'const'")?.span;
+        let name = self.expect_ident("E0222", "expected constant name")?;
+        let ty = if self.eat(&TokenKind::Colon) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        self.expect_kind(&TokenKind::Eq, "E0222", "expected '=' in const declaration")?;
+        let value = self.parse_expr()?;
+        self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after const declaration")?;
+        Ok(ConstDecl {
+            name,
+            ty,
+            value,
+            span,
+        })
+    }
+
+    fn parse_enum(&mut self) -> Result<EnumDecl, CompileError> {
+        let span = self.expect_kind(&TokenKind::Enum, "E0223", "expected 'enum'")?.span;
+        let name = self.expect_ident("E0223", "expected enum name")?;
+        self.expect_kind(&TokenKind::LBrace, "E0223", "expected '{' after enum name")?;
+
+        let mut variants = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            let v_span = self.peek().span;
+            let v_name = self.expect_ident("E0223", "expected enum variant name")?;
+            let value = if self.eat(&TokenKind::Eq) {
+                let neg = self.eat(&TokenKind::Minus);
+                match self.peek_kind().clone() {
+                    TokenKind::Int(n) => {
+                        self.advance();
+                        Some(if neg { -n } else { n })
+                    }
+                    _ => {
+                        return Err(self.error_here(
+                            "E0223",
+                            "expected integer literal for enum variant value",
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+            variants.push(EnumVariant {
+                name: v_name,
+                value,
+                span: v_span,
+            });
+            if !self.eat(&TokenKind::Comma) && !self.eat(&TokenKind::Semicolon) {
+                if !self.check(&TokenKind::RBrace) {
+                    return Err(self.error_here("E0223", "expected ',' or '}' after enum variant"));
+                }
+            }
+        }
+        self.expect_kind(&TokenKind::RBrace, "E0223", "expected '}' after enum body")?;
+        Ok(EnumDecl {
+            name,
+            variants,
+            span,
+        })
+    }
+
+    fn parse_import(&mut self) -> Result<ImportDecl, CompileError> {
+        let start_span = self.expect_kind(&TokenKind::Import, "E0201", "expected 'import'")?.span;
+        let (target, is_string_path, default_alias) = match self.peek_kind().clone() {
+            TokenKind::Str(path) => {
+                self.advance();
+                let stem = std::path::Path::new(&path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&path)
+                    .to_string();
+                (path, true, stem)
+            }
+            TokenKind::Ident(first) => {
+                self.advance();
+                let mut parts = vec![first];
+                while self.eat(&TokenKind::Slash) {
+                    let seg = self.expect_ident("E0201", "expected module path segment after '/'")?;
+                    parts.push(seg);
+                }
+                let last = parts.last().unwrap().clone();
+                (parts.join("/"), false, last)
+            }
+            _ => {
+                return Err(self.error_here(
+                    "E0201",
+                    "expected module name or file path string after 'import'",
+                ));
+            }
+        };
+
+        let alias = if self.eat(&TokenKind::As) {
+            self.expect_ident("E0201", "expected alias name after 'as'")?
+        } else {
+            default_alias
+        };
+
+        self.expect_kind(
+            &TokenKind::Semicolon,
+            "E0202",
+            "expected ';' after import statement",
+        )?;
+
+        Ok(ImportDecl {
+            target,
+            is_string_path,
+            alias,
+            span: start_span,
+        })
+    }
+
+    fn parse_struct(&mut self) -> Result<StructDecl, CompileError> {
+        let span = self.expect_kind(&TokenKind::Struct, "E0203", "expected 'struct'")?.span;
+        let name = self.expect_ident("E0203", "expected struct name")?;
+        self.expect_kind(&TokenKind::LBrace, "E0203", "expected '{' after struct name")?;
+
+        let mut fields = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            let f_span = self.peek().span;
+            let f_name = self.expect_ident("E0203", "expected field name")?;
+            self.expect_kind(&TokenKind::Colon, "E0203", "expected ':' after field name")?;
+            let f_ty = self.parse_type()?;
+            if !self.eat(&TokenKind::Semicolon)
+                && !self.eat(&TokenKind::Comma)
+                && !self.check(&TokenKind::RBrace)
+            {
+                return Err(self
+                    .error_here("E0202", "expected ';' after struct field")
+                    .with_hint("end struct fields with ';'"));
+            }
+            fields.push(StructField {
+                name: f_name,
+                ty: f_ty,
+                span: f_span,
+            });
+        }
+        self.expect_kind(&TokenKind::RBrace, "E0203", "expected '}' after struct body")?;
+        Ok(StructDecl { name, fields, span })
+    }
+
+    fn parse_extern_fn(&mut self) -> Result<ExternFnDecl, CompileError> {
+        let span = self.expect_kind(&TokenKind::Extern, "E0204", "expected 'extern'")?.span;
+        let link_name = if let TokenKind::Str(s) = self.peek_kind().clone() {
+            self.advance();
+            Some(s)
+        } else {
+            None
+        };
+        self.expect_kind(&TokenKind::Fn, "E0204", "expected 'fn' after 'extern'")?;
+        let name = self.expect_ident("E0204", "expected extern function name")?;
+        let params = self.parse_params()?;
+        let return_type = if self.eat(&TokenKind::Arrow) {
+            self.parse_type()?
+        } else {
+            Type::Void
+        };
+        let (requires, ensures) = self.parse_fn_contracts()?;
+        self.expect_kind(
+            &TokenKind::Semicolon,
+            "E0202",
+            "expected ';' after extern function declaration",
+        )?;
+
+        Ok(ExternFnDecl {
+            name,
+            link_name,
+            params,
+            return_type,
+            requires,
+            ensures,
+            span,
+        })
+    }
+
+    fn parse_function(&mut self) -> Result<FunctionDecl, CompileError> {
+        let fn_span = self.expect_kind(&TokenKind::Fn, "E0205", "expected 'fn'")?.span;
+        let name = self.expect_ident("E0205", "expected function name")?;
+        let params = self.parse_params()?;
+        let return_type = if self.eat(&TokenKind::Arrow) {
+            self.parse_type()?
+        } else {
+            Type::Void
+        };
+        let (requires, ensures) = self.parse_fn_contracts()?;
+        let body = self.parse_block()?;
+
+        Ok(FunctionDecl {
+            name,
+            params,
+            return_type,
+            requires,
+            ensures,
+            body,
+            span: fn_span,
+        })
+    }
+
+    fn parse_test(&mut self) -> Result<TestDecl, CompileError> {
+        let span = self.expect_kind(&TokenKind::Test, "E0206", "expected 'test'")?.span;
+        let name = match self.peek_kind().clone() {
+            TokenKind::Str(s) => {
+                self.advance();
+                s
+            }
+            _ => {
+                return Err(self
+                    .error_here("E0206", "expected test name string after 'test'")
+                    .with_hint("write: test \"my test\" { ... }"));
+            }
+        };
+        let body = self.parse_block()?;
+        Ok(TestDecl { name, body, span })
+    }
+
+    fn parse_params(&mut self) -> Result<Vec<Param>, CompileError> {
+        self.expect_kind(&TokenKind::LParen, "E0205", "expected '(' after function name")?;
+        let mut params = Vec::new();
+        if !self.check(&TokenKind::RParen) {
+            loop {
+                let p_span = self.peek().span;
+                let p_name = self.expect_ident("E0205", "expected parameter name")?;
+                self.expect_kind(&TokenKind::Colon, "E0205", "expected ':' after parameter name")?;
+                let p_ty = self.parse_type()?;
+                params.push(Param {
+                    name: p_name,
+                    ty: p_ty,
+                    span: p_span,
+                });
+                if !self.eat(&TokenKind::Comma) || self.check(&TokenKind::RParen) {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(&TokenKind::RParen, "E0205", "expected ')' after parameters")?;
+        Ok(params)
+    }
+
+    pub(super) fn parse_type(&mut self) -> Result<Type, CompileError> {
+        let mut ty = if self.eat(&TokenKind::Star) {
+            let inner = self.parse_type()?;
+            return Ok(Type::Pointer(Box::new(inner)));
+        } else {
+            let name = self.expect_ident(
+                "E0207",
+                "expected type name (int, u8, float, bool, str, ptr, i32, void, *T, T[], or struct/enum name)",
+            )?;
+            match name.as_str() {
+                "int" | "i64" => Type::Int,
+                "u8" | "byte" => Type::U8,
+                "float" | "f64" => Type::Float,
+                "bool" => Type::Bool,
+                "str" => Type::Str,
+                "ptr" => Type::Ptr,
+                "i32" => Type::CInt32,
+                "void" => Type::Void,
+                other => {
+                    if self.eat(&TokenKind::Dot) {
+                        let sname = self.expect_ident("E0207", "expected type name after '.'")?;
+                        Type::Struct(Some(other.to_string()), sname)
+                    } else {
+                        Type::Struct(None, other.to_string())
+                    }
+                }
+            }
+        };
+
+        // Slice suffix `T[]` (only when `[` is immediately followed by `]`)
+        while self.check(&TokenKind::LBracket) && self.peek_next_kind() == Some(&TokenKind::RBracket)
+        {
+            self.advance();
+            self.advance();
+            ty = Type::Slice(Box::new(ty));
+        }
+        Ok(ty)
+    }
+
+    // Shared cursor helpers
+    pub(super) fn peek(&self) -> &Token {
+        &self.tokens[self.pos]
+    }
+
+    pub(super) fn peek_next_kind(&self) -> Option<&TokenKind> {
+        self.tokens.get(self.pos + 1).map(|t| &t.kind)
+    }
+
+    pub(super) fn prev_span(&self) -> Span {
+        if self.pos > 0 {
+            self.tokens[self.pos - 1].span
+        } else {
+            Span::dummy()
+        }
+    }
+
+    pub(super) fn slice_raw(&self, start: usize, end: usize) -> String {
+        if start <= end && end <= self.src.len() {
+            self.src[start..end].trim().to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    pub(super) fn peek_kind(&self) -> &TokenKind {
+        &self.tokens[self.pos].kind
+    }
+
+    pub(super) fn is_eof(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::Eof)
+    }
+
+    pub(super) fn check(&self, kind: &TokenKind) -> bool {
+        self.peek_kind() == kind
+    }
+
+    pub(super) fn advance(&mut self) -> &Token {
+        if !self.is_eof() {
+            self.pos += 1;
+        }
+        &self.tokens[self.pos - 1]
+    }
+
+    pub(super) fn eat(&mut self, kind: &TokenKind) -> bool {
+        if self.check(kind) {
+            self.advance();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn expect_kind(
+        &mut self,
+        kind: &TokenKind,
+        code: &'static str,
+        msg: &str,
+    ) -> Result<Token, CompileError> {
+        if self.check(kind) {
+            Ok(self.advance().clone())
+        } else {
+            Err(self.error_here(code, msg))
+        }
+    }
+
+    pub(super) fn expect_ident(
+        &mut self,
+        code: &'static str,
+        msg: &str,
+    ) -> Result<String, CompileError> {
+        if let TokenKind::Ident(s) = self.peek_kind().clone() {
+            self.advance();
+            Ok(s)
+        } else {
+            Err(self.error_here(code, msg))
+        }
+    }
+
+    pub(super) fn error_here(&self, code: &'static str, msg: &str) -> CompileError {
+        let tok = self.peek();
+        CompileError::with_span(code, self.file, self.src, tok.span, msg)
+    }
+}

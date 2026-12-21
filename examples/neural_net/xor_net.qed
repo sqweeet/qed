@@ -1,0 +1,107 @@
+// Настоящая 2-слойная нейросеть (MLP 2 -> 4 -> 1) с backpropagation на XOR
+// Компилируется в нативный ARM64 машкод с SIMD float (d0..d7) + libm exp()!
+
+extern fn exp(x: float) -> float;
+
+struct MLP {
+    w1: *float; // 2 * 4 = 8 weights (input -> hidden)
+    b1: *float; // 4 hidden biases
+    w2: *float; // 4 weights (hidden -> output)
+    b2: float;  // 1 output bias
+    h: *float;  // 4 hidden activations
+}
+
+fn sigmoid(x: float) -> float {
+    return 1.0 / (1.0 + exp(-x));
+}
+
+fn create_mlp() -> *MLP {
+    let w1 = new float[8];
+    let b1 = new float[4];
+    let w2 = new float[4];
+    let h = new float[4];
+
+    // Детерминированные начальные веса (без rand для воспроизводимости)
+    w1[0] = 0.8;  w1[1] = -0.6;
+    w1[2] = -0.7; w1[3] = 0.9;
+    w1[4] = 0.5;  w1[5] = 0.7;
+    w1[6] = -0.9; w1[7] = -0.4;
+
+    b1[0] = 0.1; b1[1] = -0.2; b1[2] = 0.15; b1[3] = -0.1;
+    w2[0] = 0.7; w2[1] = -0.8; w2[2] = 0.6; w2[3] = -0.5;
+
+    return new MLP {
+        w1: w1,
+        b1: b1,
+        w2: w2,
+        b2: 0.05,
+        h: h
+    };
+}
+
+fn free_mlp(net: *MLP) {
+    free(net.w1);
+    free(net.b1);
+    free(net.w2);
+    free(net.h);
+    free(net);
+}
+
+fn forward(net: *MLP, x0: float, x1: float) -> float {
+    let out_sum = net.b2;
+    for (let j = 0; j < 4; j += 1) {
+        let z = net.w1[j * 2] * x0 + net.w1[j * 2 + 1] * x1 + net.b1[j];
+        let act = sigmoid(z);
+        net.h[j] = act;
+        out_sum += act * net.w2[j];
+    }
+    return sigmoid(out_sum);
+}
+
+fn train_step(net: *MLP, x0: float, x1: float, target: float, lr: float) {
+    let pred = forward(net, x0, x1);
+    let err = pred - target;
+    let d_out = err * pred * (1.0 - pred);
+
+    for (let j = 0; j < 4; j += 1) {
+        let hj = net.h[j];
+        let d_h = d_out * net.w2[j] * hj * (1.0 - hj);
+
+        net.w2[j] -= lr * d_out * hj;
+        net.w1[j * 2] -= lr * d_h * x0;
+        net.w1[j * 2 + 1] -= lr * d_h * x1;
+        net.b1[j] -= lr * d_h;
+    }
+    net.b2 -= lr * d_out;
+}
+
+fn main() -> int {
+    let net = create_mlp();
+    let lr = 0.8;
+
+    for (let epoch = 0; epoch < 5000; epoch += 1) {
+        train_step(net, 0.0, 0.0, 0.0, lr);
+        train_step(net, 0.0, 1.0, 1.0, lr);
+        train_step(net, 1.0, 0.0, 1.0, lr);
+        train_step(net, 1.0, 1.0, 0.0, lr);
+    }
+
+    let p00 = forward(net, 0.0, 0.0);
+    let p01 = forward(net, 0.0, 1.0);
+    let p10 = forward(net, 1.0, 0.0);
+    let p11 = forward(net, 1.0, 1.0);
+
+    println("XOR Neural Net (compiled to native ARM64):");
+    println("  0 ^ 0 ->", p00);
+    println("  0 ^ 1 ->", p01);
+    println("  1 ^ 0 ->", p10);
+    println("  1 ^ 1 ->", p11);
+
+    assert(p00 < 0.05, "0^0 should be ~0");
+    assert(p01 > 0.95, "0^1 should be ~1");
+    assert(p10 > 0.95, "1^0 should be ~1");
+    assert(p11 < 0.05, "1^1 should be ~0");
+
+    free_mlp(net);
+    return 0;
+}

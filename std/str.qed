@@ -1,0 +1,57 @@
+// QED Standard Library: Strings (C-compatible UTF-8 / byte helpers)
+
+extern fn strlen(s: str) -> int;
+extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
+extern fn strstr(haystack: str, needle: str) -> ptr;
+extern fn atoll(s: str) -> int;
+extern fn atof(s: str) -> float;
+
+fn len(s: str) -> int {
+    return strlen(s);
+}
+
+fn byte_at(s: str, i: int) -> u8 {
+    let p = s as *u8;
+    return p[i];
+}
+
+fn concat(a: str, b: str) -> str {
+    let la = strlen(a);
+    let lb = strlen(b);
+    let buf = new u8[la + lb + 1];
+    memcpy(buf as ptr, a as ptr, la);
+    let b_bytes = b as *u8;
+    for (let i = 0; i < lb; i += 1) {
+        buf[la + i] = b_bytes[i];
+    }
+    buf[la + lb] = 0 as u8;
+    return buf as str;
+}
+
+fn starts_with(s: str, prefix: str) -> bool {
+    let ls = strlen(s);
+    let lp = strlen(prefix);
+    if lp > ls {
+        return false;
+    }
+    let ps = s as *u8;
+    let pp = prefix as *u8;
+    for (let i = 0; i < lp; i += 1) {
+        if ps[i] != pp[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn contains(s: str, needle: str) -> bool {
+    return strstr(s, needle) != null;
+}
+
+fn to_int(s: str) -> int {
+    return atoll(s);
+}
+
+fn to_float(s: str) -> float {
+    return atof(s);
+}

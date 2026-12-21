@@ -1,0 +1,12 @@
+id = "qed"
+name = "QED"
+version = "0.1.0"
+schema_version = 1
+authors = ["QED"]
+description = "Syntax highlighting and language support for QED (.qed)"
+repository = "https://github.com/sqweeet/qed"
+
+[grammars.qed]
+# For local dev installation, point to your local git checkout of editors/tree-sitter-qed
+repository = "file:///path/to/qed/editors/tree-sitter-qed"
+rev = "691d16ed847389541cbf3dafd706aa116eccd89c"
