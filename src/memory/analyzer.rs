@@ -42,6 +42,7 @@ struct FnMemAnalyzer<'a> {
     summaries: &'a HashMap<String, FnMemSummary>,
     layouts: &'a HashMap<String, StructLayout>,
     cfg: MemoryConfig,
+    active_iter_sources: Vec<usize>,
 }
 
 impl<'a> FnMemAnalyzer<'a> {
@@ -81,7 +82,53 @@ impl<'a> FnMemAnalyzer<'a> {
             summaries,
             layouts,
             cfg,
+            active_iter_sources: Vec::new(),
         }
+    }
+
+    fn is_active_iter_source(&self, slot: usize) -> bool {
+        let root = self.root_owner_of(slot);
+        self.active_iter_sources
+            .iter()
+            .any(|a| self.root_owner_of(*a) == root)
+    }
+
+    fn iter_source_slot_in_expr(&self, expr: &TExpr) -> Option<usize> {
+        match &expr.kind {
+            TExprKind::LoadLocal(s) | TExprKind::Move { slot: s } => {
+                if self.is_active_iter_source(*s) {
+                    Some(*s)
+                } else {
+                    None
+                }
+            }
+            TExprKind::Cast { expr: inner, .. }
+            | TExprKind::Unary { expr: inner, .. }
+            | TExprKind::SliceLen { slice: inner }
+            | TExprKind::SlicePtr { slice: inner }
+            | TExprKind::StrLen { expr: inner }
+            | TExprKind::FieldLoad { base: inner, .. } => self.iter_source_slot_in_expr(inner),
+            TExprKind::IndexLoad { base, index, .. } => self
+                .iter_source_slot_in_expr(base)
+                .or_else(|| self.iter_source_slot_in_expr(index)),
+            TExprKind::Binary { lhs, rhs, .. } => self
+                .iter_source_slot_in_expr(lhs)
+                .or_else(|| self.iter_source_slot_in_expr(rhs)),
+            _ => None,
+        }
+    }
+
+    fn iter_mutation_error(&self, span: Span, slot: usize, action: &str) -> CompileError {
+        let root = self.root_owner_of(slot);
+        self.err(
+            "E0410",
+            span,
+            format!(
+                "cannot {} '{}' while iterating over it",
+                action, self.slot_names[root]
+            ),
+        )
+        .with_hint("finish the `for ... in` loop before mutating, moving, or freeing the container")
     }
 
     fn err(&self, code: &'static str, span: Span, msg: impl Into<String>) -> CompileError {
@@ -218,6 +265,9 @@ impl<'a> FnMemAnalyzer<'a> {
                 span,
             } => {
                 let mut pre = Vec::new();
+                if let Some(slot) = self.iter_source_slot_in_expr(&base) {
+                    return Err(self.iter_mutation_error(span, slot, "mutate"));
+                }
                 let base_local = match base.kind {
                     TExprKind::LoadLocal(s) => Some(s),
                     _ => None,
@@ -261,7 +311,14 @@ impl<'a> FnMemAnalyzer<'a> {
                 field_ty,
                 value,
                 span,
-            } => self.lower_store_field(base, offset, field_ty, value, span),
+            } => {
+                if let Some(slot) = extract_returned_local_slot(&base) {
+                    if self.is_active_iter_source(slot) {
+                        return Err(self.iter_mutation_error(span, slot, "mutate"));
+                    }
+                }
+                self.lower_store_field(base, offset, field_ty, value, span)
+            }
             TStmt::Expr(e) => {
                 let mut pre = Vec::new();
                 let (te, _) = self.lower_expr(e, &mut pre)?;
@@ -334,9 +391,14 @@ impl<'a> FnMemAnalyzer<'a> {
                 invariants,
                 body,
                 span,
+                iter_source,
             } => {
                 self.scopes.push(ScopeFrame::new(false, None));
                 let for_scope_depth = self.current_depth();
+                let source_root = iter_source.map(|s| self.root_owner_of(s));
+                if let Some(root) = source_root {
+                    self.active_iter_sources.push(root);
+                }
 
                 let mut pre = Vec::new();
                 let lowered_init = match init {
@@ -370,6 +432,9 @@ impl<'a> FnMemAnalyzer<'a> {
                     }
                     None => None,
                 };
+                if source_root.is_some() {
+                    self.active_iter_sources.pop();
+                }
                 self.merge_loop_states(&saved);
 
                 pre.push(TStmt::For {
@@ -379,6 +444,7 @@ impl<'a> FnMemAnalyzer<'a> {
                     invariants,
                     body: lowered_body,
                     span,
+                    iter_source,
                 });
                 let for_cleanups = self.emit_scope_cleanups(for_scope_depth)?;
                 pre.extend(for_cleanups);
@@ -411,6 +477,9 @@ impl<'a> FnMemAnalyzer<'a> {
         span: Span,
     ) -> Result<Vec<TStmt>, CompileError> {
         let is_first_decl = self.slot_decl_depth[slot].is_none();
+        if !is_first_decl && self.is_active_iter_source(slot) {
+            return Err(self.iter_mutation_error(span, slot, "reassign"));
+        }
         if is_first_decl {
             self.slot_decl_depth[slot] = Some(self.current_depth());
         }
@@ -700,6 +769,9 @@ impl<'a> FnMemAnalyzer<'a> {
             }
             TExprKind::Move { slot } => {
                 self.check_slot_usable(slot, span)?;
+                if self.is_active_iter_source(slot) {
+                    return Err(self.iter_mutation_error(span, slot, "move"));
+                }
                 let (moved_slot, origin) = self.consume_slot(slot, span, pre);
                 Ok((
                     TExpr {
@@ -713,6 +785,9 @@ impl<'a> FnMemAnalyzer<'a> {
             TExprKind::BuiltinFree { ptr_expr, is_slice } => {
                 let freed_slot = extract_returned_local_slot(&ptr_expr);
                 if let Some(s) = freed_slot {
+                    if self.is_active_iter_source(s) {
+                        return Err(self.iter_mutation_error(span, s, "free"));
+                    }
                     match &self.slot_states[s] {
                         SlotState::Freed { span: prev } => {
                             return Err(self
@@ -1030,10 +1105,38 @@ impl<'a> FnMemAnalyzer<'a> {
                 runtime_requires,
             } => {
                 let summary = self.summaries.get(&callee_key).cloned();
-                let receiver_slot = args.first().and_then(|a| match &a.kind {
-                    TExprKind::LoadLocal(s) => Some(*s),
-                    _ => None,
-                });
+                let receiver_slot = args.first().and_then(|a| extract_returned_local_slot(a));
+                let arg_slots_orig: Vec<Option<usize>> = args
+                    .iter()
+                    .map(|a| extract_returned_local_slot(a))
+                    .collect();
+                if let Some(sm) = summary.as_ref() {
+                    let mut touches_iter = false;
+                    for (idx, arg_slot) in arg_slots_orig.iter().enumerate() {
+                        let Some(slot) = arg_slot else { continue };
+                        if !self.is_active_iter_source(*slot) {
+                            continue;
+                        }
+                        let consumes = sm.consumes_param.get(idx).copied().unwrap_or(false);
+                        if sm.mutates_struct || consumes {
+                            touches_iter = true;
+                            break;
+                        }
+                    }
+                    if touches_iter {
+                        let bad_slot = arg_slots_orig
+                            .iter()
+                            .flatten()
+                            .copied()
+                            .find(|s| self.is_active_iter_source(*s))
+                            .unwrap_or(0);
+                        return Err(self.iter_mutation_error(
+                            span,
+                            bad_slot,
+                            "pass to a mutating call",
+                        ));
+                    }
+                }
                 if let (Some(s), Some(sm)) = (receiver_slot, summary.as_ref()) {
                     if sm.mutates_struct {
                         let root = self.root_owner_of(s);
@@ -1065,7 +1168,7 @@ impl<'a> FnMemAnalyzer<'a> {
                         .as_ref()
                         .and_then(|s| s.consumes_param.get(idx).copied())
                         .unwrap_or(false);
-                    let arg_slot = extract_returned_local_slot(&a);
+                    let arg_slot = arg_slots_orig.get(idx).copied().unwrap_or(None);
                     let (mut ta, a_origin) = self.lower_expr(a, pre)?;
                     if consumes {
                         if matches!(a_origin, ExprOrigin::Arena(_)) {

@@ -414,7 +414,7 @@ Even without writing contracts, the prover automatically checks:
 
 ### Tips for `--strict` Proofs
 
-- Prefer `for i in 0..arr.len` and `for x in arr` — QED automatically injects the bounds invariants (and preserves `arr.len` across element writes `arr[i] = ...`).
+- Prefer `for i in 0..arr.len`, `for x in arr`, `for x in vec` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8"` (bytes as `u8` up to the first NUL) — QED evaluates the source and length once, injects loop bounds invariants (preserving `arr.len` across element writes), and rejects mutating/moving/freeing a live Vec source via alias or mutating call with `E0410`.
 - Constant-divisor integer division (`x / 2`), modulo (`x % 4`), and right-shifts (`x >> 1`) on non-negative expressions (`x >= 0`) are modeled as exact linear bounds — textbook binary search (`lo + (hi - lo) / 2`) proves directly in `--strict`.
 - `ensures result.len == arr.len + 1` works on slice-returning functions and propagates to callers (`let ps = prefix_sums(data);`).
 - `assert(cond, "msg");` injects `cond` into subsequent path facts for the prover.

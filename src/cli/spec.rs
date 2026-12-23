@@ -68,7 +68,7 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 - **Static Memory Safety Proofs:** Use-After-Free / Use-After-Move (`E0406`), Double-Free / Free-of-Arena (`E0407`), Arena Escape (`E0408`). Under `--safe`, dropped slices/structs/arenas are zeroed before `free`.
 
 ### Loops, Strings, Methods & Generics
-- **Range & slice loops (auto-proven bounds!):** `for i in 0..arr.len { sum += arr[i]; }` and `for x in arr { sum += x; }` automatically synthesize `invariant` facts so `--strict` proves `0 <= i < arr.len` with zero boilerplate.
+- **Range, slice, Vec and string loops (auto-proven bounds!):** `for i in 0..arr.len { ... }`, `for x in arr { ... }`, `for x in vec { ... }` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8" { ... }` (bytes `u8` up to the first NUL) automatically synthesize `invariant` facts. Sources are evaluated once, lengths once, and mutating/moving/freeing a live `Vec` source (including aliases or mutating calls) is rejected (`E0410`).
 - **Strings out-of-the-box:** `s.len`, `"a" + "b"` concatenation, and `f"x={x}, name={name}"` format strings (auto-freed via RAII or allocated in active `arena`).
 - **Methods (`impl`):** `impl Vec2 { fn len_sq(self) -> float { return self.x * self.x + self.y * self.y; } }` called as `v.len_sq()` (supports `own self`, contracts, and chaining `v.add(u).len_sq()`).
 - **Compile-time Generics (monomorphized):** `struct Box<T> { val: T; }`, `impl<T> Box<T> { ... }`, `fn id<T>(x: T) -> T { return x; }`, instantiated via `new Box<int> { val: 1 }`, `id<int>(42)`, `vec.new_vec<float>()`.

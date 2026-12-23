@@ -130,6 +130,7 @@ impl<'a> FnChecker<'a> {
                     invariants: tinvs,
                     body: tbody,
                     span: *span,
+                    iter_source: None,
                 })
             }
             Stmt::ForRange {
@@ -733,6 +734,7 @@ impl<'a> FnChecker<'a> {
             invariants: tinvs,
             body: tbody,
             span,
+            iter_source: None,
         };
 
         Ok(TStmt::Block(vec![
@@ -764,8 +766,44 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> Result<TStmt, CompileError> {
         let titer = self.check_expr(iter)?;
-        let elem_ty = match &titer.ty {
-            Type::Slice(inner) => inner.as_ref().clone(),
+
+        enum IterKind {
+            Slice,
+            Str,
+            Vec { data_off: usize, len_off: usize },
+        }
+
+        let (kind, elem_ty) = match &titer.ty {
+            Type::Slice(inner) => (IterKind::Slice, inner.as_ref().clone()),
+            Type::Str => (IterKind::Str, Type::U8),
+            Type::Pointer(inner) => {
+                let layout_info = match inner.as_ref() {
+                    Type::Struct(Some(m), name) => {
+                        let key = format!("{}::{}", m, name);
+                        self.struct_layouts
+                            .get(&key)
+                            .and_then(|l| l.live_elems.clone())
+                    }
+                    _ => None,
+                };
+                match layout_info {
+                    Some((data_off, len_off, elem)) => (
+                        IterKind::Vec { data_off, len_off },
+                        elem,
+                    ),
+                    None => {
+                        return Err(self
+                            .err(
+                                "E0301",
+                                iter.span,
+                                format!("cannot iterate over value of type '{}'", titer.ty),
+                            )
+                            .with_hint(
+                                "`for x in expr` iterates over slices `T[]`, `str`, and `std.vec.Vec<T>` (or use `for i in 0..n`)",
+                            ));
+                    }
+                }
+            }
             other => {
                 return Err(self
                     .err(
@@ -773,14 +811,39 @@ impl<'a> FnChecker<'a> {
                         iter.span,
                         format!("cannot iterate over value of type '{}'", other),
                     )
-                    .with_hint("`for x in expr` iterates over slices `T[]` (or use `for i in 0..n`)"));
+                    .with_hint(
+                        "`for x in expr` iterates over slices `T[]`, `str`, and `std.vec.Vec<T>` (or use `for i in 0..n`)",
+                    ));
             }
+        };
+
+        let vec_source_slot = match kind {
+            IterKind::Vec { .. } => {
+                if let ExprKind::Var(name) = &iter.kind {
+                    self.lookup_var(name).map(|(s, _)| s)
+                } else {
+                    None
+                }
+            }
+            _ => None,
         };
 
         self.push_scope();
         let iter_slot = self.alloc_anon_slot("__for_iter", titer.ty.clone());
         let len_slot = self.alloc_anon_slot("__for_len", Type::Int);
         let idx_slot = self.alloc_anon_slot("__for_idx", Type::Int);
+        let data_slot = match kind {
+            IterKind::Vec { .. } => Some(self.alloc_anon_slot("__for_data", Type::Ptr)),
+            _ => None,
+        };
+        // Fix the concrete data pointer type for Vec iteration.
+        let data_ptr_ty = match kind {
+            IterKind::Vec { .. } => Some(Type::Pointer(Box::new(elem_ty.clone()))),
+            _ => None,
+        };
+        if let (Some(ds), Some(dt)) = (data_slot, data_ptr_ty.clone()) {
+            self.slot_types[ds] = dt;
+        }
 
         let mut tinvs = vec![TContract {
             expr: TExpr {
@@ -836,10 +899,9 @@ impl<'a> FnChecker<'a> {
         self.push_scope();
         let var_slot = self.declare_var(var, elem_ty.clone(), span)?;
         self.loop_depth += 1;
-        let mut tbody = Vec::with_capacity(body.stmts.len() + 1);
-        tbody.push(TStmt::StoreLocal {
-            slot: var_slot,
-            value: TExpr {
+
+        let elem_expr = match &kind {
+            IterKind::Slice => TExpr {
                 kind: TExprKind::IndexLoad {
                     base: Box::new(TExpr {
                         kind: TExprKind::LoadLocal(iter_slot),
@@ -855,9 +917,65 @@ impl<'a> FnChecker<'a> {
                     is_slice: true,
                     check_bounds: false,
                 },
-                ty: elem_ty,
+                ty: elem_ty.clone(),
                 span,
             },
+            IterKind::Str => TExpr {
+                kind: TExprKind::IndexLoad {
+                    base: Box::new(TExpr {
+                        kind: TExprKind::Cast {
+                            expr: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(iter_slot),
+                                ty: Type::Str,
+                                span,
+                            }),
+                            from_ty: Type::Str,
+                            to_ty: Type::Pointer(Box::new(Type::U8)),
+                        },
+                        ty: Type::Pointer(Box::new(Type::U8)),
+                        span,
+                    }),
+                    index: Box::new(TExpr {
+                        kind: TExprKind::LoadLocal(idx_slot),
+                        ty: Type::Int,
+                        span,
+                    }),
+                    elem_ty: Type::U8,
+                    is_slice: false,
+                    check_bounds: false,
+                },
+                ty: Type::U8,
+                span,
+            },
+            IterKind::Vec { .. } => {
+                let ds = data_slot.unwrap();
+                let dty = data_ptr_ty.clone().unwrap();
+                TExpr {
+                    kind: TExprKind::IndexLoad {
+                        base: Box::new(TExpr {
+                            kind: TExprKind::LoadLocal(ds),
+                            ty: dty.clone(),
+                            span,
+                        }),
+                        index: Box::new(TExpr {
+                            kind: TExprKind::LoadLocal(idx_slot),
+                            ty: Type::Int,
+                            span,
+                        }),
+                        elem_ty: elem_ty.clone(),
+                        is_slice: false,
+                        check_bounds: false,
+                    },
+                    ty: elem_ty.clone(),
+                    span,
+                }
+            }
+        };
+
+        let mut tbody = Vec::with_capacity(body.stmts.len() + 1);
+        tbody.push(TStmt::StoreLocal {
+            slot: var_slot,
+            value: elem_expr,
             span,
         });
         for s in &body.stmts {
@@ -939,35 +1057,174 @@ impl<'a> FnChecker<'a> {
             invariants: tinvs,
             body: tbody,
             span,
+            iter_source: vec_source_slot,
         };
 
-        Ok(TStmt::Block(vec![
-            TStmt::StoreLocal {
-                slot: iter_slot,
-                value: titer.clone(),
+        let zero_len_init = TStmt::StoreLocal {
+            slot: len_slot,
+            value: TExpr {
+                kind: TExprKind::IntLit(0),
+                ty: Type::Int,
                 span,
             },
-            TStmt::StoreLocal {
-                slot: len_slot,
-                value: TExpr {
-                    kind: TExprKind::SliceLen {
-                        slice: Box::new(TExpr {
-                            kind: TExprKind::LoadLocal(iter_slot),
-                            ty: titer.ty,
-                            span,
-                        }),
-                    },
-                    ty: Type::Int,
+            span,
+        };
+
+        let loop_guard = TStmt::If {
+            cond: guard,
+            then_body: vec![for_stmt],
+            else_body: None,
+            span,
+        };
+
+        match kind {
+            IterKind::Slice => Ok(TStmt::Block(vec![
+                TStmt::StoreLocal {
+                    slot: iter_slot,
+                    value: titer.clone(),
                     span,
                 },
-                span,
-            },
-            TStmt::If {
-                cond: guard,
-                then_body: vec![for_stmt],
-                else_body: None,
-                span,
-            },
-        ]))
+                TStmt::StoreLocal {
+                    slot: len_slot,
+                    value: TExpr {
+                        kind: TExprKind::SliceLen {
+                            slice: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(iter_slot),
+                                ty: titer.ty,
+                                span,
+                            }),
+                        },
+                        ty: Type::Int,
+                        span,
+                    },
+                    span,
+                },
+                loop_guard,
+            ])),
+            IterKind::Str => {
+                let not_null = TExpr {
+                    kind: TExprKind::Binary {
+                        op: BinOp::Neq,
+                        lhs: Box::new(TExpr {
+                            kind: TExprKind::LoadLocal(iter_slot),
+                            ty: Type::Str,
+                            span,
+                        }),
+                        rhs: Box::new(TExpr {
+                            kind: TExprKind::NullLit,
+                            ty: Type::Null,
+                            span,
+                        }),
+                        check_div_zero: false,
+                    },
+                    ty: Type::Bool,
+                    span,
+                };
+                Ok(TStmt::Block(vec![
+                    TStmt::StoreLocal {
+                        slot: iter_slot,
+                        value: titer.clone(),
+                        span,
+                    },
+                    zero_len_init,
+                    TStmt::If {
+                        cond: not_null,
+                        then_body: vec![
+                            TStmt::StoreLocal {
+                                slot: len_slot,
+                                value: TExpr {
+                                    kind: TExprKind::StrLen {
+                                        expr: Box::new(TExpr {
+                                            kind: TExprKind::LoadLocal(iter_slot),
+                                            ty: Type::Str,
+                                            span,
+                                        }),
+                                    },
+                                    ty: Type::Int,
+                                    span,
+                                },
+                                span,
+                            },
+                            loop_guard,
+                        ],
+                        else_body: None,
+                        span,
+                    },
+                ]))
+            }
+            IterKind::Vec { data_off, len_off } => {
+                let iter_ptr_ty = titer.ty.clone();
+                let not_null = TExpr {
+                    kind: TExprKind::Binary {
+                        op: BinOp::Neq,
+                        lhs: Box::new(TExpr {
+                            kind: TExprKind::LoadLocal(iter_slot),
+                            ty: iter_ptr_ty.clone(),
+                            span,
+                        }),
+                        rhs: Box::new(TExpr {
+                            kind: TExprKind::NullLit,
+                            ty: Type::Null,
+                            span,
+                        }),
+                        check_div_zero: false,
+                    },
+                    ty: Type::Bool,
+                    span,
+                };
+                let ds = data_slot.unwrap();
+                let dty = data_ptr_ty.clone().unwrap();
+                Ok(TStmt::Block(vec![
+                    TStmt::StoreLocal {
+                        slot: iter_slot,
+                        value: titer.clone(),
+                        span,
+                    },
+                    zero_len_init,
+                    TStmt::If {
+                        cond: not_null,
+                        then_body: vec![
+                            TStmt::StoreLocal {
+                                slot: len_slot,
+                                value: TExpr {
+                                    kind: TExprKind::FieldLoad {
+                                        base: Box::new(TExpr {
+                                            kind: TExprKind::LoadLocal(iter_slot),
+                                            ty: iter_ptr_ty.clone(),
+                                            span,
+                                        }),
+                                        offset: len_off,
+                                        field_ty: Type::Int,
+                                    },
+                                    ty: Type::Int,
+                                    span,
+                                },
+                                span,
+                            },
+                            TStmt::StoreLocal {
+                                slot: ds,
+                                value: TExpr {
+                                    kind: TExprKind::FieldLoad {
+                                        base: Box::new(TExpr {
+                                            kind: TExprKind::LoadLocal(iter_slot),
+                                            ty: iter_ptr_ty.clone(),
+                                            span,
+                                        }),
+                                        offset: data_off,
+                                        field_ty: dty.clone(),
+                                    },
+                                    ty: dty,
+                                    span,
+                                },
+                                span,
+                            },
+                            loop_guard,
+                        ],
+                        else_body: None,
+                        span,
+                    },
+                ]))
+            }
+        }
     }
 }

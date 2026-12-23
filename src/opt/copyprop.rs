@@ -576,6 +576,7 @@ fn eliminate_dead_stores(stmts: &mut Vec<TStmt>, reads: &HashSet<usize>) -> bool
                 invariants,
                 mut body,
                 span,
+                iter_source,
             } => {
                 changed |= eliminate_dead_stores(&mut body, reads);
                 stmts.push(TStmt::For {
@@ -585,6 +586,7 @@ fn eliminate_dead_stores(stmts: &mut Vec<TStmt>, reads: &HashSet<usize>) -> bool
                     invariants,
                     body,
                     span,
+                    iter_source,
                 });
             }
             TStmt::Block(mut inner) => {

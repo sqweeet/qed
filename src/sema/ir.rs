@@ -154,6 +154,8 @@ pub enum TStmt {
         invariants: Vec<TContract>,
         body: Vec<TStmt>,
         span: Span,
+        /// Source container local slot for `for x in vec { ... }` (mutation guard).
+        iter_source: Option<usize>,
     },
     Return {
         value: Option<TExpr>,

@@ -59,6 +59,7 @@ pub fn eliminate_dead_code(stmts: &mut Vec<TStmt>) {
                 invariants,
                 mut body,
                 span,
+                iter_source,
             } => {
                 eliminate_dead_code(&mut body);
                 stmts.push(TStmt::For {
@@ -68,6 +69,7 @@ pub fn eliminate_dead_code(stmts: &mut Vec<TStmt>) {
                     invariants,
                     body,
                     span,
+                    iter_source,
                 });
             }
             TStmt::Prove {

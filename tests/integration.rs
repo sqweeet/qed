@@ -2811,3 +2811,113 @@ fn main() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_for_in_vec_strings_and_mutation_guards() {
+    let dir = temp_test_dir("for_in");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+import std.vec { Vec, new_vec };
+fn main() {
+    for b in "Aя🙂" { let c: u8 = b; println(c as int); }
+    let e = new_vec<int>();
+    let n = 0;
+    for x in e { n += 1; }
+    for b in "" { n += 1; }
+    println(n);
+    let v = new_vec<int>();
+    for i in 0..32 { v.push(i); }
+    let s = 0;
+    for x in v { if x == 1 { continue; } if x == 5 { break; } s += x; }
+    println(s, v.len);
+    let tmp = new_vec<int>();
+    tmp.push(2); tmp.push(3);
+    let t = 0;
+    for x in tmp { for y in tmp { t += x * y; } }
+    println(t);
+    let p = new int[1];
+    let m = 0;
+    for b in make_text(p) { m += 1; }
+    println(p[0], m);
+}
+fn make_text(p: *int) -> str { p[0] += 1; return "a" + "bc"; }
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "65\n209\n143\n240\n159\n153\n130\n0\n9 32\n25\n1 3\n");
+
+    // For-in over Vec evaluates the source expression once and keeps temporaries alive.
+    fs::write(
+        dir.join("temp.qed"),
+        r#"
+import std.vec { Vec, new_vec };
+fn mk_vec(p: *int) -> *Vec<int> {
+    p[0] += 1;
+    let v = new_vec<int>();
+    v.push(4); v.push(6);
+    return v;
+}
+fn main() {
+    let p = new int[1];
+    let s = 0;
+    for x in mk_vec(p) { s += x; }
+    println(s, p[0]);
+}
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "temp.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "10 1\n");
+
+    // strlen is computed once before the string loop, not per iteration.
+    fs::write(
+        dir.join("strloop.qed"),
+        "fn main() { let s = 0; for b in \"Aя🙂\" { s += b as int; } println(s); }\n",
+    )
+    .unwrap();
+    let (asm, _rep) = qed::compile_to_asm_with_opt(
+        &dir.join("strloop.qed"),
+        Target::host(),
+        VerifyMode::Hybrid,
+        false,
+        &OptConfig { enabled: false, ..Default::default() },
+        &ProtectConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        asm.matches("strlen").count(),
+        1,
+        "strlen must be computed once before the byte loop:\n{}",
+        asm
+    );
+
+    // Mutation, move, alias mutation, and passing to a mutating call are rejected.
+    for (name, body, want) in [
+        ("mut_push", "for x in v { v.push(x); }", "E0410"),
+        ("mut_clear", "let a = v; for x in v { a.clear(); }", "E0410"),
+        ("mut_move", "for x in v { let u = move v; }", "E0410"),
+        ("mut_call", "for x in v { bump(v); }", "E0410"),
+    ] {
+        let src = format!(
+            "import std.vec {{ Vec, new_vec }};\nfn bump(x: *Vec<int>) {{ x.push(1); }}\nfn main() {{ let v = new_vec<int>(); v.push(1); {} }}\n",
+            body
+        );
+        fs::write(dir.join(format!("{}.qed", name)), src).unwrap();
+        let err = qed::verify_file(&dir.join(format!("{}.qed", name)), VerifyMode::Hybrid, true)
+            .expect_err(name);
+        assert_eq!(err.code, want, "case {}", name);
+    }
+    fs::write(
+        dir.join("fake.qed"),
+        "struct Vec { len: int; }\nfn main() { let v = new Vec { len: 2 }; for i in v { println(i); } }\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("fake.qed"), VerifyMode::Hybrid, true)
+        .expect_err("user struct Vec must not be treated as std Vec");
+    assert_eq!(err.code, "E0301");
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -835,6 +835,7 @@ fn rewrite_acc_returns(
                 invariants,
                 mut body,
                 span,
+                iter_source,
             } => {
                 rewrite_acc_returns(
                     &mut body,
@@ -852,6 +853,7 @@ fn rewrite_acc_returns(
                     invariants,
                     body,
                     span,
+                    iter_source,
                 });
             }
             TStmt::Block(mut inner) => {

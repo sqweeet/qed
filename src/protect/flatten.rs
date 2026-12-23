@@ -224,7 +224,7 @@ impl<'a> CfgBuilder<'a> {
 
                 self.start_block(after_id);
             }
-            TStmt::For { init, cond, step, invariants, body, span } => {
+            TStmt::For { init, cond, step, invariants, body, span, iter_source: _ } => {
                 if let Some(init_stmt) = init {
                     self.lower_stmt(*init_stmt);
                 }
