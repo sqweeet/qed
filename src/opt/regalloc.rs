@@ -311,7 +311,7 @@ fn stmts_are_leaf(stmts: &[TStmt]) -> bool {
     true
 }
 
-fn stmt_is_leaf(stmt: &TStmt) -> bool {
+pub(crate) fn stmt_is_leaf(stmt: &TStmt) -> bool {
     match stmt {
         TStmt::StoreLocal { value, .. } => expr_is_leaf(value),
         TStmt::StoreIndex {

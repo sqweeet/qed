@@ -1,0 +1,22 @@
+// Sum escape counts over a 1200 x 800 grid. Expected checksum: 34065565.
+fn main() -> int {
+    let sum = 0;
+    for (let y = 0; y < 800; y += 1) {
+        let cy = (y as float) / 400.0 - 1.0;
+        for (let x = 0; x < 1200; x += 1) {
+            let cx = (x as float) / 400.0 - 2.0;
+            let zr = 0.0;
+            let zi = 0.0;
+            let it = 0;
+            while it < 120 && zr * zr + zi * zi <= 4.0 {
+                let next = zr * zr - zi * zi + cx;
+                zi = 2.0 * zr * zi + cy;
+                zr = next;
+                it += 1;
+            }
+            sum += it;
+        }
+    }
+    println(sum);
+    return 0;
+}

@@ -165,3 +165,55 @@ fn main() -> int {
     let across_call = function(&text, "__across_call");
     assert!(across_call.contains("blr ") && across_call.contains("str d0, [sp"), "{across_call}");
 }
+
+#[test]
+fn arm64_mandelbrot_reuses_guard_products_and_loop_literals() {
+    let entry = Path::new("examples/mandelbrot/main.qed");
+    let text = asm(entry, Target::Arm64Macos, true);
+    let body = function(&text, "_main");
+    let inner = body.split_once("\nLwhile_body_").unwrap().1
+        .split_once("\nLwhile_end_").unwrap().0;
+    // Two squares in the guard and two multiplies to update the imaginary part.
+    assert_eq!(inner.matches("fmul ").count(), 4, "{inner}");
+    assert!(!inner.contains("[sp") && !inner.contains("cset "), "{inner}");
+    let loops = body.split_once("\nLfor_body_").unwrap().1;
+    for imm in ["#2.0", "#4.0", "#16505"] {
+        assert!(!loops.contains(imm), "{imm} still loaded in loop\n{body}");
+    }
+    let dir = TestDir(temp_test_dir("mandelbrot"));
+    let exe = bin_path(&dir.0, "mandel");
+    qed::compile_to_binary(entry, &exe, &BuildOptions::default()).unwrap();
+    let output = Command::new(exe).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "34065565");
+}
+
+#[test]
+fn arm64_guard_products_expire_on_write_and_short_circuit() {
+    check_modes("loop_products", r#"
+fn changed(a: float, b: float, n: int) -> float {
+    let i = 0;
+    let total = 0.0;
+    while i < n && a*a + b*b < 100.0 {
+        let before = a*a - b*b;
+        a += 1.0;
+        total += before + (a*a + b*b);
+        i += 1;
+    }
+    return total;
+}
+fn skipped(x: float) -> float {
+    let i = 0;
+    let total = 0.0;
+    while (i == 0 || x*x < 4.0) && i < 2 {
+        total += x*x;
+        i += 1;
+    }
+    return total;
+}
+fn main() -> int {
+    println(changed(1.0, 2.0, 3), changed(1.0, 2.0, 0), skipped(3.0), skipped(1.0));
+    return 0;
+}
+"#, "43 0 9 2\n");
+}

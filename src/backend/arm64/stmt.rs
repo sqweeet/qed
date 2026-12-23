@@ -1,4 +1,4 @@
-use crate::opt::regalloc::expr_is_leaf;
+use crate::opt::regalloc::{expr_is_leaf, stmt_is_leaf};
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
@@ -294,6 +294,20 @@ impl Codegen {
     }
 
     pub(super) fn emit_stmt(&mut self, stmt: &TStmt, slot_types: &[Type]) {
+        let enter = self.opt_enabled
+            && self.loop_floats.is_none()
+            && matches!(stmt, TStmt::While { .. } | TStmt::For { .. })
+            && stmt_is_leaf(stmt);
+        if enter {
+            self.enter_float_loop(stmt);
+        }
+        self.emit_stmt_inner(stmt, slot_types);
+        if enter {
+            self.loop_floats = None;
+        }
+    }
+
+    fn emit_stmt_inner(&mut self, stmt: &TStmt, slot_types: &[Type]) {
         match stmt {
             TStmt::StoreLocal { slot, value, .. } => {
                 if slot_types

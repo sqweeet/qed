@@ -13,7 +13,9 @@ impl Codegen {
         slot_types: &[Type],
     ) -> (String, String) {
         if self.is_simple_flt_expr(rhs) {
-            let left = if matches!(lhs.kind, TExprKind::LoadLocal(_)) {
+            let left = if matches!(lhs.kind, TExprKind::LoadLocal(_) | TExprKind::FloatLit(_))
+                || self.has_loop_product(lhs)
+            {
                 self.resolve_simple_flt(lhs, "d0").unwrap()
             } else {
                 self.emit_expr(lhs, slot_types);

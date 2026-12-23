@@ -496,7 +496,11 @@ impl Codegen {
                     Some(d_scratch.to_string())
                 }
             }
+            TExprKind::Binary { .. } => self.emit_loop_product(expr).map(String::from),
             TExprKind::FloatLit(v) => {
+                if let Some(reg) = self.loop_literal(*v) {
+                    return Some(reg.into());
+                }
                 self.emit_load_flt_imm(d_scratch, *v);
                 Some(d_scratch.to_string())
             }
@@ -671,6 +675,7 @@ impl Codegen {
         match &expr.kind {
             TExprKind::LoadLocal(_) => expr.ty == Type::Float,
             TExprKind::FloatLit(_) => true,
+            TExprKind::Binary { .. } => self.has_loop_product(expr),
             TExprKind::FieldLoad {
                 base,
                 offset,

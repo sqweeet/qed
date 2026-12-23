@@ -89,7 +89,11 @@ impl Codegen {
                 rhs,
                 check_div_zero,
             } => {
-                self.emit_binary(*op, lhs, rhs, *check_div_zero, slot_types);
+                if let Some(reg) = self.emit_loop_product(expr) {
+                    self.ins(&format!("fmov d0, {}", reg));
+                } else {
+                    self.emit_binary(*op, lhs, rhs, *check_div_zero, slot_types);
+                }
             }
             TExprKind::FuncRef { target_sym } => {
                 self.ins(&format!("adrp x0, {}@PAGE", target_sym));
