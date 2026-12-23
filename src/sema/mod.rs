@@ -72,6 +72,7 @@ pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedPro
         tests,
         struct_layouts,
         func_registry,
+        uses_std_net: program.uses_std_net,
     })
 }
 

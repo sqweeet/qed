@@ -24,6 +24,10 @@ pub struct LoadedModule {
 #[derive(Debug, Clone)]
 pub struct Program {
     pub modules: Vec<LoadedModule>,
+    /// True iff any module (transitively, including aliases/selective imports)
+    /// resolved `net` from the canonical standard library rather than a local
+    /// or project module.
+    pub uses_std_net: bool,
 }
 
 pub fn load_program(entry_path: &Path) -> Result<Program, CompileError> {
@@ -39,10 +43,12 @@ pub fn load_program_with_project(
         modules: Vec::new(),
         path_to_id: HashMap::new(),
         project,
+        uses_std_net: false,
     };
     loader.load_module(entry_path, None)?;
     Ok(Program {
         modules: loader.modules,
+        uses_std_net: loader.uses_std_net,
     })
 }
 
@@ -50,6 +56,7 @@ struct Loader<'a> {
     modules: Vec<LoadedModule>,
     path_to_id: HashMap<PathBuf, usize>,
     project: &'a ResolvedProject,
+    uses_std_net: bool,
 }
 
 impl<'a> Loader<'a> {
@@ -130,7 +137,10 @@ impl<'a> Loader<'a> {
                     .with_hint("use `import path as unique_name;` to rename one of the imports"));
                 }
             }
-            let target_path = resolve_import_path(base_dir, imp, self.project);
+            let (target_path, is_std_net) = resolve_import_path(base_dir, imp, self.project);
+            if is_std_net {
+                self.uses_std_net = true;
+            }
             let target_id =
                 self.load_module(&target_path, Some((&display_name, &source, imp.span)))?;
             if let Some(ref alias) = imp.alias {
@@ -157,13 +167,17 @@ impl<'a> Loader<'a> {
     }
 }
 
-fn resolve_import_path(base_dir: &Path, imp: &ImportDecl, project: &ResolvedProject) -> PathBuf {
+fn resolve_import_path(
+    base_dir: &Path,
+    imp: &ImportDecl,
+    project: &ResolvedProject,
+) -> (PathBuf, bool) {
     if !imp.is_string_path {
         // 1. Standard library (`std/...`)
         if imp.target.starts_with("std/") {
             let rel = format!("{}.qed", imp.target);
             if let Some(found) = find_std_file(&rel) {
-                return found;
+                return (found, imp.target == "std/net");
             }
         }
 
@@ -173,13 +187,16 @@ fn resolve_import_path(base_dir: &Path, imp: &ImportDecl, project: &ResolvedProj
             None => (imp.target.as_str(), None),
         };
         if let Some(dep_root) = project.dep_roots.get(first) {
-            return crate::pkg::resolve_package_entry(first, dep_root, rest);
+            return (
+                crate::pkg::resolve_package_entry(first, dep_root, rest),
+                false,
+            );
         }
 
         // 3. Relative to the importing module's directory
         let rel_cand = base_dir.join(format!("{}.qed", imp.target));
         if rel_cand.exists() {
-            return rel_cand;
+            return (rel_cand, false);
         }
 
         // 4. Relative to the owning dependency's `src/` (if this module lives inside a dep)
@@ -187,7 +204,7 @@ fn resolve_import_path(base_dir: &Path, imp: &ImportDecl, project: &ResolvedProj
             if base_dir.starts_with(dep_root) {
                 let dep_src = dep_root.join("src").join(format!("{}.qed", imp.target));
                 if dep_src.exists() {
-                    return dep_src;
+                    return (dep_src, false);
                 }
             }
         }
@@ -196,11 +213,11 @@ fn resolve_import_path(base_dir: &Path, imp: &ImportDecl, project: &ResolvedProj
         if let Some(ref root) = project.project_root {
             let in_src = root.join("src").join(format!("{}.qed", imp.target));
             if in_src.exists() {
-                return in_src;
+                return (in_src, false);
             }
             let in_root = root.join(format!("{}.qed", imp.target));
             if in_root.exists() {
-                return in_root;
+                return (in_root, false);
             }
         }
 
@@ -208,40 +225,40 @@ fn resolve_import_path(base_dir: &Path, imp: &ImportDecl, project: &ResolvedProj
         // single-segment name and only after project/local candidates missed.
         if !imp.target.contains('/') {
             if let Some(found) = find_std_file(&format!("std/{}.qed", imp.target)) {
-                return found;
+                return (found, imp.target == "net");
             }
         }
 
-        return rel_cand;
+        return (rel_cand, false);
     }
 
     // String-path import: `import "path/to/file.qed";`
     let p = base_dir.join(&imp.target);
     if p.exists() {
-        return p;
+        return (p, false);
     }
     if p.extension().is_none() {
         let with_ext = p.with_extension("qed");
         if with_ext.exists() {
-            return with_ext;
+            return (with_ext, false);
         }
     }
     if let Some(ref root) = project.project_root {
         let rp = root.join(&imp.target);
         if rp.exists() {
-            return rp;
+            return (rp, false);
         }
         if rp.extension().is_none() {
             let with_ext = rp.with_extension("qed");
             if with_ext.exists() {
-                return with_ext;
+                return (with_ext, false);
             }
         }
     }
     if p.extension().is_none() {
-        p.with_extension("qed")
+        (p.with_extension("qed"), false)
     } else {
-        p
+        (p, false)
     }
 }
 

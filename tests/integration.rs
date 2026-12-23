@@ -4581,3 +4581,93 @@ fn main() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_std_net_local_http_and_validation() {
+    let dir = temp_test_dir("std_net");
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for stream in listener.incoming().take(3) {
+            let mut s = stream.unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            loop {
+                let n = s.read(&mut tmp).unwrap_or(0);
+                if n == 0 { break; }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    // Read declared body if any.
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    let need = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                    while buf.len() < head_end + need {
+                        let m = s.read(&mut tmp).unwrap_or(0);
+                        if m == 0 { break; }
+                        buf.extend_from_slice(&tmp[..m]);
+                    }
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&buf).to_string();
+            let first = req.lines().next().unwrap_or("");
+            let path = first.split_whitespace().nth(1).unwrap_or("/");
+            let (status, body, extra): (&str, String, &str) = if path == "/hello" {
+                ("200 OK", "привет".to_string(), "X-Qed-Test: good\r\n")
+            } else if path.starts_with("/echo") {
+                let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(buf.len()) + 4;
+                let body = String::from_utf8_lossy(&buf[head_end..]).to_string();
+                ("200 OK", format!("ECHO:{}", body), "Content-Type: text/plain\r\n")
+            } else if path == "/missing" {
+                ("404 Not Found", "missing".to_string(), "")
+            } else {
+                ("503 Service Unavailable", "busy".to_string(), "")
+            };
+            let resp = format!(
+                "HTTP/1.1 {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                status, extra, body.as_bytes().len(), body
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    fs::write(
+        dir.join("main.qed"),
+        format!(
+            r#"import net;
+import url;
+fn main() {{
+    let u = url.param("http://127.0.0.1:{port}/hello", "q", "я +&");
+    let r = net.get("http://127.0.0.1:{port}/hello");
+    println(r.ok(), r.status, r.error.len, r.body, r.header("x-qed-test"), r.header("absent").len);
+    let bad = net.get("http://127.0.0.1:{port}/missing");
+    println(bad.ok(), bad.status, bad.body);
+    let h = ["X-Name: qed", "Content-Type: text/plain"];
+    let p = net.request("POST", "http://127.0.0.1:{port}/echo", h, "hi", 2000);
+    println(p.ok(), p.status, p.body);
+    let e = net.get("ftp://127.0.0.1/bad");
+    println(e.ok(), e.status, e.body.len, e.error);
+    let eh = ["Host: evil"];
+    let b = net.request("GET", "http://127.0.0.1:{port}/hello", eh, "", 1000);
+    println(b.ok(), b.status, b.error);
+}}
+"#,
+            port = port
+        ),
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    let _ = server.join();
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "true 200 0 привет good 0\nfalse 404 missing\ntrue 200 ECHO:hi\nfalse 0 0 invalid_url\nfalse 0 invalid_header\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

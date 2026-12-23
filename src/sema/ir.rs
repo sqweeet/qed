@@ -108,6 +108,8 @@ pub struct CheckedProgram {
     pub tests: Vec<TFunction>,
     pub struct_layouts: HashMap<String, StructLayout>,
     pub func_registry: HashMap<String, TFuncRef>,
+    /// True when the program resolved the canonical std/net module anywhere.
+    pub uses_std_net: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -113,7 +113,29 @@ fn compile_to_asm_with_project(
     opt_cfg: &OptConfig,
     protect_cfg: &ProtectConfig,
 ) -> Result<(String, VerificationReport), CompileError> {
+    let (asm, report, _) = compile_to_asm_with_project_meta(
+        entry_path,
+        project,
+        target,
+        mode,
+        test_mode,
+        opt_cfg,
+        protect_cfg,
+    )?;
+    Ok((asm, report))
+}
+
+fn compile_to_asm_with_project_meta(
+    entry_path: &Path,
+    project: &pkg::ResolvedProject,
+    target: Target,
+    mode: VerifyMode,
+    test_mode: bool,
+    opt_cfg: &OptConfig,
+    protect_cfg: &ProtectConfig,
+) -> Result<(String, VerificationReport, bool), CompileError> {
     let program = syntax::loader::load_program_with_project(entry_path, project)?;
+    let uses_std_net = program.uses_std_net;
     let mut checked = sema::check_program(&program, !test_mode)?;
     let report = prover::verify_program(&mut checked, mode)?;
     memory::analyze_and_lower(
@@ -129,7 +151,7 @@ fn compile_to_asm_with_project(
     if backend_opt {
         asm = opt::peephole::peephole_asm(asm, target);
     }
-    Ok((asm, report))
+    Ok((asm, report, uses_std_net))
 }
 
 pub fn compile_to_binary(
@@ -140,7 +162,7 @@ pub fn compile_to_binary(
     let project = load_project_for_entry(entry_path)?;
     let target = opts.target.unwrap_or_else(Target::host);
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
-    let (asm, report) = compile_to_asm_with_project(
+    let (asm, report, uses_std_net) = compile_to_asm_with_project_meta(
         entry_path,
         &project,
         target,
@@ -168,6 +190,7 @@ pub fn compile_to_binary(
         &all_link_flags,
         opts.keep_asm_path.as_deref(),
         opts.protect.enabled,
+        uses_std_net,
     )?;
     Ok(report)
 }
