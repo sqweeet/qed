@@ -5,6 +5,7 @@ pub mod inline;
 pub mod peephole;
 pub mod regalloc;
 pub mod tco;
+mod thread;
 
 use crate::sema::ir::CheckedProgram;
 

@@ -562,12 +562,14 @@ fn eliminate_dead_stores(stmts: &mut Vec<TStmt>, reads: &HashSet<usize>) -> bool
                 if let Some(ref mut eb) = else_body {
                     changed |= eliminate_dead_stores(eb, reads);
                 }
-                stmts.push(TStmt::If {
-                    cond,
-                    then_body,
-                    else_body,
-                    span,
-                });
+                let branch = TStmt::If { cond, then_body, else_body, span };
+                if let Some(prev @ TStmt::If { .. }) = stmts.last_mut() {
+                    if super::thread::try_thread(prev, &branch) {
+                        changed = true;
+                        continue;
+                    }
+                }
+                stmts.push(branch);
             }
             TStmt::While {
                 cond,

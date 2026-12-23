@@ -267,3 +267,46 @@ fn main() -> int {
         assert!(output.contains("array index out of bounds"), "{src}\n{output}");
     }
 }
+
+#[test]
+fn threaded_matches_keep_tag_values_order_and_effects() {
+    let text = check_modes("thread_tags", r#"
+enum Kind { First, Second, Last }
+fn choose(i: int) -> Kind {
+    if i == 17 { return Kind.First; }
+    if i == 23 { return Kind.Second; }
+    return Kind.Last;
+}
+fn route(i: int) -> int {
+    let k = choose(i);
+    match k {
+        Kind.Second => { return 300; }
+        Kind.Last => { return 400; }
+        Kind.First => { return 500; }
+    }
+}
+fn probe(i: int) -> bool {
+    println(i);
+    return i > 0;
+}
+fn live(i: int) {
+    let k = Kind.Last;
+    if probe(i) { k = Kind.First; } else { k = Kind.Second; }
+    match k {
+        Kind.First => { println(7); }
+        Kind.Second => { println(8); }
+        Kind.Last => { println(9); }
+    }
+    println(k == Kind.First);
+}
+fn main() -> int {
+    println(route(17), route(23), route(42));
+    live(1);
+    live(-1);
+    return 0;
+}
+"#, "500 300 400\n1\n7\ntrue\n-1\n8\nfalse\n");
+    let route = function(&text, "__route");
+    assert_eq!(route.matches("cmp ").count(), 2, "{route}");
+    assert!(!route.contains("cbnz ") && !route.contains("cbz "), "{route}");
+}
