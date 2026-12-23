@@ -78,3 +78,53 @@ fn main() -> int {
     assert!(packed.contains("__point") && packed.contains("__wrap"), "{packed}");
     assert_eq!(compile_and_run(&dir.0, "main.qed", BuildOptions::default()), (0, "true 42\n".into()));
 }
+
+fn check_modes(name: &str, source: &str, expected: &str) -> String {
+    let dir = TestDir(temp_test_dir(name));
+    fs::write(dir.0.join("main.qed"), source).unwrap();
+    for enabled in [false, true] {
+        let opts = BuildOptions {
+            opt: OptConfig { enabled },
+            ..Default::default()
+        };
+        let (code, output) = compile_and_run(&dir.0, "main.qed", opts);
+        assert_eq!((code, output.as_str()), (0, expected), "opt={enabled}");
+    }
+    asm(&dir.0.join("main.qed"), Target::Arm64Macos, true)
+}
+
+#[test]
+fn arm64_compound_loop_guards_keep_short_circuit_and_continue() {
+    let text = check_modes("arm64_guards", r#"
+fn log(n: int) -> bool {
+    println(n);
+    return n > 0;
+}
+fn loops(x: float, y: float, n: int) -> int {
+    let i = 0;
+    let sum = 0;
+    while i < n && x*x + y*y <= 4.0 {
+        i += 1;
+        if i == 2 { continue; }
+        sum += i;
+    }
+    for (let j = 0; j < 2 || j < n; j += 1) {
+        if j == 1 { continue; }
+        sum += 10;
+    }
+    return sum;
+}
+fn main() -> int {
+    if !(log(-1) && log(2)) && (log(3) || log(4)) { println(5); }
+    if (log(6) && log(-7)) || log(8) { println(9); }
+    let i = 0;
+    while i < 2 && log(i + 10) { i += 1; }
+    println(loops(1.0, 1.0, 3), loops(2.0, 1.0, 3), loops(0.0, 0.0, 0));
+    return 0;
+}
+"#, "-1\n3\n5\n6\n-7\n8\n9\n10\n11\n24 20 10\n");
+    let loops = function(&text, "__loops");
+    assert!(loops.contains("Lwhile_body_") && loops.contains("Lfor_body_"), "{loops}");
+    assert!(loops.contains("fcmp ") && !loops.contains("cset "), "{loops}");
+    assert!(!loops.contains("b Lwhile_start_"), "{loops}");
+}

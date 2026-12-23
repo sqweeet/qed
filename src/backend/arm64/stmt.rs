@@ -22,6 +22,21 @@ impl Codegen {
         }
 
         if let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind {
+            if self.opt_enabled && matches!(op, BinOp::And | BinOp::Or) {
+                // OR stops on true, AND stops on false. When that result means
+                // fallthrough, jump past the RHS instead of to the outer target.
+                let stop = *op == BinOp::Or;
+                if stop == branch_if_true {
+                    self.emit_cond_branch(lhs, target_lbl, stop, slot_types);
+                    self.emit_cond_branch(rhs, target_lbl, stop, slot_types);
+                } else {
+                    let skip = self.next_label("cond_skip");
+                    self.emit_cond_branch(lhs, &skip, stop, slot_types);
+                    self.emit_cond_branch(rhs, target_lbl, branch_if_true, slot_types);
+                    self.line(&format!("{}:", skip));
+                }
+                return;
+            }
             if matches!(
                 lhs.ty,
                 Type::Int
@@ -144,18 +159,25 @@ impl Codegen {
     }
 
     fn is_small_rotatable_cond(&self, cond: &TExpr) -> bool {
-        if !expr_is_leaf(cond) {
+        // Rotation emits the condition twice. Bound the whole expression,
+        // including chains of comparisons and floating-point arithmetic.
+        let mut budget = 16;
+        self.fits_rotation_budget(cond, &mut budget) && expr_is_leaf(cond)
+    }
+
+    fn fits_rotation_budget(&self, expr: &TExpr, budget: &mut usize) -> bool {
+        if *budget == 0 {
             return false;
         }
-        match &cond.kind {
-            TExprKind::LoadLocal(_) | TExprKind::BoolLit(_) => true,
-            TExprKind::Unary { expr: i, .. } => self.is_small_rotatable_cond(i),
-            TExprKind::Binary { op, lhs, rhs, .. } => {
-                !matches!(op, BinOp::And | BinOp::Or)
-                    && self.is_simple_int_expr(lhs)
-                    && self.is_simple_int_expr(rhs)
+        *budget -= 1;
+        match &expr.kind {
+            TExprKind::Unary { expr, .. } | TExprKind::Cast { expr, .. } => {
+                self.fits_rotation_budget(expr, budget)
             }
-            _ => false,
+            TExprKind::Binary { lhs, rhs, .. } => {
+                self.fits_rotation_budget(lhs, budget) && self.fits_rotation_budget(rhs, budget)
+            }
+            _ => self.is_simple_int_expr(expr) || self.is_simple_flt_expr(expr),
         }
     }
 
