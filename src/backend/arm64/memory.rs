@@ -5,6 +5,36 @@ use crate::syntax::ast::Type;
 use super::Codegen;
 
 impl Codegen {
+    // Only compiler-owned allocations use this wrapper. Explicit C calls
+    // retain their normal ABI and may return null to user code.
+    pub(super) fn emit_checked_calloc(&mut self) {
+        self.ins("bl _calloc");
+        let ok = self.next_label("alloc_ok");
+        self.ins(&format!("cbnz x0, {}", ok));
+        self.emit_trap_with_message("allocation failed");
+        self.line(&format!("{}:", ok));
+    }
+
+    /// x0 holds the element count. A slice has already saved its logical length.
+    pub(super) fn emit_array_alloc(&mut self, stride: usize, arena: Option<usize>) {
+        let ok = self.next_label("alloc_size_ok");
+        self.emit_load_imm("x10", i64::MAX / stride as i64);
+        self.ins("cmp x0, x10");
+        self.ins(&format!("b.ls {}", ok));
+        self.emit_trap_with_message("allocation size overflow");
+        self.line(&format!("{}:", ok));
+        self.emit_load_imm("x1", stride as i64);
+        if let Some(slot) = arena {
+            self.ins("mul x1, x0, x1");
+            self.emit_arena_alloc_call(slot);
+        } else {
+            // calloc(0, stride) may legally return null.
+            self.ins("cmp x0, #0");
+            self.ins("csinc x0, x0, xzr, ne");
+            self.emit_checked_calloc();
+        }
+    }
+
     pub(super) fn emit_local_addr(&mut self, slot: usize, dst_reg: &str) {
         let spill_idx = match self.cur_plan.loc(slot) {
             SlotLoc::Stack(idx) => idx,
@@ -114,6 +144,12 @@ impl Codegen {
         self.ins("mov x29, sp");
         self.ins("stp x19, x20, [sp, #-16]!");
         self.ins("mov x19, x0"); // &arena_slot
+        // Reserve 24 bytes for the header and up to 7 for alignment.
+        self.emit_load_imm("x9", i64::MAX - 31);
+        self.ins("cmp x1, x9");
+        self.ins("b.ls Lqed_arena_size_ok");
+        self.emit_trap_with_message("allocation size overflow");
+        self.line("Lqed_arena_size_ok:");
         self.ins("mov x9, #8");
         self.ins("cmp x1, #8");
         self.ins("csel x1, x1, x9, ge");
@@ -127,7 +163,7 @@ impl Codegen {
         self.ins("ldr x11, [x9, #16]"); // capacity
         self.ins("add x12, x10, x20");
         self.ins("cmp x12, x11");
-        self.ins("b.gt Lqed_arena_grow");
+        self.ins("b.hi Lqed_arena_grow"); // Two nonnegative i64 sizes fit in u64.
         self.ins("str x12, [x9, #8]");
         self.ins("add x0, x9, x10");
         self.ins("ldp x19, x20, [sp], #16");
@@ -143,7 +179,7 @@ impl Codegen {
         self.ins("csel x1, x0, x1, gt");
         self.ins("str x1, [sp, #-16]!");
         self.ins("mov x0, #1");
-        self.ins("bl _calloc");
+        self.emit_checked_calloc();
         self.ins("ldr x1, [sp], #16");
         self.ins("ldr x9, [x19]");
         self.ins("str x9, [x0]"); // prev
@@ -298,17 +334,25 @@ impl Codegen {
 
         // Sum total length + 1 for NUL terminator
         self.ins("mov x1, #1");
+        let overflow = self.next_label("str_size_overflow");
+        let ok = self.next_label("str_size_ok");
         for i in 0..k {
             self.emit_sp_load("x9", i * 16 + 8);
-            self.ins("add x1, x1, x9");
+            self.ins("adds x1, x1, x9");
+            self.ins(&format!("b.cs {}", overflow));
+            self.ins(&format!("b.mi {}", overflow));
         }
+        self.ins(&format!("b {}", ok));
+        self.line(&format!("{}:", overflow));
+        self.emit_trap_with_message("allocation size overflow");
+        self.line(&format!("{}:", ok));
 
         // Allocate final string buffer (arena or calloc)
         if let Some(a_slot) = arena_slot {
             self.emit_arena_alloc_call(a_slot);
         } else {
             self.ins("mov x0, #1");
-            self.ins("bl _calloc");
+            self.emit_checked_calloc();
         }
         self.emit_sp_store("x0", dst_off);
         self.emit_sp_store("x0", cur_off);

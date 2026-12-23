@@ -331,24 +331,9 @@ impl<'a> FnChecker<'a> {
         pexpr: &Expr,
         edef: &EnumDef,
     ) -> Result<(String, Option<String>), CompileError> {
-        let extract_base_enum = |base: &Expr| -> Option<String> {
-            match &base.kind {
-                ExprKind::Var(ident) if self.lookup_var(ident).is_none() => Some(ident.clone()),
-                ExprKind::FieldAccess { base: mb, field: en } => match &mb.kind {
-                    ExprKind::Var(alias)
-                        if self.lookup_var(alias).is_none()
-                            && self.module.imports.contains_key(alias) =>
-                    {
-                        Some(en.clone())
-                    }
-                    _ => None,
-                },
-                _ => None,
-            }
-        };
         match &pexpr.kind {
             ExprKind::FieldAccess { base, field } => {
-                let Some(ename) = extract_base_enum(base) else {
+                let Some(ename) = self.data_enum_base(base, edef)? else {
                     return Err(self.err(
                         "E0319",
                         pexpr.span,
@@ -368,7 +353,7 @@ impl<'a> FnChecker<'a> {
                 Ok((field.clone(), None))
             }
             ExprKind::MethodCall { base, name, args, .. } => {
-                let Some(ename) = extract_base_enum(base) else {
+                let Some(ename) = self.data_enum_base(base, edef)? else {
                     return Err(self.err(
                         "E0319",
                         pexpr.span,

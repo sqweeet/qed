@@ -1,0 +1,195 @@
+//! Inline structs and enum payloads share one dependency graph. Resolve a
+//! complete child layout before assigning offsets or sizing the parent.
+use std::collections::{HashMap, HashSet};
+
+use crate::diagnostics::{CompileError, Span};
+use crate::sema::ir::{EnumDef, StructLayout};
+use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
+use crate::syntax::ast::Type;
+use crate::syntax::loader::{LoadedModule, Program};
+
+struct Pending<'a> {
+    module: &'a LoadedModule,
+    span: Span,
+    name: &'a str,
+    fields: Vec<(String, Type, bool, Span)>,
+    data_enum: Option<&'a EnumDef>,
+}
+
+fn inline_key(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Struct(Some(m), name) => Some(format!("{m}::{name}")),
+        Type::Enum(key, _) => Some(key.clone()),
+        _ => None,
+    }
+}
+
+pub(crate) fn build_struct_layouts(
+    program: &Program,
+    struct_exists: &HashMap<(usize, String), Span>,
+    enums: &HashMap<(usize, String), EnumDef>,
+) -> Result<HashMap<String, StructLayout>, CompileError> {
+    let mut pending = HashMap::new();
+    let mut order = Vec::new();
+    for module in &program.modules {
+        for sd in &module.ast.structs {
+            let mut fields = Vec::new();
+            let mut seen = HashSet::new();
+            for field in &sd.fields {
+                if !seen.insert(&field.name) {
+                    return Err(CompileError::with_span(
+                        "E0300",
+                        &module.display_name,
+                        &module.source,
+                        field.span,
+                        format!("duplicate field '{}' in struct '{}'", field.name, sd.name),
+                    ));
+                }
+                let ty = resolve_type(module, &field.ty, field.span, struct_exists, enums, false)?;
+                validate_value_type(module, &ty, field.span, false)?;
+                fields.push((field.name.clone(), ty, field.is_owned, field.span));
+            }
+            let key = canonical_struct_key(module.id, &sd.name);
+            order.push(key.clone());
+            pending.insert(key, Pending {
+                module, span: sd.span, name: &sd.name, fields, data_enum: None,
+            });
+        }
+        for ed in &module.ast.enums {
+            let def = &enums[&(module.id, ed.name.clone())];
+            if def.is_data {
+                order.push(def.canonical_key.clone());
+                pending.insert(def.canonical_key.clone(), Pending {
+                    module, span: ed.span, name: &def.display_name, fields: Vec::new(),
+                    data_enum: Some(def),
+                });
+            }
+        }
+    }
+
+    let mut layouts = HashMap::new();
+    let mut active = HashSet::new();
+    // An explicit postorder stack avoids consuming the compiler's call stack
+    // on long chains of inline types. Pointers and slices break size cycles.
+    for root in order {
+        let mut stack = vec![(root, false)];
+        while let Some((key, finish)) = stack.pop() {
+            if layouts.contains_key(&key) {
+                continue;
+            }
+            let node = &pending[&key];
+            if finish {
+                active.remove(&key);
+                layouts.insert(key.clone(), node.layout(&key, &layouts)?);
+                continue;
+            }
+            if !active.insert(key.clone()) {
+                let kind = if node.data_enum.is_some() { "data enum" } else { "by-value struct" };
+                return Err(node.error(format!("recursive {kind} '{}' has infinite size", node.name))
+                    .with_hint("break the cycle with a pointer field (`*T`) instead of an inline value"));
+            }
+            stack.push((key, true));
+            let fields = node.fields.iter().map(|(_, ty, _, _)| ty);
+            let payloads = node.data_enum.into_iter().flat_map(|e| e.payloads.iter().flatten());
+            for dep in fields.chain(payloads).filter_map(inline_key) {
+                // A plain tag-only enum uses a scalar slot, with no layout.
+                if pending.contains_key(&dep) {
+                    stack.push((dep, false));
+                }
+            }
+        }
+    }
+    Ok(layouts)
+}
+
+impl Pending<'_> {
+    fn error(&self, message: String) -> CompileError {
+        CompileError::with_span("E0301", &self.module.display_name, &self.module.source, self.span, message)
+    }
+
+    fn layout(&self, key: &str, layouts: &HashMap<String, StructLayout>) -> Result<StructLayout, CompileError> {
+        let mut result = StructLayout {
+            canonical_key: key.to_string(),
+            display_name: self.name.to_string(),
+            fields: Vec::new(),
+            owned_fields: Vec::new(),
+            size_bytes: 0,
+            live_elems: None,
+            is_copyable: true,
+            is_data_enum: self.data_enum.is_some(),
+            enum_variants: Vec::new(),
+            map_drop: None,
+        };
+        // Generated addresses and byte lengths use signed machine offsets.
+        let add_size = |size: usize, extra: usize| {
+            size.checked_add(extra)
+                .filter(|n| *n <= isize::MAX as usize)
+                .ok_or_else(|| self.error(format!("type '{}' size overflows", self.name)))
+        };
+        // Even u8 fields occupy a whole word inside QED aggregates.
+        let width = |ty: &Type| ty.size_bytes_with(layouts).max(8);
+        if let Some(def) = self.data_enum {
+            // Match the payloads requiring a destructor in memory::state.
+            // An enum can move on its own, but a plain field copy cannot
+            // transfer its active payload or invalidate the previous owner.
+            result.is_copyable = def.payloads.iter().flatten().all(|ty| {
+                !matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Str)
+                    && inline_key(ty).and_then(|k| layouts.get(&k)).is_none_or(|l| l.is_copyable)
+            });
+            let payload = def.payloads.iter().flatten().map(width).max().unwrap_or(0);
+            result.size_bytes = add_size(8, payload)?;
+            result.fields = vec![
+                ("__tag".to_string(), Type::Int, 0),
+                ("__payload".to_string(), Type::Int, 8),
+            ];
+            result.enum_variants = def.variants.iter().zip(&def.payloads)
+                .map(|((_, tag), ty)| (*tag, ty.clone())).collect();
+            return Ok(result);
+        }
+        for (name, ty, owned, span) in &self.fields {
+            if let Some(child) = inline_key(ty).and_then(|k| layouts.get(&k)) {
+                if child.is_data_enum && !child.is_copyable {
+                    return Err(CompileError::with_span(
+                        "E0301", &self.module.display_name, &self.module.source, *span,
+                        format!("field '{}.{name}' cannot store enum '{}' with an owning payload",
+                            self.name, child.display_name),
+                    ).with_hint("keep the enum in a local variable and match it before storing its contents"));
+                }
+                result.is_copyable &= child.is_copyable;
+            }
+            let offset = result.size_bytes;
+            result.size_bytes = add_size(offset, width(ty))?;
+            result.fields.push((name.clone(), ty.clone(), offset));
+            if *owned || matches!(ty, Type::Slice(_)) {
+                result.owned_fields.push((offset, ty.clone()));
+                result.is_copyable = false;
+            }
+        }
+        result.size_bytes = result.size_bytes.max(8);
+        self.container_metadata(&mut result);
+        Ok(result)
+    }
+
+    fn container_metadata(&self, layout: &mut StructLayout) {
+        let field = |n: &str| layout.fields.iter().find(|(name, _, _)| name == n);
+        let offset = |n: &str| field(n).map(|(_, _, off)| *off);
+        let pointee = |n: &str| match field(n) {
+            Some((_, Type::Pointer(inner), _)) => Some((**inner).clone()),
+            _ => None,
+        };
+        let path = self.module.path.to_string_lossy().replace('\\', "/");
+        if path.ends_with("/std/vec.qed") || path == "std/vec.qed" {
+            if let (Some(data), Some(len), Some(elem)) = (offset("data"), offset("len"), pointee("data")) {
+                layout.live_elems = Some((data, len, elem));
+            }
+        }
+        if self.module.display_name.ends_with("map.qed") && self.name.starts_with("Map") {
+            if let (Some(k), Some(v), Some(st), Some(cap), Some(kt), Some(vt)) = (
+                offset("keys"), offset("vals"), offset("states"), offset("cap"),
+                pointee("keys"), pointee("vals"),
+            ) {
+                layout.map_drop = Some((k, v, st, cap, kt, vt));
+            }
+        }
+    }
+}

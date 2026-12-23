@@ -293,17 +293,7 @@ impl Codegen {
                     self.line(&format!("{}:", ok_lbl));
                 }
                 let stride = elem_ty.size_bytes_with(&self.layouts);
-                if let Some(a_slot) = arena_slot {
-                    self.ins("mov rdx, rax");
-                    if stride == 8 {
-                        self.ins("shl rdx, 3");
-                    }
-                    self.emit_arena_alloc_call(*a_slot);
-                } else {
-                    self.ins("mov rcx, rax");
-                    self.ins(&format!("mov rdx, {}", stride));
-                    self.emit_shadowed_call("calloc");
-                }
+                self.emit_array_alloc(stride, *arena_slot);
             }
             TExprKind::MakeSlice {
                 elem_ty,
@@ -322,25 +312,16 @@ impl Codegen {
                 self.ins("sub rsp, 16");
                 self.ins("mov qword ptr [rsp], rax");
                 let stride = elem_ty.size_bytes_with(&self.layouts);
+                self.emit_array_alloc(stride, *arena_slot);
+                self.ins("sub rsp, 16");
+                self.ins("mov qword ptr [rsp], rax");
                 if let Some(a_slot) = arena_slot {
-                    self.ins("mov rdx, rax");
-                    if stride == 8 {
-                        self.ins("shl rdx, 3");
-                    }
-                    self.emit_arena_alloc_call(*a_slot);
-                    self.ins("sub rsp, 16");
-                    self.ins("mov qword ptr [rsp], rax");
                     self.ins("mov edx, 16");
                     self.emit_arena_alloc_call(*a_slot);
                 } else {
-                    self.ins("mov rcx, rax");
-                    self.ins(&format!("mov rdx, {}", stride));
-                    self.emit_shadowed_call("calloc");
-                    self.ins("sub rsp, 16");
-                    self.ins("mov qword ptr [rsp], rax");
                     self.ins("mov ecx, 1");
                     self.ins("mov edx, 16");
-                    self.emit_shadowed_call("calloc");
+                    self.emit_checked_calloc();
                 }
                 self.ins("mov rcx, qword ptr [rsp]");
                 self.ins("add rsp, 16");
@@ -356,13 +337,17 @@ impl Codegen {
             } => {
                 let n = elems.len() as i64;
                 let stride = elem_ty.size_bytes_with(&self.layouts) as i64;
+                if n.max(1) > i64::MAX / stride {
+                    self.emit_trap_with_message("allocation size overflow");
+                    return;
+                }
                 if let Some(a_slot) = arena_slot {
                     self.emit_load_imm("rdx", (n.max(1)) * stride);
                     self.emit_arena_alloc_call(*a_slot);
                 } else {
                     self.emit_load_imm("rcx", n.max(1));
                     self.ins(&format!("mov rdx, {}", stride));
-                    self.emit_shadowed_call("calloc");
+                    self.emit_checked_calloc();
                 }
                 self.ins("sub rsp, 16");
                 self.ins("mov qword ptr [rsp], rax");
@@ -395,7 +380,7 @@ impl Codegen {
                 } else {
                     self.ins("mov ecx, 1");
                     self.ins("mov edx, 16");
-                    self.emit_shadowed_call("calloc");
+                    self.emit_checked_calloc();
                 }
                 self.ins("mov rcx, qword ptr [rsp]");
                 self.ins("add rsp, 16");
@@ -450,7 +435,7 @@ impl Codegen {
                 } else {
                     self.ins("mov ecx, 1");
                     self.emit_load_imm("rdx", *size_bytes as i64);
-                    self.emit_shadowed_call("calloc");
+                    self.emit_checked_calloc();
                 }
                 self.ins("sub rsp, 16");
                 self.ins("mov qword ptr [rsp], rax");

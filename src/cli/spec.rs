@@ -13,6 +13,9 @@ QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems langua
 
 When `[file.qed]` is omitted, `qedc` automatically walks upward to find `qed.toml` (using `[package].entry`, `[build]` defaults `strict`/`safe`/`target`/`c_files`/`libs`/`frameworks`, and `[dependencies]` with `path = "..."` or `git = "..."` + optional `rev`/`branch`/`tag`). `qedc build` outputs `build/<name>` by default.
 
+Build inputs and output paths must be distinct. A failed link preserves the previous executable. The compiler reports excessive syntax nesting (256 levels, `E0230`) and import chains longer than 256 modules (`E0254`).
+Manifest arrays and tables may nest up to 64 levels (`E0260`). Generic expansion allows 16 rounds, 4096 generated specializations per program and 16 KiB per generated name (`E0322`).
+
 Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line`, `col`, `message`, `hint`, `counterexample`).
 
 ## 2. Types
@@ -81,6 +84,7 @@ match o {
     Option.None => { println(-1); }
 }
 ```
+- Inline struct fields can hold data enums with copyable payloads. For enum payloads that own memory (including strings, pointers and slices), keep the enum in a local and match it before storing the contents.
 - Parameterized enums with payloads (`enum E<T> { A(T), B }`) monomorphize to tag + inline payload; constructors infer from the expected type (`let o: Option<int> = Option.Some(1)`), patterns bind one payload value, casts between integers and data enums are rejected (`E0314`), and exhaustive match/local-borrow/non-exhaustive checks apply (`E0319`).
 - Bitwise operators (on `int` / `u8`): `&`, `|`, `^`, `~`, `<<`, `>>`, plus `&=`, `|=`, `^=`, `<<=`, `>>=`.
 

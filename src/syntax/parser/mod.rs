@@ -1,9 +1,12 @@
 mod expr;
+mod format;
 mod stmt;
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
 use crate::syntax::token::{Token, TokenKind};
+
+const MAX_DEPTH: usize = 256;
 
 pub struct Parser<'a> {
     pub(super) file: &'a str,
@@ -12,6 +15,10 @@ pub struct Parser<'a> {
     pub(super) pos: usize,
     pub(super) pending_gt: bool,
     pub(super) allow_struct_lit: bool,
+    // Bound both parser recursion and the trees built by iterative syntax,
+    // e.g. a + b + ... or x.a.b.c. Siblings share the same budget.
+    depth: usize,
+    height: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -23,7 +30,36 @@ impl<'a> Parser<'a> {
             pos: 0,
             pending_gt: false,
             allow_struct_lit: true,
+            depth: 0,
+            height: 0,
         }
+    }
+
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, CompileError>)
+        -> Result<T, CompileError>
+    {
+        if self.depth >= MAX_DEPTH {
+            return Err(self.depth_error());
+        }
+        let siblings = std::mem::take(&mut self.height);
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        self.height = siblings.max(self.height + 1);
+        result
+    }
+
+    fn wrap_node(&mut self) -> Result<(), CompileError> {
+        if self.depth + self.height >= MAX_DEPTH {
+            return Err(self.depth_error());
+        }
+        self.height += 1;
+        Ok(())
+    }
+
+    fn depth_error(&self) -> CompileError {
+        self.error_here("E0230", "syntax nesting exceeds the limit of 256 levels")
+            .with_hint("split the expression, type or statement into smaller pieces")
     }
 
     pub fn parse_module(mut self) -> Result<ModuleAst, CompileError> {
@@ -116,7 +152,7 @@ impl<'a> Parser<'a> {
                 match self.peek_kind().clone() {
                     TokenKind::Int(n) => {
                         self.advance();
-                        Some(if neg { -n } else { n })
+                        Some(if neg { n.wrapping_neg() } else { n })
                     }
                     _ => {
                         return Err(self.error_here(
@@ -462,6 +498,10 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_type(&mut self) -> Result<Type, CompileError> {
+        self.nested(Self::parse_type_inner)
+    }
+
+    fn parse_type_inner(&mut self) -> Result<Type, CompileError> {
         let mut ty = if self.eat(&TokenKind::Star) {
             let inner = self.parse_type()?;
             return Ok(Type::Pointer(Box::new(inner)));
@@ -516,6 +556,7 @@ impl<'a> Parser<'a> {
         {
             self.advance();
             self.advance();
+            self.wrap_node()?;
             ty = Type::Slice(Box::new(ty));
         }
         Ok(ty)
@@ -547,7 +588,7 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn peek_kind(&self) -> &TokenKind {
-        &self.tokens[self.pos].kind
+        if self.pending_gt { &TokenKind::Gt } else { &self.tokens[self.pos].kind }
     }
 
     pub(super) fn is_eof(&self) -> bool {
@@ -559,10 +600,15 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn advance(&mut self) -> &Token {
+        if self.pending_gt {
+            self.pending_gt = false;
+            return &self.tokens[self.pos - 1];
+        }
+        let current = self.pos;
         if !self.is_eof() {
             self.pos += 1;
         }
-        &self.tokens[self.pos - 1]
+        &self.tokens[current]
     }
 
     pub(super) fn eat(&mut self, kind: &TokenKind) -> bool {
@@ -601,7 +647,11 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn error_here(&self, code: &'static str, msg: &str) -> CompileError {
-        let tok = self.peek();
-        CompileError::with_span(code, self.file, self.src, tok.span, msg)
+        if self.pending_gt {
+            let s = self.prev_span();
+            let extra = Span::new(s.start + 1, s.end, s.line, s.col + 1);
+            return CompileError::with_span("E0228", self.file, self.src, extra, "unexpected '>'");
+        }
+        CompileError::with_span(code, self.file, self.src, self.peek().span, msg)
     }
 }

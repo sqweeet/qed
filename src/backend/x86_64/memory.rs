@@ -5,6 +5,37 @@ use crate::syntax::ast::Type;
 use super::Codegen;
 
 impl Codegen {
+    // Keep explicit C calls unchanged. Only compiler-owned allocations trap.
+    pub(super) fn emit_checked_calloc(&mut self) {
+        self.ins("call calloc@PLT");
+        let ok = self.next_label("alloc_ok");
+        self.ins("test rax, rax");
+        self.ins(&format!("jnz {}", ok));
+        self.emit_trap_with_message("allocation failed");
+        self.line(&format!("{}:", ok));
+    }
+
+    /// rax holds the element count. A slice has already saved its logical length.
+    pub(super) fn emit_array_alloc(&mut self, stride: usize, arena: Option<usize>) {
+        let ok = self.next_label("alloc_size_ok");
+        self.emit_load_imm("r10", i64::MAX / stride as i64);
+        self.ins("cmp rax, r10");
+        self.ins(&format!("jbe {}", ok));
+        self.emit_trap_with_message("allocation size overflow");
+        self.line(&format!("{}:", ok));
+        self.emit_load_imm("rsi", stride as i64);
+        if let Some(slot) = arena {
+            self.ins("imul rsi, rax");
+            self.emit_arena_alloc_call(slot);
+        } else {
+            // calloc(0, stride) may legally return null.
+            self.ins("mov rdi, 1");
+            self.ins("test rax, rax");
+            self.ins("cmovne rdi, rax");
+            self.emit_checked_calloc();
+        }
+    }
+
     pub(super) fn emit_local_addr(&mut self, slot: usize, dst_reg: &str) {
         let spill_idx = match self.cur_plan.loc(slot) {
             SlotLoc::Stack(idx) => idx,
@@ -107,6 +138,12 @@ impl Codegen {
         self.ins("push r12");
         self.ins("mov rbx, rdi"); // &arena_slot
         self.ins("mov rax, rsi");
+        // Reserve 24 bytes for the header and up to 7 for alignment.
+        self.emit_load_imm("r10", i64::MAX - 31);
+        self.ins("cmp rax, r10");
+        self.ins("jbe .Lqed_arena_size_ok");
+        self.emit_trap_with_message("allocation size overflow");
+        self.line(".Lqed_arena_size_ok:");
         self.ins("cmp rax, 8");
         self.ins("mov rcx, 8");
         self.ins("cmovl rax, rcx");
@@ -122,7 +159,7 @@ impl Codegen {
         self.ins("mov r8, qword ptr [rdx + 16]"); // capacity
         self.ins("lea r9, [rcx + r12]");
         self.ins("cmp r9, r8");
-        self.ins("jg .Lqed_arena_grow");
+        self.ins("ja .Lqed_arena_grow"); // Two nonnegative i64 sizes fit in u64.
         self.ins("mov qword ptr [rdx + 8], r9");
         self.ins("lea rax, [rdx + rcx]");
         self.ins("pop r12");
@@ -139,7 +176,7 @@ impl Codegen {
         self.ins("sub rsp, 16");
         self.ins("mov qword ptr [rsp], rsi"); // save capacity
         self.ins("mov edi, 1");
-        self.ins("call calloc@PLT");
+        self.emit_checked_calloc();
         self.ins("mov rsi, qword ptr [rsp]");
         self.ins("add rsp, 16");
         self.ins("mov rdx, qword ptr [rbx]"); // old chunk
@@ -283,15 +320,23 @@ impl Codegen {
 
         // Sum total length + 1 for NUL
         self.ins("mov rsi, 1");
+        let overflow = self.next_label("str_size_overflow");
+        let ok = self.next_label("str_size_ok");
         for i in 0..k {
             self.ins(&format!("add rsi, qword ptr [rsp + {}]", i * 16 + 8));
+            self.ins(&format!("jc {}", overflow));
+            self.ins(&format!("js {}", overflow));
         }
+        self.ins(&format!("jmp {}", ok));
+        self.line(&format!("{}:", overflow));
+        self.emit_trap_with_message("allocation size overflow");
+        self.line(&format!("{}:", ok));
 
         if let Some(a_slot) = arena_slot {
             self.emit_arena_alloc_call(a_slot);
         } else {
             self.ins("mov edi, 1");
-            self.ins("call calloc@PLT");
+            self.emit_checked_calloc();
         }
         self.ins(&format!("mov qword ptr [rsp + {}], rax", dst_off));
         self.ins(&format!("mov qword ptr [rsp + {}], rax", cur_off));

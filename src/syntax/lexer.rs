@@ -198,9 +198,8 @@ impl<'a> Lexer<'a> {
                 }
             }
             if self.peek() == Some(b'/') && self.peek_next() == Some(b'/') {
-                while let Some(b) = self.peek() {
-                    self.advance();
-                    if b == b'\n' { break; }
+                while let Some(ch) = self.advance_char() {
+                    if ch == '\n' { break; }
                 }
                 continue;
             }

@@ -5397,3 +5397,18 @@ mod optimizer;
 
 #[path = "integration/proof_paths.rs"]
 mod proof_paths;
+
+#[path = "integration/cli_stability.rs"]
+mod cli_stability;
+
+#[path = "integration/codegen_stability.rs"]
+mod codegen_stability;
+
+#[path = "integration/sema_stability.rs"]
+mod sema_stability;
+
+#[path = "integration/frontend_stability.rs"]
+mod frontend_stability;
+
+#[path = "integration/solver_stability.rs"]
+mod solver_stability;

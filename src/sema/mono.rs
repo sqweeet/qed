@@ -4,17 +4,24 @@ use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
 use crate::syntax::loader::Program;
 
+// Bound both depth and breadth. A recursive template can grow its arguments
+// or fan out into many distinct specializations within a single round.
+const MAX_ROUNDS: usize = 16;
+const MAX_SPECIALIZATIONS: usize = 4096;
+const MAX_SYMBOL_BYTES: usize = 16 * 1024;
+
 /// Monomorphizes all generic structs, impl blocks, and functions into concrete AST
 /// declarations, and lowers all concrete `impl Struct { fn m(...) }` methods into
 /// module functions named `__impl_<Struct>__<method>`.
 pub(crate) fn monomorphize_and_lower_impls(program: &mut Program) -> Result<(), CompileError> {
-    let mut mono = Monomorphizer::new(program);
+    let mut mono = Monomorphizer::new(program)?;
     mono.run(program)?;
     lower_concrete_impls(program);
     Ok(())
 }
 
 struct Monomorphizer {
+    round: usize,
     struct_templates: HashMap<(usize, String), StructDecl>,
     enum_templates: HashMap<(usize, String), EnumDecl>,
     impl_templates: HashMap<(usize, String), Vec<ImplDecl>>,
@@ -30,7 +37,7 @@ struct Monomorphizer {
 }
 
 impl Monomorphizer {
-    fn new(program: &Program) -> Self {
+    fn new(program: &Program) -> Result<Self, CompileError> {
         let mut struct_templates = HashMap::new();
         let mut enum_templates = HashMap::new();
         let mut impl_templates: HashMap<(usize, String), Vec<ImplDecl>> = HashMap::new();
@@ -41,6 +48,20 @@ impl Monomorphizer {
         let mut mod_meta = Vec::with_capacity(program.modules.len());
 
         for m in &program.modules {
+            // Templates disappear before ordinary declaration checking.
+            // Reject duplicate parameters before building substitution maps.
+            let check_params = |params: &[String], span: Span| {
+                let mut seen = HashSet::new();
+                for param in params {
+                    if !seen.insert(param) {
+                        return Err(CompileError::with_span(
+                            "E0322", &m.display_name, &m.source, span,
+                            format!("duplicate type parameter '{param}'"),
+                        ));
+                    }
+                }
+                Ok(())
+            };
             imports_by_mod.push(m.imports.clone());
             imported_symbols_by_mod.push(
                 m.imported_symbols
@@ -49,11 +70,16 @@ impl Monomorphizer {
                     .collect(),
             );
             let mut ltypes = HashSet::new();
-            for s in &m.ast.structs {
-                ltypes.insert(s.name.clone());
-            }
-            for e in &m.ast.enums {
-                ltypes.insert(e.name.clone());
+            let structs = m.ast.structs.iter().map(|s| (&s.name, &s.type_params, s.span));
+            let enums = m.ast.enums.iter().map(|e| (&e.name, &e.type_params, e.span));
+            for (name, params, span) in structs.chain(enums) {
+                check_params(params, span)?;
+                if !ltypes.insert(name.clone()) {
+                    return Err(CompileError::with_span(
+                        "E0300", &m.display_name, &m.source, span,
+                        format!("duplicate type '{name}'"),
+                    ));
+                }
             }
             local_types_by_mod.push(ltypes);
             mod_meta.push((m.display_name.clone(), m.source.clone()));
@@ -69,6 +95,7 @@ impl Monomorphizer {
             }
             for imp in &m.ast.impls {
                 if !imp.type_params.is_empty() {
+                    check_params(&imp.type_params, imp.span)?;
                     impl_templates
                         .entry((m.id, imp.struct_name.clone()))
                         .or_default()
@@ -77,12 +104,19 @@ impl Monomorphizer {
             }
             for f in &m.ast.functions {
                 if !f.type_params.is_empty() {
-                    fn_templates.insert((m.id, f.name.clone()), f.clone());
+                    check_params(&f.type_params, f.span)?;
+                    if fn_templates.insert((m.id, f.name.clone()), f.clone()).is_some() {
+                        return Err(CompileError::with_span(
+                            "E0302", &m.display_name, &m.source, f.span,
+                            format!("duplicate generic function '{}'", f.name),
+                        ));
+                    }
                 }
             }
         }
 
-        Self {
+        Ok(Self {
+            round: 0,
             struct_templates,
             enum_templates,
             impl_templates,
@@ -95,12 +129,24 @@ impl Monomorphizer {
             imported_symbols_by_mod,
             local_types_by_mod,
             mod_meta,
-        }
+        })
     }
 
     fn err(&self, mod_id: usize, code: &'static str, span: Span, msg: impl Into<String>) -> CompileError {
         let (file, src) = &self.mod_meta[mod_id];
         CompileError::with_span(code, file, src, span, msg)
+    }
+
+    fn check_growth(&self, module: usize, span: Span, name: &str, symbol: &str) -> Result<(), CompileError> {
+        let count = self.instantiated_structs.len() + self.instantiated_enums.len()
+            + self.instantiated_fns.len();
+        if self.round >= MAX_ROUNDS || count > MAX_SPECIALIZATIONS || symbol.len() > MAX_SYMBOL_BYTES {
+            return Err(self.err(
+                module, "E0322", span,
+                format!("generic specialization limit exceeded while expanding '{name}'"),
+            ).with_hint("check for recursive instantiations that grow or change type arguments"));
+        }
+        Ok(())
     }
 
     fn run(&mut self, program: &mut Program) -> Result<(), CompileError> {
@@ -113,7 +159,10 @@ impl Monomorphizer {
         }
 
         // Fixed-point loop: rewrite all non-generic items & newly instantiated concrete items
-        for _ in 0..16 {
+        // Allow a final pass that resolves references to existing instances
+        // but diagnoses any further growth at the offending use site.
+        for round in 0..=MAX_ROUNDS {
+            self.round = round;
             let mut new_structs: Vec<(usize, StructDecl)> = Vec::new();
             let mut new_impls: Vec<(usize, ImplDecl)> = Vec::new();
             let mut new_fns: Vec<(usize, FunctionDecl)> = Vec::new();
@@ -330,6 +379,7 @@ impl Monomorphizer {
             .instantiated_enums
             .insert((target_mod, mangled.clone()))
         {
+            self.check_growth(caller_mod, span, name, &mangled)?;
             let subst: HashMap<String, Type> = tmpl
                 .type_params
                 .iter()
@@ -397,6 +447,7 @@ impl Monomorphizer {
             .instantiated_structs
             .insert((target_mod, mangled.clone()))
         {
+            self.check_growth(caller_mod, span, name, &mangled)?;
             let subst: HashMap<String, Type> = tmpl
                 .type_params
                 .iter()
@@ -491,6 +542,7 @@ impl Monomorphizer {
 
         let mangled = mangle_name(name, &resolved_targs);
         if self.instantiated_fns.insert((target_mod, mangled.clone())) {
+            self.check_growth(caller_mod, span, name, &mangled)?;
             let subst: HashMap<String, Type> = tmpl
                 .type_params
                 .iter()
@@ -947,7 +999,9 @@ fn mangle_type(ty: &Type) -> String {
         Type::Slice(inner) => format!("slice_{}", mangle_type(inner)),
         Type::Struct(Some(m), n) => format!("{}_{}", m, n),
         Type::Struct(None, n) => n.clone(),
-        Type::Enum(_, n) => n.clone(),
+        // The display name omits both module and payload arguments. Using
+        // it here would alias, for example, Opt<Opt<int>> and Opt<Opt<bool>>.
+        Type::Enum(key, _) => format!("enum_{}", key.replace("::", "_")),
         Type::Fn { params, ret } => {
             let mut out = "fn".to_string();
             for p in params {

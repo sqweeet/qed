@@ -93,14 +93,21 @@ pub fn parse_toml(path: &Path, input: &str) -> Result<TomlDoc, CompileError> {
             }
         }
 
-        let val = parse_value(&val_buf, &file, line_no)?;
+        let val = parse_value(&val_buf, &file, line_no, 0)?;
         doc.entry(section.clone()).or_default().insert(key, val);
     }
 
     Ok(doc)
 }
 
-fn parse_value(s: &str, file: &str, line: usize) -> Result<TomlValue, CompileError> {
+fn parse_value(s: &str, file: &str, line: usize, depth: usize) -> Result<TomlValue, CompileError> {
+    // The CLI reads the manifest before starting a compilation worker.
+    // Keep malformed nested tables/arrays off the host thread's stack.
+    if depth > 64 {
+        return Err(CompileError::new(
+            "E0260", file, format!("line {line}: value nesting exceeds 64 levels in qed.toml"),
+        ));
+    }
     let s = s.trim();
     if s.starts_with('"') {
         return parse_quoted_str(s, file, line).map(TomlValue::Str);
@@ -120,7 +127,7 @@ fn parse_value(s: &str, file: &str, line: usize) -> Result<TomlValue, CompileErr
         for part in split_top_level(inner, ',') {
             let trimmed = part.trim();
             if !trimmed.is_empty() {
-                items.push(parse_value(trimmed, file, line)?);
+                items.push(parse_value(trimmed, file, line, depth + 1)?);
             }
         }
         return Ok(TomlValue::Array(items));
@@ -142,7 +149,7 @@ fn parse_value(s: &str, file: &str, line: usize) -> Result<TomlValue, CompileErr
                     ));
                 };
                 let k = p[..eq].trim().to_string();
-                let v = parse_value(p[eq + 1..].trim(), file, line)?;
+                let v = parse_value(p[eq + 1..].trim(), file, line, depth + 1)?;
                 map.insert(k, v);
             }
         }

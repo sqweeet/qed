@@ -61,6 +61,10 @@ jobs:
       - name: Build release compiler
         run: cargo build --release
 
+      - name: Check compiler diagnostics, arithmetic, JSON and runtime errors
+        if: runner.os == 'Linux'
+        run: python3 tests/stability.py --seed 42 --cases 128
+
       - name: Verify contracts in strict mode
         run: ./target/release/qedc verify examples/verified/main.qed --strict
 

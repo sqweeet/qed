@@ -541,7 +541,7 @@ impl Codegen {
                     breg
                 };
                 if let TExprKind::IntLit(k) = index.kind {
-                    if k >= 0 && k * 8 <= 32760 {
+                    if (0..=4095).contains(&k) {
                         self.ins(&format!("ldr {}, [{}, #{}]", d_scratch, base_ptr, k * 8));
                         return Some(d_scratch.to_string());
                     }

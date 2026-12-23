@@ -1,0 +1,129 @@
+//! Keep build inputs and the last working executable intact on failure.
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::diagnostics::CompileError;
+use crate::{pkg::ResolvedProject, syntax::loader::Program, BuildOptions};
+
+fn identity(path: &Path) -> PathBuf {
+    // For two new outputs the leaf might not exist yet.
+    fs::canonicalize(path).unwrap_or_else(|_| {
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            if let Ok(dir) = fs::canonicalize(parent) {
+                return dir.join(name);
+            }
+        }
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    })
+}
+
+fn distinct(output: &Path, input: &Path) -> Result<(), CompileError> {
+    let same = identity(output) == identity(input);
+    #[cfg(unix)]
+    let same = same || {
+        use std::os::unix::fs::MetadataExt;
+        match (output.metadata(), input.metadata()) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    };
+    if same {
+        return Err(CompileError::new(
+            "E0500", output.display().to_string(),
+            format!("output path conflicts with '{}'", input.display()),
+        ).with_hint("choose distinct output paths for -o and --emit-asm, separate from the input files"));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_paths(
+    program: &Program,
+    project: &ResolvedProject,
+    binary: &Path,
+    opts: &BuildOptions,
+) -> Result<(), CompileError> {
+    for out in std::iter::once(binary).chain(opts.keep_asm_path.as_deref()) {
+        if out.exists() {
+            for module in &program.modules {
+                distinct(out, &module.path)?;
+            }
+            for root in project.project_root.iter().chain(project.dep_roots.values()) {
+                distinct(out, &root.join("qed.toml"))?;
+                distinct(out, &root.join("qed.lock"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_link_paths(
+    entry: &Path, extra: &[PathBuf], binary: &Path, assembly: Option<&Path>,
+) -> Result<(), CompileError> {
+    if let Some(asm) = assembly {
+        distinct(binary, asm)?;
+    }
+    for out in std::iter::once(binary).chain(assembly) {
+        if out.metadata().is_ok_and(|m| !m.is_file()) {
+            return Err(CompileError::new(
+                "E0500", out.display().to_string(), "build output must be a regular file",
+            ));
+        }
+        distinct(out, entry)?;
+        for src in extra {
+            distinct(out, src)?;
+        }
+    }
+    Ok(())
+}
+
+static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
+
+// The linker may truncate or delete its output even if it fails. Stage on
+// the destination filesystem so publishing is a single rename.
+pub(super) struct Staged(PathBuf);
+
+impl Staged {
+    pub(super) fn new(dir: &Path, ext: &str, data: &[u8]) -> Result<Self, CompileError> {
+        let pid = std::process::id();
+        for _ in 0..1024 {
+            let seq = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!(".qed_{pid}_{seq}.{ext}"));
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    let staged = Self(path);
+                    let result = file.write_all(data);
+                    drop(file);
+                    result.map_err(|e| error(&staged.0, e))?;
+                    return Ok(staged);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(error(&path, e)),
+            }
+        }
+        Err(CompileError::new("E0500", dir.display().to_string(), "cannot reserve a temporary output file"))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(super) fn publish(mut self, path: &Path) -> Result<(), CompileError> {
+        fs::rename(&self.0, path).map_err(|e| error(path, e))?;
+        self.0.clear();
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+}
+
+fn error(path: &Path, err: io::Error) -> CompileError {
+    CompileError::new("E0500", path.display().to_string(), format!("cannot write build output: {err}"))
+}

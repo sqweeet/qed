@@ -77,19 +77,14 @@ impl Rat {
     }
 
     pub fn floor_i128(self) -> i128 {
-        if self.num >= 0 {
-            self.num / self.den
-        } else {
-            -(((-self.num) + self.den - 1) / self.den)
-        }
+        // The denominator is positive. If there is a remainder the
+        // quotient is strictly inside the i128 range, so the adjustment
+        // always fits, even when the numerator is MIN or MAX.
+        self.num / self.den - i128::from(self.num % self.den < 0)
     }
 
     pub fn ceil_i128(self) -> i128 {
-        if self.num >= 0 {
-            (self.num + self.den - 1) / self.den
-        } else {
-            -((-self.num) / self.den)
-        }
+        self.num / self.den + i128::from(self.num % self.den > 0)
     }
 }
 

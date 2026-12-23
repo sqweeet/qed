@@ -417,8 +417,11 @@ impl Codegen {
                 }
 
                 // Fast path 2: Zero-stack-push indexed store
-                let safe_reorder =
-                    matches!(base.kind, TExprKind::LoadLocal(_)) || expr_is_leaf(value);
+                // A call in the RHS can mutate a field used by the index, even
+                // if the array itself is a local. Capture that index first.
+                let safe_reorder = expr_is_leaf(value)
+                    || (matches!(base.kind, TExprKind::LoadLocal(_))
+                        && crate::opt::fold::is_local_only_expr(index));
                 if self.opt_enabled && safe_reorder && self.can_resolve_base_and_idx(base, index) {
                     self.emit_expr(value, slot_types);
                     let breg = self.resolve_simple_base(base, "rdx").unwrap();

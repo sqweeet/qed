@@ -3,6 +3,7 @@ pub mod spec;
 
 use std::env;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,15 +31,47 @@ struct ResolvedCli {
     link_flags: Vec<String>,
 }
 
+// A consumer such as head can legitimately close its input early. Do not
+// let the standard print macros turn that event into a compiler panic.
+fn stdout(text: &str) {
+    let mut out = io::stdout().lock();
+    if let Err(err) = out.write_all(text.as_bytes()).and_then(|_| out.flush()) {
+        if err.kind() != io::ErrorKind::BrokenPipe {
+            let _ = writeln!(io::stderr(), "error: cannot write output: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn stdout_json(mut text: String) {
+    text.push('\n');
+    stdout(&text);
+}
+
+fn cli_error(message: impl Into<String>, json: bool) -> ! {
+    let err = CompileError::new("E0001", "command line", message);
+    if json {
+        report_error_and_exit(&err, true);
+    }
+    eprintln!("error: {}", err.message);
+    process::exit(1);
+}
+
 pub fn run() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let raw: Vec<_> = env::args_os().skip(1).collect();
+    let args: Vec<String> = raw.iter().map(|arg| {
+        arg.to_str().unwrap_or_else(|| {
+            let json = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
+            cli_error("command-line argument is not valid UTF-8", json)
+        }).to_owned()
+    }).collect();
     if args.is_empty() {
         print_usage();
         process::exit(1);
     }
 
     match args[0].as_str() {
-        "spec" => print!("{}", spec::QED_LLM_SPEC),
+        "spec" => stdout(spec::QED_LLM_SPEC),
         "new" => cmd_new(&args[1..]),
         "init" => cmd_init(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
@@ -138,8 +171,8 @@ fn parse_or_exit(args: &[String]) -> ParsedArgs {
     match parse_common_args(args) {
         Ok(p) => p,
         Err(msg) => {
-            eprintln!("error: {}", msg);
-            process::exit(1);
+            let json = args.iter().take_while(|a| *a != "--").any(|a| a == "--json");
+            cli_error(msg, json)
         }
     }
 }
@@ -162,9 +195,11 @@ fn resolve_cli_project(parsed: &ParsedArgs) -> ResolvedCli {
         }
         None => {
             let Some(mpath) = pkg::find_manifest_from(&cwd) else {
-                eprintln!("error: missing input .qed file (and no qed.toml found in current or parent directories)");
-                eprintln!("  hint: pass <file.qed>, or run `qedc new <name>` / `qedc init`");
-                process::exit(1);
+                let err = CompileError::new(
+                    "E0001", "command line",
+                    "missing input .qed file (and no qed.toml found in current or parent directories)",
+                ).with_hint("pass <file.qed>, or run `qedc new <name>` / `qedc init`");
+                report_error_and_exit(&err, parsed.json);
             };
             let m = ProjectManifest::load(&mpath)
                 .unwrap_or_else(|e| report_error_and_exit(&e, parsed.json));
@@ -207,7 +242,7 @@ fn resolve_cli_project(parsed: &ParsedArgs) -> ResolvedCli {
 
 fn report_error_and_exit(err: &CompileError, json: bool) -> ! {
     if json {
-        println!("{}", err.to_json());
+        stdout_json(err.to_json());
     } else {
         eprintln!("{}", err);
     }
@@ -225,14 +260,14 @@ fn cmd_verify(args: &[String]) {
     match crate::verify_file(&resolved.input, mode, false) {
         Ok(report) => {
             if parsed.json {
-                println!("{}", report.to_json());
+                stdout_json(report.to_json());
             } else {
                 let name = resolved
                     .input
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or("program");
-                print!("{}", report.format_text(name));
+                stdout(&report.format_text(name));
             }
         }
         Err(e) => report_error_and_exit(&e, parsed.json),
@@ -263,7 +298,7 @@ fn cmd_asm(args: &[String]) {
         &opt_cfg,
         &protect_cfg,
     ) {
-        Ok((asm, _)) => print!("{}", asm),
+        Ok((asm, _)) => stdout(&asm),
         Err(e) => report_error_and_exit(&e, parsed.json),
     }
 }
@@ -318,7 +353,7 @@ fn cmd_build(args: &[String]) {
     match crate::compile_to_binary(&resolved.input, &out, &opts) {
         Ok(report) => {
             if parsed.json {
-                println!("{}", report.to_json());
+                stdout_json(report.to_json());
             } else {
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 let tag = if resolved.safe { ", safe" } else { "" };
@@ -392,7 +427,7 @@ fn cmd_exec(args: &[String], is_test: bool) {
     match status {
         Ok(s) => {
             if parsed.json && s.success() {
-                println!("{}", report.to_json());
+                stdout_json(report.to_json());
             }
             process::exit(s.code().unwrap_or(1));
         }

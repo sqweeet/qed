@@ -1,0 +1,156 @@
+use crate::diagnostics::{CompileError, Span};
+use crate::syntax::ast::{Expr, ExprKind, FmtPart};
+use crate::syntax::lexer::Lexer;
+
+use super::Parser;
+
+impl Parser<'_> {
+    pub(super) fn parse_format_str(&mut self, raw: &str, span: Span) -> Result<Expr, CompileError> {
+        let mut parts = Vec::new();
+        let mut lit = String::new();
+        let mut chars = raw.char_indices().peekable();
+        // The token value has already been unescaped. Track its position in
+        // the original, single-line literal, including the opening f".
+        let mut source = span.start + 2;
+        let mut column = span.col + 2;
+        let mut next = |ch: char| {
+            let point = (source, column);
+            let escape = usize::from(self.src.as_bytes().get(source) == Some(&b'\\'));
+            source += ch.len_utf8() + escape;
+            column += 1 + escape;
+            point
+        };
+        while let Some((at, ch)) = chars.next() {
+            next(ch);
+            if !matches!(ch, '{' | '}') {
+                lit.push(ch);
+                continue;
+            }
+            if chars.peek().is_some_and(|(_, c)| *c == ch) {
+                chars.next();
+                next(ch);
+                lit.push(ch);
+                continue;
+            }
+            if ch == '}' {
+                return Err(CompileError::with_span(
+                    "E0229", self.file, self.src, span,
+                    "unmatched '}' in format string (use '}}' for a literal brace)",
+                ));
+            }
+            if !lit.is_empty() {
+                parts.push(FmtPart::Lit(std::mem::take(&mut lit)));
+            }
+
+            let mut depth = 1;
+            let mut quote = None;
+            let mut escaped = false;
+            let mut in_comment = false;
+            let mut positions = Vec::new();
+            let mut end = at;
+            for (i, c) in chars.by_ref() {
+                // Map decoded byte boundaries, including the expression EOF
+                // at '}', back to original byte offsets and character columns.
+                let pos = next(c);
+                positions.resize(positions.len() + c.len_utf8(), pos);
+                if in_comment {
+                    if c == '/' && raw.as_bytes()[i - 1] == b'*' {
+                        in_comment = false;
+                    }
+                } else if let Some(q) = quote {
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == q {
+                        quote = None;
+                    }
+                } else if matches!(c, '"' | '\'') {
+                    quote = Some(c);
+                } else if c == '/' && raw.as_bytes().get(i + 1) == Some(&b'*') {
+                    in_comment = true;
+                } else if c == '{' {
+                    depth += 1;
+                } else if c == '}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = i;
+                        break;
+                    }
+                }
+            }
+            if depth != 0 {
+                return Err(CompileError::with_span(
+                    "E0229", self.file, self.src, span, "unclosed '{' in format string",
+                ));
+            }
+            let inner = &raw[at + 1..end];
+            if inner.trim().is_empty() {
+                return Err(CompileError::with_span(
+                    "E0229", self.file, self.src, span, "empty interpolation '{}' in format string",
+                ));
+            }
+            let locate = |s: Span| {
+                let (start, col) = positions[s.start];
+                Span::new(start, positions[s.end].0, span.line, col)
+            };
+            let original_error = |mut err: CompileError| {
+                err.span = err.span.map(locate);
+                err.source_line = self.src.lines().nth(span.line.saturating_sub(1)).map(str::to_owned);
+                err
+            };
+            let tokens = Lexer::new(self.file, inner).tokenize().map_err(original_error)?;
+            // Keep lexical spans local until parsing finishes: a nested
+            // format string needs its own unescaped source for the same step.
+            let mut child = Parser::new(self.file, inner, tokens);
+            child.depth = self.depth;
+            let mut expr = child.parse_expr().map_err(original_error)?;
+            if !child.is_eof() {
+                return Err(CompileError::with_span(
+                    "E0229", self.file, self.src, locate(child.peek().span),
+                    "unexpected tokens inside format string expression",
+                ));
+            }
+            self.height = self.height.max(child.height);
+            relocate(&mut expr, &locate);
+            parts.push(FmtPart::Expr(expr));
+        }
+        if !lit.is_empty() || parts.is_empty() {
+            parts.push(FmtPart::Lit(lit));
+        }
+        Ok(Expr { kind: ExprKind::FormatStr { parts }, span })
+    }
+}
+
+// Semantic errors can point to any descendant of an interpolation.
+fn relocate(expr: &mut Expr, locate: &impl Fn(Span) -> Span) {
+    expr.span = locate(expr.span);
+    let rec = |e: &mut Expr| relocate(e, locate);
+    match &mut expr.kind {
+        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Move(expr)
+        | ExprKind::FieldAccess { base: expr, .. } | ExprKind::NewArray { len: expr, .. }
+        | ExprKind::MakeSlice { len: expr, .. } => rec(expr),
+        ExprKind::Binary { lhs, rhs, .. } | ExprKind::Index { base: lhs, index: rhs } => {
+            rec(lhs);
+            rec(rhs);
+        }
+        ExprKind::MethodCall { base, args, .. } | ExprKind::CallValue { callee: base, args } => {
+            rec(base);
+            args.iter_mut().for_each(rec);
+        }
+        ExprKind::Call { args, .. } | ExprKind::ArrayLit { elems: args } => args.iter_mut().for_each(rec),
+        ExprKind::NewStruct { fields, .. } => {
+            for (_, value, span) in fields {
+                *span = locate(*span);
+                rec(value);
+            }
+        }
+        ExprKind::FormatStr { parts } => {
+            for part in parts {
+                if let FmtPart::Expr(e) = part { rec(e); }
+            }
+        }
+        ExprKind::IntLit(_) | ExprKind::FloatLit(_) | ExprKind::StrLit(_)
+        | ExprKind::BoolLit(_) | ExprKind::NullLit | ExprKind::Var(_) => {}
+    }
+}

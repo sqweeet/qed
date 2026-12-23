@@ -408,7 +408,7 @@ impl Codegen {
                                         _ => unreachable!(),
                                     };
                                     if let TExprKind::IntLit(k) = index.kind {
-                                        if k >= 0 && k * 8 <= 32760 {
+                                        if (0..=4095).contains(&k) {
                                             self.ins(&format!("ldr d1, [{}, #{}]", base_ptr, k * 8));
                                             self.ins(&format!("{} d0, d1, d0", mnem));
                                             self.ins(&format!("str d0, [{}, #{}]", base_ptr, k * 8));
@@ -450,7 +450,7 @@ impl Codegen {
                                         _ => unreachable!(),
                                     };
                                     if let TExprKind::IntLit(k) = index.kind {
-                                        if k >= 0 && k * 8 <= 32760 {
+                                        if (0..=4095).contains(&k) {
                                             self.ins(&format!("ldr x11, [{}, #{}]", base_ptr, k * 8));
                                             self.ins(&format!("{} x0, x11, x0", mnem));
                                             self.ins(&format!("str x0, [{}, #{}]", base_ptr, k * 8));
@@ -469,8 +469,11 @@ impl Codegen {
                 }
 
                 // Fast path 2: Zero-stack-push indexed store when base & index are simple
-                let safe_reorder =
-                    matches!(base.kind, TExprKind::LoadLocal(_)) || expr_is_leaf(value);
+                // A call in the RHS can mutate a field used by the index, even
+                // if the array itself is a local. Capture that index first.
+                let safe_reorder = expr_is_leaf(value)
+                    || (matches!(base.kind, TExprKind::LoadLocal(_))
+                        && crate::opt::fold::is_local_only_expr(index));
                 if self.opt_enabled && safe_reorder && self.can_resolve_base_and_idx(base, index) {
                     self.emit_expr(value, slot_types);
                     let breg = self.resolve_simple_base(base, "x1").unwrap();
@@ -503,7 +506,7 @@ impl Codegen {
                             self.ins(&format!("strb w0, [{}, #{}]", base_ptr, k));
                             return;
                         }
-                        if *elem_ty != Type::U8 && k >= 0 && k * 8 <= 32760 {
+                        if *elem_ty != Type::U8 && (0..=4095).contains(&k) {
                             let s = if *elem_ty == Type::Float { "str d0" } else { "str x0" };
                             self.ins(&format!("{}, [{}, #{}]", s, base_ptr, k * 8));
                             return;

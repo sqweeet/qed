@@ -125,11 +125,15 @@ impl fmt::Display for CompileError {
                 let pad = " ".repeat(line_num.len());
                 writeln!(f, "{} |", pad)?;
                 writeln!(f, "{} | {}", line_num, line_str)?;
-                let caret_offset = span.col.saturating_sub(1);
-                let caret_len = span.end.saturating_sub(span.start).max(1);
-                let max_len = line_str.len().saturating_sub(caret_offset).max(1);
-                let carets = "^".repeat(caret_len.min(max_len));
-                writeln!(f, "{} | {}{}", pad, " ".repeat(caret_offset), carets)?;
+                // Columns count Unicode scalar values, but span lengths count
+                // UTF-8 bytes. Keep tabs so the marker follows source indentation.
+                let mut chars = line_str.chars();
+                let prefix: String = chars.by_ref().take(span.col.saturating_sub(1))
+                    .map(|c| if c == '\t' { '\t' } else { ' ' })
+                    .collect();
+                let bytes = span.end.saturating_sub(span.start);
+                let width = chars.as_str().char_indices().take_while(|&(i, _)| i < bytes).count();
+                writeln!(f, "{} | {}{}", pad, prefix, "^".repeat(width.max(1)))?;
             }
         } else {
             writeln!(f, "error[{}]: {} ({})", self.code, self.message, self.file)?;

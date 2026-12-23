@@ -189,7 +189,7 @@ impl Codegen {
                             self.ins(&format!("ldrb w0, [{}, #{}]", base_ptr, k));
                             return;
                         }
-                        if *elem_ty != Type::U8 && k >= 0 && k * 8 <= 32760 {
+                        if *elem_ty != Type::U8 && (0..=4095).contains(&k) {
                             let l = if *elem_ty == Type::Float { "ldr d0" } else { "ldr x0" };
                             self.ins(&format!("{}, [{}, #{}]", l, base_ptr, k * 8));
                             return;
@@ -314,20 +314,7 @@ impl Codegen {
                     self.line(&format!("{}:", ok_lbl));
                 }
                 let stride = elem_ty.size_bytes_with(&self.layouts);
-                if let Some(a_slot) = arena_slot {
-                    if stride == 8 {
-                        self.ins("lsl x1, x0, #3");
-                    } else if stride == 1 {
-                        self.ins("mov x1, x0");
-                    } else {
-                        self.emit_load_imm("x10", stride as i64);
-                        self.ins("mul x1, x0, x10");
-                    }
-                    self.emit_arena_alloc_call(*a_slot);
-                } else {
-                    self.emit_load_imm("x1", stride as i64);
-                    self.ins("bl _calloc");
-                }
+                self.emit_array_alloc(stride, *arena_slot);
             }
             TExprKind::MakeSlice {
                 elem_ty,
@@ -345,26 +332,15 @@ impl Codegen {
                 }
                 self.ins("str x0, [sp, #-16]!");
                 let stride = elem_ty.size_bytes_with(&self.layouts);
+                self.emit_array_alloc(stride, *arena_slot);
+                self.ins("str x0, [sp, #-16]!");
                 if let Some(a_slot) = arena_slot {
-                    if stride == 8 {
-                        self.ins("lsl x1, x0, #3");
-                    } else if stride == 1 {
-                        self.ins("mov x1, x0");
-                    } else {
-                        self.emit_load_imm("x10", stride as i64);
-                        self.ins("mul x1, x0, x10");
-                    }
-                    self.emit_arena_alloc_call(*a_slot);
-                    self.ins("str x0, [sp, #-16]!");
                     self.ins("mov x1, #16");
                     self.emit_arena_alloc_call(*a_slot);
                 } else {
-                    self.emit_load_imm("x1", stride as i64);
-                    self.ins("bl _calloc");
-                    self.ins("str x0, [sp, #-16]!");
                     self.ins("mov x0, #1");
                     self.ins("mov x1, #16");
-                    self.ins("bl _calloc");
+                    self.emit_checked_calloc();
                 }
                 self.ins("ldr x1, [sp], #16");
                 self.ins("ldr x2, [sp], #16");
@@ -378,6 +354,10 @@ impl Codegen {
             } => {
                 let n = elems.len() as i64;
                 let stride = elem_ty.size_bytes_with(&self.layouts) as i64;
+                if n.max(1) > i64::MAX / stride {
+                    self.emit_trap_with_message("allocation size overflow");
+                    return;
+                }
                 if elem_ty.is_value_aggregate(&self.layouts) {
                     if let Some(a_slot) = arena_slot {
                         self.emit_load_imm("x1", (n.max(1)) * stride);
@@ -385,7 +365,7 @@ impl Codegen {
                     } else {
                         self.emit_load_imm("x0", n.max(1));
                         self.emit_load_imm("x1", stride);
-                        self.ins("bl _calloc");
+                        self.emit_checked_calloc();
                     }
                     self.ins("str x0, [sp, #-16]!");
                     for (i, e) in elems.iter().enumerate() {
@@ -407,7 +387,7 @@ impl Codegen {
                     } else {
                         self.ins("mov x0, #1");
                         self.ins("mov x1, #16");
-                        self.ins("bl _calloc");
+                        self.emit_checked_calloc();
                     }
                     self.ins("ldr x1, [sp], #16");
                     self.emit_load_imm("x2", n);
@@ -421,7 +401,7 @@ impl Codegen {
                 } else {
                     self.emit_load_imm("x0", n.max(1));
                     self.emit_load_imm("x1", stride);
-                    self.ins("bl _calloc");
+                    self.emit_checked_calloc();
                 }
                 self.ins("str x0, [sp, #-16]!");
 
@@ -453,7 +433,7 @@ impl Codegen {
                 } else {
                     self.ins("mov x0, #1");
                     self.ins("mov x1, #16");
-                    self.ins("bl _calloc");
+                    self.emit_checked_calloc();
                 }
                 self.ins("ldr x1, [sp], #16");
                 self.emit_load_imm("x2", n);
@@ -507,7 +487,7 @@ impl Codegen {
                 } else {
                     self.ins("mov x0, #1");
                     self.emit_load_imm("x1", *size_bytes as i64);
-                    self.ins("bl _calloc");
+                    self.emit_checked_calloc();
                 }
                 self.ins("str x0, [sp, #-16]!");
                 for (offset, fty, fexpr) in field_inits {
@@ -793,18 +773,18 @@ impl Codegen {
                         if lhs.ty == Type::Int
                             && self.opt_enabled
                             && imm > 2
-                            && (((imm + 1) as u64).is_power_of_two()
-                                || ((imm - 1) as u64).is_power_of_two()) =>
+                            && ((imm as u64 + 1).is_power_of_two()
+                                || (imm as u64 - 1).is_power_of_two()) =>
                     {
                         let lr = lreg.unwrap_or_else(|| {
                             self.emit_expr(lhs, slot_types);
                             "x0".to_string()
                         });
-                        if ((imm - 1) as u64).is_power_of_two() {
-                            let sh = ((imm - 1) as u64).trailing_zeros();
+                        if (imm as u64 - 1).is_power_of_two() {
+                            let sh = (imm as u64 - 1).trailing_zeros();
                             self.ins(&format!("add x0, {}, {}, lsl #{}", lr, lr, sh));
                         } else {
-                            let sh = ((imm + 1) as u64).trailing_zeros();
+                            let sh = (imm as u64 + 1).trailing_zeros();
                             self.ins(&format!("lsl x9, {}, #{}", lr, sh));
                             self.ins(&format!("sub x0, x9, {}", lr));
                         }

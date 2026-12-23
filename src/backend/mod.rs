@@ -1,18 +1,15 @@
 mod adapters;
+pub(crate) mod output;
 pub mod arm64;
 pub mod x86_64;
 pub mod x86_64_win;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::diagnostics::CompileError;
 use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFunction, TStmt};
 use std::collections::HashMap;
-
-static TMP_ASM_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -255,33 +252,18 @@ pub fn link_binary(
     strip: bool,
     native: crate::syntax::loader::NativeModules,
 ) -> Result<(), CompileError> {
-    let asm_path = match keep_asm_path {
-        Some(p) => p.to_path_buf(),
-        None => {
-            let pid = std::process::id();
-            let seq = TMP_ASM_COUNTER.fetch_add(1, Ordering::SeqCst);
-            let stem = entry_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("qed_out");
-            std::env::temp_dir().join(format!("{}_{}_{}.s", stem, pid, seq))
-        }
-    };
-
-    fs::write(&asm_path, asm).map_err(|e| {
-        CompileError::new(
-            "E0500",
-            asm_path.display().to_string(),
-            format!("failed to write assembly file: {}", e),
-        )
-    })?;
-
-    let adapters = adapters::sources(native).map_err(|err| {
-        if keep_asm_path.is_none() {
-            let _ = fs::remove_file(&asm_path);
-        }
-        err
-    })?;
+    output::check_link_paths(entry_path, extra_c_files, output_bin, keep_asm_path)?;
+    // Give each invocation its own assembler input, even if several builds
+    // export assembly to the same path.
+    let assembly = output::Staged::new(&std::env::temp_dir(), "s", asm.as_bytes())?;
+    if let Some(path) = keep_asm_path {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        output::Staged::new(dir, "s", asm.as_bytes())?.publish(path)?;
+    }
+    let dir = output_bin.parent().unwrap_or(Path::new("."));
+    let ext = if target == Target::X86_64Windows { "exe" } else { "bin" };
+    let binary = output::Staged::new(dir, ext, &[])?;
+    let adapters = adapters::sources(native)?;
 
     let mut cmd = match target {
         Target::Arm64Macos => {
@@ -310,12 +292,12 @@ pub fn link_binary(
         }
     };
 
-    cmd.arg(&asm_path);
+    cmd.arg(assembly.path());
     cmd.args(&adapters);
     for cfile in extra_c_files {
         cmd.arg(cfile);
     }
-    cmd.arg("-o").arg(output_bin);
+    cmd.arg("-o").arg(binary.path());
     // On Linux ELF, library flags like `-lm` must appear AFTER object/source files!
     let mut has_curl_flag = false;
     for flag in link_flags {
@@ -329,19 +311,12 @@ pub fn link_binary(
     }
 
     let output = cmd.output().map_err(|e| {
-        if keep_asm_path.is_none() {
-            let _ = fs::remove_file(&asm_path);
-        }
         CompileError::new(
             "E0501",
             "linker",
             format!("failed to invoke system C compiler/linker: {}", e),
         )
     })?;
-
-    if keep_asm_path.is_none() {
-        let _ = fs::remove_file(&asm_path);
-    }
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -361,5 +336,5 @@ pub fn link_binary(
         return Err(err);
     }
 
-    Ok(())
+    binary.publish(output_bin)
 }

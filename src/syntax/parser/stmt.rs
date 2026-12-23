@@ -68,6 +68,10 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_stmt(&mut self) -> Result<Stmt, CompileError> {
+        self.nested(Self::parse_stmt_inner)
+    }
+
+    fn parse_stmt_inner(&mut self) -> Result<Stmt, CompileError> {
         match self.peek_kind() {
             TokenKind::Let => self.parse_let_stmt(true),
             TokenKind::Prove => self.parse_prove_stmt(),
@@ -269,7 +273,7 @@ impl<'a> Parser<'a> {
         let then_block = self.parse_block()?;
         let else_branch = if self.eat(&TokenKind::Else) {
             if self.check(&TokenKind::If) {
-                Some(ElseBranch::ElseIf(Box::new(self.parse_if_stmt()?)))
+                Some(ElseBranch::ElseIf(Box::new(self.nested(Self::parse_if_stmt)?)))
             } else {
                 Some(ElseBranch::Else(self.parse_block()?))
             }

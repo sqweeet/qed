@@ -66,7 +66,7 @@ pub fn load_program_with_project(
         project,
         native: NativeModules::default(),
     };
-    loader.load_module(entry_path, None)?;
+    loader.load_module(entry_path, None, 0)?;
     Ok(Program {
         modules: loader.modules,
         uses_std_net: loader.native.net,
@@ -86,6 +86,7 @@ impl<'a> Loader<'a> {
         &mut self,
         path: &Path,
         from_err: Option<(&str, &str, Span)>,
+        depth: usize,
     ) -> Result<usize, CompileError> {
         let canonical = fs::canonicalize(path).map_err(|_| {
             let msg = format!("cannot find module file '{}'", path.display());
@@ -101,6 +102,14 @@ impl<'a> Loader<'a> {
             return Ok(existing_id);
         }
 
+        // Already-loaded modules (including back edges) do not recurse.
+        if let Some((file, src, span)) = from_err {
+            if depth >= 256 {
+                return Err(CompileError::with_span(
+                    "E0254", file, src, span, "import chain exceeds the limit of 256 modules",
+                ));
+            }
+        }
         let display_name = canonical
             .file_name()
             .and_then(|s| s.to_str())
@@ -164,7 +173,7 @@ impl<'a> Loader<'a> {
                 self.native.include(&imp.target);
             }
             let target_id =
-                self.load_module(&target_path, Some((&display_name, &source, imp.span)))?;
+                self.load_module(&target_path, Some((&display_name, &source, imp.span)), depth + 1)?;
             if let Some(ref alias) = imp.alias {
                 resolved_imports.insert(alias.clone(), target_id);
             }

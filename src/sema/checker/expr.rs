@@ -359,18 +359,24 @@ impl<'a> FnChecker<'a> {
         expr: &Expr,
         expected: Option<&Type>,
     ) -> Result<TExpr, CompileError> {
-        if let Some(Type::Enum(key, _)) = expected {
+        if let Some(expected_ty @ Type::Enum(key, _)) = expected {
             if let Some(edef) = self.find_enum_def_by_key(key).cloned() {
                 if edef.is_data {
-                    if let Some((ename, variant, payload_arg, shape_span)) =
-                        self.data_enum_ctor_shape(expr)
+                    if let Some((ename, variant, args, shape_span)) =
+                        self.data_enum_ctor_shape(expr, &edef)?
                     {
                         if ename == edef.display_name {
+                            if args.len() > 1 {
+                                return Err(self.err(
+                                    "E0318", shape_span,
+                                    format!("variant '{ename}.{variant}' accepts at most one payload argument, got {}", args.len()),
+                                ));
+                            }
                             return self.build_data_enum_ctor(
                                 &edef,
-                                expected.unwrap().clone(),
+                                expected_ty.clone(),
                                 &variant,
-                                payload_arg,
+                                args.first(),
                                 shape_span,
                             );
                         } else if self.find_data_enum_by_display(&ename).is_some() {
@@ -390,50 +396,47 @@ impl<'a> FnChecker<'a> {
         self.check_expr(expr)
     }
 
+    // A qualified name must refer to the expected declaration's module.
+    // Unqualified names still use contextual generic inference.
+    pub(super) fn data_enum_base(
+        &self,
+        base: &Expr,
+        expected: &EnumDef,
+    ) -> Result<Option<String>, CompileError> {
+        match &base.kind {
+            ExprKind::Var(ident) if self.lookup_var(ident).is_none() => Ok(Some(ident.clone())),
+            ExprKind::FieldAccess { base: module, field } => {
+                let ExprKind::Var(alias) = &module.kind else { return Ok(None) };
+                if self.lookup_var(alias).is_some() {
+                    return Ok(None);
+                }
+                let Some(id) = self.module.imports.get(alias) else { return Ok(None) };
+                if *field == expected.display_name
+                    && !expected.canonical_key.starts_with(&format!("m{id}::"))
+                {
+                    return Err(self.err(
+                        "E0301", base.span,
+                        format!("enum '{alias}.{field}' belongs to a different module than the expected enum"),
+                    ));
+                }
+                Ok(Some(field.clone()))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn data_enum_ctor_shape<'e>(
         &self,
         expr: &'e Expr,
-    ) -> Option<(String, String, Option<&'e Expr>, Span)> {
-        match &expr.kind {
-            ExprKind::FieldAccess { base, field } => {
-                let ename = match &base.kind {
-                    ExprKind::Var(ident) if self.lookup_var(ident).is_none() => ident.clone(),
-                    ExprKind::FieldAccess { base: mb, field: en } => match &mb.kind {
-                        ExprKind::Var(alias)
-                            if self.lookup_var(alias).is_none()
-                                && self.module.imports.contains_key(alias) =>
-                        {
-                            en.clone()
-                        }
-                        _ => return None,
-                    },
-                    _ => return None,
-                };
-                Some((ename, field.clone(), None, expr.span))
-            }
-            ExprKind::MethodCall { base, name, args, .. } => {
-                let ename = match &base.kind {
-                    ExprKind::Var(ident) if self.lookup_var(ident).is_none() => ident.clone(),
-                    ExprKind::FieldAccess { base: mb, field: en } => match &mb.kind {
-                        ExprKind::Var(alias)
-                            if self.lookup_var(alias).is_none()
-                                && self.module.imports.contains_key(alias) =>
-                        {
-                            en.clone()
-                        }
-                        _ => return None,
-                    },
-                    _ => return None,
-                };
-                let payload = if args.len() == 1 {
-                    Some(&args[0])
-                } else {
-                    None
-                };
-                Some((ename, name.clone(), payload, expr.span))
-            }
-            _ => None,
-        }
+        expected: &EnumDef,
+    ) -> Result<Option<(String, String, &'e [Expr], Span)>, CompileError> {
+        let (base, variant, args) = match &expr.kind {
+            ExprKind::FieldAccess { base, field } => (base, field, &[][..]),
+            ExprKind::MethodCall { base, name, args, .. } => (base, name, args.as_slice()),
+            _ => return Ok(None),
+        };
+        Ok(self.data_enum_base(base, expected)?
+            .map(|name| (name, variant.clone(), args, expr.span)))
     }
 
     fn build_data_enum_ctor(
