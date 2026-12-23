@@ -8,7 +8,11 @@ fn main() -> int {
     let a = math.abs_val(-42);
     prove(a >= 0);
 
-    let q = math.safe_div(100, a + 1); // a >= 0 => a + 1 >= 1 => a + 1 != 0!
+    // Guard the i64 upper edge before forming a + 1 (no false overflow proof).
+    let q = 0;
+    if a < 9223372036854775807 {
+        q = math.safe_div(100, a + 1); // 0 <= a < MAX => a + 1 >= 1 and fits i64
+    }
     let c = math.count_up(10);
     prove(c == 10);
 

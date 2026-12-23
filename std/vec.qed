@@ -22,6 +22,9 @@ impl<T> Vec<T> {
             return;
         }
         if len >= cap {
+            if cap > 4611686018427387903 {
+                return;
+            }
             let new_cap = cap * 2;
             if new_cap <= 0 {
                 return;

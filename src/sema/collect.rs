@@ -156,7 +156,7 @@ fn eval_const_expr(
         ExprKind::Unary { op, expr: inner } => {
             let v = eval_const_expr(module, inner, consts)?;
             match (op, v) {
-                (UnaryOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(-n)),
+                (UnaryOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(n.wrapping_neg())),
                 (UnaryOp::Neg, ConstVal::Float(f)) => Ok(ConstVal::Float(-f)),
                 (UnaryOp::BitNot, ConstVal::Int(n)) => Ok(ConstVal::Int(!n)),
                 (UnaryOp::Not, ConstVal::Bool(b)) => Ok(ConstVal::Bool(!b)),
@@ -177,8 +177,8 @@ fn eval_const_expr(
                     BinOp::Add => Ok(ConstVal::Int(a.wrapping_add(b))),
                     BinOp::Sub => Ok(ConstVal::Int(a.wrapping_sub(b))),
                     BinOp::Mul => Ok(ConstVal::Int(a.wrapping_mul(b))),
-                    BinOp::Div if b != 0 => Ok(ConstVal::Int(a / b)),
-                    BinOp::Mod if b != 0 => Ok(ConstVal::Int(a % b)),
+                    BinOp::Div if b != 0 => Ok(ConstVal::Int(a.wrapping_div(b))),
+                    BinOp::Mod if b != 0 => Ok(ConstVal::Int(a.wrapping_rem(b))),
                     BinOp::BitAnd => Ok(ConstVal::Int(a & b)),
                     BinOp::BitOr => Ok(ConstVal::Int(a | b)),
                     BinOp::BitXor => Ok(ConstVal::Int(a ^ b)),

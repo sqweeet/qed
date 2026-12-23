@@ -792,13 +792,34 @@ impl Codegen {
             BinOp::Sub => self.ins("sub rax, rcx"),
             BinOp::Mul => self.ins("imul rax, rcx"),
             BinOp::Div => {
+                let general = self.next_label("div_general");
+                let done = self.next_label("div_done");
+                self.ins("movabs r10, -9223372036854775808");
+                self.ins("cmp rcx, -1");
+                self.ins(&format!("jne {}", general));
+                self.ins("cmp rax, r10");
+                self.ins(&format!("jne {}", general));
+                self.ins(&format!("jmp {}", done));
+                self.line(&format!("{}:", general));
                 self.ins("cqo");
                 self.ins("idiv rcx");
+                self.line(&format!("{}:", done));
             }
             BinOp::Mod => {
+                let general = self.next_label("mod_general");
+                let done = self.next_label("mod_done");
+                self.ins("movabs r10, -9223372036854775808");
+                self.ins("cmp rcx, -1");
+                self.ins(&format!("jne {}", general));
+                self.ins("cmp rax, r10");
+                self.ins(&format!("jne {}", general));
+                self.ins("xor eax, eax");
+                self.ins(&format!("jmp {}", done));
+                self.line(&format!("{}:", general));
                 self.ins("cqo");
                 self.ins("idiv rcx");
                 self.ins("mov rax, rdx");
+                self.line(&format!("{}:", done));
             }
             BinOp::BitAnd => self.ins("and rax, rcx"),
             BinOp::BitOr => self.ins("or rax, rcx"),

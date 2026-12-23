@@ -81,8 +81,8 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 
 ## 4. Formal Verification (Built-in SMT-lite Prover)
 - `requires <bool>` / `ensures <bool>` (using `result` and `result.len` for slices) / `invariant <bool>` (checked on entry, fallthrough, AND `continue;`) / `prove(<bool>);`. `assert(cond, ...)` injects `cond` as a path fact.
-- Models linear integer arithmetic, constant-divisor `/ k`, `% k`, `>> k` (for non-negative dividends), branch-correlated `if/else` joins, `arr.len >= 0`, and fresh symbolic vars for struct-field reads (`let cap = self.cap; if cap > 0 { ... }`).
-- Integer `/` and `%` automatically verify `divisor != 0` (`E0404`).
+- Models linear integer arithmetic with machine `int` semantics: `+`, `-`, `*`, unary `-` wrap modulo 2^64 (two's complement i64), and linear arithmetic is used only when the result range is proven on the current path. `int` contracts must account for i64 bounds (`MIN`/`MAX`); constant-divisor `/ k`, `% k`, `>> k` (for non-negative dividends), branch-correlated `if/else` joins, `arr.len >= 0` (with the allocation-element-size upper bound), and fresh symbolic vars for struct-field reads are supported.
+- Integer `/` and `%` automatically verify `divisor != 0` (`E0404`). Division truncates toward zero, `MIN / -1 == MIN`, and `MIN % -1 == 0` on every target.
 - Indexing a safe slice `arr[i]` automatically verifies `0 <= i && i < arr.len` (`E0405`); `make T[n]` / `new T[n]` automatically verify `n >= 0` (`E0405`); dereferencing a statically known `null` pointer fails with `E0409`.
 - Hybrid mode (default): disproven obligations fail with a counterexample; unprovable ones get fast runtime checks. `--strict` requires 100% static proofs.
 

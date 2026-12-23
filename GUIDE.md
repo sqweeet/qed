@@ -27,6 +27,7 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 - **Semicolons are required** at the end of statements (`let`, assignments, expressions, `return`, `break`, `continue`, `import`, `const`, `extern fn`, struct fields).
 - **Comments:** single-line `// ...` and block `/* ... */`.
 - **Integer literals (`int`):** decimal (`42`, `1_000_000`), hex (`0xFF_00`), binary (`0b1010_0101`).
+- **Machine `int` arithmetic** is wrapping signed 64-bit: `+`, `-`, `*`, unary `-` wrap modulo 2^64; `/` truncates toward zero, `MIN / -1 == MIN`, `MIN % -1 == 0`; division by zero is verified (`E0404`).
 - **Float literals (`float`):** `3.14`, `1e-5`, `2.5e3`.
 - **Character literals (`int`):** `'a'`, `'\n'`, `'\r'`, `'\t'`, `'\\'`, `'\''`, `'\0'` (evaluates to ASCII byte value as `int`).
 - **Boolean literals (`bool`):** `true`, `false`.
@@ -391,6 +392,7 @@ fn clamp(x: int, lo: int, hi: int) -> int
 
 Even without writing contracts, the prover automatically checks:
 - **Division / modulo by zero (`E0404`):** `divisor != 0` on `/` and `%`.
+- **Machine integer bounds:** fresh `int`s, call results, and slice lengths carry i64 range facts; linear arithmetic is only retained when the operation's result range is proven on the current path, otherwise contracts become `Unknown`/strict errors rather than false proofs. Use `requires x < 9223372036854775807` before `x + 1` when no path bound is available.
 - **Slice bounds (`E0405`):** `0 <= i && i < arr.len` on `arr[i]`.
 - **Non-negative allocation size (`E0405`):** `n >= 0` on `make T[n]` and `new T[n]`.
 - **Null pointer dereference (`E0409`):** indexing or accessing fields on a statically known `null` pointer.

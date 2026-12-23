@@ -1,6 +1,6 @@
 // QED Standard Library: Strings (C-compatible UTF-8 / byte helpers)
 
-extern fn strlen(s: str) -> int ensures result >= 0;
+extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
 extern fn strcmp(a: str, b: str) -> i32;
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 extern fn strstr(haystack: str, needle: str) -> ptr;
@@ -28,6 +28,9 @@ fn byte_at(s: str, i: int) -> u8 {
 fn concat(a: str, b: str) -> str {
     let la = strlen(a);
     let lb = strlen(b);
+    if la > 4611686018427387903 || lb > 4611686018427387903 {
+        return "";
+    }
     let buf = new u8[la + lb + 1];
     memcpy(buf as ptr, a as ptr, la);
     let b_bytes = b as *u8;

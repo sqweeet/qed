@@ -10,11 +10,146 @@ use crate::syntax::ast::{BinOp, Type, UnaryOp};
 
 use super::{FnVerifier, SymState, SymVal};
 
+const I64_MIN: i128 = i64::MIN as i128;
+const I64_MAX: i128 = i64::MAX as i128;
+
+fn wrap_i64(v: i128) -> i128 {
+    (v as i64) as i128
+}
+
+fn lin_key(l: &LinExpr) -> String {
+    format!("{:?}", l)
+}
+
+fn val_key(v: &SymVal) -> Option<String> {
+    match v {
+        SymVal::Lin(l) => Some(format!("L{}", lin_key(l))),
+        SymVal::Term(k) => Some(k.clone()),
+        _ => None,
+    }
+}
+
+fn op_key(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Mod => "%",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        _ => "?",
+    }
+}
+
 impl<'a> FnVerifier<'a> {
     pub(super) fn eval_bool_pure(&mut self, expr: &TExpr, state: &SymState) -> Form {
         match self.eval_expr_pure(expr, state) {
             SymVal::Bool(f) => f,
             _ => Form::Opaque,
+        }
+    }
+
+    fn proven_in(&self, state: &SymState, goal: &Form) -> bool {
+        matches!(
+            prove_implication(&state.path_conds, state.has_opaque_assumption, goal),
+            ProveOutcome::Proven
+        )
+    }
+
+    fn in_i64_range(&self, e: &LinExpr, state: &SymState) -> bool {
+        let Some(hi) = e.sub(&LinExpr::constant(I64_MAX)) else {
+            return false;
+        };
+        let Some(lo) = LinExpr::constant(I64_MIN).sub(e) else {
+            return false;
+        };
+        self.proven_in(state, &Form::Le(LinIneq { expr: hi }))
+            && self.proven_in(state, &Form::Le(LinIneq { expr: lo }))
+    }
+
+    fn int_neg(&self, v: SymVal, state: &SymState) -> SymVal {
+        match v {
+            SymVal::Lin(l) => {
+                let key = val_key(&SymVal::Lin(l.clone()));
+                if let Some(c) = l.as_const() {
+                    return SymVal::Lin(LinExpr::constant(wrap_i64(-c)));
+                }
+                if let Some(neg) = l.scale(-1) {
+                    if self.in_i64_range(&neg, state) {
+                        return SymVal::Lin(neg);
+                    }
+                }
+                key.map(|k| SymVal::Term(format!("(neg{})", k)))
+                    .unwrap_or(SymVal::Opaque)
+            }
+            SymVal::Term(k) => SymVal::Term(format!("(neg{})", k)),
+            _ => SymVal::Opaque,
+        }
+    }
+
+    fn int_arith(&self, op: BinOp, lv: SymVal, rv: SymVal, state: &SymState) -> SymVal {
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                if let (SymVal::Lin(a), SymVal::Lin(b)) = (&lv, &rv) {
+                    if let (Some(ca), Some(cb)) = (a.as_const(), b.as_const()) {
+                        let c = match op {
+                            BinOp::Add => ca.wrapping_add(cb),
+                            BinOp::Sub => ca.wrapping_sub(cb),
+                            BinOp::Mul => ca.wrapping_mul(cb),
+                            _ => unreachable!(),
+                        };
+                        return SymVal::Lin(LinExpr::constant(wrap_i64(c)));
+                    }
+                    let cand = match op {
+                        BinOp::Add => a.add(b),
+                        BinOp::Sub => a.sub(b),
+                        BinOp::Mul => {
+                            if let Some(c) = a.as_const() {
+                                b.scale(c)
+                            } else if let Some(c) = b.as_const() {
+                                a.scale(c)
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(e) = cand {
+                        if self.in_i64_range(&e, state) {
+                            return SymVal::Lin(e);
+                        }
+                    }
+                }
+                if let (Some(ka), Some(kb)) = (val_key(&lv), val_key(&rv)) {
+                    let (ka, kb) = if matches!(op, BinOp::Add | BinOp::Mul) && ka > kb {
+                        (kb, ka)
+                    } else {
+                        (ka, kb)
+                    };
+                    return SymVal::Term(format!("({}{}{})", ka, op_key(op), kb));
+                }
+                SymVal::Opaque
+            }
+            BinOp::Div | BinOp::Mod => {
+                if let (SymVal::Lin(a), SymVal::Lin(b)) = (&lv, &rv) {
+                    if let (Some(ca), Some(cb)) = (a.as_const(), b.as_const()) {
+                        if cb != 0 {
+                            let c = if op == BinOp::Div {
+                                ca / cb
+                            } else {
+                                ca % cb
+                            };
+                            return SymVal::Lin(LinExpr::constant(wrap_i64(c)));
+                        }
+                    }
+                }
+                if let (Some(ka), Some(kb)) = (val_key(&lv), val_key(&rv)) {
+                    return SymVal::Term(format!("({}{}{})", ka, op_key(op), kb));
+                }
+                SymVal::Opaque
+            }
+            _ => SymVal::Opaque,
         }
     }
 
@@ -32,11 +167,24 @@ impl<'a> FnVerifier<'a> {
             },
             TExprKind::Unary { op, expr: inner } => {
                 let v = self.eval_expr_pure(inner, state);
-                match (op, v) {
-                    (UnaryOp::Neg, SymVal::Lin(l)) => {
-                        l.scale(-1).map(SymVal::Lin).unwrap_or(SymVal::Opaque)
+                match op {
+                    UnaryOp::Neg => {
+                        if expr.ty == Type::Int {
+                            self.int_neg(v, state)
+                        } else {
+                            match v {
+                                SymVal::Lin(l) => l
+                                    .scale(-1)
+                                    .map(SymVal::Lin)
+                                    .unwrap_or(SymVal::Opaque),
+                                _ => SymVal::Opaque,
+                            }
+                        }
                     }
-                    (UnaryOp::Not, SymVal::Bool(f)) => SymVal::Bool(f.negate()),
+                    UnaryOp::Not => match v {
+                        SymVal::Bool(f) => SymVal::Bool(f.negate()),
+                        _ => SymVal::Opaque,
+                    },
                     _ => SymVal::Opaque,
                 }
             }
@@ -50,7 +198,13 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
                 let rv = self.eval_expr_pure(rhs, state);
-                self.combine_binary(*op, lv, rv)
+                if expr.ty == Type::Int
+                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod)
+                {
+                    self.int_arith(*op, lv, rv, state)
+                } else {
+                    self.combine_binary(*op, lv, rv)
+                }
             }
             _ => SymVal::Opaque,
         }
@@ -85,12 +239,25 @@ impl<'a> FnVerifier<'a> {
             }
             TExprKind::Unary { op, expr: inner } => {
                 let v = self.eval_expr(inner, state)?;
-                match (*op, v) {
-                    (UnaryOp::Neg, SymVal::Lin(l)) => {
-                        Ok(l.scale(-1).map(SymVal::Lin).unwrap_or(SymVal::Opaque))
+                match *op {
+                    UnaryOp::Neg => {
+                        if ty == Type::Int {
+                            Ok(self.int_neg(v, &state))
+                        } else {
+                            Ok(match v {
+                                SymVal::Lin(l) => l
+                                    .scale(-1)
+                                    .map(SymVal::Lin)
+                                    .unwrap_or(SymVal::Opaque),
+                                _ => SymVal::Opaque,
+                            })
+                        }
                     }
-                    (UnaryOp::Not, SymVal::Bool(f)) => Ok(SymVal::Bool(f.negate())),
-                    (UnaryOp::BitNot, _) | _ => Ok(SymVal::Opaque),
+                    UnaryOp::Not => Ok(match v {
+                        SymVal::Bool(f) => SymVal::Bool(f.negate()),
+                        _ => SymVal::Opaque,
+                    }),
+                    UnaryOp::BitNot => Ok(SymVal::Opaque),
                 }
             }
             TExprKind::Binary {
@@ -231,7 +398,14 @@ impl<'a> FnVerifier<'a> {
                         }
                     }
                 }
-                Ok(self.combine_binary(*op, lv, rv))
+                let result = if ty == Type::Int
+                    && matches!(*op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod)
+                {
+                    self.int_arith(*op, lv, rv, &state)
+                } else {
+                    self.combine_binary(*op, lv, rv)
+                };
+                Ok(result)
             }
             TExprKind::Cast { expr: inner, .. } => {
                 self.eval_expr(inner, state)?;
@@ -280,10 +454,14 @@ impl<'a> FnVerifier<'a> {
                     SymVal::Slice(len_expr) => Ok(SymVal::Lin(len_expr)),
                     _ => {
                         let s = self.fresh_sym("__slice_field_len".to_string());
-                        if let Some(neg_l) = LinExpr::var(s).scale(-1) {
+                        let l = LinExpr::var(s);
+                        if let Some(neg_l) = l.scale(-1) {
                             state.assume(Form::Le(LinIneq { expr: neg_l }));
                         }
-                        Ok(SymVal::Lin(LinExpr::var(s)))
+                        if let Some(ub) = l.sub(&LinExpr::constant(I64_MAX)) {
+                            state.assume(Form::Le(LinIneq { expr: ub }));
+                        }
+                        Ok(SymVal::Lin(l))
                     }
                 }
             }
@@ -295,10 +473,14 @@ impl<'a> FnVerifier<'a> {
             TExprKind::StrLen { expr: inner } => {
                 self.eval_expr(inner, state)?;
                 let s = self.fresh_sym("__str_len".to_string());
-                if let Some(neg_l) = LinExpr::var(s).scale(-1) {
+                let l = LinExpr::var(s);
+                if let Some(neg_l) = l.scale(-1) {
                     state.assume(Form::Le(LinIneq { expr: neg_l }));
                 }
-                Ok(SymVal::Lin(LinExpr::var(s)))
+                if let Some(ub) = l.sub(&LinExpr::constant(I64_MAX)) {
+                    state.assume(Form::Le(LinIneq { expr: ub }));
+                }
+                Ok(SymVal::Lin(l))
             }
             TExprKind::StrBuild { parts, .. } => {
                 for p in parts.iter_mut() {
@@ -326,10 +508,14 @@ impl<'a> FnVerifier<'a> {
                     SymVal::Lin(l) => Ok(SymVal::Slice(l)),
                     _ => {
                         let s = self.fresh_sym("__slice_len".to_string());
-                        if let Some(neg_l) = LinExpr::var(s).scale(-1) {
+                        let l = LinExpr::var(s);
+                        if let Some(neg_l) = l.scale(-1) {
                             state.assume(Form::Le(LinIneq { expr: neg_l }));
                         }
-                        Ok(SymVal::Slice(LinExpr::var(s)))
+                        if let Some(ub) = l.sub(&LinExpr::constant(I64_MAX)) {
+                            state.assume(Form::Le(LinIneq { expr: ub }));
+                        }
+                        Ok(SymVal::Slice(l))
                     }
                 }
             }
@@ -782,6 +968,11 @@ impl<'a> FnVerifier<'a> {
                     )),
                     _ => SymVal::Bool(Form::Opaque),
                 },
+                (SymVal::Term(a), SymVal::Term(b)) => SymVal::Bool(if a == b {
+                    Form::True
+                } else {
+                    Form::Opaque
+                }),
                 _ => SymVal::Bool(Form::Opaque),
             },
             BinOp::Neq => match (lv, rv) {
@@ -795,6 +986,11 @@ impl<'a> FnVerifier<'a> {
                     )),
                     _ => SymVal::Bool(Form::Opaque),
                 },
+                (SymVal::Term(a), SymVal::Term(b)) => SymVal::Bool(if a == b {
+                    Form::False
+                } else {
+                    Form::Opaque
+                }),
                 _ => SymVal::Bool(Form::Opaque),
             },
             BinOp::And => match (lv, rv) {

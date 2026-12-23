@@ -2579,3 +2579,98 @@ fn assert_eq_helper(report: &qed::prover::report::VerificationReport, runtime: u
     assert_eq!(report.runtime_count(), runtime);
     assert_eq!(report.disproven_count(), 0);
 }
+
+#[test]
+fn test_wrapping_i64_semantics_and_sound_contracts() {
+    let dir = temp_test_dir("wrapping_i64");
+    let max = i64::MAX;
+    let min = i64::MIN;
+    fs::write(
+        dir.join("grid.qed"),
+        format!(
+            r#"
+fn main() {{
+    let xs = [(-9223372036854775807 - 1), -9223372036854775807, -3, -1, 0, 1, 3, 9223372036854775806, 9223372036854775807];
+    for x in xs {{ for y in xs {{ println(x + y, x - y, x * y, -x); }} }}
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "grid.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    let points = [min, min + 1, -3, -1, 0, 1, 3, max - 1, max];
+    let mut expected = String::new();
+    for &x in &points {
+        for &y in &points {
+            expected.push_str(&format!(
+                "{} {} {} {}\n",
+                x.wrapping_add(y),
+                x.wrapping_sub(y),
+                x.wrapping_mul(y),
+                x.wrapping_neg()
+            ));
+        }
+    }
+    assert_eq!(out, expected);
+
+    fs::write(
+        dir.join("inc_bad.qed"),
+        "fn inc(x: int) -> int ensures result > x { return x + 1; }\nfn main() {}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("inc_bad.qed"), VerifyMode::Strict, true)
+        .expect_err("overflowing increment contract must not be proven");
+    assert_eq!(err.code, "E0401");
+
+    fs::write(
+        dir.join("good.qed"),
+        r#"
+fn inc(x: int) -> int requires x < 9223372036854775807 ensures result > x { return x + 1; }
+fn same(x: int) -> int ensures result == x + 1 { return x + 1; }
+fn main() { println(inc(9223372036854775806), same(9223372036854775807)); }
+"#,
+    )
+    .unwrap();
+    let rep = qed::verify_file(&dir.join("good.qed"), VerifyMode::Strict, true).unwrap();
+    assert_eq!(rep.runtime_count(), 0);
+    assert_eq!(rep.disproven_count(), 0);
+    assert!(rep.obligations.iter().any(|o| o.kind == "ensures"));
+    let (code, out) = compile_and_run(&dir, "good.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, format!("{} {}\n", max, min));
+
+    fs::write(
+        dir.join("bad_prove.qed"),
+        "fn main() { prove(9223372036854775807 + 1 > 9223372036854775807); }\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("bad_prove.qed"), VerifyMode::Strict, true)
+        .expect_err("wrapping sum cannot be greater than MAX");
+    assert_eq!(err.code, "E0400");
+
+    fs::write(
+        dir.join("index.qed"),
+        "fn main() { let a = [1]; println(a[9223372036854775807 + 1]); }\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("index.qed"), VerifyMode::Strict, true)
+        .expect_err("wrapped index is out of bounds");
+    assert_eq!(err.code, "E0405");
+
+    // abs_val must reject MIN via its explicit precondition.
+    let abs_src = fs::read_to_string("examples/verified/math.qed").unwrap();
+    assert!(abs_src.contains("requires x >"));
+    fs::write(
+        dir.join("abs_min2.qed"),
+        format!(
+            "{}\nfn main() {{ println(abs_val(-9223372036854775807 - 1)); }}\n",
+            abs_src
+        ),
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("abs_min2.qed"), VerifyMode::Strict, true)
+        .expect_err("abs_val(MIN) must fail precondition/overflow proof");
+    assert_eq!(err.code, "E0402");
+    let _ = fs::remove_dir_all(&dir);
+}

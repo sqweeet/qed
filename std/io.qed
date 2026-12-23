@@ -8,7 +8,7 @@ fn write_byte(b: u8) {
 }
 
 fn read_line(max_len: int) -> str
-    requires max_len >= 0
+    requires max_len >= 0 && max_len < 9223372036854775807
 {
     let buf = new u8[max_len + 1];
     let i = 0;

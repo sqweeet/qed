@@ -14,6 +14,7 @@ extern fn floor(x: float) -> float;
 extern fn ceil(x: float) -> float;
 
 fn abs_i(x: int) -> int
+    requires x > (-9223372036854775807 - 1)
     ensures result >= 0
 {
     if x < 0 {

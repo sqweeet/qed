@@ -14,6 +14,7 @@ fn clamp(x: int, lo: int, hi: int) -> int
 }
 
 fn abs_val(x: int) -> int
+    requires x > (-9223372036854775807 - 1)
     ensures result >= 0
 {
     if x < 0 {

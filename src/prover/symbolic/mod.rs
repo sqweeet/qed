@@ -15,6 +15,9 @@ use crate::syntax::ast::Type;
 pub(super) enum SymVal {
     Lin(LinExpr),
     Bool(Form),
+    /// Exact structural identity of a wrapping `int` term whose intermediate
+    /// result may overflow i64. Equal keys denote the same pure expression.
+    Term(String),
     /// Slice with symbolic length `len >= 0`
     Slice(LinExpr),
     /// Statically known null pointer
@@ -138,7 +141,18 @@ impl<'a> FnVerifier<'a> {
         state: &mut SymState,
     ) -> SymVal {
         match ty {
-            Type::Int | Type::Enum(_, _) => SymVal::Lin(LinExpr::var(self.fresh_sym(name))),
+            Type::Int | Type::Enum(_, _) => {
+                let sym = self.fresh_sym(name);
+                let v = LinExpr::var(sym);
+                // Machine `int` is wrapping i64: every fresh value lies in [i64::MIN, i64::MAX].
+                if let Some(lo) = LinExpr::constant(i64::MIN as i128).sub(&v) {
+                    state.assume(Form::Le(LinIneq { expr: lo }));
+                }
+                if let Some(hi) = v.sub(&LinExpr::constant(i64::MAX as i128)) {
+                    state.assume(Form::Le(LinIneq { expr: hi }));
+                }
+                SymVal::Lin(v)
+            }
             Type::U8 => {
                 let sym = self.fresh_sym(name);
                 if let Some(neg_v) = LinExpr::var(sym).scale(-1) {
@@ -149,12 +163,19 @@ impl<'a> FnVerifier<'a> {
                 }
                 SymVal::Lin(LinExpr::var(sym))
             }
-            Type::Slice(_) => {
+            Type::Slice(inner) => {
                 let len_sym = self.fresh_sym(format!("{}.len", name));
-                if let Some(neg_l) = LinExpr::var(len_sym).scale(-1) {
+                let len = LinExpr::var(len_sym);
+                if let Some(neg_l) = len.scale(-1) {
                     state.assume(Form::Le(LinIneq { expr: neg_l }));
                 }
-                SymVal::Slice(LinExpr::var(len_sym))
+                // A live buffer of `len` elements must satisfy len * elem_size <= i64::MAX.
+                let elem_size = inner.elem_size_bytes().max(1) as i128;
+                let max_len = (i64::MAX as i128) / elem_size;
+                if let Some(ub) = len.sub(&LinExpr::constant(max_len)) {
+                    state.assume(Form::Le(LinIneq { expr: ub }));
+                }
+                SymVal::Slice(len)
             }
             Type::Bool => SymVal::Bool(Form::Opaque),
             _ => SymVal::Opaque,
@@ -204,6 +225,7 @@ impl<'a> FnVerifier<'a> {
                     let eval = else_s.env.get(&slot);
                     let changed = match (tval, eval) {
                         (Some(SymVal::Lin(a)), Some(SymVal::Lin(b))) => a != b,
+                        (Some(SymVal::Term(a)), Some(SymVal::Term(b))) => a != b,
                         (Some(SymVal::Slice(a)), Some(SymVal::Slice(b))) => a != b,
                         (Some(SymVal::NonNull), Some(SymVal::NonNull)) => false,
                         (Some(SymVal::Null), Some(SymVal::Null)) => false,

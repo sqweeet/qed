@@ -7,7 +7,7 @@ extern fn ftell(file: ptr) -> int;
 extern fn fread(buf: ptr, size: int, count: int, file: ptr) -> int;
 extern fn fwrite(buf: ptr, size: int, count: int, file: ptr) -> int;
 extern fn access(path: str, mode: i32) -> i32;
-extern fn strlen(s: str) -> int ensures result >= 0;
+extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
 
 const SEEK_SET: int = 0;
 const SEEK_END: int = 2;
@@ -24,7 +24,7 @@ fn read_file(path: str) -> str {
     fseek(f, 0, SEEK_END);
     let size = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if size <= 0 {
+    if size <= 0 || size >= 9223372036854775807 {
         fclose(f);
         return "";
     }
