@@ -1,0 +1,182 @@
+// Binary -- two interacting particle disks, simulated and composited on Metal.
+import gpu;
+import std.fs;
+import std.time;
+import std.str as text;
+
+const PARTICLES = 2097152;
+const WIDTH = 1920;
+const HEIGHT = 1200;
+
+struct Scene {
+    step: gpu.ComputePipeline;
+    expose: gpu.ComputePipeline;
+    bloom: gpu.ComputePipeline;
+    composite: gpu.RenderPipeline;
+    buffers: gpu.Buffer[];
+    params: float[];
+    count: int;
+    pixels: int;
+}
+
+fn scene(d: *gpu.Device, count: int, width: int, height: int) -> *Scene
+    requires count > 0 && count <= 8388608
+    // Each dimension needs at least two samples in the 1/8-size glow field.
+    requires width >= 16 && height >= 16 && width <= 4096 && height <= 4096
+    requires width % 8 == 0 && height % 8 == 0
+{
+    let path = "examples/gpu/binary.metal";
+    if !fs.exists(path) { path = "binary.metal"; }
+    let lib = d.shader_file(path);
+    let step = d.compute(lib, "advance");
+    let expose = d.compute(lib, "expose");
+    let bloom = d.compute(lib, "downsample");
+    let composite = d.render(lib, "screen", "light");
+
+    let pixels = width * height;
+    // The Metal Params struct contains four float4s. Only this block is uploaded per frame.
+    let params = [
+        0.0, 0.0, 1.0, 0.0,
+        0.5, 0.5, 0.0, 0.0,
+        0.5, 0.5, -10.0, 0.0,
+        width as float, height as float, count as float, 1.6
+    ];
+    let grains = d.zeros(count * 8);
+    let hits = d.zeros(pixels * 2);
+    let history = d.zeros(pixels * 2);
+    let glow = d.zeros((pixels / 64) * 2);
+    let uniform = d.buffer(params);
+    let buffers = [grains, hits, history, glow, uniform];
+    return new Scene {
+        step: step, expose: expose, bloom: bloom, composite: composite,
+        buffers: buffers, params: params, count: count, pixels: pixels
+    };
+}
+
+impl Scene {
+    fn frame(self, d: *gpu.Device, surface: gpu.Surface, dt: float) -> bool {
+        let p = self.params;
+        let args = self.buffers;
+        if p.len != 16 || args.len != 5 { return false; }
+        // Limit a time step after window drags and debugger pauses.
+        if dt > 0.033 { dt = 0.033; }
+        if dt < 0.001 { dt = 0.001; }
+        p[0] += dt;
+        p[1] = dt;
+        let mouse = d.input;
+        p[4] = mouse.x;
+        p[5] = mouse.y;
+        p[6] = (mouse.inside as int) as float;
+        p[7] = (mouse.down as int) as float;
+        if mouse.pressed {
+            p[8] = mouse.x;
+            p[9] = mouse.y;
+            p[10] = p[0];
+        }
+        if mouse.width > 0 && mouse.height > 0 {
+            p[15] = mouse.width as float / mouse.height as float;
+        }
+        if !d.write(args[4], p) { return false; }
+        p[2] = 0.0;
+        if !d.dispatch(self.step, args, self.count) { return false; }
+        if !d.dispatch(self.expose, args, self.pixels) { return false; }
+        if !d.dispatch(self.bloom, args, self.pixels / 64) { return false; }
+        return d.draw(surface, self.composite, args, 3);
+    }
+}
+
+fn main(argc: int, argv: *str) -> int {
+    let stress = argc > 1 && argv[1] == "--stress";
+    let next = 1;
+    if stress { next = 2; }
+    let limit = 0;
+    if argc > next {
+        if argc == next + 2 && argv[next] == "--frames" { limit = text.to_int(argv[next + 1]); }
+        if limit <= 0 {
+            println("Usage: binary [--stress] [--frames N]");
+            return 2;
+        }
+    }
+    if stress { return run(PARTICLES * 4, limit); }
+    return run(PARTICLES, limit);
+}
+
+fn frame_rate(frames: int, ms: int) -> int {
+    if ms <= 0 { return 0; }
+    return (frames * 1000 + ms / 2) / ms;
+}
+
+fn run(count: int, limit: int) -> int
+    requires count > 0 && count <= 8388608
+{
+    let d = gpu.device();
+    defer d.close();
+    let sim = scene(d, count, WIDTH, HEIGHT);
+    let window = d.window("QED  /  Binary", 1200, 750);
+    let start = time.monotonic_ms();
+    let previous = start;
+    let sample = start;
+    let frames = 0;
+    let last = 0;
+    while d.poll(window) {
+        let now = time.monotonic_ms();
+        let dt = (now - previous) as float * 0.001;
+        previous = now;
+        if !sim.frame(d, window, dt) { println(d.error()); return 1; }
+        frames += 1;
+        let elapsed = now - sample;
+        if elapsed >= 1000 {
+            let fps = frame_rate(frames - last, elapsed);
+            let title = f"QED  /  Binary     ·     {count} particles     ·     {fps} FPS";
+            if !d.set_title(window, title) { break; }
+            sample = now;
+            last = frames;
+        }
+        if limit > 0 && frames >= limit { break; }
+    }
+    if !d.wait() { println(d.error()); return 1; }
+    let duration = time.monotonic_ms() - start;
+    let fps = frame_rate(frames, duration);
+    println(f"{frames} frames, {count} particles, {duration} ms, {fps} FPS");
+    return 0;
+}
+
+test "binary renders both disks and responds to a pointer impulse" {
+    let d = gpu.device();
+    defer d.close();
+    let sim = scene(d, 8192, 320, 200);
+    let target = d.offscreen(320, 200);
+    let pixels = make u8[320 * 200 * 4];
+    let grains = make float[8192 * 8];
+    let buffers = sim.buffers;
+    assert(buffers.len == 5, "particle storage and render targets");
+    assert(sim.frame(d, target, 0.016), "initial frame");
+    assert(d.read_pixels(target, pixels), "read first frame");
+    let cold = 0;
+    let warm = 0;
+    for i in 0..64000 {
+        let r = pixels[4 * i] as int;
+        let b = pixels[4 * i + 2] as int;
+        if r > b + 75 { warm += 1; }
+        if b > r + 75 { cold += 1; }
+    }
+    assert(warm > 100 && cold > 100, "both streams must be visible");
+    assert(d.read(buffers[0], grains), "read initial particle state");
+    let before = grains[0];
+    assert(grains[5] >= 4.0 && grains[5] <= 8.0, "initialized particle lifetime");
+
+    d.input.x = 0.5;
+    d.input.y = 0.5;
+    d.input.inside = true;
+    d.input.down = true;
+    d.input.pressed = true;
+    assert(sim.frame(d, target, 0.016), "pulse");
+    d.input.pressed = false;
+    for j in 0..12 { assert(sim.frame(d, target, 0.016), "advance"); }
+    assert(d.read(buffers[0], grains), "read updated particle state");
+    assert(grains[0] != before, "simulation must advance");
+    assert(d.read(buffers[4], sim.params), "read uploaded uniforms");
+    let p = sim.params;
+    assert(p.len == 16, "parameter layout");
+    assert(p[7] == 1.0 && p[10] > 0.0 && p[10] < p[0], "pulse fired once during hold");
+}

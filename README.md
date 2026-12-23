@@ -182,7 +182,10 @@ The optional [gpu package](packages/gpu/README.md) supports Metal on Apple Silic
 ```bash
 qedc run examples/gpu/main.qed       # animated mesh, Esc to close
 qedc run examples/gpu/compute.qed    # square four numbers without opening a window
+qedc run examples/gpu/binary.qed     # steer two particle disks with the mouse
 ```
+
+In [Binary](examples/gpu/binary.qed), click for a shockwave or hold and drag to pull the particles into a vortex. Add `-- --stress` to raise the particle count from 2,097,152 to 8,388,608.
 
 ## CLI
 

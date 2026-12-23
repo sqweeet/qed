@@ -16,7 +16,8 @@ extern "qgpu_render" fn render(ctx: ptr, shader: ptr, vertex: str, fragment: str
 extern "qgpu_dispatch" fn dispatch(ctx: ptr, pipeline: ptr, buffers: ptr, n: int, threads: int) -> int;
 
 extern "qgpu_window" fn window(ctx: ptr, title: str, width: int, height: int) -> ptr;
-extern "qgpu_poll" fn poll(ctx: ptr, window: ptr) -> int;
+extern "qgpu_poll" fn poll(ctx: ptr, window: ptr, input: ptr) -> int;
+extern "qgpu_set_title" fn set_title(ctx: ptr, window: ptr, title: str) -> int;
 extern "qgpu_offscreen" fn offscreen(ctx: ptr, width: int, height: int) -> ptr;
 extern "qgpu_draw" fn draw(ctx: ptr, target: ptr, pipeline: ptr, buffers: ptr, n: int, vertices: int, clear: ptr) -> int;
 extern "qgpu_pixels" fn pixels(ctx: ptr, texture: ptr, dst: ptr, size: int) -> int;

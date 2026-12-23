@@ -2,6 +2,14 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+// Polling any window drains AppKit's shared queue. Preserve presses for
+// their own window until the caller polls that window.
+@interface QGPUWindow : NSWindow
+@property(nonatomic) BOOL pendingPress;
+@end
+@implementation QGPUWindow
+@end
+
 void qgpu_release(id obj) {
     @autoreleasepool {
         if ([obj isKindOfClass:NSWindow.class]) [(NSWindow *)obj close];
@@ -31,7 +39,7 @@ NSWindow *qgpu_window(QGPU *gpu, const char *title, int64_t width, int64_t heigh
         }
         NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                   NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
-        NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+        NSWindow *window = [[QGPUWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
                                   styleMask:style backing:NSBackingStoreBuffered defer:NO];
         if (!window) {
             qgpu_fail(gpu, "could not create window");
@@ -51,9 +59,27 @@ NSWindow *qgpu_window(QGPU *gpu, const char *title, int64_t width, int64_t heigh
     }
 }
 
-int64_t qgpu_poll(QGPU *gpu, NSWindow *window) {
+int64_t qgpu_set_title(QGPU *gpu, NSWindow *window, const char *title) {
     @autoreleasepool {
-        if (![window isKindOfClass:NSWindow.class]) {
+        NSString *name = title ? [NSString stringWithUTF8String:title] : nil;
+        if (![window isKindOfClass:NSWindow.class] || !name) {
+            qgpu_fail(gpu, "set_title requires a window and a UTF-8 title");
+            return 0;
+        }
+        window.title = name;
+        return 1;
+    }
+}
+
+// Matches WindowInput in lib.qed, including QED's 8-byte bool fields.
+typedef struct {
+    double x, y;
+    int64_t width, height, inside, down, pressed;
+} QGPUWindowInput;
+
+int64_t qgpu_poll(QGPU *gpu, QGPUWindow *window, QGPUWindowInput *input) {
+    @autoreleasepool {
+        if (![window isKindOfClass:QGPUWindow.class]) {
             qgpu_fail(gpu, "poll requires a window");
             return 0;
         }
@@ -61,6 +87,12 @@ int64_t qgpu_poll(QGPU *gpu, NSWindow *window) {
             NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantPast
                                                    inMode:NSDefaultRunLoopMode dequeue:YES];
             if (!event) break;
+            if (event.type == NSEventTypeLeftMouseDown && [event.window isKindOfClass:QGPUWindow.class]) {
+                QGPUWindow *target = (QGPUWindow *)event.window;
+                NSView *view = target.contentView;
+                NSPoint point = [view convertPoint:event.locationInWindow fromView:nil];
+                if (NSPointInRect(point, view.bounds)) target.pendingPress = YES;
+            }
             if (event.type == NSEventTypeKeyDown && event.window &&
                 (event.keyCode == 53 || ((event.modifierFlags & NSEventModifierFlagCommand) &&
                  [event.charactersIgnoringModifiers isEqualToString:@"w"]))) {
@@ -72,6 +104,16 @@ int64_t qgpu_poll(QGPU *gpu, NSWindow *window) {
         [NSApp updateWindows];
         if (!window.visible) return 0;
         resize(window);
+        NSView *view = window.contentView;
+        NSPoint mouse = [view convertPoint:window.mouseLocationOutsideOfEventStream fromView:nil];
+        CGSize size = ((CAMetalLayer *)view.layer).drawableSize;
+        BOOL inside = window.keyWindow && NSPointInRect(mouse, view.bounds);
+        *input = (QGPUWindowInput) {
+            mouse.x / MAX(1, NSWidth(view.bounds)), mouse.y / MAX(1, NSHeight(view.bounds)),
+            (int64_t)size.width, (int64_t)size.height, inside,
+            inside && (NSEvent.pressedMouseButtons & 1), window.pendingPress
+        };
+        window.pendingPress = NO;
         return 1;
     }
 }

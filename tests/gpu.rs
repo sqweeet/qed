@@ -8,6 +8,7 @@ fn gpu_examples_and_tests_verify_in_strict_mode() {
     for (path, main) in [
         ("examples/gpu/compute.qed", true),
         ("examples/gpu/main.qed", true),
+        ("examples/gpu/binary.qed", true),
         ("packages/gpu/tests.qed", false),
     ] {
         let report = qed::verify_file(Path::new(path), VerifyMode::Strict, main)
@@ -41,11 +42,13 @@ fn gpu_package_links_and_runs_without_a_window() {
     );
     assert_eq!(stdout.trim(), "1 4 9 16");
 
-    let tests = run("test", "packages/gpu/tests.qed");
-    assert!(
-        tests.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&tests.stdout),
-        String::from_utf8_lossy(&tests.stderr)
-    );
+    for file in ["packages/gpu/tests.qed", "examples/gpu/binary.qed"] {
+        let tests = run("test", file);
+        assert!(
+            tests.status.success(),
+            "{file}\n{}\n{}",
+            String::from_utf8_lossy(&tests.stdout),
+            String::from_utf8_lossy(&tests.stderr)
+        );
+    }
 }

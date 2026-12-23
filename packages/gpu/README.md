@@ -2,13 +2,16 @@
 
 Run compute kernels and draw triangle lists from QED. The first backend uses Metal on Apple Silicon with macOS 13+ and the macOS SDK. Shaders use Metal Shading Language (MSL). The package links the included Objective-C files and system frameworks through `qed.toml`.
 
-From the repository root, with `qedc` on your PATH, try either demo.
+Run these examples from the repository root with `qedc` on your PATH.
 
 ```sh
 qedc run examples/gpu/compute.qed             # prints 1 4 9 16
 qedc run examples/gpu/main.qed                # animated wave, Esc or Cmd-W to close
 qedc run examples/gpu/main.qed -- --frames 60
+qedc run examples/gpu/binary.qed              # interactive particle disks
+qedc run examples/gpu/binary.qed -- --stress --frames 480
 qedc test packages/gpu/tests.qed --strict     # GPU tests without a window
+qedc test examples/gpu/binary.qed --strict    # simulate a click and inspect GPU output
 ```
 
 ## Use in a project
@@ -72,8 +75,17 @@ if !d.draw(surface, mesh, bindings, COLUMNS * ROWS * 6) { break; }
 | `write(buffer, values)`, `read(buffer, values)` | Transfer a whole `float[]` of matching length. Read waits for queued work and converts back to 64-bit. |
 | `dispatch(pipeline, buffers, threads)` | Submit exactly `threads` invocations on a one-dimensional grid. |
 | `window(title, width, height)`, `poll(window)` | Create an AppKit window in points and pump events on the main thread. Poll returns false on close or error. |
+| `set_title(window, title)` | Update an open window's title. Returns false on error. |
 | `offscreen(width, height)`, `read_pixels(surface, rgba)` | Draw without a window. Read a rendered surface into a `u8[]` of exactly `width * height * 4` bytes in RGBA order, top row first. |
 | `clear_color(r, g, b, a)`, `draw(surface, pipeline, buffers, vertices)` | Clear the surface and draw a triangle list. A window presents automatically. The default clear color is opaque black. |
+
+## Interactive particles
+
+[Binary](../../examples/gpu/binary.qed) runs three [compute kernels](../../examples/gpu/binary.metal) per frame. They update the particles and accumulate their light, blend the new exposure with previous frames, then downsample it for the glow. A single full-screen triangle composites both colors. The host uploads 64 bytes of parameters per frame. All particle state and image buffers stay on the device.
+
+Move the pointer over the window to stir the particles. Click to launch a shockwave. Hold and drag to pull the streams together. Press Esc or Cmd-W to close. The title shows particle count and recent frame rate. The default is 2,097,152 particles. `--stress` raises it to 8,388,608. `--frames N` exits after N frames and prints wall-clock throughput including presentation.
+
+After a successful `d.poll(window)`, read `d.input` for that window. The `x` and `y` values span 0 to 1 inside the content area, starting at the lower left. `width` and `height` are drawable pixels. `inside` requires the window to have focus. `down` tracks the left button inside the window. `pressed` is true for the poll that received a press, even if the button was released before the next frame.
 
 ## Lifetime, ordering and errors
 

@@ -14,6 +14,18 @@ struct ComputePipeline { key: Key; }
 struct RenderPipeline { key: Key; }
 struct Surface { key: Key; }
 
+// Snapshot of the last successful poll. Pointer coordinates use a lower-left
+// origin and span 0..1. Width and height are drawable pixels.
+struct WindowInput {
+    x: float;
+    y: float;
+    width: int;
+    height: int;
+    inside: bool;
+    down: bool;
+    pressed: bool;
+}
+
 const MAX_BINDINGS = 31;
 
 struct Device {
@@ -22,15 +34,19 @@ struct Device {
     own resources: *Vec<Resource>;
     slots: ptr[];
     clear: float[];
+    own input: *WindowInput;
 }
 
 fn device() -> *Device {
     let resources = new_vec<Resource>();
     let slots = make ptr[MAX_BINDINGS];
     let clear = [0.0, 0.0, 0.0, 1.0];
+    let input = new WindowInput {
+        x: 0.0, y: 0.0, width: 0, height: 0, inside: false, down: false, pressed: false
+    };
     return new Device {
         raw: metal.open(), serial: metal.serial(), resources: resources,
-        slots: slots, clear: clear
+        slots: slots, clear: clear, input: input
     };
 }
 
@@ -186,7 +202,12 @@ impl Device {
 
     fn poll(self, window: Surface) -> bool {
         let obj = self.lookup(window.key, Kind.Surface);
-        return obj != null && metal.poll(self.raw, obj) != 0;
+        return obj != null && metal.poll(self.raw, obj, self.input as ptr) != 0;
+    }
+
+    fn set_title(self, window: Surface, title: str) -> bool {
+        let obj = self.lookup(window.key, Kind.Surface);
+        return obj != null && metal.set_title(self.raw, obj, title) != 0;
     }
 
     fn offscreen(self, width: int, height: int) -> Surface {

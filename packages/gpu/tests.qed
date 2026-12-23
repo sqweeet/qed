@@ -119,3 +119,14 @@ test "pixel transfer requires the exact RGBA size" {
     let bytes = make u8[255];
     assert(!d.read_pixels(surface, bytes) && s.contains(d.error(), "RGBA"), "short image");
 }
+
+test "offscreen surfaces reject window input and title changes" {
+    let a = gpu.device();
+    defer a.close();
+    let first = a.offscreen(16, 16);
+    assert(!a.poll(first) && s.contains(a.error(), "window"), "poll needs a window");
+    let b = gpu.device();
+    defer b.close();
+    let second = b.offscreen(16, 16);
+    assert(!b.set_title(second, "test") && s.contains(b.error(), "window"), "title needs a window");
+}
