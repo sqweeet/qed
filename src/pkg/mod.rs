@@ -10,6 +10,23 @@ use crate::diagnostics::CompileError;
 
 pub use self::deps::{resolve_dependencies, resolve_package_entry, ResolvedProject};
 
+// Git for Windows and MinGW misinterpret the verbatim paths returned by
+// fs::canonicalize. Keep canonical absolute paths in a form both tools accept.
+fn canonicalize_package_path(path: &Path) -> std::io::Result<PathBuf> {
+    let canonical = fs::canonicalize(path)?;
+    #[cfg(windows)]
+    if let Some(rest) = canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        if let Some(share) = rest.strip_prefix(r"UNC\") {
+            return Ok(PathBuf::from(format!(r"\\{share}")));
+        }
+        // Only remove the prefix for rooted drive paths, never device names.
+        if Path::new(rest).is_absolute() {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Ok(canonical)
+}
+
 #[derive(Debug, Clone)]
 pub enum DepSpec {
     Path(PathBuf),
@@ -58,7 +75,7 @@ pub struct ProjectManifest {
 
 impl ProjectManifest {
     pub fn load(path: &Path) -> Result<Self, CompileError> {
-        let canonical = fs::canonicalize(path).map_err(|e| {
+        let canonical = canonicalize_package_path(path).map_err(|e| {
             CompileError::new(
                 "E0260",
                 path.display().to_string(),

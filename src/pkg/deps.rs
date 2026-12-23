@@ -5,7 +5,7 @@ use std::process::Command;
 
 use crate::diagnostics::CompileError;
 
-use super::{DepSpec, ProjectManifest};
+use super::{canonicalize_package_path, DepSpec, ProjectManifest};
 
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedProject {
@@ -38,7 +38,7 @@ pub fn resolve_dependencies(manifest: &ProjectManifest) -> Result<ResolvedProjec
         let dep_dir = match spec {
             DepSpec::Path(rel) => {
                 let raw = manifest.root_dir.join(rel);
-                fs::canonicalize(&raw).map_err(|_| {
+                canonicalize_package_path(&raw).map_err(|_| {
                     CompileError::new(
                         "E0261",
                         manifest.manifest_path.display().to_string(),
@@ -178,7 +178,7 @@ fn fetch_git_dep(
         }
     }
 
-    fs::canonicalize(&target_dir).map_err(|e| {
+    canonicalize_package_path(&target_dir).map_err(|e| {
         CompileError::new(
             "E0262",
             "qed.toml",

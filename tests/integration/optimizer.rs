@@ -222,6 +222,7 @@ fn main() -> int {
 fn sieve_indices_are_proven_in_while_and_range_loops() {
     let source = fs::read_to_string("examples/sieve/main.qed").unwrap();
     let range = source
+        .replace("\r\n", "\n")
         .replace("let p = 2;\n    while p < n", "for p in 2..n")
         .replace("p += 1;", "");
     assert!(range.contains("for p in 2..n"));
