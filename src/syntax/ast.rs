@@ -110,12 +110,15 @@ pub struct ConstDecl {
 pub struct EnumVariant {
     pub name: String,
     pub value: Option<i64>,
+    pub payload: Option<Type>,
     pub span: Span,
 }
 
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub name: String,
+    pub display_name: Option<String>,
+    pub type_params: Vec<String>,
     pub variants: Vec<EnumVariant>,
     pub span: Span,
 }

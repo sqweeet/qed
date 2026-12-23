@@ -3008,3 +3008,205 @@ fn main() { let p = build_pt(3); let q = p; q.x = 9; }
     assert!(!asm.contains("_malloc"), "value structs must not malloc:\n{}", asm);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_option_result_parse_int_try_read_file_and_ownership() {
+    let dir = temp_test_dir("sum_types");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+import std.option as opt;
+import std.result { Result };
+import std.option { Option };
+import std.str as s;
+import std.fs;
+
+enum My { A(int), B }
+enum A { X(int) }
+enum B { X(int) }
+
+fn twice(x: int) -> Result<int, int> {
+    if x < 0 { return Result.Err(7); }
+    return Result.Ok(2 * x);
+}
+
+fn show_num(t: str) {
+    let r = s.parse_int(t);
+    match r {
+        Result.Ok(n) => { println(n); }
+        Result.Err(e) => { println("bad"); }
+    }
+}
+
+fn read_res(path: str) {
+    let r = fs.try_read_file(path);
+    match r {
+        Result.Ok(text) => { println(text.len); }
+        Result.Err(e) => { println("bad"); }
+    }
+}
+
+fn main() {
+    let o: opt.Option<int> = opt.Option.Some(0);
+    match o {
+        opt.Option.Some(x) => { println(x); }
+        opt.Option.None => { println(-1); }
+    }
+    let none: Option<int> = Option.None;
+    match none { Option.Some(x) => { println(x); } Option.None => { println(-1); } }
+    let r = twice(-1);
+    match r { Result.Ok(n) => { println(n); } Result.Err(e) => { println(e); } }
+    let m: My = My.A(5);
+    match m { My.A(x) => { println(x); } My.B => { println(0); } }
+    let n: Option<Result<int, int>> = Option.Some(Result.Ok(7));
+    match n {
+        Option.Some(inner) => {
+            match inner { Result.Ok(v) => { println(v); } Result.Err(e) => { println(e); } }
+        }
+        Option.None => { println("none"); }
+    }
+    let a: A = A.X(1);
+    let b: B = B.X(2);
+    let out = 0;
+    match a { A.X(v) => { out = v; } }
+    match b { B.X(v) => { out += v * 10; } }
+    println(out);
+
+    show_num("0"); show_num("-27"); show_num("+1"); show_num("");
+    show_num(" 2"); show_num("7x"); show_num("-");
+    show_num("9223372036854775807"); show_num("-9223372036854775808");
+    show_num("9223372036854775808"); show_num("-9223372036854775809");
+
+    assert(fs.write_file("@@DIR@@/empty.txt", ""));
+    read_res("@@DIR@@/empty.txt");
+    read_res("@@DIR@@/absent.txt");
+
+    // Match move transfers ownership; using the moved enum is rejected.
+    let owned: Result<str, int> = Result.Ok(s.concat("a", "b"));
+    match move owned { Result.Ok(text) => { println(text); } Result.Err(e) => { } }
+}
+"#,
+    )
+    .unwrap();
+    let src_fixed = fs::read_to_string(dir.join("main.qed"))
+        .unwrap()
+        .replace("@@DIR@@", &dir.to_string_lossy());
+    fs::write(dir.join("main.qed"), src_fixed).unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "0\n-1\n7\n5\n7\n21\n0\n-27\n1\nbad\nbad\nbad\nbad\n9223372036854775807\n-9223372036854775808\nbad\nbad\n0\nbad\nab\n"
+    );
+
+    // Use-after-move on a data enum.
+    fs::write(
+        dir.join("uam.qed"),
+        r#"
+import std.result { Result };
+import std.str;
+fn main() {
+    let r: Result<str, int> = Result.Ok(str.concat("a", "b"));
+    match move r { Result.Ok(s) => { println(s); } Result.Err(e) => { } }
+    match r { Result.Ok(s) => { println(s); } Result.Err(e) => { } }
+}
+"#,
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("uam.qed"), VerifyMode::Hybrid, true)
+        .expect_err("use after match move");
+    assert_eq!(err.code, "E0406");
+
+    // Borrowed payload cannot escape its owner.
+    fs::write(
+        dir.join("escape.qed"),
+        r#"
+import std.result { Result };
+import std.str;
+fn mk() -> Result<str, int> { let x = str.concat("a", "b"); return Result.Ok(x); }
+fn bad() -> str {
+    let r = mk();
+    match r { Result.Ok(s) => { return s; } Result.Err(e) => { return ""; } }
+}
+fn main() {}
+"#,
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("escape.qed"), VerifyMode::Hybrid, true)
+        .expect_err("borrowed payload escaped");
+    assert_eq!(err.code, "E0406");
+
+    // Data-enum integer cast is rejected.
+    fs::write(
+        dir.join("cast.qed"),
+        "import std.option { Option };\nfn main() { let o: Option<int> = Option.Some(1); let x = o as int; }\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("cast.qed"), VerifyMode::Strict, true)
+        .expect_err("cast of data enum");
+    assert_eq!(err.code, "E0314");
+
+    // Exhaustiveness and scope of payload bindings.
+    fs::write(
+        dir.join("exh.qed"),
+        "import std.option { Option };\nfn main() { let o: Option<int> = Option.Some(1); match o { Option.Some(x) => { println(x); } } }\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("exh.qed"), VerifyMode::Strict, true)
+        .expect_err("non-exhaustive data enum match");
+    assert_eq!(err.code, "E0319");
+    fs::write(
+        dir.join("scope.qed"),
+        "import std.option { Option };\nfn main() { let o: Option<int> = Option.Some(1); match o { Option.Some(x) => { println(x); } Option.None => { } }\n println(x); }\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("scope.qed"), VerifyMode::Strict, true)
+        .expect_err("binding escaped arm");
+    assert_eq!(err.code, "E0309");
+
+    // Leak balance for repeated try_read_file Ok/Err/match/drop cycles.
+    #[cfg(target_os = "macos")]
+    {
+        fs::write(dir.join("leak.qed"), r#"
+import std.result { Result };
+import std.fs;
+fn main() {
+    assert(fs.write_file("@@DIR@@/f.txt", "hello"));
+    for i in 0..50 {
+        let r = fs.try_read_file("@@DIR@@/f.txt");
+        match r { Result.Ok(s) => { let l = s.len; } Result.Err(e) => { } }
+        let e = fs.try_read_file("@@DIR@@/none.txt");
+        match e { Result.Ok(s) => { let l = s.len; } Result.Err(err) => { } }
+    }
+    assert(fs.write_file("@@DIR@@/empty.txt", ""));
+    let z = fs.try_read_file("@@DIR@@/empty.txt");
+    match z { Result.Ok(s) => { println(s.len); } Result.Err(e) => { println(-1); } }
+}
+"#).unwrap();
+        let leak_fixed = fs::read_to_string(dir.join("leak.qed"))
+            .unwrap()
+            .replace("@@DIR@@", &dir.to_string_lossy());
+        fs::write(dir.join("leak.qed"), leak_fixed).unwrap();
+        if Path::new("/usr/bin/leaks").is_file() {
+            let bin = bin_path(&dir, "leak_bin");
+            qed::compile_to_binary(
+                &dir.join("leak.qed"),
+                &bin,
+                &BuildOptions {
+                    protect: ProtectConfig { enabled: true, seed: Some(9) },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let out = Command::new("/usr/bin/leaks")
+                .arg("-atExit")
+                .arg("--")
+                .arg(&bin)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(text.contains("0 leaks for 0 total leaked bytes"), "leak report:\n{}", text);
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

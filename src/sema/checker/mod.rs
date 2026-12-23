@@ -118,6 +118,16 @@ impl<'a> FnChecker<'a> {
         }
     }
 
+    pub(super) fn find_enum_def_by_key(&self, key: &str) -> Option<&EnumDef> {
+        self.enums.values().find(|e| e.canonical_key == key)
+    }
+
+    pub(super) fn find_data_enum_by_display(&self, name: &str) -> Option<&EnumDef> {
+        self.enums
+            .values()
+            .find(|e| e.is_data && e.display_name == name)
+    }
+
     pub(super) fn ensure_value_copyable(
         &self,
         ty: &Type,

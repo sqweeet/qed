@@ -11,8 +11,11 @@ use super::FuncSig;
 
 pub(crate) fn collect_enums(
     program: &Program,
+    struct_exists: &HashMap<(usize, String), Span>,
 ) -> Result<HashMap<(usize, String), EnumDef>, CompileError> {
-    let mut enums = HashMap::new();
+    let mut enums: HashMap<(usize, String), EnumDef> = HashMap::new();
+    // First pass: register names/tags and keep raw payload type syntax.
+    let mut raw_payloads: Vec<(usize, String, Vec<Option<Type>>)> = Vec::new();
     for module in &program.modules {
         for ed in &module.ast.enums {
             if enums.contains_key(&(module.id, ed.name.clone())) {
@@ -36,6 +39,8 @@ pub(crate) fn collect_enums(
             let mut next_val = 0i64;
             let mut variants = Vec::new();
             let mut seen = HashMap::new();
+            let mut is_data = false;
+            let mut raw_ps = Vec::new();
             for v in &ed.variants {
                 if seen.insert(v.name.clone(), ()).is_some() {
                     return Err(CompileError::with_span(
@@ -49,16 +54,52 @@ pub(crate) fn collect_enums(
                 let val = v.value.unwrap_or(next_val);
                 next_val = val.wrapping_add(1);
                 variants.push((v.name.clone(), val));
+                if v.payload.is_some() {
+                    is_data = true;
+                }
+                raw_ps.push(v.payload.clone());
             }
             let key = canonical_struct_key(module.id, &ed.name);
+            let disp = ed.display_name.clone().unwrap_or_else(|| ed.name.clone());
             enums.insert(
                 (module.id, ed.name.clone()),
                 EnumDef {
                     canonical_key: key,
-                    display_name: ed.name.clone(),
+                    display_name: disp,
                     variants,
+                    payloads: Vec::new(),
+                    is_data,
                 },
             );
+            raw_payloads.push((module.id, ed.name.clone(), raw_ps));
+        }
+    }
+    // Second pass: resolve payload types now that all enum names are visible.
+    for module in &program.modules {
+        for (mid, ename, raw_ps) in &raw_payloads {
+            if *mid != module.id {
+                continue;
+            }
+            let mut resolved = Vec::with_capacity(raw_ps.len());
+            for (idx, raw) in raw_ps.iter().enumerate() {
+                if let Some(ty) = raw {
+                    let r = resolve_type(
+                        module,
+                        ty,
+                        module.ast.enums.iter().find(|e| &e.name == ename).map(|e| e.variants[idx].span).unwrap_or(Span::dummy()),
+                        struct_exists,
+                        &enums,
+                        false,
+                    )?;
+                    validate_value_type(module, &r, Span::dummy(), false)?;
+                    resolved.push(Some(r));
+                } else {
+                    resolved.push(None);
+                }
+            }
+            if let Some(edef) = enums.get_mut(&(*mid, ename.clone())) {
+                edef.payloads = resolved;
+            }
         }
     }
     Ok(enums)
@@ -462,8 +503,94 @@ pub(crate) fn build_struct_layouts(
                 size_bytes: c.size_bytes,
                 live_elems: c.live_elems.clone(),
                 is_copyable: copyable.get(&key).copied().unwrap_or(false),
+                is_data_enum: false,
+                enum_variants: Vec::new(),
             },
         );
+    }
+    // Synthetic layout entries for data-carrying enums: tag at offset 0,
+    // payload storage at offset 8 sized for the largest variant.
+    let enum_by_key: HashMap<String, EnumDef> = enums
+        .values()
+        .map(|e| (e.canonical_key.clone(), e.clone()))
+        .collect();
+    fn enum_size(
+        key: &str,
+        enum_by_key: &HashMap<String, EnumDef>,
+        layouts: &HashMap<String, StructLayout>,
+        memo: &mut HashMap<String, usize>,
+        visiting: &mut Vec<String>,
+    ) -> Result<usize, CompileError> {
+        if let Some(v) = memo.get(key) {
+            return Ok(*v);
+        }
+        if visiting.iter().any(|k| k == key) {
+            return Err(CompileError::new(
+                "E0301",
+                key,
+                format!("recursive data enum '{}' has infinite size", key),
+            ));
+        }
+        let Some(edef) = enum_by_key.get(key) else {
+            return Ok(8);
+        };
+        if !edef.is_data {
+            return Ok(8);
+        }
+        visiting.push(key.to_string());
+        let mut max_payload = 0usize;
+        for p in &edef.payloads {
+            if let Some(ty) = p {
+                let sz = match ty {
+                    Type::Struct(Some(m), name) => layouts
+                        .get(&format!("{}::{}", m, name))
+                        .map(|l| l.size_bytes)
+                        .unwrap_or(8),
+                    Type::Enum(k, _) => enum_size(k, enum_by_key, layouts, memo, visiting)?,
+                    _ => 8,
+                };
+                max_payload = max_payload.max(sz);
+            }
+        }
+        visiting.pop();
+        let size = 8 + max_payload;
+        memo.insert(key.to_string(), size);
+        Ok(size)
+    }
+    let mut enum_sizes: HashMap<String, usize> = HashMap::new();
+    for edef in enum_by_key.values() {
+        if edef.is_data {
+            let mut visiting = Vec::new();
+            let size = enum_size(
+                &edef.canonical_key,
+                &enum_by_key,
+                &layouts,
+                &mut enum_sizes,
+                &mut visiting,
+            )?;
+            layouts.insert(
+                edef.canonical_key.clone(),
+                StructLayout {
+                    canonical_key: edef.canonical_key.clone(),
+                    display_name: edef.display_name.clone(),
+                    fields: vec![
+                        ("__tag".to_string(), Type::Int, 0),
+                        ("__payload".to_string(), Type::Int, 8),
+                    ],
+                    owned_fields: Vec::new(),
+                    size_bytes: size,
+                    live_elems: None,
+                    is_copyable: true,
+                    is_data_enum: true,
+                    enum_variants: edef
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, tag))| (*tag, edef.payloads.get(i).cloned().flatten()))
+                        .collect(),
+                },
+            );
+        }
     }
     Ok(layouts)
 }

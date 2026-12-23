@@ -82,7 +82,7 @@ pub(crate) fn collect_struct_scratch(
         if matches!(
             &expr.kind,
             TExprKind::NewStruct { .. } | TExprKind::Call { .. }
-        ) && expr.ty.is_value_struct()
+        ) && expr.ty.is_value_aggregate(layouts)
         {
             let size = expr.ty.size_bytes_with(layouts);
             map.insert(expr as *const TExpr as usize, (*cursor, size));

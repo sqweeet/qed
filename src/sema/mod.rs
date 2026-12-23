@@ -32,8 +32,8 @@ pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedPro
     validate_selective_imports(program)?;
     let mut program = program.clone();
     mono::monomorphize_and_lower_impls(&mut program)?;
-    let enums = collect_enums(&program)?;
     let struct_exists = collect_struct_names(&program)?;
+    let enums = collect_enums(&program, &struct_exists)?;
     let consts = collect_consts(&program, &struct_exists, &enums)?;
     let struct_layouts = build_struct_layouts(&program, &struct_exists, &enums)?;
     let sigs = collect_function_sigs(&program, &struct_exists, &enums)?;

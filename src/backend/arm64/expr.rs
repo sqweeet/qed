@@ -21,7 +21,7 @@ impl Codegen {
                 self.emit_encrypted_str(bytes, *key, *step);
             }
             TExprKind::LoadLocal(slot) => {
-                if slot_types.get(*slot).map(|t| t.is_value_struct()).unwrap_or(false) {
+                if slot_types.get(*slot).map(|t| t.is_value_aggregate(&self.layouts)).unwrap_or(false) {
                     self.emit_struct_slot_addr(*slot, "x0");
                 } else {
                     let reg = if slot_types.get(*slot) == Some(&Type::Float) {
@@ -98,7 +98,7 @@ impl Codegen {
                 runtime_requires,
                 ..
             } => {
-                let sret_rel = if expr.ty.is_value_struct() {
+                let sret_rel = if expr.ty.is_value_aggregate(&self.layouts) {
                     self.cur_expr_scratch
                         .get(&(expr as *const TExpr as usize))
                         .map(|(r, _)| *r)
@@ -114,7 +114,7 @@ impl Codegen {
                     &expr.ty,
                     sret_rel,
                 );
-                if expr.ty.is_value_struct() {
+                if expr.ty.is_value_aggregate(&self.layouts) {
                     self.emit_expr_scratch_addr(expr, "x0");
                 }
             }
@@ -125,7 +125,7 @@ impl Codegen {
                 is_slice,
                 check_bounds,
             } => {
-                if elem_ty.is_value_struct() {
+                if elem_ty.is_value_aggregate(&self.layouts) {
                     self.emit_expr(base, slot_types);
                     self.ins("str x0, [sp, #-16]!");
                     self.emit_expr(index, slot_types);
@@ -223,7 +223,7 @@ impl Codegen {
                 offset,
                 field_ty,
             } => {
-                let breg = if self.opt_enabled && !base.ty.is_value_struct() {
+                let breg = if self.opt_enabled && !base.ty.is_value_aggregate(&self.layouts) {
                     if let Some(r) = self.resolve_int_atom(base, "x0") {
                         r
                     } else {
@@ -234,7 +234,7 @@ impl Codegen {
                     self.emit_expr(base, slot_types);
                     "x0".to_string()
                 };
-                if field_ty.is_value_struct() {
+                if field_ty.is_value_aggregate(&self.layouts) {
                     if breg != "x0" {
                         self.ins(&format!("mov x0, {}", breg));
                     }
@@ -367,7 +367,7 @@ impl Codegen {
             } => {
                 let n = elems.len() as i64;
                 let stride = elem_ty.size_bytes_with(&self.layouts) as i64;
-                if elem_ty.is_value_struct() {
+                if elem_ty.is_value_aggregate(&self.layouts) {
                     if let Some(a_slot) = arena_slot {
                         self.emit_load_imm("x1", (n.max(1)) * stride);
                         self.emit_arena_alloc_call(*a_slot);
@@ -455,10 +455,21 @@ impl Codegen {
                 arena_slot,
                 ..
             } => {
-                if expr.ty.is_value_struct() {
+                if expr.ty.is_value_aggregate(&self.layouts) {
+                    let total = expr.ty.size_bytes_with(&self.layouts);
+                    let mut zoff = 0usize;
+                    while zoff < total {
+                        self.emit_expr_scratch_addr(expr, "x9");
+                        if zoff > 0 {
+                            self.emit_load_imm("x10", zoff as i64);
+                            self.ins("add x9, x9, x10");
+                        }
+                        self.ins("str xzr, [x9]");
+                        zoff += 8;
+                    }
                     for (offset, fty, fexpr) in field_inits {
                         self.emit_expr(fexpr, slot_types);
-                        if fty.is_value_struct() {
+                        if fty.is_value_aggregate(&self.layouts) {
                             self.emit_expr_scratch_addr(expr, "x1");
                             if *offset > 0 {
                                 self.emit_load_imm("x10", *offset as i64);
@@ -502,7 +513,7 @@ impl Codegen {
                 self.ins("ldr x0, [sp], #16");
             }
             TExprKind::Move { slot } => {
-                if slot_types.get(*slot).map(|t| t.is_value_struct()).unwrap_or(false) {
+                if slot_types.get(*slot).map(|t| t.is_value_aggregate(&self.layouts)).unwrap_or(false) {
                     self.emit_struct_slot_addr(*slot, "x0");
                 } else {
                     let reg = if slot_types.get(*slot) == Some(&Type::Float) {
@@ -579,7 +590,7 @@ impl Codegen {
             self.emit_trap_with_message(msg);
             self.line(&format!("{}:", ok_lbl));
         }
-        let has_vs_arg = args.iter().any(|a| a.ty.is_value_struct());
+        let has_vs_arg = args.iter().any(|a| a.ty.is_value_aggregate(&self.layouts));
         let force_general = sret_rel.is_some() || has_vs_arg;
 
         if !force_general && args.is_empty() {

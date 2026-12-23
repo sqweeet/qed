@@ -282,7 +282,7 @@ impl Codegen {
             TStmt::StoreLocal { slot, value, .. } => {
                 if slot_types
                     .get(*slot)
-                    .map(|t| t.is_value_struct())
+                    .map(|t| t.is_value_aggregate(&self.layouts))
                     .unwrap_or(false)
                 {
                     let size = slot_types[*slot].size_bytes_with(&self.layouts);
@@ -306,7 +306,7 @@ impl Codegen {
                 value,
                 ..
             } => {
-                if elem_ty.is_value_struct() {
+                if elem_ty.is_value_aggregate(&self.layouts) {
                     let size = elem_ty.size_bytes_with(&self.layouts);
                     let stride = size;
                     self.emit_expr(base, slot_types);
@@ -524,7 +524,7 @@ impl Codegen {
                 value,
                 ..
             } => {
-                if field_ty.is_value_struct() {
+                if field_ty.is_value_aggregate(&self.layouts) {
                     let size = field_ty.size_bytes_with(&self.layouts);
                     self.emit_expr(base, slot_types);
                     self.ins("str x0, [sp, #-16]!");
@@ -538,7 +538,7 @@ impl Codegen {
                     return;
                 }
                 if self.opt_enabled
-                    && !base.ty.is_value_struct()
+                    && !base.ty.is_value_aggregate(&self.layouts)
                     && matches!(base.kind, TExprKind::LoadLocal(_))
                 {
                     self.emit_expr(value, slot_types);
@@ -606,7 +606,7 @@ impl Codegen {
                 runtime_ensures,
                 ..
             } => {
-                if self.current_return_type.is_value_struct() {
+                if self.current_return_type.is_value_aggregate(&self.layouts) {
                     if let Some(expr) = value {
                         self.emit_expr(expr, slot_types);
                         if let Some(rel) = self.cur_hidden_ret_rel {

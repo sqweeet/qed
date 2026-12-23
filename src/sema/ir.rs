@@ -15,6 +15,10 @@ pub struct StructLayout {
     pub live_elems: Option<(usize, usize, Type)>,
     /// True if the struct can be copied/passed by value (no owning fields anywhere).
     pub is_copyable: bool,
+    /// Synthetic layout entry for a data-carrying enum (tag at 0, payload at 8).
+    pub is_data_enum: bool,
+    /// For synthetic data-enum layouts: `(tag, payload_type)` per variant.
+    pub enum_variants: Vec<(i64, Option<Type>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -22,6 +26,8 @@ pub struct EnumDef {
     pub canonical_key: String,
     pub display_name: String,
     pub variants: Vec<(String, i64)>,
+    pub payloads: Vec<Option<Type>>,
+    pub is_data: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +44,14 @@ impl Type {
         matches!(self, Type::Struct(Some(_), _))
     }
 
+    pub fn is_data_enum_with(&self, layouts: &HashMap<String, StructLayout>) -> bool {
+        matches!(self, Type::Enum(k, _) if layouts.get(k).map(|l| l.is_data_enum).unwrap_or(false))
+    }
+
+    pub fn is_value_aggregate(&self, layouts: &HashMap<String, StructLayout>) -> bool {
+        self.is_value_struct() || self.is_data_enum_with(layouts)
+    }
+
     pub fn size_bytes_with(&self, layouts: &HashMap<String, StructLayout>) -> usize {
         match self {
             Type::U8 => 1,
@@ -45,6 +59,7 @@ impl Type {
                 let key = format!("{}::{}", m, name);
                 layouts.get(&key).map(|l| l.size_bytes).unwrap_or(8)
             }
+            Type::Enum(key, _) => layouts.get(key).map(|l| l.size_bytes).unwrap_or(8),
             _ => 8,
         }
     }

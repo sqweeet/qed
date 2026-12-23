@@ -26,8 +26,10 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 ## 3. Syntax (C-like, semicolons required)
 ### Imports, Packages & Standard Library
 ```
-import std/fs;                          // fs.read_file(p)->str ("" on err), fs.write_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite
-import std.str as s;                    // s.len(s)->int, s.equals(a,b)->bool, s.byte_at(s,i)->u8, s.concat/slice/trim (owned), s.starts_with, s.contains, s.to_int, s.to_float
+import std/fs;                          // fs.read_file(p)->str ("" on err), fs.try_read_file(p)->Result<str,IoError>, fs.write_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite
+import std.str as s;                    // s.len(s)->int, s.equals(a,b)->bool, s.byte_at(s,i)->u8, s.concat/slice/trim (owned), s.starts_with, s.contains, s.to_int, s.to_float, s.parse_int(str)->Result<int,ParseError>
+import std/option { Option };           // enum Option<T> { None, Some(T) }
+import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }
 import std/math { clamp_i, PI };        // selective direct imports (functions, consts, structs, enums, generics)
 import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), v.push(own x), v.get(i) [requires 0<=i<len], v.set(i, own x) [requires 0<=i<len], v.pop() [requires len>0], v.clear()
 import std/io;                          // io.read_line, io.write_byte
@@ -44,12 +46,20 @@ const BITS = 0b1010_0101;
 const NL = '\n';
 
 enum Mode { Fast, Safe }
+enum MyOpt<T> { Empty, Has(T) }
 
 match mode {
     Mode.Fast => { println("fast"); }
     Mode.Safe => { println("safe"); }
 } // compiler enforces exhaustiveness on enums (or `_ => { ... }`)
+
+let o: Option<int> = Option.Some(0);
+match o {
+    Option.Some(x) => { println(x); } // x is scoped to this arm only
+    Option.None => { println(-1); }
+}
 ```
+- Parameterized enums with payloads (`enum E<T> { A(T), B }`) monomorphize to tag + inline payload; constructors infer from the expected type (`let o: Option<int> = Option.Some(1)`), patterns bind one payload value, casts between integers and data enums are rejected (`E0314`), and exhaustive match/local-borrow/non-exhaustive checks apply (`E0319`).
 - Bitwise operators (on `int` / `u8`): `&`, `|`, `^`, `~`, `<<`, `>>`, plus `&=`, `|=`, `^=`, `<<=`, `>>=`.
 
 ### Safe Slices (`T[]`), Ownership (RAII), `defer` & `arena`

@@ -1,5 +1,9 @@
 // QED Standard Library: Strings (C-compatible UTF-8 / byte helpers)
 
+import std.result { Result };
+
+enum ParseError { Empty, Invalid, Overflow }
+
 extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
 extern fn strcmp(a: str, b: str) -> i32;
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
@@ -109,4 +113,78 @@ fn to_int(s: str) -> int {
 
 fn to_float(s: str) -> float {
     return atof(s);
+}
+
+fn parse_pos_digits(p: *u8, n: int, start: int) -> Result<int, ParseError>
+    requires start >= 0 && start <= n
+{
+    let idx = start;
+    let acc = 0;
+    while idx < n
+        invariant idx >= start && idx <= n
+        invariant acc >= 0 && acc <= 9223372036854775807
+    {
+        let c = p[idx] as int;
+        if c < '0' || c > '9' {
+            return Result.Err(ParseError.Invalid);
+        }
+        let d = c - '0';
+        if acc > 922337203685477580 {
+            return Result.Err(ParseError.Overflow);
+        }
+        if acc == 922337203685477580 && d > 7 {
+            return Result.Err(ParseError.Overflow);
+        }
+        acc = acc * 10 + d;
+        idx += 1;
+    }
+    return Result.Ok(acc);
+}
+
+fn parse_neg_digits(p: *u8, n: int, start: int) -> Result<int, ParseError>
+    requires start >= 0 && start <= n
+{
+    let idx = start;
+    let acc = 0;
+    while idx < n
+        invariant idx >= start && idx <= n
+        invariant acc <= 0 && acc >= (-9223372036854775807 - 1)
+    {
+        let c = p[idx] as int;
+        if c < '0' || c > '9' {
+            return Result.Err(ParseError.Invalid);
+        }
+        let d = c - '0';
+        if acc < -922337203685477580 {
+            return Result.Err(ParseError.Overflow);
+        }
+        if acc == -922337203685477580 && d > 8 {
+            return Result.Err(ParseError.Overflow);
+        }
+        acc = acc * 10 - d;
+        idx += 1;
+    }
+    return Result.Ok(acc);
+}
+
+fn parse_int(s: str) -> Result<int, ParseError> {
+    let n = strlen(s);
+    if n <= 0 {
+        return Result.Err(ParseError.Empty);
+    }
+    let p = s as *u8;
+    let first = p[0] as int;
+    if first == '-' {
+        if n == 1 {
+            return Result.Err(ParseError.Invalid);
+        }
+        return parse_neg_digits(p, n, 1);
+    }
+    if first == '+' {
+        if n == 1 {
+            return Result.Err(ParseError.Invalid);
+        }
+        return parse_pos_digits(p, n, 1);
+    }
+    return parse_pos_digits(p, n, 0);
 }

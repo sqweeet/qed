@@ -93,13 +93,25 @@ impl<'a> Parser<'a> {
     fn parse_enum(&mut self) -> Result<EnumDecl, CompileError> {
         let span = self.expect_kind(&TokenKind::Enum, "E0223", "expected 'enum'")?.span;
         let name = self.expect_ident("E0223", "expected enum name")?;
+        let type_params = self.parse_type_params()?;
         self.expect_kind(&TokenKind::LBrace, "E0223", "expected '{' after enum name")?;
 
         let mut variants = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.is_eof() {
             let v_span = self.peek().span;
             let v_name = self.expect_ident("E0223", "expected enum variant name")?;
-            let value = if self.eat(&TokenKind::Eq) {
+            let payload = if self.eat(&TokenKind::LParen) {
+                let ty = self.parse_type()?;
+                self.expect_kind(
+                    &TokenKind::RParen,
+                    "E0223",
+                    "expected ')' after enum variant payload type",
+                )?;
+                Some(ty)
+            } else {
+                None
+            };
+            let value = if payload.is_none() && self.eat(&TokenKind::Eq) {
                 let neg = self.eat(&TokenKind::Minus);
                 match self.peek_kind().clone() {
                     TokenKind::Int(n) => {
@@ -119,6 +131,7 @@ impl<'a> Parser<'a> {
             variants.push(EnumVariant {
                 name: v_name,
                 value,
+                payload,
                 span: v_span,
             });
             if !self.eat(&TokenKind::Comma) && !self.eat(&TokenKind::Semicolon) {
@@ -130,6 +143,8 @@ impl<'a> Parser<'a> {
         self.expect_kind(&TokenKind::RBrace, "E0223", "expected '}' after enum body")?;
         Ok(EnumDecl {
             name,
+            display_name: None,
+            type_params,
             variants,
             span,
         })

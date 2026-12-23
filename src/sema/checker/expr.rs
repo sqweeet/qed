@@ -92,6 +92,19 @@ impl<'a> FnChecker<'a> {
                 )?;
                 validate_value_type(self.module, &resolved, span, false)?;
 
+                let from_is_data_enum = matches!(&tinner.ty, Type::Enum(k, _)
+                    if self.find_enum_def_by_key(k).map(|e| e.is_data).unwrap_or(false));
+                let to_is_data_enum = matches!(&resolved, Type::Enum(k, _)
+                    if self.find_enum_def_by_key(k).map(|e| e.is_data).unwrap_or(false));
+                if from_is_data_enum || to_is_data_enum {
+                    return Err(self
+                        .err(
+                            "E0314",
+                            span,
+                            format!("cannot cast '{}' to '{}': data-carrying enums have no integer cast", tinner.ty, resolved),
+                        )
+                        .with_hint("use `match` to inspect a data-carrying enum variant"));
+                }
                 let valid = tinner.ty == resolved
                     || (tinner.ty.is_numeric() && resolved.is_numeric())
                     || (tinner.ty == Type::Bool && resolved.is_integer())
@@ -319,6 +332,177 @@ impl<'a> FnChecker<'a> {
         }
     }
 
+    pub(super) fn check_expr_expected(
+        &mut self,
+        expr: &Expr,
+        expected: Option<&Type>,
+    ) -> Result<TExpr, CompileError> {
+        if let Some(Type::Enum(key, _)) = expected {
+            if let Some(edef) = self.find_enum_def_by_key(key).cloned() {
+                if edef.is_data {
+                    if let Some((ename, variant, payload_arg, shape_span)) =
+                        self.data_enum_ctor_shape(expr)
+                    {
+                        if ename == edef.display_name {
+                            return self.build_data_enum_ctor(
+                                &edef,
+                                expected.unwrap().clone(),
+                                &variant,
+                                payload_arg,
+                                shape_span,
+                            );
+                        } else if self.find_data_enum_by_display(&ename).is_some() {
+                            return Err(self.err(
+                                "E0301",
+                                expr.span,
+                                format!(
+                                    "enum constructor '{}' cannot initialize '{}'",
+                                    ename, edef.display_name
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        self.check_expr(expr)
+    }
+
+    fn data_enum_ctor_shape<'e>(
+        &self,
+        expr: &'e Expr,
+    ) -> Option<(String, String, Option<&'e Expr>, Span)> {
+        match &expr.kind {
+            ExprKind::FieldAccess { base, field } => {
+                let ename = match &base.kind {
+                    ExprKind::Var(ident) if self.lookup_var(ident).is_none() => ident.clone(),
+                    ExprKind::FieldAccess { base: mb, field: en } => match &mb.kind {
+                        ExprKind::Var(alias)
+                            if self.lookup_var(alias).is_none()
+                                && self.module.imports.contains_key(alias) =>
+                        {
+                            en.clone()
+                        }
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                Some((ename, field.clone(), None, expr.span))
+            }
+            ExprKind::MethodCall { base, name, args, .. } => {
+                let ename = match &base.kind {
+                    ExprKind::Var(ident) if self.lookup_var(ident).is_none() => ident.clone(),
+                    ExprKind::FieldAccess { base: mb, field: en } => match &mb.kind {
+                        ExprKind::Var(alias)
+                            if self.lookup_var(alias).is_none()
+                                && self.module.imports.contains_key(alias) =>
+                        {
+                            en.clone()
+                        }
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                let payload = if args.len() == 1 {
+                    Some(&args[0])
+                } else {
+                    None
+                };
+                Some((ename, name.clone(), payload, expr.span))
+            }
+            _ => None,
+        }
+    }
+
+    fn build_data_enum_ctor(
+        &mut self,
+        edef: &EnumDef,
+        expected_ty: Type,
+        variant: &str,
+        payload_arg: Option<&Expr>,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let Some(idx) = edef.variants.iter().position(|(n, _)| n == variant) else {
+            let avail: Vec<&str> = edef.variants.iter().map(|(n, _)| n.as_str()).collect();
+            return Err(self.err(
+                "E0313",
+                span,
+                format!("enum '{}' has no variant '{}'", edef.display_name, variant),
+            )
+            .with_hint(format!("available variants: {}", avail.join(", "))));
+        };
+        let tag = edef.variants[idx].1;
+        let payload_ty = edef.payloads.get(idx).cloned().flatten();
+        let mut field_inits = vec![(
+            0usize,
+            Type::Int,
+            TExpr {
+                kind: TExprKind::IntLit(tag),
+                ty: Type::Int,
+                span,
+            },
+        )];
+        match (payload_ty, payload_arg) {
+            (Some(pty), Some(arg)) => {
+                let mut ta = self.check_expr_expected(arg, Some(&pty))?;
+                if !self.types_compatible(&pty, &ta.ty) {
+                    let mut err = self.err(
+                        "E0301",
+                        arg.span,
+                        format!(
+                            "variant '{}.{}' expects payload '{}', found '{}'",
+                            edef.display_name, variant, pty, ta.ty
+                        ),
+                    );
+                    if let Some(h) = self.mismatch_hint(&pty, &ta.ty) {
+                        err = err.with_hint(h);
+                    }
+                    return Err(err);
+                }
+                if ta.ty == Type::Null {
+                    ta.ty = pty.clone();
+                }
+                field_inits.push((8, pty, ta));
+            }
+            (Some(_), None) => {
+                return Err(self.err(
+                    "E0318",
+                    span,
+                    format!(
+                        "variant '{}.{}' requires a payload argument",
+                        edef.display_name, variant
+                    ),
+                ));
+            }
+            (None, Some(arg)) => {
+                return Err(self.err(
+                    "E0318",
+                    arg.span,
+                    format!(
+                        "variant '{}.{}' does not take a payload",
+                        edef.display_name, variant
+                    ),
+                ));
+            }
+            (None, None) => {}
+        }
+        let size_bytes = self
+            .struct_layouts
+            .get(&edef.canonical_key)
+            .map(|l| l.size_bytes)
+            .unwrap_or(16);
+        Ok(TExpr {
+            kind: TExprKind::NewStruct {
+                struct_key: edef.canonical_key.clone(),
+                size_bytes,
+                field_inits,
+                arena_slot: None,
+            },
+            ty: expected_ty,
+            span,
+        })
+    }
+
     fn check_field_or_const_or_enum(
         &mut self,
         base: &Expr,
@@ -360,6 +544,25 @@ impl<'a> FnChecker<'a> {
                         }
                     }
                 }
+            }
+        }
+
+        // 3b. Data enum constructor without an expected type: ask for annotation.
+        if let ExprKind::Var(ident) = &base.kind {
+            if self.lookup_var(ident).is_none() && self.find_data_enum_by_display(ident).is_some() {
+                return Err(self
+                    .err(
+                        "E0301",
+                        span,
+                        format!(
+                            "cannot infer the concrete enum type for constructor '{}.{}'",
+                            ident, field
+                        ),
+                    )
+                    .with_hint(format!(
+                        "add a type annotation such as `let x: {0}<...> = ...`",
+                        ident
+                    )));
             }
         }
 
@@ -598,7 +801,8 @@ impl<'a> FnChecker<'a> {
                     format!("duplicate field '{}' in struct initializer", fname),
                 ));
             }
-            let mut te = self.check_expr(fexpr)?;
+            let mut_te_expected = expected_ty.clone();
+            let mut te = self.check_expr_expected(fexpr, Some(&mut_te_expected))?;
             if !self.types_compatible(expected_ty, &te.ty) {
                 let mut err = self.err(
                     "E0301",
@@ -699,11 +903,11 @@ impl<'a> FnChecker<'a> {
                 if ta.ty == Type::Void {
                     return Err(self.err("E0301", a.span, "cannot print a 'void' value"));
                 }
-                if ta.ty.is_value_struct() {
+                if ta.ty.is_value_aggregate(self.struct_layouts) {
                     return Err(self.err(
                         "E0301",
                         a.span,
-                        "cannot print a struct value directly; print its fields or pass '*Struct'",
+                        "cannot print a value aggregate directly; print its fields",
                     ));
                 }
                 targs.push(ta);
@@ -785,12 +989,12 @@ impl<'a> FnChecker<'a> {
 
         let mut targs = Vec::with_capacity(args.len());
         for (i, (a, (_, expected_raw))) in args.iter().zip(sig.params.iter()).enumerate() {
-            let mut ta = self.check_expr(a)?;
             let expected = if *expected_raw == Type::CInt32 {
                 Type::Int
             } else {
                 expected_raw.clone()
             };
+            let mut ta = self.check_expr_expected(a, Some(&expected))?;
             if !self.types_compatible(&expected, &ta.ty) {
                 let mut err = self.err(
                     "E0301",
@@ -834,6 +1038,26 @@ impl<'a> FnChecker<'a> {
         args: &[Expr],
         span: Span,
     ) -> Result<TExpr, CompileError> {
+        if let ExprKind::Var(ident) = &base.kind {
+            if self.lookup_var(ident).is_none()
+                && self.find_data_enum_by_display(ident).is_some()
+                && !self.module.imports.contains_key(ident)
+            {
+                return Err(self
+                    .err(
+                        "E0301",
+                        span,
+                        format!(
+                            "cannot infer the concrete enum type for constructor '{}.{}'",
+                            ident, name
+                        ),
+                    )
+                    .with_hint(format!(
+                        "add a type annotation such as `let x: {0}<...> = ...`",
+                        ident
+                    )));
+            }
+        }
         // 1. Imported module call: `mod.func(args...)`
         if let ExprKind::Var(alias) = &base.kind {
             if self.lookup_var(alias).is_none() && self.module.imports.contains_key(alias) {
@@ -896,12 +1120,12 @@ impl<'a> FnChecker<'a> {
         let mut targs = Vec::with_capacity(args.len() + 1);
         targs.push(tbase);
         for (i, (a, (_, expected_raw))) in args.iter().zip(sig.params.iter().skip(1)).enumerate() {
-            let mut ta = self.check_expr(a)?;
             let expected = if *expected_raw == Type::CInt32 {
                 Type::Int
             } else {
                 expected_raw.clone()
             };
+            let mut ta = self.check_expr_expected(a, Some(&expected))?;
             if !self.types_compatible(&expected, &ta.ty) {
                 let mut err = self.err(
                     "E0301",

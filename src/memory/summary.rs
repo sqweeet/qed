@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::sema::ir::{CheckedProgram, StructLayout, TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::Type;
+use super::state::type_has_drop;
 
 #[derive(Debug, Clone)]
 pub(super) struct FnMemSummary {
@@ -54,7 +55,8 @@ pub(super) fn compute_summaries(program: &CheckedProgram) -> HashMap<String, FnM
             let can_return_heap = matches!(
                 func.return_type,
                 Type::Slice(_) | Type::Pointer(_) | Type::Str
-            );
+            ) || matches!(&func.return_type, Type::Enum(k, _)
+                if program.struct_layouts.get(k).map(|l| l.is_data_enum && type_has_drop(&func.return_type, &program.struct_layouts)).unwrap_or(false));
             let new_mutates = stmts_mutate_struct(&func.body, &prev);
             if let Some(entry) = map.get_mut(&func.key) {
                 if entry.mutates_struct != new_mutates {

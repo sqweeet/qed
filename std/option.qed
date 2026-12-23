@@ -1,0 +1,6 @@
+// QED Standard Library: Option<T>
+
+enum Option<T> {
+    None,
+    Some(T)
+}

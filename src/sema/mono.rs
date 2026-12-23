@@ -16,10 +16,13 @@ pub(crate) fn monomorphize_and_lower_impls(program: &mut Program) -> Result<(), 
 
 struct Monomorphizer {
     struct_templates: HashMap<(usize, String), StructDecl>,
+    enum_templates: HashMap<(usize, String), EnumDecl>,
     impl_templates: HashMap<(usize, String), Vec<ImplDecl>>,
     fn_templates: HashMap<(usize, String), FunctionDecl>,
     instantiated_structs: HashSet<(usize, String)>,
+    instantiated_enums: HashSet<(usize, String)>,
     instantiated_fns: HashSet<(usize, String)>,
+    pending_enums: Vec<(usize, EnumDecl)>,
     imports_by_mod: Vec<HashMap<String, usize>>,
     imported_symbols_by_mod: Vec<HashMap<String, usize>>,
     local_types_by_mod: Vec<HashSet<String>>,
@@ -29,6 +32,7 @@ struct Monomorphizer {
 impl Monomorphizer {
     fn new(program: &Program) -> Self {
         let mut struct_templates = HashMap::new();
+        let mut enum_templates = HashMap::new();
         let mut impl_templates: HashMap<(usize, String), Vec<ImplDecl>> = HashMap::new();
         let mut fn_templates = HashMap::new();
         let mut imports_by_mod = Vec::with_capacity(program.modules.len());
@@ -58,6 +62,11 @@ impl Monomorphizer {
                     struct_templates.insert((m.id, s.name.clone()), s.clone());
                 }
             }
+            for e in &m.ast.enums {
+                if !e.type_params.is_empty() {
+                    enum_templates.insert((m.id, e.name.clone()), e.clone());
+                }
+            }
             for imp in &m.ast.impls {
                 if !imp.type_params.is_empty() {
                     impl_templates
@@ -75,10 +84,13 @@ impl Monomorphizer {
 
         Self {
             struct_templates,
+            enum_templates,
             impl_templates,
             fn_templates,
             instantiated_structs: HashSet::new(),
+            instantiated_enums: HashSet::new(),
             instantiated_fns: HashSet::new(),
+            pending_enums: Vec::new(),
             imports_by_mod,
             imported_symbols_by_mod,
             local_types_by_mod,
@@ -95,6 +107,7 @@ impl Monomorphizer {
         // Remove uninstantiated generic templates from modules before fixed-point rewriting
         for m in &mut program.modules {
             m.ast.structs.retain(|s| s.type_params.is_empty());
+            m.ast.enums.retain(|e| e.type_params.is_empty());
             m.ast.impls.retain(|i| i.type_params.is_empty());
             m.ast.functions.retain(|f| f.type_params.is_empty());
         }
@@ -116,6 +129,13 @@ impl Monomorphizer {
                             &mut new_structs,
                             &mut new_impls,
                         )?;
+                    }
+                }
+                for e in &mut m.ast.enums {
+                    for v in &mut e.variants {
+                        if let Some(pt) = &mut v.payload {
+                            self.rewrite_type(mid, pt, v.span, &mut new_structs, &mut new_impls)?;
+                        }
                     }
                 }
                 for imp in &mut m.ast.impls {
@@ -143,11 +163,19 @@ impl Monomorphizer {
                 }
             }
 
-            if new_structs.is_empty() && new_impls.is_empty() && new_fns.is_empty() {
+            let pending_enums = std::mem::take(&mut self.pending_enums);
+            if new_structs.is_empty()
+                && new_impls.is_empty()
+                && new_fns.is_empty()
+                && pending_enums.is_empty()
+            {
                 break;
             }
             for (mid, s) in new_structs {
                 program.modules[mid].ast.structs.push(s);
+            }
+            for (mid, e) in pending_enums {
+                program.modules[mid].ast.enums.push(e);
             }
             for (mid, imp) in new_impls {
                 program.modules[mid].ast.impls.push(imp);
@@ -234,7 +262,9 @@ impl Monomorphizer {
                     .collect();
                 let cmod = match mod_alias {
                     None => {
-                        let tid = if self.struct_templates.contains_key(&(caller_mod, name.clone())) {
+                        let tid = if self.struct_templates.contains_key(&(caller_mod, name.clone()))
+                            || self.enum_templates.contains_key(&(caller_mod, name.clone()))
+                        {
                             caller_mod
                         } else {
                             self.imported_symbols_by_mod[caller_mod]
@@ -253,6 +283,71 @@ impl Monomorphizer {
             }
             other => other.clone(),
         }
+    }
+
+    fn instantiate_enum(
+        &mut self,
+        caller_mod: usize,
+        mod_alias: &Option<String>,
+        name: &str,
+        raw_targs: &[Type],
+        span: Span,
+        new_structs: &mut Vec<(usize, StructDecl)>,
+        new_impls: &mut Vec<(usize, ImplDecl)>,
+    ) -> Result<(usize, String), CompileError> {
+        let is_local = self.enum_templates.contains_key(&(caller_mod, name.to_string()));
+        let target_mod =
+            self.resolve_target_mod_for_symbol(caller_mod, mod_alias, name, is_local, span)?;
+        let Some(tmpl) = self.enum_templates.get(&(target_mod, name.to_string())).cloned() else {
+            return Err(self.err(
+                caller_mod,
+                "E0322",
+                span,
+                format!("'{}' is not a generic enum", name),
+            ));
+        };
+        if tmpl.type_params.len() != raw_targs.len() {
+            return Err(self.err(
+                caller_mod,
+                "E0322",
+                span,
+                format!(
+                    "enum '{}' expects {} type argument(s), got {}",
+                    name,
+                    tmpl.type_params.len(),
+                    raw_targs.len()
+                ),
+            ));
+        }
+        let mut resolved_targs = Vec::with_capacity(raw_targs.len());
+        for a in raw_targs {
+            let mut ca = self.canonicalize_arg_type(caller_mod, a);
+            self.rewrite_type(caller_mod, &mut ca, span, new_structs, new_impls)?;
+            resolved_targs.push(ca);
+        }
+        let mangled = mangle_name(name, &resolved_targs);
+        if self
+            .instantiated_enums
+            .insert((target_mod, mangled.clone()))
+        {
+            let subst: HashMap<String, Type> = tmpl
+                .type_params
+                .iter()
+                .cloned()
+                .zip(resolved_targs.iter().cloned())
+                .collect();
+            let mut concrete = tmpl.clone();
+            concrete.name = mangled.clone();
+            concrete.display_name = Some(tmpl.name.clone());
+            concrete.type_params.clear();
+            for v in &mut concrete.variants {
+                if let Some(pt) = &mut v.payload {
+                    *pt = subst_type(pt, &subst);
+                }
+            }
+            self.pending_enums.push((target_mod, concrete));
+        }
+        Ok((target_mod, mangled))
     }
 
     fn instantiate_struct(
@@ -427,6 +522,51 @@ impl Monomorphizer {
                 let mod_clone = mod_alias.clone();
                 let name_clone = name.clone();
                 let args_clone = args.clone();
+                let is_enum_local = self
+                    .enum_templates
+                    .contains_key(&(cur_mod, name_clone.clone()));
+                let is_enum_imported = mod_alias.is_none()
+                    && self
+                        .imported_symbols_by_mod
+                        .get(cur_mod)
+                        .and_then(|m| m.get(&name_clone))
+                        .map(|tid| self.enum_templates.contains_key(&(*tid, name_clone.clone())))
+                        .unwrap_or(false);
+                let is_enum_alias_imported = mod_alias
+                    .as_ref()
+                    .and_then(|alias| {
+                        if let Some(tid) = alias.strip_prefix("__m").and_then(|s| s.parse::<usize>().ok()) {
+                            Some(tid)
+                        } else {
+                            self.imports_by_mod
+                                .get(cur_mod)
+                                .and_then(|m| m.get(alias))
+                                .copied()
+                        }
+                    })
+                    .map(|tid| self.enum_templates.contains_key(&(tid, name_clone.clone())))
+                    .unwrap_or(false);
+                if is_enum_local || is_enum_imported || is_enum_alias_imported {
+                    let (target_mod, mangled) = self.instantiate_enum(
+                        cur_mod,
+                        &mod_clone,
+                        &name_clone,
+                        &args_clone,
+                        span,
+                        new_structs,
+                        new_impls,
+                    )?;
+                    let display = self
+                        .enum_templates
+                        .get(&(target_mod, name_clone.clone()))
+                        .map(|e| e.name.clone())
+                        .unwrap_or_else(|| name_clone.clone());
+                    *ty = Type::Enum(
+                        format!("m{}::{}", target_mod, mangled),
+                        display,
+                    );
+                    return Ok(());
+                }
                 let (target_mod, mangled) = self.instantiate_struct(
                     cur_mod,
                     &mod_clone,

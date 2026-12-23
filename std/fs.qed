@@ -1,5 +1,9 @@
 // QED Standard Library: Filesystem
 
+import std.result { Result };
+
+enum IoError { NotFound, ReadError }
+
 extern fn fopen(path: str, mode: str) -> ptr;
 extern fn fclose(file: ptr) -> i32;
 extern fn fseek(file: ptr, offset: int, whence: i32) -> i32;
@@ -44,4 +48,38 @@ fn write_file(path: str, content: str) -> bool {
     let written = fwrite(content as ptr, 1, n, f);
     fclose(f);
     return written == n;
+}
+
+fn try_read_file(path: str) -> Result<str, IoError> {
+    let f = fopen(path, "rb");
+    if f == null {
+        return Result.Err(IoError.NotFound);
+    }
+    fseek(f, 0, SEEK_END);
+    let size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if size < 0 {
+        fclose(f);
+        return Result.Err(IoError.ReadError);
+    }
+    if size == 0 {
+        fclose(f);
+        let empty = new u8[1];
+        empty[0] = 0 as u8;
+        return Result.Ok(empty as str);
+    }
+    if size >= 9223372036854775807 {
+        fclose(f);
+        return Result.Err(IoError.ReadError);
+    }
+    let buf = new u8[size + 1];
+    let n = fread(buf as ptr, 1, size, f);
+    if n != size {
+        fclose(f);
+        free(buf);
+        return Result.Err(IoError.ReadError);
+    }
+    buf[n] = 0 as u8;
+    fclose(f);
+    return Result.Ok(buf as str);
 }

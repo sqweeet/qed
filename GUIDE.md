@@ -139,6 +139,7 @@ match state {
 
 - Missing an enum variant without a wildcard `_ => { ... }` arm is a compile error (`E0319`).
 - `match` also works on `int`, `u8`, `bool`, and `str` (wildcard `_` recommended).
+- **Data-carrying enums** (`std.option.Option<T> = None | Some(T)`, `std.result.Result<T,E> = Ok(T) | Err(E)`, or custom `enum E<T> { A(T), B }`): constructors infer the concrete type from the expected variable/return/call context (`let o: Option<int> = Option.Some(0)`); patterns `Option.Some(x)` bind a payload scoped to that arm; integer casts are forbidden (`E0314`). Ordinary `match` borrows the payload; `match move r` moves it out; a borrowed payload cannot escape/return past its owner (`E0406`).
 
 ### Loops
 
@@ -509,8 +510,10 @@ extern "exit" fn c_exit(code: i32);
 | Module | Exact Signatures & Constants |
 | :--- | :--- |
 | **`std/math`** | `PI: float`, `E: float`, `sqrt(x: float) -> float`, `sin`, `cos`, `exp`, `log`, `pow(x, y)`, `fabs`, `floor`, `ceil`, `abs_i(x: int) -> int`, `min_i(a: int, b: int) -> int`, `max_i(a: int, b: int) -> int`, `clamp_i(x: int, lo: int, hi: int) -> int` |
-| **`std/str`** | `len(s: str) -> int`, `equals(a: str, b: str) -> bool`, `byte_at(s: str, i: int) -> u8`, `concat(a: str, b: str) -> str` *(owned)*, `slice(s: str, start: int, end: int) -> str` *(owned)*, `trim(s: str) -> str` *(owned)*, `starts_with(s: str, prefix: str) -> bool`, `contains(s: str, needle: str) -> bool`, `to_int(s: str) -> int`, `to_float(s: str) -> float` |
-| **`std/fs`** | `exists(path: str) -> bool`, `read_file(path: str) -> str` *(returns `""` on error)*, `write_file(path: str, content: str) -> bool`, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int` |
+| **`std/option`** | `enum Option<T> { None, Some(T) }` |
+| **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` |
+| **`std/str`** | `len(s: str) -> int`, `equals(a: str, b: str) -> bool`, `byte_at(s: str, i: int) -> u8`, `concat(a: str, b: str) -> str` *(owned)*, `slice(s: str, start: int, end: int) -> str` *(owned)*, `trim(s: str) -> str` *(owned)*, `starts_with(s: str, prefix: str) -> bool`, `contains(s: str, needle: str) -> bool`, `to_int(s: str) -> int`, `to_float(s: str) -> float`, `parse_int(s: str) -> Result<int, ParseError>` *(Empty/Invalid/Overflow, strict-checked bounds before multiplication)* |
+| **`std/fs`** | `exists(path: str) -> bool`, `read_file(path: str) -> str` *(returns `""` on error)*, `try_read_file(path: str) -> Result<str, IoError>`, `write_file(path: str, content: str) -> bool`, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int` |
 | **`std/os`** | `exit(code: int)`, `getenv_or(name: str, fallback: str) -> str`, `unix_time() -> int` |
 | **`std/io`** | `read_line(max_len: int) -> str`, `write_byte(b: u8)` |
 | **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>() -> *Vec<T>`, `v.push(own val: T)`, `v.get(idx: int) -> T`, `v.set(idx: int, own val: T)`, `v.pop() -> T`, `v.clear()` |

@@ -49,9 +49,10 @@ impl RegPlan {
 /// - Leaf functions additionally allocate into caller-saved `x12..x15`, unused arg regs `x7..x3`,
 ///   and `d16..d31` with zero prologue/epilogue save/restore overhead.
 fn has_value_struct(func: &TFunction) -> bool {
-    func.slot_types.iter().any(|t| matches!(t, Type::Struct(_, _)))
-        || matches!(func.return_type, Type::Struct(_, _))
-        || func.params.iter().any(|(_, _, ty)| matches!(ty, Type::Struct(_, _)))
+    let agg = |t: &Type| matches!(t, Type::Struct(_, _) | Type::Enum(_, _));
+    func.slot_types.iter().any(agg)
+        || agg(&func.return_type)
+        || func.params.iter().any(|(_, _, ty)| agg(ty))
 }
 
 pub fn plan_arm64(func: &TFunction, opt_enabled: bool) -> RegPlan {

@@ -9,6 +9,23 @@ pub(super) enum DropKind {
     Ptr { zero_bytes: Option<usize> },
     Slice { elem_size: usize },
     Struct { key: String, size_bytes: usize },
+    DataEnum { key: String, size_bytes: usize },
+}
+
+pub(super) fn type_has_drop(ty: &Type, layouts: &HashMap<String, StructLayout>) -> bool {
+    match ty {
+        Type::Slice(_) | Type::Str | Type::Pointer(_) => true,
+        Type::Enum(key, _) => layouts
+            .get(key)
+            .map(|l| {
+                l.is_data_enum
+                    && l.enum_variants
+                        .iter()
+                        .any(|(_, p)| p.as_ref().map(|t| type_has_drop(t, layouts)).unwrap_or(false))
+            })
+            .unwrap_or(false),
+        _ => false,
+    }
 }
 
 impl DropKind {
@@ -32,6 +49,22 @@ impl DropKind {
                 }
                 _ => Some(DropKind::Ptr { zero_bytes: None }),
             },
+            Type::Enum(key, _) => layouts.get(key).and_then(|l| {
+                if l.is_data_enum
+                    && l.enum_variants.iter().any(|(_, p)| {
+                        p.as_ref()
+                            .map(|t| type_has_drop(t, layouts))
+                            .unwrap_or(false)
+                    })
+                {
+                    Some(DropKind::DataEnum {
+                        key: key.clone(),
+                        size_bytes: l.size_bytes,
+                    })
+                } else {
+                    None
+                }
+            }),
             _ => None,
         }
     }

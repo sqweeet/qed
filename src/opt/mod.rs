@@ -21,9 +21,10 @@ impl Default for OptConfig {
 }
 
 fn involves_value_struct(func: &TFunction) -> bool {
-    func.slot_types.iter().any(|t| matches!(t, Type::Struct(_, _)))
-        || matches!(func.return_type, Type::Struct(_, _))
-        || func.params.iter().any(|(_, _, ty)| matches!(ty, Type::Struct(_, _)))
+    let agg = |t: &Type| matches!(t, Type::Struct(_, _) | Type::Enum(_, _));
+    func.slot_types.iter().any(agg)
+        || agg(&func.return_type)
+        || func.params.iter().any(|(_, _, ty)| agg(ty))
 }
 
 /// Runs the full IR-level optimization pipeline:

@@ -186,8 +186,8 @@ impl Codegen {
             || export_global
             || func.return_type == Type::Float
             || func.return_type == Type::Void
-            || func.return_type.is_value_struct()
-            || func.slot_types.iter().any(|t| t.is_value_struct())
+            || func.return_type.is_value_aggregate(&self.layouts)
+            || func.slot_types.iter().any(|t| t.is_value_aggregate(&self.layouts))
             || func.body.len() < 2
         {
             return false;
@@ -330,13 +330,13 @@ impl Codegen {
         let mut slot_rels: Vec<Option<usize>> = vec![None; func.slot_types.len()];
         let mut cursor = 0usize;
         for (i, ty) in func.slot_types.iter().enumerate() {
-            if ty.is_value_struct() {
+            if ty.is_value_aggregate(&self.layouts) {
                 let size = ty.size_bytes_with(&self.layouts);
                 slot_rels[i] = Some(cursor);
                 cursor += size;
             }
         }
-        let hidden_rel = if func.return_type.is_value_struct() {
+        let hidden_rel = if func.return_type.is_value_aggregate(&self.layouts) {
             let r = cursor;
             cursor += 8;
             Some(r)
@@ -439,7 +439,7 @@ impl Codegen {
         }
 
         let (mut int_idx, mut flt_idx) = (0usize, 0usize);
-        if func.return_type.is_value_struct() {
+        if func.return_type.is_value_aggregate(&self.layouts) {
             if let Some(rel) = self.cur_hidden_ret_rel {
                 let off = self.cur_extra_base + rel as i64;
                 self.emit_frame_addr("x9", off);
@@ -448,7 +448,7 @@ impl Codegen {
             int_idx = 1;
         }
         for (_, slot, ty) in &func.params {
-            if ty.is_value_struct() {
+            if ty.is_value_aggregate(&self.layouts) {
                 let size = ty.size_bytes_with(&self.layouts);
                 let src = format!("x{}", int_idx);
                 self.emit_struct_slot_addr(*slot, "x9");

@@ -204,6 +204,14 @@ impl<'a> FnChecker<'a> {
             .with_hint("match supports enum, int, u8, bool, and str"));
         }
 
+        if let Type::Enum(ref key, _) = sty {
+            if let Some(edef) = self.find_enum_def_by_key(key).cloned() {
+                if edef.is_data {
+                    return self.check_data_enum_match(tscrut, sty.clone(), &edef, arms, span);
+                }
+            }
+        }
+
         let tmp_slot = self.alloc_anon_slot("__match", sty.clone());
         let mut checked_arms: Vec<(Option<TExpr>, Vec<TStmt>, Span)> = Vec::new();
         let mut has_wildcard = false;
@@ -317,6 +325,291 @@ impl<'a> FnChecker<'a> {
         Ok(TStmt::Block(stmts))
     }
 
+    fn parse_data_enum_pattern(
+        &self,
+        pexpr: &Expr,
+        edef: &EnumDef,
+    ) -> Result<(String, Option<String>), CompileError> {
+        let extract_base_enum = |base: &Expr| -> Option<String> {
+            match &base.kind {
+                ExprKind::Var(ident) if self.lookup_var(ident).is_none() => Some(ident.clone()),
+                ExprKind::FieldAccess { base: mb, field: en } => match &mb.kind {
+                    ExprKind::Var(alias)
+                        if self.lookup_var(alias).is_none()
+                            && self.module.imports.contains_key(alias) =>
+                    {
+                        Some(en.clone())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        match &pexpr.kind {
+            ExprKind::FieldAccess { base, field } => {
+                let Some(ename) = extract_base_enum(base) else {
+                    return Err(self.err(
+                        "E0319",
+                        pexpr.span,
+                        format!("invalid match pattern for enum '{}'", edef.display_name),
+                    ));
+                };
+                if ename != edef.display_name {
+                    return Err(self.err(
+                        "E0319",
+                        pexpr.span,
+                        format!(
+                            "pattern for enum '{}' cannot match '{}'",
+                            edef.display_name, ename
+                        ),
+                    ));
+                }
+                Ok((field.clone(), None))
+            }
+            ExprKind::MethodCall { base, name, args, .. } => {
+                let Some(ename) = extract_base_enum(base) else {
+                    return Err(self.err(
+                        "E0319",
+                        pexpr.span,
+                        format!("invalid match pattern for enum '{}'", edef.display_name),
+                    ));
+                };
+                if ename != edef.display_name {
+                    return Err(self.err(
+                        "E0319",
+                        pexpr.span,
+                        format!(
+                            "pattern for enum '{}' cannot match '{}'",
+                            edef.display_name, ename
+                        ),
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(self.err(
+                        "E0318",
+                        pexpr.span,
+                        format!(
+                            "variant pattern '{}.{}' expects exactly 1 binding",
+                            ename, name
+                        ),
+                    ));
+                }
+                let binding = match &args[0].kind {
+                    ExprKind::Var(bname) => Some(bname.clone()),
+                    _ => {
+                        return Err(self.err(
+                            "E0318",
+                            args[0].span,
+                            "enum variant pattern binding must be a variable name (or `_`)",
+                        ));
+                    }
+                };
+                Ok((name.clone(), binding))
+            }
+            _ => Err(self.err(
+                "E0319",
+                pexpr.span,
+                format!("invalid match pattern for enum '{}'", edef.display_name),
+            )),
+        }
+    }
+
+    fn check_data_enum_match(
+        &mut self,
+        tscrut: TExpr,
+        sty: Type,
+        edef: &EnumDef,
+        arms: &[MatchArm],
+        span: Span,
+    ) -> Result<TStmt, CompileError> {
+        let tmp_slot = self.alloc_anon_slot("__match", sty.clone());
+        let mut has_wildcard = false;
+        let mut covered: HashSet<i64> = HashSet::new();
+        let mut checked: Vec<(Option<(i64, Vec<TStmt>, Span)>, Vec<TStmt>, Span)> = Vec::new();
+
+        for arm in arms {
+            if has_wildcard {
+                return Err(self.err(
+                    "E0319",
+                    arm.span,
+                    "unreachable match arm after wildcard '_'",
+                ));
+            }
+            match &arm.pattern {
+                MatchPattern::Wildcard => {
+                    has_wildcard = true;
+                    let body = self.check_block_stmts(&arm.body)?;
+                    checked.push((None, body, arm.span));
+                }
+                MatchPattern::Expr(pexpr) => {
+                    let (vname, binding) = self.parse_data_enum_pattern(pexpr, edef)?;
+                    let Some(idx) = edef.variants.iter().position(|(n, _)| *n == vname) else {
+                        let avail: Vec<&str> =
+                            edef.variants.iter().map(|(n, _)| n.as_str()).collect();
+                        return Err(self
+                            .err(
+                                "E0319",
+                                pexpr.span,
+                                format!(
+                                    "enum '{}' has no variant '{}'",
+                                    edef.display_name, vname
+                                ),
+                            )
+                            .with_hint(format!("available variants: {}", avail.join(", "))));
+                    };
+                    let tag = edef.variants[idx].1;
+                    if !covered.insert(tag) {
+                        return Err(self.err(
+                            "E0319",
+                            arm.span,
+                            format!(
+                                "unreachable/duplicate match arm for variant '{}'",
+                                vname
+                            ),
+                        ));
+                    }
+                    let payload_ty = edef.payloads.get(idx).cloned().flatten();
+                    let mut body = Vec::new();
+                    match (payload_ty, binding) {
+                        (Some(pty), Some(bname)) => {
+                            self.push_scope();
+                            if bname != "_" {
+                                let bslot = self.declare_var(&bname, pty.clone(), pexpr.span)?;
+                                body.push(TStmt::StoreLocal {
+                                    slot: bslot,
+                                    value: TExpr {
+                                        kind: TExprKind::FieldLoad {
+                                            base: Box::new(TExpr {
+                                                kind: TExprKind::LoadLocal(tmp_slot),
+                                                ty: sty.clone(),
+                                                span: arm.span,
+                                            }),
+                                            offset: 8,
+                                            field_ty: pty.clone(),
+                                        },
+                                        ty: pty.clone(),
+                                        span: pexpr.span,
+                                    },
+                                    span: pexpr.span,
+                                });
+                            }
+                            let arm_body = self.check_block_stmts(&arm.body)?;
+                            self.pop_scope();
+                            body.extend(arm_body);
+                        }
+                        (Some(_), None) => {
+                            return Err(self.err(
+                                "E0318",
+                                pexpr.span,
+                                format!(
+                                    "variant pattern '{}.{}' requires a binding",
+                                    edef.display_name, vname
+                                ),
+                            ));
+                        }
+                        (None, Some(bname)) => {
+                            if bname != "_" {
+                                return Err(self.err(
+                                    "E0318",
+                                    pexpr.span,
+                                    format!(
+                                        "variant '{}.{}' has no payload to bind",
+                                        edef.display_name, vname
+                                    ),
+                                ));
+                            }
+                            body = self.check_block_stmts(&arm.body)?;
+                        }
+                        (None, None) => {
+                            body = self.check_block_stmts(&arm.body)?;
+                        }
+                    }
+                    checked.push((Some((tag, body, arm.span)), Vec::new(), arm.span));
+                }
+            }
+        }
+
+        if !has_wildcard {
+            let missing: Vec<&str> = edef
+                .variants
+                .iter()
+                .filter(|(_, val)| !covered.contains(val))
+                .map(|(n, _)| n.as_str())
+                .collect();
+            if !missing.is_empty() {
+                return Err(self
+                    .err(
+                        "E0319",
+                        span,
+                        format!(
+                            "non-exhaustive match on enum '{}': missing variant(s): {}",
+                            edef.display_name,
+                            missing.join(", ")
+                        ),
+                    )
+                    .with_hint("handle all variants or add a wildcard arm `_ => { ... }`"));
+            }
+        }
+
+        let tag_expr = TExpr {
+            kind: TExprKind::FieldLoad {
+                base: Box::new(TExpr {
+                    kind: TExprKind::LoadLocal(tmp_slot),
+                    ty: sty.clone(),
+                    span,
+                }),
+                offset: 0,
+                field_ty: Type::Int,
+            },
+            ty: Type::Int,
+            span,
+        };
+        let exhaustive = has_wildcard || covered.len() == edef.variants.len();
+        let mut chain: Option<Vec<TStmt>> = None;
+        for (pat, fallback_body, arm_span) in checked.into_iter().rev() {
+            match pat {
+                None => {
+                    chain = Some(fallback_body);
+                }
+                Some((_tag, body, _)) if exhaustive && chain.is_none() => {
+                    chain = Some(body);
+                }
+                Some((tag, body, _)) => {
+                    let cond = TExpr {
+                        kind: TExprKind::Binary {
+                            op: BinOp::Eq,
+                            lhs: Box::new(tag_expr.clone()),
+                            rhs: Box::new(TExpr {
+                                kind: TExprKind::IntLit(tag),
+                                ty: Type::Int,
+                                span: arm_span,
+                            }),
+                            check_div_zero: false,
+                        },
+                        ty: Type::Bool,
+                        span: arm_span,
+                    };
+                    let else_body = chain.take();
+                    chain = Some(vec![TStmt::If {
+                        cond,
+                        then_body: body,
+                        else_body,
+                        span: arm_span,
+                    }]);
+                }
+            }
+        }
+        let mut stmts = vec![TStmt::StoreLocal {
+            slot: tmp_slot,
+            value: tscrut,
+            span,
+        }];
+        if let Some(c) = chain {
+            stmts.extend(c);
+        }
+        Ok(TStmt::Block(stmts))
+    }
+
     fn check_let(
         &mut self,
         name: &str,
@@ -324,7 +617,7 @@ impl<'a> FnChecker<'a> {
         init: &Expr,
         span: Span,
     ) -> Result<TStmt, CompileError> {
-        let mut init_expr = self.check_expr(init)?;
+        let mut init_expr;
         let var_ty = match ty {
             Some(raw_ty) => {
                 let expected = resolve_type(
@@ -337,6 +630,7 @@ impl<'a> FnChecker<'a> {
                 )?;
                 validate_value_type(self.module, &expected, span, false)?;
                 self.ensure_value_copyable(&expected, span)?;
+                init_expr = self.check_expr_expected(init, Some(&expected))?;
                 if !self.types_compatible(&expected, &init_expr.ty) {
                     let mut err = self.err(
                         "E0301",
@@ -357,6 +651,7 @@ impl<'a> FnChecker<'a> {
                 expected
             }
             None => {
+                init_expr = self.check_expr(init)?;
                 if init_expr.ty == Type::Void || init_expr.ty == Type::Null {
                     return Err(self
                         .err(
@@ -388,12 +683,12 @@ impl<'a> FnChecker<'a> {
         value: &Expr,
         span: Span,
     ) -> Result<TStmt, CompileError> {
-        let rhs = self.check_expr(value)?;
         match target {
             AssignTarget::Var(name) => {
                 let Some((slot, var_ty)) = self.lookup_var(name) else {
                     return Err(self.err("E0309", span, format!("undefined variable '{}'", name)));
                 };
+                let rhs = self.check_expr_expected(value, Some(&var_ty))?;
                 let final_val = self.build_assign_value(
                     TExpr {
                         kind: TExprKind::LoadLocal(slot),
@@ -432,6 +727,7 @@ impl<'a> FnChecker<'a> {
                         ));
                     }
                 };
+                let rhs = self.check_expr_expected(value, Some(&elem_ty))?;
                 let cur_load = TExpr {
                     kind: TExprKind::IndexLoad {
                         base: Box::new(tbase.clone()),
@@ -457,6 +753,7 @@ impl<'a> FnChecker<'a> {
             AssignTarget::Field { base, field } => {
                 let tbase = self.check_expr(base)?;
                 let (offset, field_ty) = self.lookup_struct_field(&tbase.ty, field, span)?;
+                let rhs = self.check_expr_expected(value, Some(&field_ty))?;
                 let cur_load = TExpr {
                     kind: TExprKind::FieldLoad {
                         base: Box::new(tbase.clone()),
@@ -494,7 +791,7 @@ impl<'a> FnChecker<'a> {
                 Err(self.err("E0305", expr.span, "cannot return a value from a 'void' function"))
             }
             (Some(expr), expected) => {
-                let mut texpr = self.check_expr(expr)?;
+                let mut texpr = self.check_expr_expected(expr, Some(expected))?;
                 if !self.types_compatible(expected, &texpr.ty) {
                     let mut err = self.err(
                         "E0301",

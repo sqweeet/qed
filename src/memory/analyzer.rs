@@ -43,6 +43,7 @@ struct FnMemAnalyzer<'a> {
     layouts: &'a HashMap<String, StructLayout>,
     cfg: MemoryConfig,
     active_iter_sources: Vec<usize>,
+    moved_enum_slots: std::collections::HashSet<usize>,
 }
 
 impl<'a> FnMemAnalyzer<'a> {
@@ -83,6 +84,7 @@ impl<'a> FnMemAnalyzer<'a> {
             layouts,
             cfg,
             active_iter_sources: Vec::new(),
+            moved_enum_slots: std::collections::HashSet::new(),
         }
     }
 
@@ -486,6 +488,35 @@ impl<'a> FnMemAnalyzer<'a> {
         let target_decl_depth = self.slot_decl_depth[slot].unwrap();
 
         let mut out = Vec::new();
+        // Match move/borrow analysis for data-enum payload extraction.
+        let mut moved_from_enum = false;
+        let mut moved_enum_source: Option<usize> = None;
+        let mut borrow_from_enum: Option<usize> = None;
+        let mut binding_owned_drop: Option<DropKind> = None;
+        if let TExprKind::FieldLoad { base, offset: 8, field_ty } = &value.kind {
+            if let TExprKind::LoadLocal(owner_slot) = &base.kind {
+                if base.ty.is_data_enum_with(self.layouts)
+                    && DropKind::from_type(field_ty, self.layouts).is_some()
+                {
+                    if self.moved_enum_slots.contains(owner_slot) {
+                        moved_from_enum = true;
+                        moved_enum_source = Some(*owner_slot);
+                        binding_owned_drop = DropKind::from_type(field_ty, self.layouts);
+                    } else {
+                        borrow_from_enum = Some(self.root_owner_of(*owner_slot));
+                    }
+                }
+            }
+        }
+        let mut enum_move_src: Option<usize> = None;
+        if let TExprKind::Move { slot: src } = &value.kind {
+            if matches!(
+                self.slot_states.get(*src),
+                Some(SlotState::Owned { drop: DropKind::DataEnum { .. } })
+            ) {
+                enum_move_src = Some(*src);
+            }
+        }
         let (tval, origin) = self.lower_expr(value, &mut out)?;
 
         // Arena escape check: cannot assign an arena-allocated value into an outer variable!
@@ -565,22 +596,60 @@ impl<'a> FnMemAnalyzer<'a> {
         }
 
         // Update destination slot ownership state
-        match origin {
-            ExprOrigin::Owned(drop) => {
+        if moved_from_enum {
+            if let Some(drop) = binding_owned_drop {
                 self.slot_states[slot] = SlotState::Owned { drop };
                 self.register_drop_in_decl_scope(slot);
-            }
-            ExprOrigin::BorrowedFrom(owner) => {
-                self.slot_states[slot] = SlotState::BorrowedFrom { owner };
-            }
-            ExprOrigin::BorrowedElem(owner) => {
-                self.slot_states[slot] = SlotState::BorrowedElem { owner };
-            }
-            ExprOrigin::Arena(scope_depth) => {
-                self.slot_states[slot] = SlotState::Arena { scope_depth };
-            }
-            ExprOrigin::Unowned => {
+            } else {
                 self.slot_states[slot] = SlotState::Unowned;
+            }
+            if let Some(owner_slot) = moved_enum_source {
+                // Clear the tag so dropping the moved-from enum never frees the payload again.
+                let owner_ty = self.slot_types[owner_slot].clone();
+                out.push(TStmt::StoreField {
+                    base: TExpr {
+                        kind: TExprKind::LoadLocal(owner_slot),
+                        ty: owner_ty,
+                        span,
+                    },
+                    offset: 0,
+                    field_ty: Type::Int,
+                    value: TExpr {
+                        kind: TExprKind::IntLit(-1),
+                        ty: Type::Int,
+                        span,
+                    },
+                    span,
+                });
+            }
+        } else if let Some(owner) = borrow_from_enum {
+            self.slot_states[slot] = SlotState::BorrowedElem { owner };
+        } else {
+            match origin {
+                ExprOrigin::Owned(drop) => {
+                    self.slot_states[slot] = SlotState::Owned { drop };
+                    self.register_drop_in_decl_scope(slot);
+                }
+                ExprOrigin::BorrowedFrom(owner) => {
+                    self.slot_states[slot] = SlotState::BorrowedFrom { owner };
+                }
+                ExprOrigin::BorrowedElem(owner) => {
+                    self.slot_states[slot] = SlotState::BorrowedElem { owner };
+                }
+                ExprOrigin::Arena(scope_depth) => {
+                    self.slot_states[slot] = SlotState::Arena { scope_depth };
+                }
+                ExprOrigin::Unowned => {
+                    self.slot_states[slot] = SlotState::Unowned;
+                }
+            }
+        }
+        if let Some(_src) = enum_move_src {
+            if matches!(
+                self.slot_states.get(slot),
+                Some(SlotState::Owned { drop: DropKind::DataEnum { .. } })
+            ) {
+                self.moved_enum_slots.insert(slot);
             }
         }
 
@@ -1076,8 +1145,11 @@ impl<'a> FnMemAnalyzer<'a> {
                     }
                     tfields.push((off, fty, tf));
                 }
-                let origin = if ty.is_value_struct() {
-                    ExprOrigin::Unowned
+                let origin = if ty.is_value_aggregate(self.layouts) {
+                    match DropKind::from_type(&ty, self.layouts) {
+                        Some(drop) => ExprOrigin::Owned(drop),
+                        None => ExprOrigin::Unowned,
+                    }
                 } else {
                     match arena_info {
                         Some((_, depth)) => ExprOrigin::Arena(depth),
@@ -1828,7 +1900,9 @@ impl<'a> FnMemAnalyzer<'a> {
         let prev = self.slot_states[slot].clone();
         match prev {
             SlotState::Owned { drop } | SlotState::MaybeOwned { drop } => {
-                // Save pointer into a temp slot and null out `slot` so conditional merges are null-safe!
+                // Save the value into a temp slot; for pointer-like values null out
+                // `slot` so conditional merges are null-safe. Inline aggregates are
+                // copied into the temp and the source is marked Moved (no null store).
                 let ty = self.slot_types[slot].clone();
                 let tmp = self.alloc_temp_slot("__moved", ty.clone());
                 pre.push(TStmt::StoreLocal {
@@ -1840,15 +1914,17 @@ impl<'a> FnMemAnalyzer<'a> {
                     },
                     span,
                 });
-                pre.push(TStmt::StoreLocal {
-                    slot,
-                    value: TExpr {
-                        kind: TExprKind::NullLit,
-                        ty,
+                if !ty.is_value_aggregate(self.layouts) {
+                    pre.push(TStmt::StoreLocal {
+                        slot,
+                        value: TExpr {
+                            kind: TExprKind::NullLit,
+                            ty,
+                            span,
+                        },
                         span,
-                    },
-                    span,
-                });
+                    });
+                }
                 self.slot_states[slot] = SlotState::Moved { span };
                 (tmp, ExprOrigin::Owned(drop))
             }
@@ -1957,6 +2033,76 @@ impl<'a> FnMemAnalyzer<'a> {
                 elem_size: *elem_size,
                 zeroize: self.cfg.zeroize,
             }],
+            DropKind::DataEnum { key, size_bytes } => {
+                let variants = self
+                    .layouts
+                    .get(key)
+                    .map(|l| l.enum_variants.clone())
+                    .unwrap_or_default();
+                let mut chain: Option<Vec<TStmt>> = None;
+                let slot_ty = self.slot_types[slot].clone();
+                for (tag, payload_ty) in variants.into_iter().rev() {
+                    let Some(pty) = payload_ty else { continue };
+                    let Some(pdrop) = DropKind::from_type(&pty, self.layouts) else {
+                        continue;
+                    };
+                    let pslot = self.alloc_temp_slot("__enum_payload", pty.clone());
+                    let mut body = Vec::new();
+                    body.push(TStmt::StoreLocal {
+                        slot: pslot,
+                        value: TExpr {
+                            kind: TExprKind::FieldLoad {
+                                base: Box::new(TExpr {
+                                    kind: TExprKind::LoadLocal(slot),
+                                    ty: slot_ty.clone(),
+                                    span: Span::dummy(),
+                                }),
+                                offset: 8,
+                                field_ty: pty.clone(),
+                            },
+                            ty: pty.clone(),
+                            span: Span::dummy(),
+                        },
+                        span: Span::dummy(),
+                    });
+                    body.extend(self.build_drop_for_kind(pslot, &pdrop, depth + 1));
+                    let cond = TExpr {
+                        kind: TExprKind::Binary {
+                            op: BinOp::Eq,
+                            lhs: Box::new(TExpr {
+                                kind: TExprKind::FieldLoad {
+                                    base: Box::new(TExpr {
+                                        kind: TExprKind::LoadLocal(slot),
+                                        ty: slot_ty.clone(),
+                                        span: Span::dummy(),
+                                    }),
+                                    offset: 0,
+                                    field_ty: Type::Int,
+                                },
+                                ty: Type::Int,
+                                span: Span::dummy(),
+                            }),
+                            rhs: Box::new(TExpr {
+                                kind: TExprKind::IntLit(tag),
+                                ty: Type::Int,
+                                span: Span::dummy(),
+                            }),
+                            check_div_zero: false,
+                        },
+                        ty: Type::Bool,
+                        span: Span::dummy(),
+                    };
+                    let else_body = chain.take();
+                    chain = Some(vec![TStmt::If {
+                        cond,
+                        then_body: body,
+                        else_body,
+                        span: Span::dummy(),
+                    }]);
+                }
+                let _ = size_bytes;
+                chain.unwrap_or_default()
+            }
             DropKind::Struct { key, size_bytes } => {
                 let layout_info = self
                     .layouts
