@@ -1,7 +1,7 @@
 // QED Standard Library: strict RFC 8259 JSON parser and JSON Pointer reader.
 
 import std.utf8;
-import std.vec { Vec, new_vec };
+import std.set { Set, new_set };
 
 const JSON_TEXT_LIMIT: int = 4194304;
 const JSON_MAX_DEPTH: int = 64;
@@ -441,7 +441,7 @@ fn parse_object(doc: *Document) -> int {
         doc.depth -= 1;
         return idx;
     }
-    let seen = new_vec<str>();
+    let seen = new_set<str>();
     let count = 0;
     while true {
         skip_ws(doc);
@@ -459,18 +459,11 @@ fn parse_object(doc: *Document) -> int {
             return -1;
         }
         let key = decode_token(doc, ktok);
-        let dup = false;
-        for si in 0..seen.len {
-            if seen.get(si) == key {
-                dup = true;
-                break;
-            }
-        }
-        if dup {
+        if seen.contains(key) {
             fail(doc, "duplicate_key");
             return -1;
         }
-        seen.push(key);
+        seen.insert(key);
         skip_ws(doc);
         if doc.pos >= doc.text_len || p[doc.pos] as int != ':' {
             fail(doc, "invalid_json");

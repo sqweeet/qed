@@ -5201,3 +5201,44 @@ fn main() {{
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_std_json_many_object_keys_and_decoded_duplicates() {
+    let dir = temp_test_dir("std_json_keys");
+    let mut obj = String::from("{");
+    for i in 0..3000 {
+        if i > 0 { obj.push(','); }
+        obj.push_str(&format!("\"k{}\":{}", i, i));
+    }
+    obj.push('}');
+    fs::write(
+        dir.join("main.qed"),
+        format!(
+            r#"import json;
+fn main() {{
+    let d = json.parse({lit});
+    println(d.ok(), d.length(""), d.integer("/k2999", -1));
+    free(d);
+    let dup = json.parse("{{\"\\u0061\":1,\"a\":2}}");
+    println(dup.ok(), dup.error.len > 0);
+    let deep = json.parse("{{\"a\":{{\"b\":1}},\"c\":{{\"b\":2}}}}");
+    println(deep.ok(), deep.integer("/a/b", 0), deep.integer("/c/b", 0));
+}}
+"#,
+            lit = RustLit(&obj)
+        ),
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "true 3000 2999\nfalse true\ntrue 1 2\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+struct RustLit<'a>(&'a str);
+impl std::fmt::Display for RustLit<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let escaped = self.0.replace('\\', "\\\\").replace('"', "\\\"");
+        write!(f, "\"{}\"", escaped)
+    }
+}
+
