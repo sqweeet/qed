@@ -1,0 +1,83 @@
+# gpu for QED
+
+Run compute kernels and draw triangle lists from QED. The first backend uses Metal on Apple Silicon with macOS 13+ and the macOS SDK. Shaders use Metal Shading Language (MSL). The package links the included Objective-C files and system frameworks through `qed.toml`.
+
+From the repository root, with `qedc` on your PATH, try either demo.
+
+```sh
+qedc run examples/gpu/compute.qed             # prints 1 4 9 16
+qedc run examples/gpu/main.qed                # animated wave, Esc or Cmd-W to close
+qedc run examples/gpu/main.qed -- --frames 60
+qedc test packages/gpu/tests.qed --strict     # GPU tests without a window
+```
+
+## Use in a project
+
+Add a path dependency relative to your project's `qed.toml`. This example assumes a project under `examples/`.
+
+```toml
+[dependencies]
+gpu = { path = "../../packages/gpu" }
+```
+
+Create a device, compile a shader and reuse the same buffer for input and output.
+
+```qed
+import gpu;
+
+fn main() -> int {
+    let d = gpu.device();
+    defer d.close();
+
+    let shader = d.shader_file("square.metal");
+    let square = d.compute(shader, "square");
+    let values = [1.0, 2.0, 3.0, 4.0];
+    let x = d.buffer(values);
+    let bindings = [x];
+    if !d.dispatch(square, bindings, values.len) || !d.read(x, values) {
+        println(d.error());
+        return 1;
+    }
+    println(values[0], values[1], values[2], values[3]);
+    return 0;
+}
+```
+
+Save `square.metal` in the directory where you run `qedc run`.
+
+```metal
+#include <metal_stdlib>
+using namespace metal;
+
+kernel void square(device float *x [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    x[i] *= x[i];
+}
+```
+
+## Drawing from a compute buffer
+
+The [wave example](../../examples/gpu/main.qed) creates two pipelines from [one shader file](../../examples/gpu/wave.metal). Each frame it uploads four floats, runs one thread per grid point and draws the mesh. The points stay on the GPU between the two stages.
+
+```qed
+if !d.write(uniforms, params) { break; }
+if !d.dispatch(wave, bindings, POINTS) { break; }
+if !d.draw(surface, mesh, bindings, COLUMNS * ROWS * 6) { break; }
+```
+
+| Device method | Behavior |
+| --- | --- |
+| `shader(source)`, `shader_file(path)` | Compile MSL from a string or a file relative to the working directory. |
+| `compute(shader, entry)`, `render(shader, vertex, fragment)` | Build a typed pipeline once and reuse it. |
+| `buffer(values)`, `zeros(count)` | Allocate a positive number of 32-bit floats. Upload converts QED `float` (64-bit) to Metal `float` (32-bit). |
+| `write(buffer, values)`, `read(buffer, values)` | Transfer a whole `float[]` of matching length. Read waits for queued work and converts back to 64-bit. |
+| `dispatch(pipeline, buffers, threads)` | Submit exactly `threads` invocations on a one-dimensional grid. |
+| `window(title, width, height)`, `poll(window)` | Create an AppKit window in points and pump events on the main thread. Poll returns false on close or error. |
+| `offscreen(width, height)`, `read_pixels(surface, rgba)` | Draw without a window. Read a rendered surface into a `u8[]` of exactly `width * height * 4` bytes in RGBA order, top row first. |
+| `clear_color(r, g, b, a)`, `draw(surface, pipeline, buffers, vertices)` | Clear the surface and draw a triangle list. A window presents automatically. The default clear color is opaque black. |
+
+## Lifetime, ordering and errors
+
+- The device owns all resources until `close()`. Register `defer d.close();` immediately. Create resources outside frame loops and reuse them. Handles belong to one device.
+- A single queue preserves submission order. Up to three commands can be in flight. `wait()`, `read()` and `read_pixels()` drain the queue and report GPU execution errors. Check `wait()` before exiting a render loop's enclosing function.
+- The first error stops further submissions. Check `d.ok()` after setup and print `d.error()` before closing. To retry after failure, create a fresh device.
+- The position in a `gpu.Buffer[]` selects `[[buffer(i)]]` for compute or both render stages. Slots 0 through 30 are available. The backend checks required slots and minimum element sizes using Metal reflection. The shader author must keep dynamic indexing within each allocation. QED's strict verifier covers the host code only.

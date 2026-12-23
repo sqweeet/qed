@@ -1,0 +1,22 @@
+// Each successful creation returns one retained object. The device releases it
+// after the queue drains. Buffer data crosses the ABI as QED doubles.
+extern "qgpu_open" fn open() -> ptr;
+extern "qgpu_serial" fn serial() -> int;
+extern "qgpu_error" fn error(ctx: ptr) -> str;
+extern "qgpu_fail" fn fail(ctx: ptr, reason: str);
+extern "qgpu_wait" fn wait(ctx: ptr) -> int;
+extern "qgpu_release" fn release(obj: ptr);
+extern "qgpu_close" fn close(ctx: ptr);
+
+extern "qgpu_buffer" fn buffer(ctx: ptr, data: ptr, count: int) -> ptr;
+extern "qgpu_transfer" fn transfer(ctx: ptr, obj: ptr, data: ptr, count: int, upload: int) -> int;
+extern "qgpu_shader" fn shader(ctx: ptr, source: str) -> ptr;
+extern "qgpu_compute" fn compute(ctx: ptr, shader: ptr, entry: str) -> ptr;
+extern "qgpu_render" fn render(ctx: ptr, shader: ptr, vertex: str, fragment: str) -> ptr;
+extern "qgpu_dispatch" fn dispatch(ctx: ptr, pipeline: ptr, buffers: ptr, n: int, threads: int) -> int;
+
+extern "qgpu_window" fn window(ctx: ptr, title: str, width: int, height: int) -> ptr;
+extern "qgpu_poll" fn poll(ctx: ptr, window: ptr) -> int;
+extern "qgpu_offscreen" fn offscreen(ctx: ptr, width: int, height: int) -> ptr;
+extern "qgpu_draw" fn draw(ctx: ptr, target: ptr, pipeline: ptr, buffers: ptr, n: int, vertices: int, clear: ptr) -> int;
+extern "qgpu_pixels" fn pixels(ctx: ptr, texture: ptr, dst: ptr, size: int) -> int;

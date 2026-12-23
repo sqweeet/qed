@@ -1,0 +1,10 @@
+[package]
+name = "gpu_demo"
+version = "0.1.0"
+entry = "main.qed"
+
+[build]
+strict = true
+
+[dependencies]
+gpu = { path = "../../packages/gpu" }

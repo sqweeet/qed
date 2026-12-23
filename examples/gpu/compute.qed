@@ -1,0 +1,20 @@
+import gpu;
+
+fn main() -> int {
+    let d = gpu.device();
+    defer d.close();
+
+    let source = "#include <metal_stdlib>\nusing namespace metal;\n" +
+        "kernel void square(device float *x [[buffer(0)]], uint i [[thread_position_in_grid]]) { x[i] *= x[i]; }";
+    let shader = d.shader(source);
+    let square = d.compute(shader, "square");
+    let values = [1.0, 2.0, 3.0, 4.0];
+    let x = d.buffer(values);
+    let bindings = [x];
+    if !d.dispatch(square, bindings, values.len) || !d.read(x, values) {
+        println(d.error());
+        return 1;
+    }
+    println(values[0], values[1], values[2], values[3]);
+    return 0;
+}

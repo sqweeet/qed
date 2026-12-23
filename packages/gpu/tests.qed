@@ -1,0 +1,121 @@
+import src.lib as gpu;
+import std.str as s;
+
+const HEADER = "#include <metal_stdlib>\nusing namespace metal;\n";
+
+test "dispatch uses exact grid size, ordered submissions and reusable buffers" {
+    let d = gpu.device();
+    defer d.close();
+    let args_decl = "device float *x [[buffer(0)]], device const float *y [[buffer(1)]], ";
+    let body = "uint i [[thread_position_in_grid]]) { x[i] += y[i]; }";
+    let shader = d.shader(f"{HEADER}kernel void add({args_decl}{body}");
+    let add = d.compute(shader, "add");
+    let values = make float[1031];
+    let x = d.zeros(values.len);
+    let y = d.zeros(values.len);
+    for i in 0..values.len { values[i] = i as float + 0.5; }
+    assert(d.write(y, values), "host upload");
+    let args = [x, y];
+    for step in 0..5 {
+        assert(d.dispatch(add, args, values.len), "submit compute work");
+    }
+    for i in 0..values.len { values[i] = -2.5; }
+    assert(d.write(y, values), "queue upload after dispatch");
+    assert(d.dispatch(add, args, values.len), "reuse bindings");
+    assert(d.read(x, values), "read back");
+    for i in 0..values.len {
+        assert(values[i] == i as float * 5.0, "unexpected GPU result");
+    }
+}
+
+test "compute writes vertices used directly by an offscreen draw" {
+    let d = gpu.device();
+    defer d.close();
+    let kernel = "kernel void emit(device float2 *v [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n" +
+        "    float2 pt[] = {float2(-0.8,-0.8), float2(0,0.8), float2(0.8,-0.8)}; v[i] = pt[i]; }\n";
+    let vertex = "vertex float4 vs(device const float2 *v [[buffer(0)]], uint i [[vertex_id]]) { return float4(v[i],0,1); }\n";
+    let fragment = "fragment float4 fs() { return float4(1,0,0,1); }";
+    let shader = d.shader(f"{HEADER}{kernel}{vertex}{fragment}");
+    let emit = d.compute(shader, "emit");
+    let paint = d.render(shader, "vs", "fs");
+    let target = d.offscreen(32, 32);
+    let points = d.zeros(6);
+    let args = [points];
+    d.clear_color(0.0, 0.0, 1.0, 1.0);
+    assert(d.dispatch(emit, args, 3), "write vertices");
+    assert(d.draw(target, paint, args, 3), "triangle");
+    let pixels = make u8[4096];
+    assert(d.read_pixels(target, pixels), "read pixels");
+    let center = (16 * 32 + 16) * 4;
+    assert(pixels[center] as int == 255 && pixels[center + 2] as int == 0, "red center");
+    assert(pixels[0] as int == 0 && pixels[2] as int == 255 && pixels[3] as int == 255, "blue corner");
+}
+
+test "invalid shader keeps its original diagnostic through cleanup" {
+    let d = gpu.device();
+    let lib = d.shader("this is invalid Metal");
+    let first = d.error();
+    let pipeline = d.compute(lib, "missing");
+    let reason = d.error();
+    assert(!d.ok() && reason.len > 0, "compiler error");
+    d.close();
+    d.close();
+    assert(first == reason, "shader diagnostic");
+    assert(!d.ok() && !d.wait(), "closed device");
+}
+
+test "wrong transfer size does not overwrite the destination" {
+    let d = gpu.device();
+    defer d.close();
+    let buffer = d.zeros(3);
+    let short = [7.0, 8.0];
+    assert(!d.read(buffer, short), "short read");
+    assert(short[0] == 7.0 && s.contains(d.error(), "length"), "untouched destination");
+}
+
+test "handles from another device are rejected" {
+    let a = gpu.device();
+    let b = gpu.device();
+    defer a.close();
+    defer b.close();
+    let x = a.zeros(1);
+    let y = b.zeros(1);
+    let dst = [0.0];
+    assert(!b.read(x, dst) && s.contains(b.error(), "wrong device"), "mismatched buffer");
+    assert(a.ok(), "owner unaffected");
+}
+
+test "missing shader binding is caught before dispatch" {
+    let d = gpu.device();
+    defer d.close();
+    let shader = d.shader(HEADER + "kernel void fill(device float *x [[buffer(1)]]) { x[0] = 2; }");
+    let pipeline = d.compute(shader, "fill");
+    let small = d.zeros(1);
+    let args = [small];
+    assert(!d.dispatch(pipeline, args, 1), "missing slot");
+    assert(s.contains(d.error(), "slot 1"), "diagnostic includes slot");
+}
+
+test "growing the resource table preserves existing handles" {
+    let d = gpu.device();
+    defer d.close();
+    let first = d.zeros(1);
+    for i in 0..20 { d.zeros(i + 1); }
+    let value = [123.0];
+    assert(d.read(first, value) && value[0] == 0.0, "initial buffer is still zeroed");
+}
+
+test "invalid surface size fails before allocation" {
+    let d = gpu.device();
+    defer d.close();
+    let surface = d.offscreen(0, 200);
+    assert(!d.ok() && s.contains(d.error(), "dimensions"), "invalid width");
+}
+
+test "pixel transfer requires the exact RGBA size" {
+    let d = gpu.device();
+    defer d.close();
+    let surface = d.offscreen(8, 8);
+    let bytes = make u8[255];
+    assert(!d.read_pixels(surface, bytes) && s.contains(d.error(), "RGBA"), "short image");
+}

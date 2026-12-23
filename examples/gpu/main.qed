@@ -1,0 +1,47 @@
+// Run from the repository root or from examples/gpu.
+import gpu;
+import std.fs;
+import std.str as text;
+import std.time;
+
+const COLUMNS = 112;
+const ROWS = 72;
+const POINTS = (COLUMNS + 1) * (ROWS + 1);
+
+fn main(argc: int, argv: *str) -> int {
+    let limit = 0;
+    if argc == 3 && argv[1] == "--frames" { limit = text.to_int(argv[2]); }
+    if argc > 1 && limit <= 0 {
+        println("Usage: gpu_demo [--frames N]");
+        return 2;
+    }
+
+    let path = "examples/gpu/wave.metal";
+    if !fs.exists(path) { path = "wave.metal"; }
+    let d = gpu.device();
+    defer d.close();
+    let shader = d.shader_file(path);
+    let wave = d.compute(shader, "wave");
+    let mesh = d.render(shader, "vertex_main", "fragment_main");
+    let surface = d.window("QED  /  Wave", 1080, 720);
+    d.clear_color(0.018, 0.027, 0.066, 1.0);
+
+    // Each grid point is two float4s. Both stages use the same GPU memory.
+    let points = d.zeros(POINTS * 8);
+    let params = [0.0, COLUMNS as float, ROWS as float, 0.0];
+    let uniforms = d.buffer(params);
+    let bindings = [points, uniforms];
+
+    let start = time.monotonic_ms();
+    let frame = 0;
+    while d.poll(surface) {
+        params[0] = (time.monotonic_ms() - start) as float * 0.001;
+        if !d.write(uniforms, params) { break; }
+        if !d.dispatch(wave, bindings, POINTS) { break; }
+        if !d.draw(surface, mesh, bindings, COLUMNS * ROWS * 6) { break; }
+        frame += 1;
+        if limit > 0 && frame >= limit { break; }
+    }
+    if !d.wait() { println(d.error()); return 1; }
+    return 0;
+}

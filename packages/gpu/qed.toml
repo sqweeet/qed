@@ -1,0 +1,9 @@
+[package]
+name = "gpu"
+version = "0.1.0"
+entry = "src/lib.qed"
+
+[build]
+strict = true
+c_files = ["metal/device.m", "metal/pipeline.m", "metal/surface.m"]
+frameworks = ["Foundation", "Metal", "QuartzCore", "AppKit"]

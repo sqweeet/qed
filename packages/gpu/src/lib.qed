@@ -1,0 +1,227 @@
+// One device owns a queue and its resources. Handles are small, copyable
+// values. Only the device that issued a handle can resolve it to a Metal object.
+import std.fs;
+import std.result { Result };
+import std.vec { Vec, new_vec };
+import "metal.qed";
+
+enum Kind { Buffer, Shader, Compute, Render, Surface }
+struct Resource { kind: Kind; raw: ptr; }
+struct Key { owner: int; slot: int; }
+struct Buffer { key: Key; }
+struct Shader { key: Key; }
+struct ComputePipeline { key: Key; }
+struct RenderPipeline { key: Key; }
+struct Surface { key: Key; }
+
+const MAX_BINDINGS = 31;
+
+struct Device {
+    raw: ptr;
+    serial: int;
+    own resources: *Vec<Resource>;
+    slots: ptr[];
+    clear: float[];
+}
+
+fn device() -> *Device {
+    let resources = new_vec<Resource>();
+    let slots = make ptr[MAX_BINDINGS];
+    let clear = [0.0, 0.0, 0.0, 1.0];
+    return new Device {
+        raw: metal.open(), serial: metal.serial(), resources: resources,
+        slots: slots, clear: clear
+    };
+}
+
+fn invalid() -> Key {
+    return Key { owner: 0, slot: -1 };
+}
+
+impl Device {
+    // The first failure sticks so setup can be checked once, before the loop.
+    fn ok(self) -> bool {
+        return self.raw != null && metal.error(self.raw).len == 0;
+    }
+
+    fn error(self) -> str {
+        let message = metal.error(self.raw);
+        return f"{message}";
+    }
+
+    fn wait(self) -> bool {
+        return self.raw != null && metal.wait(self.raw) != 0;
+    }
+
+    fn close(self) {
+        if self.raw == null { return; }
+        self.wait();
+        let items = self.resources;
+        for i in 0..items.len {
+            let item = items.get(i);
+            metal.release(item.raw);
+        }
+        metal.close(self.raw);
+        self.raw = null;
+    }
+
+    fn keep(self, kind: Kind, obj: ptr) -> Key {
+        if obj == null { return invalid(); }
+        let slot = self.resources.len;
+        self.resources.push(Resource { kind: kind, raw: obj });
+        return Key { owner: self.serial, slot: slot };
+    }
+
+    fn lookup(self, key: Key, kind: Kind) -> ptr {
+        if !self.ok() { return null; }
+        let items = self.resources;
+        let index = key.slot;
+        if key.owner != self.serial || index < 0 || index >= items.len {
+            metal.fail(self.raw, "invalid handle or wrong device");
+            return null;
+        }
+        let item = items.get(index);
+        if item.kind != kind {
+            metal.fail(self.raw, "wrong GPU resource type");
+            return null;
+        }
+        return item.raw;
+    }
+
+    fn buffer(self, values: float[]) -> Buffer {
+        return self.allocate(values.ptr as ptr, values.len);
+    }
+
+    fn zeros(self, count: int) -> Buffer {
+        return self.allocate(null, count);
+    }
+
+    fn allocate(self, data: ptr, count: int) -> Buffer {
+        if !self.ok() { return Buffer { key: invalid() }; }
+        if count <= 0 {
+            metal.fail(self.raw, "buffer length must be positive");
+            return Buffer { key: invalid() };
+        }
+        let obj = metal.buffer(self.raw, data, count);
+        return Buffer { key: self.keep(Kind.Buffer, obj) };
+    }
+
+    fn write(self, dst: Buffer, values: float[]) -> bool {
+        let obj = self.lookup(dst.key, Kind.Buffer);
+        return obj != null && metal.transfer(self.raw, obj, values.ptr as ptr, values.len, 1) != 0;
+    }
+
+    fn read(self, src: Buffer, dst: float[]) -> bool {
+        let obj = self.lookup(src.key, Kind.Buffer);
+        return obj != null && metal.transfer(self.raw, obj, dst.ptr as ptr, dst.len, 0) != 0;
+    }
+
+    fn shader(self, source: str) -> Shader {
+        if !self.ok() { return Shader { key: invalid() }; }
+        let lib = metal.shader(self.raw, source);
+        return Shader { key: self.keep(Kind.Shader, lib) };
+    }
+
+    fn shader_file(self, path: str) -> Shader {
+        if !self.ok() { return Shader { key: invalid() }; }
+        if path == null || path.len == 0 {
+            metal.fail(self.raw, "expected a shader file path");
+            return Shader { key: invalid() };
+        }
+        let file = fs.try_read_file(path);
+        match file {
+            Result.Ok(source) => { return self.shader(source); }
+            Result.Err(e) => {
+                let message = f"could not read shader {path}";
+                metal.fail(self.raw, message);
+                return Shader { key: invalid() };
+            }
+        }
+    }
+
+    fn compute(self, shader: Shader, entry: str) -> ComputePipeline {
+        let lib = self.lookup(shader.key, Kind.Shader);
+        if lib == null { return ComputePipeline { key: invalid() }; }
+        let obj = metal.compute(self.raw, lib, entry);
+        return ComputePipeline { key: self.keep(Kind.Compute, obj) };
+    }
+
+    fn render(self, shader: Shader, vertex: str, fragment: str) -> RenderPipeline {
+        let lib = self.lookup(shader.key, Kind.Shader);
+        if lib == null { return RenderPipeline { key: invalid() }; }
+        let obj = metal.render(self.raw, lib, vertex, fragment);
+        return RenderPipeline { key: self.keep(Kind.Render, obj) };
+    }
+
+    // Reuse scratch space. Position i in a slice maps to [[buffer(i)]].
+    fn bind(self, buffers: Buffer[]) -> bool {
+        let slots = self.slots;
+        if buffers.len > slots.len {
+            metal.fail(self.raw, "too many buffer bindings");
+            return false;
+        }
+        for i in 0..buffers.len {
+            let obj = self.lookup(buffers[i].key, Kind.Buffer);
+            if obj == null { return false; }
+            slots[i] = obj;
+        }
+        return true;
+    }
+
+    fn dispatch(self, pipeline: ComputePipeline, buffers: Buffer[], threads: int) -> bool {
+        let p = self.lookup(pipeline.key, Kind.Compute);
+        if p == null || !self.bind(buffers) { return false; }
+        if threads <= 0 || threads > 4294967295 {
+            metal.fail(self.raw, "thread count must fit a positive uint");
+            return false;
+        }
+        return metal.dispatch(self.raw, p, self.slots.ptr as ptr, buffers.len, threads) != 0;
+    }
+
+    fn window(self, title: str, width: int, height: int) -> Surface {
+        if !self.valid_size(width, height) { return Surface { key: invalid() }; }
+        let obj = metal.window(self.raw, title, width, height);
+        return Surface { key: self.keep(Kind.Surface, obj) };
+    }
+
+    fn poll(self, window: Surface) -> bool {
+        let obj = self.lookup(window.key, Kind.Surface);
+        return obj != null && metal.poll(self.raw, obj) != 0;
+    }
+
+    fn offscreen(self, width: int, height: int) -> Surface {
+        if !self.valid_size(width, height) { return Surface { key: invalid() }; }
+        let obj = metal.offscreen(self.raw, width, height);
+        return Surface { key: self.keep(Kind.Surface, obj) };
+    }
+
+    fn valid_size(self, w: int, h: int) -> bool {
+        if !self.ok() { return false; }
+        if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+            metal.fail(self.raw, "surface dimensions must be in 1..16384");
+            return false;
+        }
+        return true;
+    }
+
+    fn clear_color(self, r: float, g: float, b: float, a: float) {
+        self.clear = [r, g, b, a];
+    }
+
+    fn draw(self, target: Surface, pipeline: RenderPipeline, buffers: Buffer[], vertices: int) -> bool {
+        let p = self.lookup(pipeline.key, Kind.Render);
+        if p == null || !self.bind(buffers) { return false; }
+        if vertices <= 0 || vertices > 4294967295 || vertices % 3 != 0 {
+            metal.fail(self.raw, "triangle list needs a positive multiple of three vertices");
+            return false;
+        }
+        let obj = self.lookup(target.key, Kind.Surface);
+        if obj == null { return false; }
+        return metal.draw(self.raw, obj, p, self.slots.ptr as ptr, buffers.len, vertices, self.clear.ptr as ptr) != 0;
+    }
+
+    fn read_pixels(self, target: Surface, rgba: u8[]) -> bool {
+        let obj = self.lookup(target.key, Kind.Surface);
+        return obj != null && metal.pixels(self.raw, obj, rgba.ptr as ptr, rgba.len) != 0;
+    }
+}

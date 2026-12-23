@@ -175,6 +175,15 @@ fn post_name(endpoint: str, untrusted: str) -> int {
 
 [Pick a directory entry](examples/pick_entry/main.qed) with `qedc run examples/pick_entry/main.qed --strict -- std`. The example combines `fs.list_dir`, `random.range` and `path.join`. Use `time.monotonic_ms()` for elapsed time or `time.iso_utc(time.unix())` for a timestamp. See the [standard library guide](GUIDE.md#files-paths-time-and-random-selection) for edge cases.
 
+## GPU graphics and compute
+
+The optional [gpu package](packages/gpu/README.md) supports Metal on Apple Silicon running macOS 13 or later. The [wave demo](examples/gpu/main.qed) updates a grid in a compute shader and draws it directly from the same GPU buffer.
+
+```bash
+qedc run examples/gpu/main.qed       # animated mesh, Esc to close
+qedc run examples/gpu/compute.qed    # square four numbers without opening a window
+```
+
 ## CLI
 
 ```bash
