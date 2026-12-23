@@ -8,21 +8,34 @@ use crate::syntax::ast::Type;
 
 use super::{collect_entry_objs, symval_structurally_eq, FnVerifier, SymState, SymVal};
 
-const FIELD_VAR_STRIDE: usize = 1_000_000;
-const PARAM_VAR_BASE: usize = 100_000_000;
 const MAX_ALIAS_PARAMS: usize = 5;
 
-pub(super) fn field_var(param_idx: usize, offset: usize) -> usize {
-    1 + param_idx * FIELD_VAR_STRIDE + offset
+/// Where a synthetic variable in a summary expression comes from at the
+/// caller. Paths are field-offset chains from a parameter object to a nested
+/// pointer object (empty path = the parameter object itself).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum EffectInput {
+    Scalar(usize),
+    Field {
+        param_idx: usize,
+        path: Vec<usize>,
+        offset: usize,
+    },
 }
 
-pub(super) fn param_var(param_idx: usize) -> usize {
-    PARAM_VAR_BASE + param_idx
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FieldEffect {
+    Keep,
+    Set(LinExpr),
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct ObjectEffects {
+    pub fields: HashMap<usize, FieldEffect>,
 }
 
 /// Verified symbolic effect summary for a QED function.
-/// Parameter field effects are affine expressions over initial receiver fields
-/// and scalar parameters, encoded with synthetic variable IDs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct FnSymSummary {
     /// Indices of parameters whose type is `*Struct`.
@@ -30,20 +43,26 @@ pub(crate) struct FnSymSummary {
     /// One summary per possible equality partition of the struct-pointer
     /// parameters. Distinct parameter objects are not assumed unique.
     pub scenarios: Vec<CallScenario>,
-    /// True if any parameter object's field may be written by the callee.
+    /// True if any parameter object or reachable nested object field may be
+    /// written by the callee.
     pub changes_fields: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CallScenario {
     /// Canonical equality partition over `struct_params` (restricted growth).
-    pub partition: Vec<usize>,
-    /// `param_index -> field_offset -> Some(new_value)` (`None` = unknown)
-    pub param_fields: HashMap<usize, HashMap<usize, Option<LinExpr>>>,
+    pub(super) partition: Vec<usize>,
+    /// Mapping for all synthetic effect-input variable IDs used in this scenario.
+    pub(super) inputs: HashMap<usize, EffectInput>,
+    /// Representative param index -> field-path -> changed field effects.
+    /// Paths with only unchanged (`Keep`) fields are omitted.
+    pub(super) objects: HashMap<usize, HashMap<Vec<usize>, ObjectEffects>>,
     /// For functions returning a fresh struct pointer: known fields.
-    pub return_fields: Option<HashMap<usize, LinExpr>>,
+    pub(super) return_fields: Option<HashMap<usize, LinExpr>>,
     /// If the returned pointer is one of the input parameter objects.
-    pub return_param: Option<usize>,
+    pub(super) return_param: Option<usize>,
+    /// Unknown/loop/deep mutation: invalidate every reachable object graph.
+    pub(super) invalidate_reachable: bool,
 }
 
 pub(super) fn compute_summaries(
@@ -141,6 +160,49 @@ fn set_partitions(k: usize) -> Vec<Vec<usize>> {
     out
 }
 
+/// Collects all objects reachable from `root` through concrete `Obj` pointer
+/// fields, assigning each object one deterministic shortest path. Cycles and
+/// shared descendants are handled by the visited set.
+fn collect_paths(
+    fields: &HashMap<(usize, usize), SymVal>,
+    root: usize,
+) -> Vec<(Vec<usize>, usize)> {
+    fn dfs(
+        obj: usize,
+        path: &[usize],
+        fields: &HashMap<(usize, usize), SymVal>,
+        visited: &mut HashSet<usize>,
+        out: &mut Vec<(Vec<usize>, usize)>,
+    ) {
+        if !visited.insert(obj) {
+            return;
+        }
+        out.push((path.to_vec(), obj));
+        let mut offsets: Vec<usize> = fields
+            .iter()
+            .filter_map(|((o, off), val)| {
+                if *o == obj && matches!(val, SymVal::Obj(_)) {
+                    Some(*off)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        offsets.sort_unstable();
+        for off in offsets {
+            if let Some(SymVal::Obj(child)) = fields.get(&(obj, off)) {
+                let mut next = path.to_vec();
+                next.push(off);
+                dfs(*child, &next, fields, visited, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut visited = HashSet::new();
+    dfs(root, &[], fields, &mut visited, &mut out);
+    out
+}
+
 fn extract_scenario(
     func: &mut TFunction,
     registry: &HashMap<String, TFuncRef>,
@@ -204,43 +266,80 @@ fn extract_scenario(
         }
     }
 
-    let mut translate: HashMap<usize, usize> = HashMap::new();
     let mut param_objs: Vec<Option<usize>> = vec![None; func.params.len()];
     let mut rep_for_obj: HashMap<usize, usize> = HashMap::new();
-    let mut param_fields: HashMap<usize, HashMap<usize, Option<LinExpr>>> = HashMap::new();
-    for (idx, (_, slot, pty)) in func.params.iter().enumerate() {
-        match state.env.get(slot) {
-            Some(SymVal::Obj(obj)) => {
-                param_objs[idx] = Some(*obj);
-                if rep_for_obj.contains_key(obj) {
-                    continue;
-                }
+    let mut roots: Vec<(usize, usize)> = Vec::new();
+    for (idx, (_, slot, _)) in func.params.iter().enumerate() {
+        if let Some(SymVal::Obj(obj)) = state.env.get(slot) {
+            param_objs[idx] = Some(*obj);
+            if !rep_for_obj.contains_key(obj) {
                 rep_for_obj.insert(*obj, idx);
-                let inner = match pty {
-                    Type::Pointer(inner) => inner.as_ref(),
-                    other => other,
-                };
-                if let Some(layout) = FnVerifier::struct_layout_key(inner)
-                    .and_then(|key| layouts.get(&key))
-                {
-                    let mut effects = HashMap::new();
-                    for (_, _, off) in &layout.fields {
-                        effects.insert(*off, None);
-                        if let Some(SymVal::Lin(l)) = state.fields.get(&(*obj, *off)) {
-                            if let Some(var) = single_var(l) {
-                                translate.insert(var, field_var(idx, *off));
-                            }
+                roots.push((idx, *obj));
+            }
+        }
+    }
+
+    let mut root_paths: HashMap<usize, Vec<(Vec<usize>, usize)>> = HashMap::new();
+    for &(pidx, obj) in &roots {
+        root_paths.insert(pidx, collect_paths(&state.fields, obj));
+    }
+
+    let mut translate: HashMap<usize, usize> = HashMap::new();
+    let mut inputs: HashMap<usize, EffectInput> = HashMap::new();
+    let mut next_input = 1usize;
+    let register_input = |var: usize,
+                              src: EffectInput,
+                              translate: &mut HashMap<usize, usize>,
+                              inputs: &mut HashMap<usize, EffectInput>,
+                              next_input: &mut usize| {
+        if !translate.contains_key(&var) {
+            let id = *next_input;
+            *next_input += 1;
+            translate.insert(var, id);
+            inputs.insert(id, src);
+        }
+    };
+
+    for (idx, (_, slot, _)) in func.params.iter().enumerate() {
+        if let Some(SymVal::Lin(l)) = state.env.get(slot) {
+            if let Some(var) = single_var(l) {
+                register_input(
+                    var,
+                    EffectInput::Scalar(idx),
+                    &mut translate,
+                    &mut inputs,
+                    &mut next_input,
+                );
+            }
+        }
+    }
+    for &(pidx, _) in &roots {
+        if let Some(paths) = root_paths.get(&pidx).cloned() {
+            for (path, obj) in paths {
+                let mut offs: Vec<usize> = state
+                    .fields
+                    .keys()
+                    .filter_map(|(o, off)| if *o == obj { Some(*off) } else { None })
+                    .collect();
+                offs.sort_unstable();
+                for off in offs {
+                    if let Some(SymVal::Lin(l)) = state.fields.get(&(obj, off)) {
+                        if let Some(var) = single_var(l) {
+                            register_input(
+                                var,
+                                EffectInput::Field {
+                                    param_idx: pidx,
+                                    path: path.clone(),
+                                    offset: off,
+                                },
+                                &mut translate,
+                                &mut inputs,
+                                &mut next_input,
+                            );
                         }
                     }
-                    param_fields.insert(idx, effects);
                 }
             }
-            Some(SymVal::Lin(l)) => {
-                if let Some(var) = single_var(l) {
-                    translate.insert(var, param_var(idx));
-                }
-            }
-            _ => {}
         }
     }
 
@@ -261,59 +360,70 @@ fn extract_scenario(
     if exits.is_empty() {
         return None;
     }
-    let changes_fields = param_objs.iter().flatten().any(|obj| {
-        initial_fields
-            .iter()
-            .filter(|((o, _), _)| o == obj)
-            .any(|((o, off), init)| {
-                exits.iter().any(|(ex, _)| match ex.fields.get(&(*o, *off)) {
-                    Some(v) => !symval_structurally_eq(v, init),
-                    None => true,
-                })
-            })
-    });
 
-    // Compute parameter field effects only for the representative of each
-    // runtime object in this equality partition.
-    for (idx, obj_opt) in param_objs.iter().enumerate() {
-        let Some(obj) = *obj_opt else {
-            continue;
-        };
-        if rep_for_obj.get(&obj).copied() != Some(idx) {
-            continue;
-        }
-        let inner = match &func.params[idx].2 {
-            Type::Pointer(inner) => inner.as_ref(),
-            other => other,
-        };
-        let Some(layout) =
-            FnVerifier::struct_layout_key(inner).and_then(|key| layouts.get(&key))
-        else {
-            continue;
-        };
-        let entry = param_fields.entry(idx).or_default();
-        for (_, _, off) in &layout.fields {
-            let mut common: Option<LinExpr> = None;
-            let mut ok = true;
-            for (ex, _) in &exits {
-                let Some(val) = ex.fields.get(&(obj, *off)) else {
-                    ok = false;
-                    break;
+    let invalidate_reachable = exits.iter().any(|(ex, _)| ex.deep_mutation);
+    let mut objects: HashMap<usize, HashMap<Vec<usize>, ObjectEffects>> = HashMap::new();
+    let mut changes = invalidate_reachable;
+    for &(pidx, _) in &roots {
+        let paths = root_paths.get(&pidx).cloned().unwrap_or_default();
+        for (path, obj) in paths {
+            let mut offs: Vec<usize> = initial_fields
+                .keys()
+                .filter_map(|(o, off)| if *o == obj { Some(*off) } else { None })
+                .collect();
+            offs.sort_unstable();
+            let mut obj_effects = ObjectEffects::default();
+            for off in offs {
+                let Some(init_val) = initial_fields.get(&(obj, off)) else {
+                    continue;
                 };
-                let Some(tr) = translate_lin(val, &translate) else {
-                    ok = false;
-                    break;
-                };
-                match &common {
-                    None => common = Some(tr),
-                    Some(prev) if *prev == tr => {}
-                    Some(_) => {
-                        ok = false;
-                        break;
+                let mut unchanged = true;
+                for (ex, _) in &exits {
+                    match ex.fields.get(&(obj, off)) {
+                        Some(v) if symval_structurally_eq(v, init_val) => {}
+                        _ => {
+                            unchanged = false;
+                            break;
+                        }
                     }
                 }
+                let effect = if unchanged {
+                    FieldEffect::Keep
+                } else {
+                    let mut common: Option<LinExpr> = None;
+                    let mut ok = true;
+                    for (ex, _) in &exits {
+                        let Some(val) = ex.fields.get(&(obj, off)) else {
+                            ok = false;
+                            break;
+                        };
+                        let Some(tr) = translate_lin(val, &translate) else {
+                            ok = false;
+                            break;
+                        };
+                        match &common {
+                            None => common = Some(tr),
+                            Some(prev) if *prev == tr => {}
+                            Some(_) => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok {
+                        common.map(FieldEffect::Set).unwrap_or(FieldEffect::Unknown)
+                    } else {
+                        FieldEffect::Unknown
+                    }
+                };
+                if effect != FieldEffect::Keep {
+                    changes = true;
+                    obj_effects.fields.insert(off, effect);
+                }
             }
-            entry.insert(*off, if ok { common } else { None });
+            if !obj_effects.fields.is_empty() {
+                objects.entry(pidx).or_default().insert(path, obj_effects);
+            }
         }
     }
 
@@ -349,7 +459,9 @@ fn extract_scenario(
     let return_param = if all_exit_param_same { common_param } else { None };
     let return_fields = if all_exit_param_same {
         None
-    } else if all_exit_fresh && matches!(func.return_type, Type::Pointer(ref inner) if matches!(inner.as_ref(), Type::Struct(_, _))) {
+    } else if all_exit_fresh
+        && matches!(func.return_type, Type::Pointer(ref inner) if matches!(inner.as_ref(), Type::Struct(_, _)))
+    {
         let Type::Pointer(inner) = &func.return_type else {
             unreachable!();
         };
@@ -396,11 +508,13 @@ fn extract_scenario(
     Some((
         CallScenario {
             partition: partition.to_vec(),
-            param_fields,
+            inputs,
+            objects,
             return_fields,
             return_param,
+            invalidate_reachable,
         },
-        changes_fields,
+        changes,
     ))
 }
 
@@ -454,32 +568,45 @@ pub(super) fn select_scenario<'a>(
     summary.scenarios.iter().find(|s| s.partition == labels)
 }
 
-pub(super) fn substitute_effect(
+fn resolve_path(state: &SymState, root_obj: usize, path: &[usize]) -> Option<usize> {
+    let mut obj = root_obj;
+    for &off in path {
+        match state.fields.get(&(obj, off)) {
+            Some(SymVal::Obj(child)) => obj = *child,
+            _ => return None,
+        }
+    }
+    Some(obj)
+}
+
+fn substitute_effect(
     expr: &LinExpr,
     state: &SymState,
+    inputs: &HashMap<usize, EffectInput>,
     arg_vals: &[SymVal],
 ) -> Option<LinExpr> {
     let mut out = LinExpr::constant(expr.constant);
     for (&v, &c) in &expr.terms {
-        let rep = if v >= PARAM_VAR_BASE {
-            let pidx = v - PARAM_VAR_BASE;
-            match arg_vals.get(pidx) {
+        let rep = match inputs.get(&v)? {
+            EffectInput::Scalar(pidx) => match arg_vals.get(*pidx) {
                 Some(SymVal::Lin(l)) => l.clone(),
                 _ => return None,
+            },
+            EffectInput::Field {
+                param_idx,
+                path,
+                offset,
+            } => {
+                let root_obj = match arg_vals.get(*param_idx) {
+                    Some(SymVal::Obj(o)) => *o,
+                    _ => return None,
+                };
+                let obj = resolve_path(state, root_obj, path)?;
+                match state.fields.get(&(obj, *offset)) {
+                    Some(SymVal::Lin(l)) => l.clone(),
+                    _ => return None,
+                }
             }
-        } else if v >= 1 {
-            let pidx = (v - 1) / FIELD_VAR_STRIDE;
-            let off = (v - 1) % FIELD_VAR_STRIDE;
-            let obj = match arg_vals.get(pidx) {
-                Some(SymVal::Obj(o)) => *o,
-                _ => return None,
-            };
-            match state.fields.get(&(obj, off)) {
-                Some(SymVal::Lin(l)) => l.clone(),
-                _ => return None,
-            }
-        } else {
-            return None;
         };
         let scaled = rep.scale(c)?;
         out = out.add(&scaled)?;
@@ -487,15 +614,19 @@ pub(super) fn substitute_effect(
     Some(out)
 }
 
-/// Apply a selected callee scenario to the caller state. All final effects are
-/// substituted against the pre-call snapshot, then every field of possible
-/// alias objects becomes unknown before the callee's final values are stored.
+/// Apply a selected callee scenario to the caller state. Effects are resolved
+/// against a pre-call snapshot, including nested pointer paths. Only changed
+/// fields are touched; aliases of changed objects become unknown.
 pub(super) fn apply_call_effects(
     scenario: &CallScenario,
     struct_params: &[usize],
     state: &mut SymState,
     arg_vals: &[SymVal],
 ) {
+    if scenario.invalidate_reachable {
+        invalidate_call_args(state, arg_vals);
+        return;
+    }
     let snapshot = state.clone();
     let mut block_reps: Vec<usize> = Vec::new();
     for (pos, &pidx) in struct_params.iter().enumerate() {
@@ -511,67 +642,148 @@ pub(super) fn apply_call_effects(
         }
     }
 
-    let mut effects_for_block: Vec<(usize, Vec<(usize, SymVal)>)> = Vec::new();
+    let mut pending: HashMap<(usize, usize), FieldEffect> = HashMap::new();
     for pidx in block_reps {
-        let Some(SymVal::Obj(obj)) = arg_vals.get(pidx) else {
+        let Some(SymVal::Obj(root_obj)) = arg_vals.get(pidx) else {
             continue;
         };
-        let mut updates = Vec::new();
-        if let Some(effects) = scenario.param_fields.get(&pidx) {
-            for (&off, eff) in effects {
-                let new_val = eff
-                    .as_ref()
-                    .and_then(|expr| substitute_effect(expr, &snapshot, arg_vals))
-                    .map(SymVal::Lin)
-                    .unwrap_or(SymVal::Opaque);
-                updates.push((off, new_val));
+        let Some(path_map) = scenario.objects.get(&pidx) else {
+            continue;
+        };
+        for (path, obj_effects) in path_map {
+            let Some(target_obj) = resolve_path(&snapshot, *root_obj, path) else {
+                // The changed nested object is not identifiable in the caller
+                // (unknown pointer fact): conservatively drop all field facts.
+                state.invalidate_all_fields();
+                return;
+            };
+            for (&off, eff) in &obj_effects.fields {
+                let resolved = match eff {
+                    FieldEffect::Keep => continue,
+                    FieldEffect::Unknown => FieldEffect::Unknown,
+                    FieldEffect::Set(expr) => {
+                        match substitute_effect(expr, &snapshot, &scenario.inputs, arg_vals) {
+                            Some(l) => FieldEffect::Set(l),
+                            None => FieldEffect::Unknown,
+                        }
+                    }
+                };
+                pending
+                    .entry((target_obj, off))
+                    .and_modify(|prev| {
+                        *prev = match (&*prev, &resolved) {
+                            (FieldEffect::Set(a), FieldEffect::Set(b)) if a == b => {
+                                FieldEffect::Set(a.clone())
+                            }
+                            _ => FieldEffect::Unknown,
+                        };
+                    })
+                    .or_insert(resolved);
             }
         }
-        effects_for_block.push((*obj, updates));
+    }
+    if pending.is_empty() {
+        return;
     }
 
-    for (obj, updates) in effects_for_block {
-        let group = state.alias_group(obj);
-        let keys: Vec<(usize, usize)> = state
-            .fields
-            .keys()
-            .filter(|(o, _)| group.contains(o))
-            .copied()
-            .collect();
-        for key in keys {
-            state.fields.insert(key, SymVal::Opaque);
-        }
-        for &alias in &group {
+    // If two abstract target objects are possible aliases and both receive a
+    // field effect, merge them to Unknown before expanding alias groups.
+    let keys: Vec<(usize, usize)> = pending.keys().copied().collect();
+    let mut conflicts: Vec<(usize, usize)> = Vec::new();
+    for &(obj, off) in &keys {
+        for alias in state.alias_group(obj) {
             if alias == obj {
                 continue;
             }
-            for (off, _) in &updates {
-                state.fields.insert((alias, *off), SymVal::Opaque);
+            if let Some(other) = pending.get(&(alias, off)) {
+                if other != &pending[&(obj, off)] || !matches!(other, FieldEffect::Keep) {
+                    if other != &pending[&(obj, off)] {
+                        conflicts.push((obj, off));
+                        conflicts.push((alias, off));
+                    }
+                }
             }
         }
-        for (off, val) in updates {
-            state.fields.insert((obj, off), val);
+    }
+    for key in conflicts {
+        pending.insert(key, FieldEffect::Unknown);
+    }
+
+    let mut to_set: HashMap<(usize, usize), SymVal> = HashMap::new();
+    for (&(obj, off), eff) in &pending {
+        let val = match eff {
+            FieldEffect::Set(expr) => SymVal::Lin(expr.clone()),
+            _ => SymVal::Opaque,
+        };
+        to_set.insert((obj, off), val);
+        for alias in state.alias_group(obj) {
+            if alias != obj {
+                to_set.entry((alias, off)).or_insert(SymVal::Opaque);
+            }
         }
+    }
+    for (pair, val) in to_set {
+        state.fields.insert(pair, val);
     }
 }
 
 pub(super) fn invalidate_call_args(state: &mut SymState, arg_vals: &[SymVal]) {
-    for av in arg_vals {
-        if let SymVal::Obj(obj) = av {
-            state.invalidate_alias_group_fields(*obj);
+    let mut visited: HashSet<usize> = HashSet::new();
+    let mut work: Vec<usize> = arg_vals
+        .iter()
+        .filter_map(|av| match av {
+            SymVal::Obj(o) => Some(*o),
+            _ => None,
+        })
+        .collect();
+    while let Some(obj) = work.pop() {
+        if !visited.insert(obj) {
+            continue;
         }
+        let group = state.alias_group(obj);
+        for &alias in &group {
+            if visited.insert(alias) {
+                work.push(alias);
+            }
+        }
+        let children: Vec<usize> = state
+            .fields
+            .iter()
+            .filter_map(|((o, _), val)| {
+                if group.contains(o) {
+                    match val {
+                        SymVal::Obj(child) => Some(*child),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for child in children {
+            if !visited.contains(&child) {
+                work.push(child);
+            }
+        }
+    }
+    if !visited.is_empty() {
+        state.deep_mutation = true;
+    }
+    for obj in visited {
+        state.invalidate_alias_group_fields(obj);
     }
 }
 
 pub(super) fn initialize_return_fields(
     return_fields: &HashMap<usize, LinExpr>,
+    inputs: &HashMap<usize, EffectInput>,
     state: &mut SymState,
     snapshot: &SymState,
     arg_vals: &[SymVal],
     ret_obj: usize,
 ) {
     for (&off, expr) in return_fields {
-        if let Some(l) = substitute_effect(expr, snapshot, arg_vals) {
+        if let Some(l) = substitute_effect(expr, snapshot, inputs, arg_vals) {
             state.fields.insert((ret_obj, off), SymVal::Lin(l));
         }
     }

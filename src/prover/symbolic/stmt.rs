@@ -317,7 +317,7 @@ impl<'a> FnVerifier<'a> {
                 self.havoc_slots(state, &modified);
                 // Loop bodies may mutate struct fields through calls/aliases.
                 if self.stmts_may_mutate_fields(body) {
-                    state.fields.clear();
+                    state.invalidate_all_fields();
                 }
 
                 let mut body_state = state.clone();
@@ -384,7 +384,7 @@ impl<'a> FnVerifier<'a> {
                         .map(|s| self.stmt_may_mutate_fields(s))
                         .unwrap_or(false)
                 {
-                    state.fields.clear();
+                    state.invalidate_all_fields();
                 }
 
                 let mut body_state = state.clone();

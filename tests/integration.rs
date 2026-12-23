@@ -4227,3 +4227,177 @@ fn asm_main_body(asm: &str) -> &str {
         .unwrap_or(tail.len());
     &tail[..end]
 }
+
+fn assert_hybrid_rejects_or_traps(
+    dir: &Path,
+    name: &str,
+    forbidden_output: &str,
+) {
+    match qed::verify_file(&dir.join(name), VerifyMode::Hybrid, true) {
+        Ok(rep) => {
+            assert_eq!(
+                rep.disproven_count(),
+                0,
+                "{}: alias/nested loss must not fabricate a model: {:?}",
+                name,
+                rep.obligations
+            );
+            assert!(
+                rep.runtime_count() >= 1,
+                "{}: expected real runtime obligation: {:?}",
+                name,
+                rep.obligations
+            );
+            let (code, out) = compile_and_run(dir, name, BuildOptions::default());
+            assert_ne!(code, 0, "{}: runtime check must abort", name);
+            assert!(
+                !out.contains(forbidden_output),
+                "{}: wrong result printed before abort: {:?}",
+                name,
+                out
+            );
+        }
+        Err(e) => {
+            assert!(
+                matches!(e.code, "E0400" | "E0402" | "E0405"),
+                "{}: unexpected hybrid error: {:?}",
+                name,
+                e
+            );
+        }
+    }
+}
+
+#[test]
+fn test_nested_object_mutation_through_calls_soundness_and_precision() {
+    let dir = temp_test_dir("nested_obj_calls");
+
+    // 1. Direct nested field write through a call must update the caller's
+    // already-saved alias `c = h.child`.
+    fs::write(
+        dir.join("holder_field.qed"),
+        "struct Cell { n: int; }\nstruct Holder { own child: *Cell; }\nfn update(h: *Holder) { h.child.n = 20; }\nfn main() {\n    let h = new Holder { child: new Cell { n: 10 } };\n    let c = h.child;\n    update(h);\n    prove(c.n == 10);\n    println(c.n);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("holder_field.qed"), VerifyMode::Strict, true)
+        .expect_err("nested write via update(h) must invalidate c.n");
+    assert_eq!(err.code, "E0400", "holder_field: {:?}", err);
+    assert_eq_span_line(&err, 8);
+    assert_hybrid_rejects_or_traps(&dir, "holder_field.qed", "\n20\n");
+
+    // 2. Vec nested through holder: wipe(h) clears the same Vec saved in `v`.
+    fs::write(
+        dir.join("holder_vec.qed"),
+        "import std.vec { Vec, new_vec };\nstruct Holder { own child: *Vec<int>; }\nfn wipe(h: *Holder) { h.child.clear(); }\nfn main() {\n    let h = new Holder { child: new_vec<int>() };\n    let v = h.child;\n    v.push(7);\n    wipe(h);\n    println(v.len, v.get(0));\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("holder_vec.qed"), VerifyMode::Strict, true)
+        .expect_err("nested clear via wipe(h) must invalidate get(0) precondition");
+    assert_eq!(err.code, "E0402", "holder_vec: {:?}", err);
+    assert_hybrid_rejects_or_traps(&dir, "holder_vec.qed", "0 7");
+
+    // 3. Two levels of nested pointer fields.
+    fs::write(
+        dir.join("two_levels.qed"),
+        "struct Cell { n: int; }\nstruct Mid { own child: *Cell; }\nstruct Top { own mid: *Mid; }\nfn update_top(t: *Top) { t.mid.child.n = 25; }\nfn main() {\n    let t = new Top { mid: new Mid { child: new Cell { n: 10 } } };\n    let c = t.mid.child;\n    update_top(t);\n    prove(c.n == 10);\n    println(c.n);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("two_levels.qed"), VerifyMode::Strict, true)
+        .expect_err("two-level nested write must invalidate c.n");
+    assert_eq!(err.code, "E0400", "two_levels: {:?}", err);
+    assert_hybrid_rejects_or_traps(&dir, "two_levels.qed", "\n25\n");
+
+    // 4. Two local references to the same descendant must both be invalidated.
+    fs::write(
+        dir.join("shared_descendant.qed"),
+        "struct Cell { n: int; }\nstruct Holder { own child: *Cell; }\nfn update(h: *Holder) { h.child.n = 20; }\nfn main() {\n    let h = new Holder { child: new Cell { n: 10 } };\n    let c = h.child;\n    let d = h.child;\n    update(h);\n    prove(d.n == 10);\n    println(c.n, d.n);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("shared_descendant.qed"), VerifyMode::Strict, true)
+        .expect_err("write via h must invalidate every alias of the shared child");
+    assert_eq!(err.code, "E0400", "shared_descendant: {:?}", err);
+    assert_hybrid_rejects_or_traps(&dir, "shared_descendant.qed", "20 20");
+
+    // 5. Wrapper around a mutating call propagates the nested effect.
+    fs::write(
+        dir.join("wrapper_nested.qed"),
+        "struct Cell { n: int; }\nstruct Holder { own child: *Cell; }\nfn update(h: *Holder) { h.child.n = 20; }\nfn wrap(h: *Holder) { update(h); }\nfn main() {\n    let h = new Holder { child: new Cell { n: 10 } };\n    let c = h.child;\n    wrap(h);\n    prove(c.n == 10);\n    println(c.n);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("wrapper_nested.qed"), VerifyMode::Strict, true)
+        .expect_err("wrapper must preserve nested mutation effect");
+    assert_eq!(err.code, "E0400", "wrapper_nested: {:?}", err);
+    assert_hybrid_rejects_or_traps(&dir, "wrapper_nested.qed", "\n20\n");
+
+    // 6. Nested effect inside a loop.
+    fs::write(
+        dir.join("loop_nested.qed"),
+        "struct Cell { n: int; }\nstruct Holder { own child: *Cell; }\nfn update(h: *Holder) { h.child.n = 20; }\nfn repeat(h: *Holder) { for i in 0..2 { update(h); } }\nfn main() {\n    let h = new Holder { child: new Cell { n: 10 } };\n    let c = h.child;\n    repeat(h);\n    prove(c.n == 10);\n    println(c.n);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("loop_nested.qed"), VerifyMode::Strict, true)
+        .expect_err("loop calling update must invalidate nested fact");
+    assert_eq!(err.code, "E0400", "loop_nested: {:?}", err);
+    assert_hybrid_rejects_or_traps(&dir, "loop_nested.qed", "\n20\n");
+
+    // 7. Unknown/external call reachable through a nested pointer invalidates
+    // the descendant but not a provably independent fresh Holder.
+    fs::write(
+        dir.join("unknown_call.qed"),
+        "struct Cell { n: int; }\nstruct Holder { own child: *Cell; }\nextern fn ext(h: *Holder);\nfn main() {\n    let h = new Holder { child: new Cell { n: 10 } };\n    let c = h.child;\n    ext(h);\n    prove(c.n == 10);\n    println(c.n);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("unknown_call.qed"), VerifyMode::Strict, true)
+        .expect_err("unknown call may mutate nested object reachable from h");
+    assert_eq!(err.code, "E0400", "unknown_call: {:?}", err);
+    match qed::verify_file(&dir.join("unknown_call.qed"), VerifyMode::Hybrid, true) {
+        Ok(rep) => {
+            assert_eq!(rep.disproven_count(), 0);
+            assert!(rep.runtime_count() >= 1, "unknown call must emit runtime check");
+        }
+        Err(e) => assert!(matches!(e.code, "E0400" | "E0402" | "E0405"), "{:?}", e),
+    }
+
+    // 8. Positive: updating another fresh Holder keeps facts about the first.
+    fs::write(
+        dir.join("other_holder.qed"),
+        "struct Cell { n: int; }\nstruct Holder { own child: *Cell; }\nfn update(h: *Holder) { h.child.n = 20; }\nfn main() {\n    let h1 = new Holder { child: new Cell { n: 10 } };\n    let c1 = h1.child;\n    let h2 = new Holder { child: new Cell { n: 30 } };\n    update(h2);\n    prove(c1.n == 10);\n    println(c1.n);\n}\n",
+    )
+    .unwrap();
+    let rep = qed::verify_file(&dir.join("other_holder.qed"), VerifyMode::Strict, true)
+        .unwrap_or_else(|e| panic!("independent fresh Holder must keep c1.n proof: {}", e));
+    assert_eq!(rep.runtime_count(), 0);
+    let (code, out) = compile_and_run(
+        &dir,
+        "other_holder.qed",
+        BuildOptions {
+            verify_mode: Some(VerifyMode::Strict),
+            ..Default::default()
+        },
+    );
+    assert_eq!(code, 0);
+    assert_eq!(out, "10\n");
+
+    // 9. Positive: a pure read of a nested field must not destroy its fact.
+    fs::write(
+        dir.join("read_nested.qed"),
+        "struct Cell { n: int; }\nstruct Holder { own child: *Cell; }\nfn read(h: *Holder) -> int { return h.child.n; }\nfn main() {\n    let h = new Holder { child: new Cell { n: 10 } };\n    let c = h.child;\n    let seen = read(h);\n    prove(c.n == 10);\n    println(seen, c.n);\n}\n",
+    )
+    .unwrap();
+    let rep = qed::verify_file(&dir.join("read_nested.qed"), VerifyMode::Strict, true)
+        .unwrap_or_else(|e| panic!("read-only nested call must preserve c.n proof: {}", e));
+    assert_eq!(rep.runtime_count(), 0);
+    let (code, out) = compile_and_run(
+        &dir,
+        "read_nested.qed",
+        BuildOptions {
+            verify_mode: Some(VerifyMode::Strict),
+            ..Default::default()
+        },
+    );
+    assert_eq!(code, 0);
+    assert_eq!(out, "10 10\n");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+

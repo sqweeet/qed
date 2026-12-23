@@ -897,6 +897,7 @@ impl<'a> FnVerifier<'a> {
             fields: state.fields.clone(),
             aliases: state.aliases.clone(),
             fresh_objs: state.fresh_objs.clone(),
+            deep_mutation: state.deep_mutation,
         };
 
         for req in &callee.requires {
@@ -954,6 +955,7 @@ impl<'a> FnVerifier<'a> {
                     state.fresh_objs.insert(obj);
                     super::summary::initialize_return_fields(
                         fields,
+                        &scenario.inputs,
                         state,
                         &snapshot,
                         &arg_vals,
@@ -990,6 +992,7 @@ impl<'a> FnVerifier<'a> {
             post_state.path_conds = state.path_conds.clone();
             post_state.aliases = state.aliases.clone();
             post_state.fresh_objs = state.fresh_objs.clone();
+            post_state.deep_mutation = state.deep_mutation;
             if let Some(res_slot) = callee.result_slot {
                 post_state.env.insert(res_slot, ret_val.clone());
             }

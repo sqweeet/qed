@@ -58,6 +58,9 @@ pub(super) struct SymState {
     /// Object identities definitely created by an allocation inside the
     /// current function/summary (fresh relative to entry parameters).
     pub fresh_objs: HashSet<usize>,
+    /// Set when an unknown store/loop/indirect/unknown call may mutate fields
+    /// at arbitrary depth through the pointer graph.
+    pub deep_mutation: bool,
 }
 
 impl SymState {
@@ -72,6 +75,7 @@ impl SymState {
             fields: HashMap::new(),
             aliases: HashMap::new(),
             fresh_objs: HashSet::new(),
+            deep_mutation: false,
         }
     }
 
@@ -121,6 +125,7 @@ impl SymState {
     }
 
     pub(super) fn invalidate_all_fields(&mut self) {
+        self.deep_mutation = true;
         let keys: Vec<(usize, usize)> = self.fields.keys().copied().collect();
         for key in keys {
             self.fields.insert(key, SymVal::Opaque);
@@ -379,6 +384,7 @@ impl<'a> FnVerifier<'a> {
         then_s: SymState,
         else_s: SymState,
     ) {
+        let branch_deep = then_s.deep_mutation || else_s.deep_mutation;
         match (then_s.terminated, else_s.terminated) {
             (true, true) => state.terminated = true,
             (true, false) => *state = else_s,
@@ -562,6 +568,7 @@ impl<'a> FnVerifier<'a> {
                 }
             }
         }
+        state.deep_mutation |= branch_deep;
     }
 
     pub(super) fn havoc_slots(&mut self, state: &mut SymState, slots: &HashSet<usize>) {
