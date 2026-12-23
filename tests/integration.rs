@@ -3015,6 +3015,30 @@ fn main() { let p = build_pt(3); let q = p; q.x = 9; }
 }
 
 #[test]
+fn allocated_struct_initializers_copy_inline_fields() {
+    let output = run_strict_qed(
+        "allocated_inline_fields",
+        r#"
+struct Key { owner: int; slot: int; }
+struct Handle { key: Key; }
+struct Box { first: Handle; number: int; second: Handle; }
+fn handle(n: int) -> Handle { return Handle { key: Key { owner: 7, slot: n } }; }
+fn main() {
+    let a = handle(23);
+    let b = new Box { first: a, number: 42, second: handle(71) };
+    a.key.slot = 0;
+    println(b.first.key.owner, b.first.key.slot, b.number, b.second.key.owner, b.second.key.slot);
+    arena {
+        let ar = new Box { first: handle(1), number: 18, second: b.first };
+        println(ar.first.key.owner, ar.first.key.slot, ar.number, ar.second.key.owner, ar.second.key.slot);
+    }
+}
+"#,
+    );
+    assert_eq!(output, "7 23 42 7 71\n7 1 18 7 23\n");
+}
+
+#[test]
 fn test_option_result_parse_int_try_read_file_and_ownership() {
     let dir = temp_test_dir("sum_types");
     fs::write(

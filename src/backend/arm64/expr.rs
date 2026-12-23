@@ -513,6 +513,16 @@ impl Codegen {
                 for (offset, fty, fexpr) in field_inits {
                     self.emit_expr(fexpr, slot_types);
                     self.ins("ldr x9, [sp]");
+                    if fty.is_value_aggregate(&self.layouts) {
+                        // The expression yields an address. Both heap and arena
+                        // objects store the entire field inline.
+                        if *offset > 0 {
+                            self.emit_load_imm("x10", *offset as i64);
+                            self.ins("add x9, x9, x10");
+                        }
+                        self.emit_copy_bytes("x9", "x0", fty.size_bytes_with(&self.layouts));
+                        continue;
+                    }
                     let reg = if *fty == Type::Float { "d0" } else { "x0" };
                     if *offset % 8 == 0 && *offset <= 32760 {
                         self.ins(&format!("str {}, [x9, #{}]", reg, offset));
