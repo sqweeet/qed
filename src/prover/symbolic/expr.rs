@@ -466,10 +466,19 @@ impl<'a> FnVerifier<'a> {
                         return Ok(v.clone());
                     }
                     let name = format!("__field_{}_{}", obj, offset);
-                    let fty = field_ty.clone();
-                    let v = self.fresh_sym_for_type(name, &fty, state);
+                    let v = if state.payload_objects.contains(&obj)
+                        && matches!(field_ty, Type::Pointer(inner) if matches!(inner.as_ref(), Type::Struct(_, _)))
+                    {
+                        self.payload_object(state)
+                    } else {
+                        self.fresh_sym_for_type(name, field_ty, state)
+                    };
                     state.fields.insert((obj, *offset), v.clone());
                     Ok(v)
+                } else if base.ty.is_data_enum_with(self.layouts)
+                    && matches!(field_ty, Type::Pointer(inner) if matches!(inner.as_ref(), Type::Struct(_, _)))
+                {
+                    Ok(self.payload_object(state))
                 } else {
                     Ok(SymVal::Opaque)
                 }
@@ -864,6 +873,18 @@ impl<'a> FnVerifier<'a> {
         Ok(())
     }
 
+    // Match bindings can guard a field and then use it, e.g. an entry count
+    // before get(0). A payload is not a new allocation. Its initial fields are
+    // unknown and it may alias anything already reachable by the caller.
+    fn payload_object(&mut self, state: &mut SymState) -> SymVal {
+        let obj = self.fresh_sym("__payload".into());
+        for other in super::collect_entry_objs(state) {
+            state.add_may_alias(obj, other);
+        }
+        state.payload_objects.insert(obj);
+        SymVal::Obj(obj)
+    }
+
     fn verify_call(
         &mut self,
         callee_key: &str,
@@ -897,6 +918,7 @@ impl<'a> FnVerifier<'a> {
             fields: state.fields.clone(),
             aliases: state.aliases.clone(),
             fresh_objs: state.fresh_objs.clone(),
+            payload_objects: state.payload_objects.clone(),
             deep_mutation: state.deep_mutation,
         };
 
@@ -984,6 +1006,17 @@ impl<'a> FnVerifier<'a> {
             // Unknown/extern call or an alias partition without a summary:
             // invalidate every object that may alias an actual argument.
             super::summary::invalidate_call_args(state, &arg_vals);
+        }
+
+        // A call may reach a bound pointer through the original enum or an
+        // unresolved struct pointer. Such argument paths have no object ID
+        // in the call summary, so discard facts about their possible targets.
+        if !state.payload_objects.is_empty() && args.iter().zip(&arg_vals).any(|(arg, val)| {
+            arg.ty.is_data_enum_with(self.layouts)
+                || (matches!(val, SymVal::Opaque) && matches!(arg.ty, Type::Ptr | Type::Pointer(_)))
+        }) {
+            let roots: Vec<_> = state.payload_objects.iter().copied().map(SymVal::Obj).collect();
+            super::summary::invalidate_call_args(state, &roots);
         }
 
         if !callee.ensures.is_empty() {

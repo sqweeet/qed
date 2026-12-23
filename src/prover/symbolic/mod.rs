@@ -58,6 +58,8 @@ pub(super) struct SymState {
     /// Object identities definitely created by an allocation inside the
     /// current function/summary (fresh relative to entry parameters).
     pub fresh_objs: HashSet<usize>,
+    /// Objects projected from data enums whose payload aliases are unknown.
+    pub payload_objects: HashSet<usize>,
     /// Set when an unknown store/loop/indirect/unknown call may mutate fields
     /// at arbitrary depth through the pointer graph.
     pub deep_mutation: bool,
@@ -75,6 +77,7 @@ impl SymState {
             fields: HashMap::new(),
             aliases: HashMap::new(),
             fresh_objs: HashSet::new(),
+            payload_objects: HashSet::new(),
             deep_mutation: false,
         }
     }
@@ -509,6 +512,8 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
                 state.aliases = merged_aliases;
+                state.payload_objects = then_s.payload_objects
+                    .union(&else_s.payload_objects).copied().collect();
                 state.fresh_objs = then_s
                     .fresh_objs
                     .intersection(&else_s.fresh_objs)

@@ -183,3 +183,48 @@ fn main() -> int {
     assert_eq!(lines[2 + pop_count..].to_vec(), vec!["err nf", "err re"]);
     assert!(dir.join("pop").is_dir());
 }
+
+#[test]
+fn directory_entry_bounds_require_a_live_length_guard() {
+    let dir = TestDir(temp_test_dir("dir_match"));
+    fs::create_dir(dir.0.join("entries")).unwrap();
+    fs::write(dir.0.join("entries/file.txt"), b"").unwrap();
+    let src = r#"import fs;
+import vec { Vec };
+import result { Result };
+
+fn main() {
+    let listing = fs.list_dir("entries");
+    match listing {
+        Result.Ok(v) => {
+            if v.len > 0 {
+                // before get
+                println(v.get(0));
+            }
+        }
+        Result.Err(e) => { println("missing"); }
+    }
+}
+"#;
+    let clear = r#"fn clear_listing(list: Result<*Vec<str>, fs.IoError>) {
+    match list {
+        Result.Ok(v) => { v.clear(); }
+        Result.Err(e) => {}
+    }
+}
+fn main() {"#;
+    let bin = build_fs_bin(&dir.0, "guarded", src);
+    assert_eq!(run_fs_bin(&dir.0, &bin), "file.txt\n");
+
+    let entry = dir.0.join("bad.qed");
+    for invalid in [
+        src.replace("v.len > 0", "true"),
+        src.replace("match listing", "match move listing").replace("// before get", "v.clear();"),
+        src.replace("fn main() {", clear).replace("// before get", "clear_listing(listing);"),
+        src.replace("match listing", "match move listing").replace("// before get", "let alias = v; alias.clear();"),
+    ] {
+        fs::write(&entry, invalid).unwrap();
+        let err = qed::verify_file(&entry, VerifyMode::Strict, true).unwrap_err();
+        assert_eq!(err.code, "E0402", "{}", err.message);
+    }
+}

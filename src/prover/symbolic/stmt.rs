@@ -66,7 +66,7 @@ impl<'a> FnVerifier<'a> {
         use crate::sema::ir::TExprKind;
         match &expr.kind {
             TExprKind::Call { callee_key, args, .. } => {
-                if args.iter().any(|a| self.expr_may_mutate_fields(a)) {
+                if args.iter().any(|a| a.ty.is_data_enum_with(self.layouts) || self.expr_may_mutate_fields(a)) {
                     return true;
                 }
                 if let Some(summary) = self.summaries.get(callee_key) {
