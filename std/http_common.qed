@@ -1,0 +1,320 @@
+// Shared HTTP URL validation, header validation and response header lookup.
+
+fn make_empty() -> str {
+    let buf = new u8[1];
+    buf[0] = 0 as u8;
+    return buf as str;
+}
+
+fn copy_range(src: str, start: int, end: int) -> str {
+    if src == null || start < 0 || end < start || end > src.len {
+        return make_empty();
+    }
+    let len = end - start;
+    if len < 0 || len >= 9223372036854775807 { return make_empty(); }
+    let buf = new u8[len + 1];
+    let p = src as *u8;
+    let i = 0;
+    while i < len {
+        buf[i] = p[start + i];
+        i += 1;
+    }
+    buf[len] = 0 as u8;
+    return buf as str;
+}
+
+fn ascii_lower(b: int) -> int {
+    if b >= 'A' && b <= 'Z' {
+        return b + 32;
+    }
+    return b;
+}
+
+fn is_token_byte(b: int) -> bool {
+    if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+        return true;
+    }
+    if b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\'' {
+        return true;
+    }
+    if b == '*' || b == '+' || b == '-' || b == '.' || b == '^' || b == '_' || b == '`' || b == '|' || b == '~' {
+        return true;
+    }
+    return false;
+}
+
+fn header_name_equals(p: *u8, start: int, len: int, target: str) -> bool {
+    if target == null || target.len != len {
+        return false;
+    }
+    let tp = target as *u8;
+    let i = 0;
+    while i < len {
+        if ascii_lower(p[start + i] as int) != ascii_lower(tp[i] as int) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn valid_header(line: str) -> bool {
+    if line == null {
+        return false;
+    }
+    let n = line.len;
+    if n <= 0 {
+        return false;
+    }
+    let p = line as *u8;
+    let i = 0;
+    while i < n {
+        let b = p[i] as int;
+        if b == '\r' || b == '\n' {
+            return false;
+        }
+        if b < 0x20 && b != '\t' {
+            return false;
+        }
+        i += 1;
+    }
+    let colon = -1;
+    i = 0;
+    while i < n {
+        if p[i] as int == ':' {
+            colon = i;
+            break;
+        }
+        i += 1;
+    }
+    if colon <= 0 {
+        return false;
+    }
+    i = 0;
+    while i < colon {
+        if !is_token_byte(p[i] as int) {
+            return false;
+        }
+        i += 1;
+    }
+    if header_name_equals(p, 0, colon, "host") {
+        return false;
+    }
+    if header_name_equals(p, 0, colon, "content-length") {
+        return false;
+    }
+    if header_name_equals(p, 0, colon, "transfer-encoding") {
+        return false;
+    }
+    return true;
+}
+
+fn valid_url(url: str) -> bool {
+    if url == null {
+        return false;
+    }
+    let n = url.len;
+    if n <= 0 {
+        return false;
+    }
+    let p = url as *u8;
+    let scheme_end = 0;
+    if n >= 7 && p[0] as int == 'h' && p[1] as int == 't' && p[2] as int == 't' && p[3] as int == 'p' && p[4] as int == ':' && p[5] as int == '/' && p[6] as int == '/' {
+        scheme_end = 7;
+    } else if n >= 8 && p[0] as int == 'h' && p[1] as int == 't' && p[2] as int == 't' && p[3] as int == 'p' && p[4] as int == 's' && p[5] as int == ':' && p[6] as int == '/' && p[7] as int == '/' {
+        scheme_end = 8;
+    } else {
+        return false;
+    }
+    let i = 0;
+    while i < n {
+        let b = p[i] as int;
+        if b <= 0x20 || b == 0x7F {
+            return false;
+        }
+        i += 1;
+    }
+    let host_start = scheme_end;
+    let host_end = scheme_end;
+    while host_end < n {
+        let c = p[host_end] as int;
+        if c == '/' || c == '?' || c == '#' {
+            break;
+        }
+        if c == '@' || c == '\\' {
+            return false;
+        }
+        host_end += 1;
+    }
+    if host_end == host_start {
+        return false;
+    }
+    if p[host_start] as int == '[' {
+        let close = -1;
+        let k = host_start + 1;
+        while k < host_end {
+            let c = p[k] as int;
+            if c == ']' {
+                close = k;
+                break;
+            }
+            if c == '[' {
+                return false;
+            }
+            k += 1;
+        }
+        if close < 0 || close == host_start + 1 {
+            return false;
+        }
+        if close + 1 < host_end {
+            if p[close + 1] as int != ':' {
+                return false;
+            }
+            if close + 2 >= host_end {
+                return false;
+            }
+            let v = 0;
+            let j = close + 2;
+            while j < host_end {
+                let c = p[j] as int;
+                if c < '0' || c > '9' {
+                    return false;
+                }
+                let d = c - '0';
+                if v > 6553 {
+                    return false;
+                }
+                if v == 6553 && d > 5 {
+                    return false;
+                }
+                v = v * 10 + d;
+                j += 1;
+            }
+            if v < 1 {
+                return false;
+            }
+        }
+    } else {
+        let colon = -1;
+        let k = host_start;
+        while k < host_end {
+            let c = p[k] as int;
+            if c == ':' {
+                if colon >= 0 {
+                    return false;
+                }
+                colon = k;
+            } else if c == '[' || c == ']' {
+                return false;
+            }
+            k += 1;
+        }
+        if colon == host_start {
+            return false;
+        }
+        if colon >= 0 {
+            if colon + 1 >= host_end {
+                return false;
+            }
+            let v = 0;
+            let j = colon + 1;
+            while j < host_end {
+                let c = p[j] as int;
+                if c < '0' || c > '9' {
+                    return false;
+                }
+                let d = c - '0';
+                if v > 6553 {
+                    return false;
+                }
+                if v == 6553 && d > 5 {
+                    return false;
+                }
+                v = v * 10 + d;
+                j += 1;
+            }
+            if v < 1 {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+fn lookup(headers: str, name: str) -> str {
+    if name == null || name.len <= 0 {
+        return make_empty();
+    }
+    if headers == null {
+        return make_empty();
+    }
+    let h = headers;
+    let hn = h.len;
+    let hp = h as *u8;
+    let nn = name.len;
+    let np = name as *u8;
+    let pos = 0;
+    let best_start = -1;
+    let best_end = -1;
+    while pos < hn {
+        let line_start = pos;
+        let colon = -1;
+        while pos < hn {
+            let b = hp[pos] as int;
+            if b == '\n' {
+                break;
+            }
+            if b == ':' && colon < 0 {
+                colon = pos;
+            }
+            pos += 1;
+        }
+        let line_end = pos;
+        if pos < hn {
+            pos += 1;
+        }
+        let le = line_end;
+        if le > line_start && hp[le - 1] as int == '\r' {
+            le -= 1;
+        }
+        if colon > line_start {
+            let nlen = colon - line_start;
+            if nlen == nn {
+                let matched = true;
+                let k = 0;
+                while k < nn && matched {
+                    if ascii_lower(hp[line_start + k] as int) != ascii_lower(np[k] as int) {
+                        matched = false;
+                    }
+                    k += 1;
+                }
+                if matched {
+                    let vs = colon + 1;
+                    while vs < le {
+                        let vb = hp[vs] as int;
+                        if vb == ' ' || vb == '\t' {
+                            vs += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let ve = le;
+                    while ve > vs {
+                        let vb = hp[ve - 1] as int;
+                        if vb == ' ' || vb == '\t' {
+                            ve -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    best_start = vs;
+                    best_end = ve;
+                }
+            }
+        }
+    }
+    if best_start < 0 {
+        return make_empty();
+    }
+    return copy_range(h, best_start, best_end);
+}

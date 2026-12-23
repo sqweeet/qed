@@ -526,12 +526,35 @@ extern "exit" fn c_exit(code: i32);
 | **`std/url`** | `encode(s: str) -> str` (component encoding, uppercase `%HH` over UTF-8 bytes, unreserved `A-Za-z0-9-._~`), `decode(s: str) -> Result<str, DecodeError>` (strict percent/UTF-8/NUL/NUL-free checks, `+` stays plus), `param(base: str, name: str, value: str) -> str` (appends `name=value` before `#`, respecting existing `?`/`&`) |
 | **`std/utf8`** | internal shared validator: `is_valid(p: *u8, n: int) -> bool` (strict RFC 3629 UTF-8 validation) |
 | **`std/json`** | `parse(text: str) -> *Document` (borrows input and stores an owned copy; strict RFC 8259, one root value, max 4 MiB, max 64 open containers, duplicate decoded object keys rejected in linear expected time via `Set<str>`, optional `\u0000` rejected, strict UTF-8); `Document` methods `ok() -> bool`, fields `error: str`, `has(path) -> bool`, `is_null(path) -> bool`, `length(path) -> int`, `text(path, fallback) -> str` (owned independent string on both paths), `integer(path, fallback) -> int` (i64 decimal integer tokens only), `number(path, fallback) -> float` (finite numbers incl. exponent: long mantissas are normalized, normalized exponent is combined before scaling, f64 max boundaries round correctly including equivalent mantissa/exponent forms while true overflow returns fallback, subnormals/underflow handled, locale-independent pure arithmetic), `boolean(path, fallback) -> bool`. Paths use RFC 6901 JSON Pointer (`""` root, `~0` `~`, `~1` `/`, array indexes without leading zeros); invalid/missing/mismatched paths give false/-1/fallback. `quote(text: str) -> str` returns a valid quoted JSON string escaping control characters while keeping UTF-8 readable. Invalid documents keep error state and all getters safely fall back. |
-| **`std/net`** | `Response { status: int; own body: str; error: str; own headers: str; }` with `ok() -> bool` and `header(name: str) -> str` (case-insensitive, last value trimmed, missing => empty owned string); `get(url: str) -> *Response`, `post_json(url: str, body: str) -> *Response` (10 s timeout, `Content-Type: application/json`), `request(method: str, url: str, headers: str[], body: str, timeout_ms: int) -> *Response`. Methods: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`; HTTP/HTTPS only; no redirect following; 4 MiB body and 64 KiB header limits; stable error strings `invalid_argument`, `invalid_url`, `invalid_header`, `timeout`, `tls`, `too_large`, `invalid_text`, `network`. `invalid_url` covers malformed schemes/hosts/brackets and invalid ports (including libcurl `CURLE_URL_MALFORMAT`); TLS error classification uses named libcurl `CURLE_SSL*`/`CURLE_PEER_FAILED_VERIFICATION` constants. Uses the system libcurl through a small built-in C adapter; programs resolving the canonical `std/net` are linked with `-lcurl` automatically (no manual C file/flag). `QED_NET_CA_FILE` optionally selects a local CA file for TLS; certificate and hostname verification stay enabled. |
+| **`std/net`** | [Binary HTTP and file transfers](#binary-http) plus text requests with `Response { status: int; own body: str; error: str; own headers: str; }` with `ok() -> bool` and `header(name: str) -> str` (case-insensitive, last value trimmed, missing => empty owned string); `get(url: str) -> *Response`, `post_json(url: str, body: str) -> *Response` (10 s timeout, `Content-Type: application/json`), `request(method: str, url: str, headers: str[], body: str, timeout_ms: int) -> *Response`. Methods: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`; HTTP/HTTPS only; no redirect following; 4 MiB in-memory response and 64 KiB header limits; stable error strings `invalid_argument`, `invalid_url`, `invalid_header`, `timeout`, `tls`, `too_large`, `invalid_text`, `network`. `invalid_url` covers malformed schemes/hosts/brackets and invalid ports (including libcurl `CURLE_URL_MALFORMAT`); TLS error classification uses named libcurl `CURLE_SSL*`/`CURLE_PEER_FAILED_VERIFICATION` constants. Uses the system libcurl through a small built-in C adapter; programs resolving the canonical `std/net` are linked with `-lcurl` automatically (no manual C file/flag). `QED_NET_CA_FILE` optionally selects a local CA file for TLS; certificate and hostname verification stay enabled. |
 | **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>() -> *Vec<T>`, `v.push(own val: T)`, `v.get(idx: int) -> T`, `v.set(idx: int, own val: T)`, `v.pop() -> T`, `v.clear()` |
 
 Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqrt`, `sin`, etc.), pass `-lm` or add `libs = ["m"]` in `qed.toml`.
 
 **libcurl dependency for `std/net`:** linking a program that resolves the standard `std/net` module requires system libcurl development headers (`curl/curl.h`) and library (`-lcurl`): supplied by the macOS SDK/Xcode Command Line Tools on macOS, `libcurl4-openssl-dev` / `libcurl-devel` on Linux, and the matching MinGW-w64 libcurl package on Windows. `qedc verify`/`qedc asm` and programs that do not use `std/net` never require libcurl. Missing headers/library produce `E0502` with a platform hint. DNS resolution and TLS trust use the platform libcurl backend; certificate and hostname verification are always enabled (no insecure/downgrade switch, no localhost exception). `QED_NET_CA_FILE` may point at an explicit CA file via `CURLOPT_CAINFO`; an explicitly set but unreadable file reports `tls`. The system trust store is never modified. DNS behavior/timeouts follow the linked libcurl build and system resolver.
+
+### Binary HTTP
+
+`import net;` links system libcurl with its MIME API. Binary requests preserve every byte including zeros. Text requests still reject embedded zeros and invalid UTF-8.
+
+| Call | Behavior |
+| --- | --- |
+| `net.get_bytes(url)` | GET with a 10 s timeout. |
+| `net.post_bytes(url, data, content_type)` | POST a borrowed `u8[]` with an explicit media type such as `"application/octet-stream"`. Timeout is 10 s. |
+| `net.request_bytes(method, url, headers, data, timeout_ms)` | Same methods and header checks as `net.request`. Pass a `str[]` of headers and a `u8[]` body. GET and HEAD require an empty body. Timeout is 1–60,000 ms. |
+| `net.upload_file(url, field, path)` | POST one file as `multipart/form-data`. The field is an HTTP token, the filename is the basename and the part type is `application/octet-stream`. The file is streamed with a 60 s timeout. |
+| `net.download(url, path)` | Stream GET to a sibling temporary file with a 60 s timeout. A completed 2xx response, including an empty one, atomically replaces the destination. The parent directory must exist. Returns `*Response` with an empty body. |
+
+The first four calls return `*net.ByteResponse` with an owned `body: u8[]` up to 4 MiB. Both response types expose `status`, `error`, `headers`, `ok()` and `header(name)`. A download to disk has no 4 MiB limit. HTTP errors retain the status code. A transport or local failure gives status zero and a nonempty error, including `"file"` for file failures. Paths and media types must be nonempty and contain no control bytes. Redirects are returned to the caller.
+
+```qed
+import net;
+
+fn upload(endpoint: str, filename: str) -> bool {
+    let response = net.upload_file(endpoint, "file", filename);
+    return response.ok();
+}
+```
 
 ### Binary data
 

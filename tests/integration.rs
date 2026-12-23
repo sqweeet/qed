@@ -5303,3 +5303,14 @@ fn main() {
 
 #[path = "integration/bytes.rs"]
 mod bytes;
+
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[path = "integration/net_bytes.rs"]
+mod net_bytes;

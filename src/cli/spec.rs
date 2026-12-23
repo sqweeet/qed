@@ -45,6 +45,9 @@ import std/math { clamp_i, PI };        // selective direct imports (functions, 
 import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), v.push(own x), v.get(i) [requires 0<=i<len], v.set(i, own x) [requires 0<=i<len], v.pop() [requires len>0], v.clear()
 import url;                             // encode(s)->str (%HH UTF-8 component), decode(s)->Result<str,DecodeError>, param(base,name,value)->str
 import net;                             // synchronous HTTP(S) via libcurl: Response{status,body,error,headers}, ok(), header(name), get(url), post_json(url,body), request(method,url,headers,body,timeout_ms); auto -lcurl; TLS verify on, QED_NET_CA_FILE optional CA
+// net.get_bytes(url), post_bytes(url,data,content_type), request_bytes(method,url,headers,data,timeout_ms)
+// and upload_file(url,field,path) (multipart) return *ByteResponse with body:u8[] (4 MiB), ok(), header(name)
+// net.download(url,path)->*Response streams to disk, replaces on 2xx only, empty body. File transfers time out after 60 s.
 import json;                            // parse(text)->*Document (owned copy, strict RFC 8259, 4 MiB, depth 64), doc.ok()/error, has/is_null/length/text/integer/number/boolean with JSON Pointer paths; json.quote(str)->str
 import std/io;                          // io.read_line, io.write_byte
 import std/os;                          // os.exit, os.getenv_or, os.unix_time
