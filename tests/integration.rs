@@ -3663,3 +3663,85 @@ fn main() {
     assert_eq!(out, "4 1 3 3 2\n0 0\n-1\n");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_for_in_and_value_struct_leak_balance() {
+    let dir = temp_test_dir("de_leaks");
+    fs::write(
+        dir.join("d.qed"),
+        r#"
+import std.vec { Vec, new_vec };
+fn main() {
+    for round in 0..10 {
+        let v = new_vec<str>();
+        for i in 0..40 { v.push(f"row{i}"); }
+        let n = 0;
+        let total = 0;
+        for x in v { n += 1; }
+        for b in f"tmp{round}" { total += b as int; }
+        let tmp = new_vec<int>();
+        for i in 0..32 { tmp.push(i); }
+        let s = 0;
+        for x in tmp { s += x; }
+        for y in tmp { for z in tmp { s += y - z; } }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (code, _out) = compile_and_run(&dir, "d.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    fs::write(
+        dir.join("e.qed"),
+        r#"
+struct Pt { x: int; y: int; }
+struct Box { pt: Pt; tag: int; }
+fn flip(p: Pt) -> Pt { let t = p.x; p.x = p.y; p.y = t; return p; }
+fn main() {
+    for round in 0..100 {
+        let a = Pt { x: round, y: round + 1 };
+        let b = flip(a);
+        let arr = [a, b];
+        arr[0].y = round + 2;
+        let bx = Box { pt: arr[0], tag: round };
+        let cp = bx;
+        cp.pt.x = -round;
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (code, _out) = compile_and_run(&dir, "e.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/usr/bin/leaks").is_file() {
+            for name in ["d.qed", "e.qed"] {
+                let bin = bin_path(&dir, &format!("leak_{}", name.replace('.', "_")));
+                qed::compile_to_binary(
+                    &dir.join(name),
+                    &bin,
+                    &BuildOptions {
+                        protect: ProtectConfig { enabled: true, seed: Some(13) },
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                let out = Command::new("/usr/bin/leaks")
+                    .arg("-atExit")
+                    .arg("--")
+                    .arg(&bin)
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    text.contains("0 leaks for 0 total leaked bytes"),
+                    "leak report for {}:\n{}",
+                    name,
+                    text
+                );
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
