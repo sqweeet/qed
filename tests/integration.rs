@@ -4401,3 +4401,95 @@ fn test_nested_object_mutation_through_calls_soundness_and_precision() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_x86_64_hidden_sret_eighth_argument_stack_slot() {
+    let dir = temp_test_dir("x86_sret_stack");
+    fs::write(
+        dir.join("make_point.qed"),
+        "struct Pt { x: int; y: int; }\nfn make_point(a: int,b: int,c: int,d: int,e: int,f: int,g: int,h: int) -> Pt {\n    return Pt { x: a+b+c+d, y: e+f+g+h };\n}\nfn main() -> int { let p = make_point(1,2,3,4,5,6,7,8); return p.x*10+p.y; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("weighted.qed"),
+        r#"struct Pt { x: int; y: int; }
+fn weighted(a: int,b: int,c: int,d: int,e: int,f: int,g: int,h: int) -> Pt {
+    return Pt { x: a + b*10 + c*100 + d*1000, y: e + f*10 + g*100 + h*1000 };
+}
+fn scalar(a: int,b: int,c: int,d: int,e: int,f: int,g: int,h: int) -> int {
+    return a + b*10 + c*100 + d*1000 + e*10000 + f*100000 + g*1000000 + h*10000000;
+}
+fn combine(p: Pt, q: Pt) -> Pt { return Pt { x: p.x + q.x, y: p.y + q.y }; }
+fn main() -> int {
+    let p = weighted(1,2,3,4,5,6,7,8);
+    assert(p.x == 4321 && p.y == 8765, "weighted point");
+    let q = combine(p, p);
+    assert(q.x == 8642 && q.y == 17530, "struct parameter combine");
+    assert(scalar(1,2,3,4,5,6,7,8) == 87654321, "weighted scalar");
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        for opts in [
+            BuildOptions::default(),
+            BuildOptions {
+                opt: OptConfig { enabled: false },
+                ..Default::default()
+            },
+            BuildOptions {
+                protect: ProtectConfig {
+                    enabled: true,
+                    seed: Some(1337),
+                },
+                ..Default::default()
+            },
+            BuildOptions {
+                opt: OptConfig { enabled: false },
+                protect: ProtectConfig {
+                    enabled: true,
+                    seed: Some(42),
+                },
+                ..Default::default()
+            },
+        ] {
+            let (code, out) = compile_and_run(&dir, "make_point.qed", opts.clone());
+            assert_eq!(code, 126, "native x86_64-linux result; stdout={:?}", out);
+            assert_eq!(out, "");
+            let (code, out) = compile_and_run(&dir, "weighted.qed", opts);
+            assert_eq!(code, 0, "weighted x86_64-linux; stdout={:?}", out);
+            assert_eq!(out, "");
+        }
+    }
+
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    {
+        for name in ["make_point.qed", "weighted.qed"] {
+            let (asm, _) = qed::compile_to_asm_with_opt(
+                &dir.join(name),
+                Target::X86_64Linux,
+                VerifyMode::Hybrid,
+                false,
+                &OptConfig::default(),
+                &ProtectConfig::default(),
+            )
+            .unwrap();
+            let body = asm_main_body(&asm);
+            let call_pos = body
+                .find("call qed_")
+                .unwrap_or_else(|| panic!("missing call in {} main:\n{}", name, body));
+            let pre_call = &body[..call_pos];
+            assert!(
+                pre_call.contains("[rsp]")
+                    && pre_call.contains("[rsp + 8]")
+                    && pre_call.contains("[rsp + 16]"),
+                "{}: all three stack words must be populated before the call:\n{}",
+                name,
+                body
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

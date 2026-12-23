@@ -6,6 +6,12 @@ use super::Codegen;
 
 const SYSV_INT_REGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 
+enum SysVArgLoc {
+    IntReg(usize),
+    FltReg(usize),
+    StackArg(usize),
+}
+
 impl Codegen {
     /// Evaluates expression: Float result in `xmm0`, all other results in `rax`.
     pub(super) fn emit_expr(&mut self, expr: &TExpr, slot_types: &[Type]) {
@@ -561,6 +567,77 @@ impl Codegen {
         }
     }
 
+    /// Shared System V argument placement plan for direct and indirect calls.
+    /// Hidden sret consumes the first integer register (rdi); floats use the
+    /// independent xmm0..xmm7 bank, and overflow arguments of either class use
+    /// consecutive 8-byte stack slots in source order.
+    fn sysv_arg_plan(&self, args: &[TExpr], has_sret: bool) -> (Vec<SysVArgLoc>, usize) {
+        let mut plan = Vec::with_capacity(args.len());
+        let (mut int_idx, mut flt_idx, mut stack_idx) =
+            if has_sret { (1usize, 0usize, 0usize) } else { (0usize, 0usize, 0usize) };
+        for arg in args {
+            if arg.ty == Type::Float {
+                if flt_idx < 8 {
+                    plan.push(SysVArgLoc::FltReg(flt_idx));
+                    flt_idx += 1;
+                } else {
+                    plan.push(SysVArgLoc::StackArg(stack_idx));
+                    stack_idx += 1;
+                }
+            } else if int_idx < SYSV_INT_REGS.len() {
+                plan.push(SysVArgLoc::IntReg(int_idx));
+                int_idx += 1;
+            } else {
+                plan.push(SysVArgLoc::StackArg(stack_idx));
+                stack_idx += 1;
+            }
+        }
+        (plan, stack_idx)
+    }
+
+    /// Evaluates arguments once, in language order, into 16-byte temporary
+    /// slots on the stack. Returns nothing; temp for argument i sits at
+    /// `[rsp + overflow_bytes + 16 * (n - 1 - i)]` after overflow reservation.
+    fn emit_sysv_stage_args(&mut self, args: &[TExpr], slot_types: &[Type]) {
+        for arg in args {
+            self.emit_expr(arg, slot_types);
+            self.ins("sub rsp, 16");
+            if arg.ty == Type::Float {
+                self.ins("movsd qword ptr [rsp], xmm0");
+            } else {
+                self.ins("mov qword ptr [rsp], rax");
+            }
+        }
+    }
+
+    /// Loads all staged arguments into their final registers and copies every
+    /// overflow argument into its ABI stack word. `rsp` must already be
+    /// lowered by `overflow_bytes`.
+    fn emit_sysv_load_staged_args(&mut self, plan: &[SysVArgLoc], overflow_bytes: usize) {
+        let n = plan.len();
+        for (i, loc) in plan.iter().enumerate() {
+            let temp_off = overflow_bytes + 16 * (n - 1 - i);
+            match *loc {
+                SysVArgLoc::IntReg(r) => {
+                    self.ins(&format!(
+                        "mov {}, qword ptr [rsp + {}]",
+                        SYSV_INT_REGS[r], temp_off
+                    ));
+                }
+                SysVArgLoc::FltReg(r) => {
+                    self.ins(&format!(
+                        "movsd xmm{}, qword ptr [rsp + {}]",
+                        r, temp_off
+                    ));
+                }
+                SysVArgLoc::StackArg(sidx) => {
+                    self.ins(&format!("mov r10, qword ptr [rsp + {}]", temp_off));
+                    self.ins(&format!("mov qword ptr [rsp + {}], r10", sidx * 8));
+                }
+            }
+        }
+    }
+
     fn emit_call(
         &mut self,
         target_sym: &str,
@@ -634,74 +711,19 @@ impl Codegen {
             return;
         }
 
-        enum ArgLoc {
-            IntReg(usize),
-            FltReg(usize),
-            StackArg(usize),
-        }
-
-        let mut plan = Vec::with_capacity(args.len());
-        let (mut int_idx, mut flt_idx, mut stack_idx) = if sret_rel.is_some() {
-            (1usize, 0usize, 0usize)
-        } else {
-            (0usize, 0usize, 0usize)
-        };
-        for arg in args {
-            self.emit_expr(arg, slot_types);
-            self.ins("sub rsp, 16");
-            if arg.ty == Type::Float {
-                self.ins("movsd qword ptr [rsp], xmm0");
-                plan.push(ArgLoc::FltReg(flt_idx));
-                flt_idx += 1;
-            } else {
-                self.ins("mov qword ptr [rsp], rax");
-                if int_idx < 6 {
-                    plan.push(ArgLoc::IntReg(int_idx));
-                    int_idx += 1;
-                } else {
-                    plan.push(ArgLoc::StackArg(stack_idx));
-                    stack_idx += 1;
-                }
-            }
-        }
-
-        let overflow_bytes = if stack_idx > 0 {
-            ((stack_idx * 8 + 15) / 16) * 16
+        let has_sret = sret_rel.is_some();
+        let (plan, stack_count) = self.sysv_arg_plan(args, has_sret);
+        self.emit_sysv_stage_args(args, slot_types);
+        let overflow_bytes = if stack_count > 0 {
+            ((stack_count * 8 + 15) / 16) * 16
         } else {
             0
         };
-
-        let mut spilled_slots: [bool; 2] = [false, false];
-        for loc in plan.iter().rev() {
-            match *loc {
-                ArgLoc::FltReg(i) => {
-                    self.ins(&format!("movsd xmm{}, qword ptr [rsp]", i));
-                    self.ins("add rsp, 16");
-                }
-                ArgLoc::IntReg(i) => {
-                    self.ins(&format!("mov {}, qword ptr [rsp]", SYSV_INT_REGS[i]));
-                    self.ins("add rsp, 16");
-                }
-                ArgLoc::StackArg(s_idx) => {
-                    let reg = if s_idx == 0 { "r10" } else { "r11" };
-                    self.ins(&format!("mov {}, qword ptr [rsp]", reg));
-                    self.ins("add rsp, 16");
-                    if s_idx < 2 {
-                        spilled_slots[s_idx] = true;
-                    }
-                }
-            }
-        }
-
         if overflow_bytes > 0 {
             self.ins(&format!("sub rsp, {}", overflow_bytes));
-            if spilled_slots[0] {
-                self.ins("mov qword ptr [rsp], r10");
-            }
-            if spilled_slots[1] {
-                self.ins("mov qword ptr [rsp + 8], r11");
-            }
         }
+        self.emit_sysv_load_staged_args(&plan, overflow_bytes);
+
         if let Some(rel) = sret_rel {
             let off = self.cur_extra_base + rel as i64;
             self.emit_rbp_addr("rdi", off);
@@ -709,8 +731,9 @@ impl Codegen {
 
         self.emit_call_target(target_sym);
 
-        if overflow_bytes > 0 {
-            self.ins(&format!("add rsp, {}", overflow_bytes));
+        let total_bytes = overflow_bytes + 16 * args.len();
+        if total_bytes > 0 {
+            self.ins(&format!("add rsp, {}", total_bytes));
         }
         if ret_is_i32 {
             self.ins("movsxd rax, eax");
@@ -724,82 +747,33 @@ impl Codegen {
         slot_types: &[Type],
         sret_rel: Option<usize>,
     ) {
-        enum ArgLoc {
-            IntReg(usize),
-            FltReg(usize),
-            StackArg(usize),
-        }
+        // Evaluate and preserve the indirect target beneath staged arguments.
         self.emit_expr(callee, slot_types);
         self.ins("sub rsp, 16");
         self.ins("mov qword ptr [rsp], rax");
-        let mut plan = Vec::with_capacity(args.len());
-        let (mut int_idx, mut flt_idx, mut stack_idx) = if sret_rel.is_some() {
-            (1usize, 0usize, 0usize)
-        } else {
-            (0usize, 0usize, 0usize)
-        };
-        for arg in args {
-            self.emit_expr(arg, slot_types);
-            self.ins("sub rsp, 16");
-            if arg.ty == Type::Float {
-                self.ins("movsd qword ptr [rsp], xmm0");
-                plan.push(ArgLoc::FltReg(flt_idx));
-                flt_idx += 1;
-            } else {
-                self.ins("mov qword ptr [rsp], rax");
-                if int_idx < 6 {
-                    plan.push(ArgLoc::IntReg(int_idx));
-                    int_idx += 1;
-                } else {
-                    plan.push(ArgLoc::StackArg(stack_idx));
-                    stack_idx += 1;
-                }
-            }
-        }
-        let overflow_bytes = if stack_idx > 0 {
-            ((stack_idx * 8 + 15) / 16) * 16
+
+        let has_sret = sret_rel.is_some();
+        let (plan, stack_count) = self.sysv_arg_plan(args, has_sret);
+        self.emit_sysv_stage_args(args, slot_types);
+        let overflow_bytes = if stack_count > 0 {
+            ((stack_count * 8 + 15) / 16) * 16
         } else {
             0
         };
-        let mut spilled_slots: [bool; 2] = [false, false];
-        for loc in plan.iter().rev() {
-            match *loc {
-                ArgLoc::FltReg(i) => {
-                    self.ins(&format!("movsd xmm{}, qword ptr [rsp]", i));
-                    self.ins("add rsp, 16");
-                }
-                ArgLoc::IntReg(i) => {
-                    self.ins(&format!("mov {}, qword ptr [rsp]", SYSV_INT_REGS[i]));
-                    self.ins("add rsp, 16");
-                }
-                ArgLoc::StackArg(s_idx) => {
-                    let reg = if s_idx == 0 { "r10" } else { "r11" };
-                    self.ins(&format!("mov {}, qword ptr [rsp]", reg));
-                    self.ins("add rsp, 16");
-                    if s_idx < 2 {
-                        spilled_slots[s_idx] = true;
-                    }
-                }
-            }
-        }
-        self.ins("mov rax, qword ptr [rsp]");
-        self.ins("add rsp, 16");
         if overflow_bytes > 0 {
             self.ins(&format!("sub rsp, {}", overflow_bytes));
-            if spilled_slots[0] {
-                self.ins("mov qword ptr [rsp], r10");
-            }
-            if spilled_slots[1] {
-                self.ins("mov qword ptr [rsp + 8], r11");
-            }
         }
+        self.emit_sysv_load_staged_args(&plan, overflow_bytes);
+        let callee_off = overflow_bytes + 16 * args.len();
+        self.ins(&format!("mov rax, qword ptr [rsp + {}]", callee_off));
         if let Some(rel) = sret_rel {
             let off = self.cur_extra_base + rel as i64;
             self.emit_rbp_addr("rdi", off);
         }
         self.ins("call rax");
-        if overflow_bytes > 0 {
-            self.ins(&format!("add rsp, {}", overflow_bytes));
+        let total_bytes = overflow_bytes + 16 * (args.len() + 1);
+        if total_bytes > 0 {
+            self.ins(&format!("add rsp, {}", total_bytes));
         }
     }
 

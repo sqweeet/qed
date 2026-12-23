@@ -431,8 +431,17 @@ impl Codegen {
                 continue;
             }
             if *ty == Type::Float {
-                if loc != SlotLoc::Unused {
-                    self.emit_store_local_flt(*slot, &format!("xmm{}", flt_idx));
+                if flt_idx < 8 {
+                    if loc != SlotLoc::Unused {
+                        self.emit_store_local_flt(*slot, &format!("xmm{}", flt_idx));
+                    }
+                } else {
+                    if loc != SlotLoc::Unused {
+                        let caller_off = 16 + stack_idx * 8;
+                        self.ins(&format!("movsd xmm0, qword ptr [rbp + {}]", caller_off));
+                        self.emit_store_local_flt(*slot, "xmm0");
+                    }
+                    stack_idx += 1;
                 }
                 flt_idx += 1;
             } else if int_idx < 6 {
