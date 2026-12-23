@@ -4714,3 +4714,116 @@ fn test_std_net_tls_failure_and_bad_ca_report_tls() {
     assert_eq!(out, "false 0 0 tls\n");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_std_json_parse_pointer_quote_and_lifetime() {
+    let dir = temp_test_dir("std_json");
+    fs::write(
+        dir.join("main.qed"),
+        r#"import json;
+fn main() {
+    let d = json.parse("{\"users\":[{\"name\":\"Аня\",\"id\":7}],\"active\":true,\"nil\":null}");
+    println(d.ok(), d.error.len, d.length("/users"), d.text("/users/0/name", "?"), d.integer("/users/0/id", -1), d.boolean("/active", false), d.has("/nil"), d.is_null("/nil"));
+    let s = d.text("/users/0/name", "fallback");
+    free(d);
+    println(s);
+
+    let bad = json.parse("{\"a\":1,\"a\":2}");
+    println(bad.ok(), bad.error.len > 0, bad.has(""), bad.integer("", 42), bad.text("", "fb"));
+    free(bad);
+
+    let deep = json.parse("{\"a\":{\"b\":[10,20]}}");
+    println(deep.integer("/a/b/1", 0), deep.text("/a~1b", "miss"), deep.number("/a/b/0", 0.0));
+    free(deep);
+
+    for i in 0..4 {
+        let q = "";
+        if i == 1 { q = "a\"b\\c"; }
+        if i == 2 { q = "line\nnext\tend"; }
+        if i == 3 { q = "Москва 🌍"; }
+        let quoted = json.quote(q);
+        let back = json.parse(quoted);
+        println(back.ok(), back.text("", "bad"));
+        free(back);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "true 0 1 Аня 7 true true true\nАня\nfalse true false 42 fb\n20 miss 10\ntrue \ntrue a\"b\\c\ntrue line\nnext\tend\ntrue Москва 🌍\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_std_json_limits_edges_and_truncated_prefixes() {
+    let dir = temp_test_dir("std_json_edges");
+    let big_ok = format!("\"{}\"", "x".repeat(4 * 1024 * 1024 - 2));
+    let big_bad = format!("\"{}\"", "x".repeat(4 * 1024 * 1024 - 1));
+    assert_eq!(big_ok.len(), 4 * 1024 * 1024);
+    assert_eq!(big_bad.len(), 4 * 1024 * 1024 + 1);
+    let ok_path = dir.join("big_ok.json");
+    let bad_path = dir.join("big_bad.json");
+    fs::write(&ok_path, big_ok).unwrap();
+    fs::write(&bad_path, big_bad).unwrap();
+    fs::write(
+        dir.join("main.qed"),
+        format!(
+            r#"import json;
+import std.fs;
+import std.str as str;
+fn main() {{
+    let a = json.parse(fs.read_file({ok}));
+    println(a.ok(), a.error.len);
+    free(a);
+
+    let b = json.parse(fs.read_file({bad}));
+    println(b.ok(), b.error.len > 0, b.has(""), b.integer("", 5));
+    free(b);
+
+    let c = json.parse("{{\"a\":{{\"a\":1}},\"b\":{{\"a\":2}}}}");
+    println(c.ok(), c.integer("/a/a", 0), c.integer("/b/a", 0));
+    free(c);
+
+    let d = json.parse("[9223372036854775807,-9223372036854775808,9223372036854775808,-9223372036854775809,1e309,1e-400]");
+    println(d.ok(), d.integer("/0", 0), d.integer("/1", 0), d.integer("/2", 99), d.integer("/3", 99), d.number("/4", -1.0), d.number("/5", -1.0));
+    free(d);
+
+    let s = json.parse("\"abc\\n\\u041f\"");
+    let t1 = s.text("", "x");
+    let t2 = s.text("", "y");
+    free(s);
+    println(t1 == t2, t1.len, t2.len);
+
+    let valid = "{{\"a\":[1,2]}}";
+    let ok_count = 0;
+    let i = 0;
+    while i < valid.len {{
+        let pref = str.slice(valid, 0, i);
+        let p = json.parse(pref);
+        if p.ok() {{
+            ok_count += 1;
+        }}
+        free(p);
+        i += 1;
+    }}
+    println(ok_count);
+}}
+"#,
+            ok = format!("{:?}", ok_path.to_string_lossy()),
+            bad = format!("{:?}", bad_path.to_string_lossy()),
+        ),
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "true 0\nfalse true false 5\ntrue 1 2\ntrue 9223372036854775807 -9223372036854775808 99 99 -1 0\ntrue 6 6\n0\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

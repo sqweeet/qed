@@ -1,0 +1,1103 @@
+// QED Standard Library: strict RFC 8259 JSON parser and JSON Pointer reader.
+
+import std.utf8;
+import std.vec { Vec, new_vec };
+
+const JSON_TEXT_LIMIT: int = 4194304;
+const JSON_MAX_DEPTH: int = 64;
+
+const KIND_NULL: int = 0;
+const KIND_FALSE: int = 1;
+const KIND_TRUE: int = 2;
+const KIND_NUMBER: int = 3;
+const KIND_STRING: int = 4;
+const KIND_ARRAY: int = 5;
+const KIND_OBJECT: int = 6;
+
+struct Document {
+    valid: bool;
+    error: str;
+    own text: str;
+    own kinds: *int;
+    own starts: *int;
+    own lens: *int;
+    own children: *int;
+    own nexts: *int;
+    cap: int;
+    count: int;
+    root: int;
+    text_len: int;
+    pos: int;
+    depth: int;
+}
+
+fn fresh_empty() -> str {
+    let b = new u8[1];
+    b[0] = 0 as u8;
+    return b as str;
+}
+
+fn clone_str(s: str) -> str {
+    if s == null {
+        return fresh_empty();
+    }
+    let n = s.len;
+    if n < 0 {
+        return fresh_empty();
+    }
+    let b = new u8[n + 1];
+    let p = s as *u8;
+    let i = 0;
+    while i < n {
+        b[i] = p[i];
+        i += 1;
+    }
+    b[n] = 0 as u8;
+    return b as str;
+}
+
+fn error_doc(msg: str) -> *Document {
+    return new Document {
+        valid: false,
+        error: msg,
+        text: fresh_empty(),
+        kinds: new int[1],
+        starts: new int[1],
+        lens: new int[1],
+        children: new int[1],
+        nexts: new int[1],
+        cap: 1,
+        count: 0,
+        root: -1,
+        text_len: 0,
+        pos: 0,
+        depth: 0
+    };
+}
+
+fn fail(doc: *Document, msg: str) {
+    if doc.valid {
+        doc.valid = false;
+        doc.error = msg;
+    }
+}
+
+fn grow_ints(old: *int, oldcap: int, newcap: int) -> *int {
+    let arr = new int[newcap];
+    let i = 0;
+    while i < oldcap {
+        arr[i] = old[i];
+        i += 1;
+    }
+    return arr;
+}
+
+fn push_token(doc: *Document, kind: int, start: int, len: int) -> int {
+    if doc.count >= doc.cap {
+        let oldcap = doc.cap;
+        if oldcap <= 0 || oldcap > 4611686018427387903 {
+            fail(doc, "too_large");
+            return -1;
+        }
+        let newcap = oldcap * 2;
+        let nk = grow_ints(doc.kinds, oldcap, newcap);
+        doc.kinds = nk;
+        let ns = grow_ints(doc.starts, oldcap, newcap);
+        doc.starts = ns;
+        let nl = grow_ints(doc.lens, oldcap, newcap);
+        doc.lens = nl;
+        let nc = grow_ints(doc.children, oldcap, newcap);
+        doc.children = nc;
+        let nn = grow_ints(doc.nexts, oldcap, newcap);
+        doc.nexts = nn;
+        doc.cap = newcap;
+    }
+    let idx = doc.count;
+    doc.kinds[idx] = kind;
+    doc.starts[idx] = start;
+    doc.lens[idx] = len;
+    doc.children[idx] = 0;
+    doc.nexts[idx] = idx + 1;
+    doc.count = idx + 1;
+    return idx;
+}
+
+fn hex_digit(c: int) -> int {
+    if c >= '0' && c <= '9' {
+        return c - '0';
+    }
+    if c >= 'a' && c <= 'f' {
+        return c - 'a' + 10;
+    }
+    if c >= 'A' && c <= 'F' {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+fn hex4(doc: *Document, pos: int) -> int {
+    if doc.text_len < 4 || pos < 0 || pos > doc.text_len - 4 {
+        return -1;
+    }
+    let p = doc.text as *u8;
+    let a = hex_digit(p[pos] as int);
+    let b = hex_digit(p[pos + 1] as int);
+    let c = hex_digit(p[pos + 2] as int);
+    let d = hex_digit(p[pos + 3] as int);
+    if a < 0 || b < 0 || c < 0 || d < 0 {
+        return -1;
+    }
+    return a * 4096 + b * 256 + c * 16 + d;
+}
+
+fn skip_ws(doc: *Document) {
+    let p = doc.text as *u8;
+    let n = doc.text_len;
+    let pos = doc.pos;
+    while pos < n {
+        let c = p[pos] as int;
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            pos += 1;
+        } else {
+            break;
+        }
+    }
+    doc.pos = pos;
+}
+
+fn parse_string(doc: *Document) -> int {
+    let p = doc.text as *u8;
+    let n = doc.text_len;
+    let start = doc.pos;
+    if start >= n || p[start] as int != '"' {
+        fail(doc, "invalid_json");
+        return -1;
+    }
+    let pos = start + 1;
+    while pos < n {
+        let c = p[pos] as int;
+        if c == '"' {
+            pos += 1;
+            doc.pos = pos;
+            return pos - start;
+        }
+        if c < 0x20 {
+            fail(doc, "invalid_json");
+            return -1;
+        }
+        if c == '\\' {
+            pos += 1;
+            if pos >= n {
+                fail(doc, "invalid_json");
+                return -1;
+            }
+            let e = p[pos] as int;
+            pos += 1;
+            if e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' {
+                continue;
+            }
+            if e != 'u' {
+                fail(doc, "invalid_json");
+                return -1;
+            }
+            let u = hex4(doc, pos);
+            if u < 0 || u == 0 {
+                fail(doc, "invalid_json");
+                return -1;
+            }
+            pos += 4;
+            if u >= 0xD800 && u <= 0xDBFF {
+                if n - pos < 6 || p[pos] as int != '\\' || p[pos + 1] as int != 'u' {
+                    fail(doc, "invalid_json");
+                    return -1;
+                }
+                let lo = hex4(doc, pos + 2);
+                if lo < 0xDC00 || lo > 0xDFFF {
+                    fail(doc, "invalid_json");
+                    return -1;
+                }
+                pos += 6;
+            } else if u >= 0xDC00 && u <= 0xDFFF {
+                fail(doc, "invalid_json");
+                return -1;
+            }
+            continue;
+        }
+        pos += 1;
+    }
+    fail(doc, "invalid_json");
+    return -1;
+}
+
+fn parse_number(doc: *Document) {
+    let p = doc.text as *u8;
+    let n = doc.text_len;
+    let pos = doc.pos;
+    if pos < n && p[pos] as int == '-' {
+        pos += 1;
+    }
+    if pos >= n {
+        fail(doc, "invalid_json");
+        return;
+    }
+    let c = p[pos] as int;
+    if c == '0' {
+        pos += 1;
+        if pos < n {
+            let nx = p[pos] as int;
+            if nx >= '0' && nx <= '9' {
+                fail(doc, "invalid_json");
+                return;
+            }
+        }
+    } else if c >= '1' && c <= '9' {
+        pos += 1;
+        while pos < n && p[pos] as int >= '0' && p[pos] as int <= '9' {
+            pos += 1;
+        }
+    } else {
+        fail(doc, "invalid_json");
+        return;
+    }
+    if pos < n && p[pos] as int == '.' {
+        pos += 1;
+        if pos >= n || p[pos] as int < '0' || p[pos] as int > '9' {
+            fail(doc, "invalid_json");
+            return;
+        }
+        while pos < n && p[pos] as int >= '0' && p[pos] as int <= '9' {
+            pos += 1;
+        }
+    }
+    if pos < n && (p[pos] as int == 'e' || p[pos] as int == 'E') {
+        pos += 1;
+        if pos < n && (p[pos] as int == '+' || p[pos] as int == '-') {
+            pos += 1;
+        }
+        if pos >= n || p[pos] as int < '0' || p[pos] as int > '9' {
+            fail(doc, "invalid_json");
+            return;
+        }
+        while pos < n && p[pos] as int >= '0' && p[pos] as int <= '9' {
+            pos += 1;
+        }
+    }
+    doc.pos = pos;
+}
+
+fn match_literal(doc: *Document, lit: str) -> bool {
+    if lit == null {
+        return false;
+    }
+    let n = lit.len;
+    if doc.pos + n > doc.text_len {
+        return false;
+    }
+    let p = doc.text as *u8;
+    let lp = lit as *u8;
+    let i = 0;
+    while i < n {
+        if p[doc.pos + i] != lp[i] {
+            return false;
+        }
+        i += 1;
+    }
+    doc.pos += n;
+    return true;
+}
+
+fn parse_value(doc: *Document) -> int {
+    skip_ws(doc);
+    if doc.pos >= doc.text_len {
+        fail(doc, "invalid_json");
+        return -1;
+    }
+    let p = doc.text as *u8;
+    let c = p[doc.pos] as int;
+    if c == '{' {
+        return parse_object(doc);
+    }
+    if c == '[' {
+        return parse_array(doc);
+    }
+    if c == '"' {
+        let start = doc.pos;
+        let len = parse_string(doc);
+        if !doc.valid {
+            return -1;
+        }
+        return push_token(doc, KIND_STRING, start, len);
+    }
+    if c == '-' || (c >= '0' && c <= '9') {
+        let start = doc.pos;
+        parse_number(doc);
+        if !doc.valid {
+            return -1;
+        }
+        return push_token(doc, KIND_NUMBER, start, doc.pos - start);
+    }
+    if c == 't' {
+        let start = doc.pos;
+        if !match_literal(doc, "true") {
+            fail(doc, "invalid_json");
+            return -1;
+        }
+        return push_token(doc, KIND_TRUE, start, 4);
+    }
+    if c == 'f' {
+        let start = doc.pos;
+        if !match_literal(doc, "false") {
+            fail(doc, "invalid_json");
+            return -1;
+        }
+        return push_token(doc, KIND_FALSE, start, 5);
+    }
+    if c == 'n' {
+        let start = doc.pos;
+        if !match_literal(doc, "null") {
+            fail(doc, "invalid_json");
+            return -1;
+        }
+        return push_token(doc, KIND_NULL, start, 4);
+    }
+    fail(doc, "invalid_json");
+    return -1;
+}
+
+fn parse_array(doc: *Document) -> int {
+    if doc.depth >= JSON_MAX_DEPTH {
+        fail(doc, "too_deep");
+        return -1;
+    }
+    let start = doc.pos;
+    let idx = push_token(doc, KIND_ARRAY, start, 0);
+    if !doc.valid {
+        return -1;
+    }
+    doc.depth += 1;
+    doc.pos += 1;
+    skip_ws(doc);
+    let p = doc.text as *u8;
+    if doc.pos < doc.text_len && p[doc.pos] as int == ']' {
+        doc.pos += 1;
+        doc.children[idx] = 0;
+        doc.nexts[idx] = doc.count;
+        doc.depth -= 1;
+        return idx;
+    }
+    let count = 0;
+    while true {
+        let child = parse_value(doc);
+        if !doc.valid {
+            return -1;
+        }
+        count += 1;
+        skip_ws(doc);
+        if doc.pos >= doc.text_len {
+            fail(doc, "invalid_json");
+            return -1;
+        }
+        let c = p[doc.pos] as int;
+        if c == ',' {
+            doc.pos += 1;
+            skip_ws(doc);
+            if doc.pos < doc.text_len && p[doc.pos] as int == ']' {
+                fail(doc, "invalid_json");
+                return -1;
+            }
+            continue;
+        }
+        if c == ']' {
+            doc.pos += 1;
+            doc.children[idx] = count;
+            doc.nexts[idx] = doc.count;
+            doc.depth -= 1;
+            return idx;
+        }
+        fail(doc, "invalid_json");
+        return -1;
+    }
+    return -1;
+}
+
+fn parse_object(doc: *Document) -> int {
+    if doc.depth >= JSON_MAX_DEPTH {
+        fail(doc, "too_deep");
+        return -1;
+    }
+    let start = doc.pos;
+    let idx = push_token(doc, KIND_OBJECT, start, 0);
+    if !doc.valid {
+        return -1;
+    }
+    doc.depth += 1;
+    doc.pos += 1;
+    skip_ws(doc);
+    let p = doc.text as *u8;
+    if doc.pos < doc.text_len && p[doc.pos] as int == '}' {
+        doc.pos += 1;
+        doc.children[idx] = 0;
+        doc.nexts[idx] = doc.count;
+        doc.depth -= 1;
+        return idx;
+    }
+    let seen = new_vec<str>();
+    let count = 0;
+    while true {
+        skip_ws(doc);
+        if doc.pos >= doc.text_len || p[doc.pos] as int != '"' {
+            fail(doc, "invalid_json");
+            return -1;
+        }
+        let kstart = doc.pos;
+        let klen = parse_string(doc);
+        if !doc.valid {
+            return -1;
+        }
+        let ktok = push_token(doc, KIND_STRING, kstart, klen);
+        if !doc.valid {
+            return -1;
+        }
+        let key = decode_token(doc, ktok);
+        let dup = false;
+        for si in 0..seen.len {
+            if seen.get(si) == key {
+                dup = true;
+                break;
+            }
+        }
+        if dup {
+            fail(doc, "duplicate_key");
+            return -1;
+        }
+        seen.push(key);
+        skip_ws(doc);
+        if doc.pos >= doc.text_len || p[doc.pos] as int != ':' {
+            fail(doc, "invalid_json");
+            return -1;
+        }
+        doc.pos += 1;
+        let val = parse_value(doc);
+        if !doc.valid {
+            return -1;
+        }
+        count += 1;
+        skip_ws(doc);
+        if doc.pos >= doc.text_len {
+            fail(doc, "invalid_json");
+            return -1;
+        }
+        let c = p[doc.pos] as int;
+        if c == ',' {
+            doc.pos += 1;
+            skip_ws(doc);
+            if doc.pos < doc.text_len && p[doc.pos] as int == '}' {
+                fail(doc, "invalid_json");
+                return -1;
+            }
+            continue;
+        }
+        if c == '}' {
+            doc.pos += 1;
+            doc.children[idx] = count;
+            doc.nexts[idx] = doc.count;
+            doc.depth -= 1;
+            return idx;
+        }
+        fail(doc, "invalid_json");
+        return -1;
+    }
+    return -1;
+}
+
+fn write_utf8(buf: *u8, pos: int, cp: int) -> int {
+    if cp < 0x80 {
+        buf[pos] = cp as u8;
+        return pos + 1;
+    }
+    if cp < 0x800 {
+        buf[pos] = (0xC0 | (cp >> 6)) as u8;
+        buf[pos + 1] = (0x80 | (cp & 0x3F)) as u8;
+        return pos + 2;
+    }
+    if cp < 0x10000 {
+        buf[pos] = (0xE0 | (cp >> 12)) as u8;
+        buf[pos + 1] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
+        buf[pos + 2] = (0x80 | (cp & 0x3F)) as u8;
+        return pos + 3;
+    }
+    buf[pos] = (0xF0 | (cp >> 18)) as u8;
+    buf[pos + 1] = (0x80 | ((cp >> 12) & 0x3F)) as u8;
+    buf[pos + 2] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
+    buf[pos + 3] = (0x80 | (cp & 0x3F)) as u8;
+    return pos + 4;
+}
+
+fn decode_token(doc: *Document, tok: int) -> str {
+    let start = doc.starts[tok];
+    let tlen = doc.lens[tok];
+    if tlen < 2 {
+        return fresh_empty();
+    }
+    let buf = new u8[tlen + 1];
+    let p = doc.text as *u8;
+    let end = start + tlen - 1;
+    let pos = start + 1;
+    let out = 0;
+    while pos < end {
+        let c = p[pos] as int;
+        if c != '\\' {
+            buf[out] = c as u8;
+            out += 1;
+            pos += 1;
+            continue;
+        }
+        pos += 1;
+        let e = p[pos] as int;
+        pos += 1;
+        if e == '"' || e == '\\' || e == '/' {
+            buf[out] = e as u8;
+            out += 1;
+        } else if e == 'b' {
+            buf[out] = 8 as u8;
+            out += 1;
+        } else if e == 'f' {
+            buf[out] = 12 as u8;
+            out += 1;
+        } else if e == 'n' {
+            buf[out] = 10 as u8;
+            out += 1;
+        } else if e == 'r' {
+            buf[out] = 13 as u8;
+            out += 1;
+        } else if e == 't' {
+            buf[out] = 9 as u8;
+            out += 1;
+        } else {
+            let a = hex_digit(p[pos] as int);
+            let b = hex_digit(p[pos + 1] as int);
+            let d = hex_digit(p[pos + 2] as int);
+            let f = hex_digit(p[pos + 3] as int);
+            pos += 4;
+            let cp0 = a * 4096 + b * 256 + d * 16 + f;
+            let cp = cp0;
+            if cp0 >= 0xD800 && cp0 <= 0xDBFF {
+                let lo1 = hex_digit(p[pos + 2] as int);
+                let lo2 = hex_digit(p[pos + 3] as int);
+                let lo3 = hex_digit(p[pos + 4] as int);
+                let lo4 = hex_digit(p[pos + 5] as int);
+                pos += 6;
+                cp = 0x10000 + ((cp0 - 0xD800) << 10) + ((lo1 * 4096 + lo2 * 256 + lo3 * 16 + lo4) - 0xDC00);
+            }
+            out = write_utf8(buf, out, cp);
+        }
+    }
+    buf[out] = 0 as u8;
+    return buf as str;
+}
+
+fn parse(text: str) -> *Document {
+    if text == null {
+        return error_doc("invalid_json");
+    }
+    let n = text.len;
+    if n < 0 {
+        return error_doc("invalid_json");
+    }
+    if n > JSON_TEXT_LIMIT {
+        return error_doc("too_large");
+    }
+    let src = text as *u8;
+    let tbuf = new u8[n + 1];
+    let i = 0;
+    while i < n {
+        tbuf[i] = src[i];
+        i += 1;
+    }
+    tbuf[n] = 0 as u8;
+    if n > 0 && !utf8.is_valid(tbuf, n) {
+        return error_doc("invalid_utf8");
+    }
+    let doc = new Document {
+        valid: true,
+        error: "",
+        text: tbuf as str,
+        kinds: new int[32],
+        starts: new int[32],
+        lens: new int[32],
+        children: new int[32],
+        nexts: new int[32],
+        cap: 32,
+        count: 0,
+        root: -1,
+        text_len: n,
+        pos: 0,
+        depth: 0
+    };
+    let rt = parse_value(doc);
+    if !doc.valid {
+        doc.count = 0;
+        return doc;
+    }
+    skip_ws(doc);
+    if doc.pos != doc.text_len {
+        fail(doc, "invalid_json");
+        doc.count = 0;
+        return doc;
+    }
+    doc.root = rt;
+    return doc;
+}
+
+fn pointer_segment_valid(p: *u8, start: int, end: int) -> bool {
+    let i = start;
+    while i < end {
+        if p[i] as int == '~' {
+            if i + 1 >= end {
+                return false;
+            }
+            let nx = p[i + 1] as int;
+            if nx != '0' && nx != '1' {
+                return false;
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    return true;
+}
+
+fn pointer_segment_copy(p: *u8, start: int, end: int) -> str {
+    let raw_len = end - start;
+    let buf = new u8[raw_len + 1];
+    let i = start;
+    let o = 0;
+    while i < end {
+        if p[i] as int == '~' {
+            let nx = p[i + 1] as int;
+            if nx == '0' {
+                buf[o] = '~' as u8;
+            } else {
+                buf[o] = '/' as u8;
+            }
+            o += 1;
+            i += 2;
+        } else {
+            buf[o] = p[i];
+            o += 1;
+            i += 1;
+        }
+    }
+    buf[o] = 0 as u8;
+    return buf as str;
+}
+
+fn parse_index(seg: str) -> int {
+    if seg == null || seg.len <= 0 {
+        return -1;
+    }
+    let p = seg as *u8;
+    let n = seg.len;
+    if n > 1 && p[0] as int == '0' {
+        return -1;
+    }
+    let val = 0;
+    let i = 0;
+    while i < n {
+        let c = p[i] as int;
+        if c < '0' || c > '9' {
+            return -1;
+        }
+        let d = c - '0';
+        if val > 922337203685477580 {
+            return -1;
+        }
+        if val == 922337203685477580 && d > 7 {
+            return -1;
+        }
+        val = val * 10 + d;
+        i += 1;
+    }
+    return val;
+}
+
+fn find_member(doc: *Document, obj: int, seg: str) -> int {
+    let cur = obj + 1;
+    let entries = doc.children[obj];
+    let i = 0;
+    while i < entries {
+        let key = cur;
+        let val = doc.nexts[key];
+        let ks = decode_token(doc, key);
+        if ks == seg {
+            return val;
+        }
+        cur = doc.nexts[val];
+        i += 1;
+    }
+    return -1;
+}
+
+fn find_path(doc: *Document, path: str) -> int {
+    if !doc.valid || doc.root < 0 || path == null {
+        return -1;
+    }
+    let n = path.len;
+    if n < 0 {
+        return -1;
+    }
+    if n == 0 {
+        return doc.root;
+    }
+    let p = path as *u8;
+    if p[0] as int != '/' {
+        return -1;
+    }
+    let cur = doc.root;
+    let pos = 1;
+    while pos <= n {
+        let start = pos;
+        let end = pos;
+        while end < n && p[end] as int != '/' {
+            end += 1;
+        }
+        if !pointer_segment_valid(p, start, end) {
+            return -1;
+        }
+        let seg = pointer_segment_copy(p, start, end);
+        let kind = doc.kinds[cur];
+        if kind == KIND_ARRAY {
+            let idx = parse_index(seg);
+            if idx < 0 || idx >= doc.children[cur] {
+                return -1;
+            }
+            let child = cur + 1;
+            let j = 0;
+            while j < idx {
+                child = doc.nexts[child];
+                j += 1;
+            }
+            cur = child;
+        } else if kind == KIND_OBJECT {
+            let found = find_member(doc, cur, seg);
+            if found < 0 {
+                return -1;
+            }
+            cur = found;
+        } else {
+            return -1;
+        }
+        if end == n {
+            break;
+        }
+        pos = end + 1;
+    }
+    return cur;
+}
+
+fn parse_float_token(doc: *Document, tok: int, fallback: float) -> float {
+    let start = doc.starts[tok];
+    let tlen = doc.lens[tok];
+    if tlen <= 0 {
+        return fallback;
+    }
+    let p = doc.text as *u8;
+    let end = start + tlen;
+    let pos = start;
+    let neg = false;
+    if pos < end && p[pos] as int == '-' {
+        neg = true;
+        pos += 1;
+    }
+    let int_part = 0.0;
+    while pos < end {
+        let c = p[pos] as int;
+        if c < '0' || c > '9' {
+            break;
+        }
+        if int_part > 1.0e307 {
+            return fallback;
+        }
+        int_part = int_part * 10.0 + ((c - '0') as float);
+        pos += 1;
+    }
+    let frac = 0.0;
+    let scale = 1.0;
+    if pos < end && p[pos] as int == '.' {
+        pos += 1;
+        while pos < end {
+            let c = p[pos] as int;
+            if c < '0' || c > '9' {
+                break;
+            }
+            frac = frac * 10.0 + ((c - '0') as float);
+            scale = scale * 0.1;
+            pos += 1;
+        }
+    }
+    let mant = int_part + frac * scale;
+    let exp_neg = false;
+    let exp = 0;
+    if pos < end && (p[pos] as int == 'e' || p[pos] as int == 'E') {
+        pos += 1;
+        if pos < end && (p[pos] as int == '+' || p[pos] as int == '-') {
+            if p[pos] as int == '-' {
+                exp_neg = true;
+            }
+            pos += 1;
+        }
+        while pos < end {
+            let c = p[pos] as int;
+            if c < '0' || c > '9' {
+                return fallback;
+            }
+            if exp < 10000 {
+                exp = exp * 10 + (c - '0');
+                if exp > 10000 {
+                    exp = 10001;
+                }
+            }
+            pos += 1;
+        }
+    }
+    if pos != end {
+        return fallback;
+    }
+    if mant == 0.0 {
+        return 0.0;
+    }
+    if exp_neg {
+        if exp > 400 {
+            return 0.0;
+        }
+        let k = 0;
+        while k < exp {
+            mant = mant * 0.1;
+            k += 1;
+        }
+    } else {
+        if exp > 308 || mant > 1.0e307 {
+            return fallback;
+        }
+        let k = 0;
+        while k < exp {
+            if mant > 1.7e307 {
+                return fallback;
+            }
+            mant = mant * 10.0;
+            k += 1;
+        }
+    }
+    if neg {
+        mant = -mant;
+    }
+    return mant;
+}
+
+fn integer_token(doc: *Document, tok: int, fallback: int) -> int {
+    let start = doc.starts[tok];
+    let tlen = doc.lens[tok];
+    if tlen <= 0 {
+        return fallback;
+    }
+    let p = doc.text as *u8;
+    let end = start + tlen;
+    let i = start;
+    while i < end {
+        let c = p[i] as int;
+        if c == '.' || c == 'e' || c == 'E' {
+            return fallback;
+        }
+        i += 1;
+    }
+    let pos = start;
+    let neg = false;
+    if p[pos] as int == '-' {
+        neg = true;
+        pos += 1;
+    }
+    if pos >= end {
+        return fallback;
+    }
+    if neg {
+        let acc = 0;
+        while pos < end {
+            let c = p[pos] as int;
+            if c < '0' || c > '9' {
+                return fallback;
+            }
+            let d = c - '0';
+            if acc < -922337203685477580 {
+                return fallback;
+            }
+            if acc == -922337203685477580 && d > 8 {
+                return fallback;
+            }
+            acc = acc * 10 - d;
+            pos += 1;
+        }
+        return acc;
+    }
+    let acc = 0;
+    while pos < end {
+        let c = p[pos] as int;
+        if c < '0' || c > '9' {
+            return fallback;
+        }
+        let d = c - '0';
+        if acc > 922337203685477580 {
+            return fallback;
+        }
+        if acc == 922337203685477580 && d > 7 {
+            return fallback;
+        }
+        acc = acc * 10 + d;
+        pos += 1;
+    }
+    return acc;
+}
+
+fn quote(text: str) -> str {
+    if text == null {
+        return clone_str("\"\"");
+    }
+    let n = text.len;
+    if n < 0 || n > 1537228672809129301 {
+        return fresh_empty();
+    }
+    let cap = n * 6 + 3;
+    let buf = new u8[cap];
+    let src = text as *u8;
+    let out = 0;
+    buf[out] = '"' as u8;
+    out += 1;
+    let i = 0;
+    while i < n {
+        let b = src[i] as int;
+        if b == '"' {
+            buf[out] = '\\' as u8;
+            buf[out + 1] = '"' as u8;
+            out += 2;
+        } else if b == '\\' {
+            buf[out] = '\\' as u8;
+            buf[out + 1] = '\\' as u8;
+            out += 2;
+        } else if b == 8 {
+            buf[out] = '\\' as u8;
+            buf[out + 1] = 'b' as u8;
+            out += 2;
+        } else if b == 12 {
+            buf[out] = '\\' as u8;
+            buf[out + 1] = 'f' as u8;
+            out += 2;
+        } else if b == 10 {
+            buf[out] = '\\' as u8;
+            buf[out + 1] = 'n' as u8;
+            out += 2;
+        } else if b == 13 {
+            buf[out] = '\\' as u8;
+            buf[out + 1] = 'r' as u8;
+            out += 2;
+        } else if b == 9 {
+            buf[out] = '\\' as u8;
+            buf[out + 1] = 't' as u8;
+            out += 2;
+        } else if b < 0x20 {
+            buf[out] = '\\' as u8;
+            buf[out + 1] = 'u' as u8;
+            buf[out + 2] = '0' as u8;
+            buf[out + 3] = '0' as u8;
+            let hi = b / 16;
+            let lo = b % 16;
+            if hi < 10 {
+                buf[out + 4] = (48 + hi) as u8;
+            } else {
+                buf[out + 4] = (87 + hi) as u8;
+            }
+            if lo < 10 {
+                buf[out + 5] = (48 + lo) as u8;
+            } else {
+                buf[out + 5] = (87 + lo) as u8;
+            }
+            out += 6;
+        } else {
+            buf[out] = b as u8;
+            out += 1;
+        }
+        i += 1;
+    }
+    buf[out] = '"' as u8;
+    out += 1;
+    buf[out] = 0 as u8;
+    return buf as str;
+}
+
+impl Document {
+    fn ok(self) -> bool {
+        return self.valid;
+    }
+
+    fn has(self, path: str) -> bool {
+        return find_path(self, path) >= 0;
+    }
+
+    fn is_null(self, path: str) -> bool {
+        let idx = find_path(self, path);
+        if idx < 0 {
+            return false;
+        }
+        return self.kinds[idx] == KIND_NULL;
+    }
+
+    fn length(self, path: str) -> int {
+        let idx = find_path(self, path);
+        if idx < 0 {
+            return -1;
+        }
+        let k = self.kinds[idx];
+        if k == KIND_ARRAY || k == KIND_OBJECT {
+            return self.children[idx];
+        }
+        return -1;
+    }
+
+    fn text(self, path: str, fallback: str) -> str {
+        let idx = find_path(self, path);
+        if idx >= 0 && self.kinds[idx] == KIND_STRING {
+            return decode_token(self, idx);
+        }
+        return clone_str(fallback);
+    }
+
+    fn integer(self, path: str, fallback: int) -> int {
+        let idx = find_path(self, path);
+        if idx >= 0 && self.kinds[idx] == KIND_NUMBER {
+            return integer_token(self, idx, fallback);
+        }
+        return fallback;
+    }
+
+    fn number(self, path: str, fallback: float) -> float {
+        let idx = find_path(self, path);
+        if idx >= 0 && self.kinds[idx] == KIND_NUMBER {
+            return parse_float_token(self, idx, fallback);
+        }
+        return fallback;
+    }
+
+    fn boolean(self, path: str, fallback: bool) -> bool {
+        let idx = find_path(self, path);
+        if idx < 0 {
+            return fallback;
+        }
+        let k = self.kinds[idx];
+        if k == KIND_TRUE {
+            return true;
+        }
+        if k == KIND_FALSE {
+            return false;
+        }
+        return fallback;
+    }
+}
