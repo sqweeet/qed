@@ -9,6 +9,7 @@ extern fn fopen(path: str, mode: str) -> ptr;
 extern fn fclose(file: ptr) -> i32;
 extern fn fseek(file: ptr, offset: int, whence: i32) -> i32;
 extern fn ftell(file: ptr) -> int;
+extern "qed_fs_read_size" fn c_fs_read_size(file: ptr) -> int;
 extern fn fread(buf: ptr, size: int, count: int, file: ptr) -> int;
 extern fn fwrite(buf: ptr, size: int, count: int, file: ptr) -> int;
 extern fn access(path: str, mode: i32) -> i32;
@@ -26,9 +27,7 @@ fn read_file(path: str) -> str {
     if f == null {
         return "";
     }
-    fseek(f, 0, SEEK_END);
-    let size = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    let size = c_fs_read_size(f);
     if size <= 0 || size >= 9223372036854775807 {
         fclose(f);
         return "";
@@ -56,9 +55,7 @@ fn try_read_file(path: str) -> Result<str, IoError> {
     if f == null {
         return Result.Err(IoError.NotFound);
     }
-    fseek(f, 0, SEEK_END);
-    let size = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    let size = c_fs_read_size(f);
     if size < 0 {
         fclose(f);
         return Result.Err(IoError.ReadError);

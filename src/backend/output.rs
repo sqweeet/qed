@@ -8,19 +8,26 @@ use crate::diagnostics::CompileError;
 use crate::{pkg::ResolvedProject, syntax::loader::Program, BuildOptions};
 
 fn identity(path: &Path) -> PathBuf {
-    // For two new outputs the leaf might not exist yet.
-    fs::canonicalize(path).unwrap_or_else(|_| {
-        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+    // A bare filename has an empty parent. Resolve it before canonicalizing
+    // so "out" and "./out" both use the same Windows verbatim path prefix
+    // even if the output does not exist yet.
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    fs::canonicalize(&absolute).unwrap_or_else(|_| {
+        if let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) {
             if let Ok(dir) = fs::canonicalize(parent) {
                 return dir.join(name);
             }
         }
-        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+        absolute
     })
 }
 
 fn distinct(output: &Path, input: &Path) -> Result<(), CompileError> {
-    let same = identity(output) == identity(input);
+    let a = identity(output);
+    let b = identity(input);
+    let same = a == b;
+    #[cfg(windows)]
+    let same = same || a.as_os_str().eq_ignore_ascii_case(b.as_os_str());
     #[cfg(unix)]
     let same = same || {
         use std::os::unix::fs::MetadataExt;

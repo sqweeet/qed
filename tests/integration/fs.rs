@@ -25,6 +25,31 @@ fn run_fs_bin(dir: &Path, bin: &Path) -> String {
 }
 
 #[test]
+fn file_readers_distinguish_an_empty_file_from_a_directory() {
+    let dir = TestDir(temp_test_dir("fs_read_directory"));
+    fs::create_dir(dir.0.join("subdir")).unwrap();
+    fs::write(dir.0.join("empty"), []).unwrap();
+    let bin = build_fs_bin(&dir.0, "read_paths", r#"
+import std.fs;
+import std.bytes;
+import std.result { Result };
+fn check(path: str) {
+    println(fs.read_file(path).len);
+    match fs.try_read_file(path) {
+        Result.Ok(s) => { println("text", s.len); }
+        Result.Err(e) => { println("text error"); }
+    }
+    match bytes.read_file(path) {
+        Result.Ok(data) => { println("bytes", data.len); }
+        Result.Err(e) => { println("bytes error"); }
+    }
+}
+fn main() { check("subdir"); check("empty"); }
+"#);
+    assert_eq!(run_fs_bin(&dir.0, &bin), "0\ntext error\nbytes error\n0\ntext 0\nbytes 0\n");
+}
+
+#[test]
 fn test_fs_predicates_mkdir_and_remove() {
     let dir = temp_test_dir("fs_ops");
     let _cleanup = TestDir(dir.clone());

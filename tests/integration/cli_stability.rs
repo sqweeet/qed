@@ -90,16 +90,24 @@ fn build_rejects_overlapping_inputs_and_outputs() {
             let result = cli(&dir)
                 .args(["build", "main.qed", "helper.c", "--json", flag, name])
                 .output().unwrap();
+            assert!(!result.status.success(), "accepted {flag} {name}");
             expect_json_error(result, "E0500");
             for (input, contents) in inputs {
                 assert_eq!(fs::read_to_string(dir.0.join(input)).unwrap(), contents);
             }
         }
     }
-    let result = cli(&dir)
-        .args(["build", "--json", "-o", "both.s", "--emit-asm", "./both.s"])
-        .output().unwrap();
-    expect_json_error(result, "E0500");
+    for alias in ["./both.s", "both.s"] {
+        let result = cli(&dir)
+            .args(["build", "--json", "-o", "both.s", "--emit-asm", alias])
+            .output().unwrap();
+        assert!(!result.status.success(), "accepted -o both.s --emit-asm {alias}");
+        expect_json_error(result, "E0500");
+    }
+    #[cfg(windows)]
+    expect_json_error(cli(&dir)
+        .args(["build", "--json", "-o", "both.s", "--emit-asm", "BOTH.S"])
+        .output().unwrap(), "E0500");
     assert!(!dir.0.join("both.s").exists());
 }
 

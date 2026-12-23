@@ -2,7 +2,7 @@
 
 import std.result { Result };
 import std.utf8;
-import std.fs { fopen, fclose, fseek, ftell, fread, fwrite, SEEK_SET, SEEK_END };
+import std.fs { fopen, fclose, c_fs_read_size, fread, fwrite };
 
 enum BytesError { Nul, InvalidUtf8, InvalidHex, OpenFailed, ReadFailed }
 
@@ -163,12 +163,8 @@ fn read_file(path: str) -> Result<u8[], BytesError> {
     if f == null {
         return Result.Err(BytesError.OpenFailed);
     }
-    if fseek(f, 0, SEEK_END) != 0 {
-        fclose(f);
-        return Result.Err(BytesError.ReadFailed);
-    }
-    let size = ftell(f);
-    if size < 0 || fseek(f, 0, SEEK_SET) != 0 {
+    let size = c_fs_read_size(f);
+    if size < 0 {
         fclose(f);
         return Result.Err(BytesError.ReadFailed);
     }
@@ -182,7 +178,7 @@ fn read_file(path: str) -> Result<u8[], BytesError> {
         n = fread(buf.ptr, 1, size, f);
     }
     // Check EOF even for an empty file. An unreadable directory or a file
-    // that grew after ftell must not be reported as a successful short read.
+    // that grew after the size check must not be reported as a successful short read.
     let extra = fgetc(f);
     let read_err = ferror(f);
     let closed = fclose(f);

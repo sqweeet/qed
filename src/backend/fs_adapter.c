@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <io.h>
 #include <sys/stat.h>
 #else
 #include <dirent.h>
@@ -13,6 +14,8 @@
 #include <unistd.h>
 #endif
 #include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,6 +53,21 @@ int qed_fs_is_file(const char *path) {
 
 int qed_fs_is_dir(const char *path) {
     return qed_fs_kind(path) == 2 ? 1 : 0;
+}
+
+// Inspect the open handle. Seeking to the end of a directory can yield a
+// directory cookie rather than a usable byte count on Linux filesystems.
+int64_t qed_fs_read_size(FILE *file) {
+    if (!file) return -1;
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_fstat64(_fileno(file), &st) != 0 ||
+        (st.st_mode & _S_IFMT) != _S_IFREG) return -1;
+#else
+    struct stat st;
+    if (fstat(fileno(file), &st) != 0 || !S_ISREG(st.st_mode)) return -1;
+#endif
+    return (int64_t)st.st_size;
 }
 
 int qed_fs_mkdir(const char *path) {
