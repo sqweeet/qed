@@ -1,4 +1,5 @@
 mod asm;
+mod byte_scan;
 mod counters;
 mod expr;
 mod float;
@@ -6,7 +7,9 @@ mod float_block;
 mod float_loops;
 mod memory;
 mod protect;
+mod reductions;
 mod stmt;
+mod vector;
 
 use std::collections::HashMap;
 use std::fmt::Write;

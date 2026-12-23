@@ -797,6 +797,9 @@ impl Codegen {
                     let cond_lbl = self.next_label("while_cond");
                     let end_lbl = self.next_label("while_end");
                     self.emit_branch_if_false(cond, &end_lbl, slot_types);
+                    if let Some((step, prefix)) = body.split_last() {
+                        self.emit_vector_prefix(cond, prefix, step, &body_lbl, &end_lbl, slot_types);
+                    }
                     self.line(&format!("{}:", body_lbl));
                     self.loop_stack.push((cond_lbl.clone(), end_lbl.clone()));
                     self.emit_stmts(body, slot_types);
@@ -849,6 +852,9 @@ impl Codegen {
                             let step_lbl = self.next_label("for_step");
                             let end_lbl = self.next_label("for_end");
                             self.emit_branch_if_false(c, &end_lbl, slot_types);
+                            if let Some(step) = step.as_deref() {
+                                self.emit_vector_prefix(c, body, step, &body_lbl, &end_lbl, slot_types);
+                            }
                             self.line(&format!("{}:", body_lbl));
                             self.loop_stack.push((step_lbl.clone(), end_lbl.clone()));
                             self.emit_stmts(body, slot_types);

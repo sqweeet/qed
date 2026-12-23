@@ -318,3 +318,7 @@ mod counters;
 mod float_block;
 #[path = "bool_slice.rs"]
 mod bool_slice;
+#[path = "simd_bytes.rs"]
+mod simd_bytes;
+#[path = "reductions.rs"]
+mod reductions;

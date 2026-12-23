@@ -12,8 +12,21 @@ use super::Codegen;
 type Reg = &'static str;
 const INITIAL_FLAG: u16 = 0xff00;
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(super) enum CounterKey {
+    Local(Reg),
+    Indexed,
+}
+
+pub(super) struct CounterPlan {
+    pub(super) key: CounterKey,
+    pub(super) literals: Vec<i64>,
+    pub(super) adds: Vec<(Reg, u8, Option<(Reg, bool)>)>,
+    pub(super) flag_out: Option<(Reg, u8)>,
+}
+
 struct Updates {
-    key: Option<Reg>,
+    key: Option<CounterKey>,
     literals: Vec<i64>,
     flag: Option<Reg>,
     flag_value: u16,
@@ -21,11 +34,22 @@ struct Updates {
     budget: usize,
 }
 
-fn bind(slot: &mut Option<Reg>, reg: Reg) -> Option<()> {
+fn bind<T: Copy + Eq>(slot: &mut Option<T>, reg: T) -> Option<()> {
     (*slot.get_or_insert(reg) == reg).then_some(())
 }
 
 impl Updates {
+    fn new() -> Self {
+        Self {
+            key: None,
+            literals: Vec::new(),
+            flag: None,
+            flag_value: INITIAL_FLAG,
+            increments: Vec::new(),
+            budget: 24,
+        }
+    }
+
     fn predicate(&mut self, expr: &TExpr, regs: &RegPlan) -> Option<u16> {
         self.budget = self.budget.checked_sub(1)?;
         match &expr.kind {
@@ -40,7 +64,7 @@ impl Updates {
                 BinOp::Eq | BinOp::Neq if matches!(lhs.ty, Type::U8 | Type::Int | Type::Enum(..)) => {
                     let TExprKind::LoadLocal(s) = lhs.kind else { return None };
                     let TExprKind::IntLit(n @ 0..=4095) = rhs.kind else { return None };
-                    bind(&mut self.key, regs.reg_of(s)?)?;
+                    bind(&mut self.key, CounterKey::Local(regs.reg_of(s)?))?;
                     let index = self.literals.iter().position(|&k| k == n).unwrap_or_else(|| {
                         self.literals.push(n);
                         self.literals.len() - 1
@@ -104,17 +128,37 @@ impl Updates {
     }
 }
 
-impl Codegen {
-    pub(super) fn try_emit_counter_if(&mut self, stmt: &TStmt) -> Option<()> {
-        let mut plan = Updates {
-            key: None,
-            literals: Vec::new(),
-            flag: None,
-            flag_value: INITIAL_FLAG,
-            increments: Vec::new(),
-            budget: 24,
+impl CounterPlan {
+    pub(super) fn analyze(stmt: &TStmt, regs: &RegPlan) -> Option<Self> {
+        let mut plan = Updates::new();
+        plan.collect(stmt, u16::MAX, regs)?;
+        Self::validate(plan)
+    }
+
+    // A direct indexed comparison has no local holding the loaded byte.
+    // Only its initial comparison may read memory. The rest must be pure.
+    pub(super) fn direct(stmt: &TStmt, regs: &RegPlan) -> Option<Self> {
+        let TStmt::If { cond, then_body, else_body, .. } = stmt else { return None };
+        let TExprKind::Binary { op, rhs, .. } = &cond.kind else { return None };
+        let TExprKind::IntLit(n @ 0..=255) = rhs.kind else { return None };
+        let mask = match op {
+            BinOp::Eq => 0x0101,
+            BinOp::Neq => !0x0101,
+            _ => return None,
         };
-        plan.collect(stmt, u16::MAX, &self.cur_plan)?;
+        let mut plan = Updates::new();
+        plan.key = Some(CounterKey::Indexed);
+        plan.literals.push(n);
+        for child in then_body {
+            plan.collect(child, mask, regs)?;
+        }
+        for child in else_body.iter().flatten() {
+            plan.collect(child, !mask, regs)?;
+        }
+        Self::validate(plan)
+    }
+
+    fn validate(plan: Updates) -> Option<Self> {
         let key = plan.key?;
         if plan.increments.is_empty() || plan.increments.len() > 3 {
             return None;
@@ -134,19 +178,27 @@ impl Codegen {
         let mut adds = Vec::new();
         for &(reg, mask) in &plan.increments {
             let [lo, hi] = mask.to_le_bytes();
-            if reg == key || (lo != hi && lo != 0 && hi != 0) {
+            if key == CounterKey::Local(reg) || (lo != hi && lo != 0 && hi != 0) {
                 return None;
             }
             let guard = if lo == hi { None } else { Some((plan.flag?, hi != 0)) };
             adds.push((reg, lo | hi, guard));
         }
 
+        Some(Self { key, literals: plan.literals, adds, flag_out })
+    }
+}
+
+impl Codegen {
+    pub(super) fn try_emit_counter_if(&mut self, stmt: &TStmt) -> Option<()> {
+        let CounterPlan { key: CounterKey::Local(key), literals, adds, flag_out } =
+            CounterPlan::analyze(stmt, &self.cur_plan)? else { return None };
         let mut saved = false;
         for (reg, mask, guard) in adds {
             if mask == 0 {
                 continue;
             }
-            let mut cc = self.emit_key_test(key, &plan.literals, mask);
+            let mut cc = self.emit_key_test(key, &literals, mask);
             if !saved && flag_out.is_some_and(|(_, out)| out == mask) {
                 self.ins(&format!("cset x9, {}", cc));
                 saved = true;
@@ -163,7 +215,7 @@ impl Codegen {
             if saved {
                 self.ins(&format!("mov {}, x9", flag));
             } else {
-                let cc = self.emit_key_test(key, &plan.literals, mask);
+                let cc = self.emit_key_test(key, &literals, mask);
                 self.ins(&format!("cset {}, {}", flag, cc));
             }
         }
