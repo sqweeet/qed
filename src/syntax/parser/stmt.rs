@@ -14,7 +14,7 @@ impl<'a> Parser<'a> {
             if self.check(&TokenKind::Requires) {
                 let kw_span = self.advance().span;
                 let expr_start = self.peek().span.start;
-                let expr = self.parse_expr()?;
+                let expr = self.parse_expr_no_struct_lit()?;
                 let expr_end = self.prev_span().end;
                 requires.push(ContractClause {
                     expr,
@@ -24,7 +24,7 @@ impl<'a> Parser<'a> {
             } else if self.check(&TokenKind::Ensures) {
                 let kw_span = self.advance().span;
                 let expr_start = self.peek().span.start;
-                let expr = self.parse_expr()?;
+                let expr = self.parse_expr_no_struct_lit()?;
                 let expr_end = self.prev_span().end;
                 ensures.push(ContractClause {
                     expr,
@@ -43,7 +43,7 @@ impl<'a> Parser<'a> {
         while self.check(&TokenKind::Invariant) {
             let kw_span = self.advance().span;
             let expr_start = self.peek().span.start;
-            let expr = self.parse_expr()?;
+            let expr = self.parse_expr_no_struct_lit()?;
             let expr_end = self.prev_span().end;
             invs.push(ContractClause {
                 expr,
@@ -97,9 +97,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_expr_no_struct_lit(&mut self) -> Result<Expr, CompileError> {
+        let saved = self.allow_struct_lit;
+        self.allow_struct_lit = false;
+        let res = self.parse_expr();
+        self.allow_struct_lit = saved;
+        res
+    }
+
     fn parse_match_stmt(&mut self) -> Result<Stmt, CompileError> {
         let span = self.expect_kind(&TokenKind::Match, "E0224", "expected 'match'")?.span;
-        let scrutinee = self.parse_expr()?;
+        let scrutinee = self.parse_expr_no_struct_lit()?;
         self.expect_kind(&TokenKind::LBrace, "E0224", "expected '{' after match expression")?;
 
         let mut arms = Vec::new();
@@ -257,7 +265,7 @@ impl<'a> Parser<'a> {
 
     fn parse_if_stmt(&mut self) -> Result<Stmt, CompileError> {
         let span = self.expect_kind(&TokenKind::If, "E0212", "expected 'if'")?.span;
-        let cond = self.parse_expr()?;
+        let cond = self.parse_expr_no_struct_lit()?;
         let then_block = self.parse_block()?;
         let else_branch = if self.eat(&TokenKind::Else) {
             if self.check(&TokenKind::If) {
@@ -278,7 +286,7 @@ impl<'a> Parser<'a> {
 
     fn parse_while_stmt(&mut self) -> Result<Stmt, CompileError> {
         let span = self.expect_kind(&TokenKind::While, "E0213", "expected 'while'")?.span;
-        let cond = self.parse_expr()?;
+        let cond = self.parse_expr_no_struct_lit()?;
         let invariants = self.parse_invariants()?;
         let body = self.parse_block()?;
         Ok(Stmt::While {
@@ -298,9 +306,9 @@ impl<'a> Parser<'a> {
         {
             let var = self.expect_ident("E0214", "expected loop variable name")?;
             self.advance(); // consume `in`
-            let first = self.parse_expr()?;
+            let first = self.parse_expr_no_struct_lit()?;
             if self.eat(&TokenKind::DotDot) {
-                let end = self.parse_expr()?;
+                let end = self.parse_expr_no_struct_lit()?;
                 let invariants = self.parse_invariants()?;
                 let body = self.parse_block()?;
                 return Ok(Stmt::ForRange {
@@ -337,7 +345,7 @@ impl<'a> Parser<'a> {
         let cond = if self.check(&TokenKind::Semicolon) {
             None
         } else {
-            Some(self.parse_expr()?)
+            Some(self.parse_expr_no_struct_lit()?)
         };
         self.expect_kind(
             &TokenKind::Semicolon,

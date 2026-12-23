@@ -102,8 +102,12 @@ fn check_all_bodies(
             );
             let mut params = Vec::new();
             for (pname, pty) in &sig.params {
+                checker.ensure_value_copyable(pty, func.span)?;
                 let slot = checker.declare_var(pname, pty.clone(), func.span)?;
                 params.push((pname.clone(), slot, pty.clone()));
+            }
+            if sig.return_type != Type::Void {
+                checker.ensure_value_copyable(&sig.return_type, func.span)?;
             }
             let result_slot = if !fref.ensures.is_empty() && sig.return_type != Type::Void {
                 Some(checker.alloc_anon_slot("result", sig.return_type.clone()))

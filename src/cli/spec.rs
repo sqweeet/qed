@@ -20,7 +20,7 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 - `i32` — valid ONLY in `extern fn` signatures for C `int` (auto-converts to/from `int`).
 - Raw C pointers: `*int`, `*float`, `*u8` (1-byte stride!), `*str`, `*MyStruct`.
 - Safe length-tracked slices: `int[]`, `float[]`, `u8[]` with `.len`, `.ptr`, and SMT-proven bounds!
-- User types: `struct Name { field: Type; }` (heap pointer `*Name`) and `enum Name { A, B = 5, C }`.
+- User types: `struct Name { field: Type; }` (`new Name { ... }` yields heap pointer `*Name`; `Name { ... }` yields an inline copy-by-value struct for copyable fields, including nested value fields and generics; by-value owning structs and extern aggregate args are rejected), and `enum Name { A, B = 5, C }`.
 - Explicit casts: `x as float`, `f as int`, `n as u8`, `b as int`, `s as *u8`, `buf as str`, `p as ptr`.
 
 ## 3. Syntax (C-like, semicolons required)
@@ -84,6 +84,7 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 - Models linear integer arithmetic with machine `int` semantics: `+`, `-`, `*`, unary `-` wrap modulo 2^64 (two's complement i64), and linear arithmetic is used only when the result range is proven on the current path. `int` contracts must account for i64 bounds (`MIN`/`MAX`); constant-divisor `/ k`, `% k`, `>> k` (for non-negative dividends), branch-correlated `if/else` joins, `arr.len >= 0` (with the allocation-element-size upper bound), and fresh symbolic vars for struct-field reads are supported.
 - Integer `/` and `%` automatically verify `divisor != 0` (`E0404`). Division truncates toward zero, `MIN / -1 == MIN`, and `MIN % -1 == 0` on every target.
 - Indexing a safe slice `arr[i]` automatically verifies `0 <= i && i < arr.len` (`E0405`); `make T[n]` / `new T[n]` automatically verify `n >= 0` (`E0405`); dereferencing a statically known `null` pointer fails with `E0409`.
+- Inline value structs copy on assignment/argument/array insertion/return (self-assignment safe, nested fields and struct arrays use full recursive sizes, and internal calls pass a hidden result address and independent frame copies; no heap allocation).
 - Struct field facts are tracked per object identity/version across aliases: constructors establish field values (`new_vec` gives `len == 0`), verified body summaries propagate `Vec` `push` (`old_len+1`), `pop` (`old_len-1`), `clear` (`0`), and `set`/`get` (unchanged), while unknown calls, loop exits, and conflicting branch joins invalidate facts. Call arguments with runtime preconditions are evaluated once and checked against saved values.
 - `Vec<T>` owns exactly its live `0..len` elements: `get` borrows (mutating/clearing/moving while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, `clear`/drop destroy only live elements, and borrowed string literals inserted into owning positions are copied (`own data: *T` by itself only owns the buffer).
 - Hybrid mode (default): disproven obligations fail with a counterexample; unprovable ones get fast runtime checks. `--strict` requires 100% static proofs.

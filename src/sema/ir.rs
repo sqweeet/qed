@@ -13,6 +13,8 @@ pub struct StructLayout {
     /// For the canonical `std/vec.qed` container: `(data_offset, len_offset, elem_type)`.
     /// Its buffer fields own `len` live elements that must be destroyed explicitly.
     pub live_elems: Option<(usize, usize, Type)>,
+    /// True if the struct can be copied/passed by value (no owning fields anywhere).
+    pub is_copyable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +31,23 @@ pub enum ConstVal {
     Float(f64),
     Bool(bool),
     Str(String),
+}
+
+impl Type {
+    pub fn is_value_struct(&self) -> bool {
+        matches!(self, Type::Struct(Some(_), _))
+    }
+
+    pub fn size_bytes_with(&self, layouts: &HashMap<String, StructLayout>) -> usize {
+        match self {
+            Type::U8 => 1,
+            Type::Struct(Some(m), name) => {
+                let key = format!("{}::{}", m, name);
+                layouts.get(&key).map(|l| l.size_bytes).unwrap_or(8)
+            }
+            _ => 8,
+        }
+    }
 }
 
 impl ConstVal {

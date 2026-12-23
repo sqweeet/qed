@@ -54,6 +54,60 @@ impl Codegen {
         self.ins("bl _exit");
     }
 
+    pub(super) fn emit_frame_addr(&mut self, dst: &str, off: i64) {
+        if off == 0 {
+            self.ins(&format!("mov {}, x29", dst));
+        } else if off > 0 {
+            if off <= 4095 {
+                self.ins(&format!("add {}, x29, #{}", dst, off));
+            } else {
+                self.emit_load_imm("x10", off);
+                self.ins(&format!("add {}, x29, x10", dst));
+            }
+        } else {
+            let pos = -off;
+            if pos <= 4095 {
+                self.ins(&format!("sub {}, x29, #{}", dst, pos));
+            } else {
+                self.emit_load_imm("x10", pos);
+                self.ins(&format!("sub {}, x29, x10", dst));
+            }
+        }
+    }
+
+    pub(super) fn emit_struct_slot_addr(&mut self, slot: usize, dst: &str) {
+        let rel = self
+            .cur_struct_slot_rels
+            .get(slot)
+            .and_then(|r| *r)
+            .unwrap_or(0);
+        self.emit_frame_addr(dst, self.cur_extra_base + rel as i64);
+    }
+
+    pub(super) fn emit_expr_scratch_addr(&mut self, expr: &TExpr, dst: &str) {
+        let key = expr as *const TExpr as usize;
+        let rel = self
+            .cur_expr_scratch
+            .get(&key)
+            .map(|(r, _)| *r)
+            .unwrap_or(0);
+        self.emit_frame_addr(dst, self.cur_extra_base + rel as i64);
+    }
+
+    /// Copies `size` bytes (multiple of 8) from `[src]` to `[dst]` using x12/x13 scratch.
+    pub(super) fn emit_copy_bytes(&mut self, dst: &str, src: &str, size: usize) {
+        let mut off = 0usize;
+        while off + 16 <= size {
+            self.ins(&format!("ldp x12, x13, [{}, #{}]", src, off));
+            self.ins(&format!("stp x12, x13, [{}, #{}]", dst, off));
+            off += 16;
+        }
+        if off < size {
+            self.ins(&format!("ldr x12, [{}, #{}]", src, off));
+            self.ins(&format!("str x12, [{}, #{}]", dst, off));
+        }
+    }
+
     pub(super) fn stack_slot_offset(&self, spill_idx: usize) -> i64 {
         if self.cur_use_pos_frame {
             16 + self.cur_save_total as i64 + (spill_idx as i64) * 8

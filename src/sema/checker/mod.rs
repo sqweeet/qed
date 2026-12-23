@@ -118,6 +118,34 @@ impl<'a> FnChecker<'a> {
         }
     }
 
+    pub(super) fn ensure_value_copyable(
+        &self,
+        ty: &Type,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        if let Type::Struct(Some(m), name) = ty {
+            let key = format!("{}::{}", m, name);
+            if let Some(layout) = self.struct_layouts.get(&key) {
+                if !layout.is_copyable {
+                    return Err(self
+                        .err(
+                            "E0301",
+                            span,
+                            format!(
+                                "struct '{}' has owning fields and cannot be used by value yet",
+                                name
+                            ),
+                        )
+                        .with_hint(format!(
+                            "use a pointer '*{}' (owning value structs require explicit move/drop support)",
+                            name
+                        )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn const_val_to_expr(&self, cv: &ConstVal, span: Span) -> TExpr {
         match cv {
             ConstVal::Int(n) => TExpr { kind: TExprKind::IntLit(*n), ty: Type::Int, span },
@@ -244,6 +272,7 @@ impl<'a> FnChecker<'a> {
                     ));
                 }
             },
+            Type::Struct(Some(m), sname) => format!("{}::{}", m, sname),
             other => {
                 return Err(self.err(
                     "E0313",

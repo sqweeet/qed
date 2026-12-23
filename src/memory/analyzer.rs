@@ -960,7 +960,7 @@ impl<'a> FnMemAnalyzer<'a> {
             } => {
                 let (tlen, _) = self.lower_expr(*len, pre)?;
                 let arena_info = self.active_arena();
-                let elem_size = elem_ty.elem_size_bytes();
+                let elem_size = elem_ty.size_bytes_with(self.layouts);
                 let origin = match arena_info {
                     Some((_, depth)) => ExprOrigin::Arena(depth),
                     None => ExprOrigin::Owned(DropKind::Slice { elem_size }),
@@ -986,7 +986,7 @@ impl<'a> FnMemAnalyzer<'a> {
                     telems.push(te);
                 }
                 let arena_info = self.active_arena();
-                let elem_size = elem_ty.elem_size_bytes();
+                let elem_size = elem_ty.size_bytes_with(self.layouts);
                 let origin = match arena_info {
                     Some((_, depth)) => ExprOrigin::Arena(depth),
                     None => ExprOrigin::Owned(DropKind::Slice { elem_size }),
@@ -1076,12 +1076,16 @@ impl<'a> FnMemAnalyzer<'a> {
                     }
                     tfields.push((off, fty, tf));
                 }
-                let origin = match arena_info {
-                    Some((_, depth)) => ExprOrigin::Arena(depth),
-                    None => ExprOrigin::Owned(DropKind::Struct {
-                        key: struct_key.clone(),
-                        size_bytes,
-                    }),
+                let origin = if ty.is_value_struct() {
+                    ExprOrigin::Unowned
+                } else {
+                    match arena_info {
+                        Some((_, depth)) => ExprOrigin::Arena(depth),
+                        None => ExprOrigin::Owned(DropKind::Struct {
+                            key: struct_key.clone(),
+                            size_bytes,
+                        }),
+                    }
                 };
                 Ok((
                     TExpr {

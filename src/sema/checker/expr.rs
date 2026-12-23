@@ -130,9 +130,7 @@ impl<'a> FnChecker<'a> {
                     ));
                 }
                 let (elem_ty, is_slice) = match &tbase.ty {
-                    Type::Pointer(inner) if !matches!(inner.as_ref(), Type::Struct(_, _)) => {
-                        (inner.as_ref().clone(), false)
-                    }
+                    Type::Pointer(inner) => (inner.as_ref().clone(), false),
                     Type::Slice(inner) => (inner.as_ref().clone(), true),
                     other => {
                         return Err(self.err(
@@ -165,6 +163,7 @@ impl<'a> FnChecker<'a> {
                     false,
                 )?;
                 validate_value_type(self.module, &resolved_elem, span, false)?;
+                self.ensure_value_copyable(&resolved_elem, span)?;
                 let tlen = self.check_expr(len)?;
                 if tlen.ty != Type::Int {
                     return Err(self.err(
@@ -194,6 +193,7 @@ impl<'a> FnChecker<'a> {
                     false,
                 )?;
                 validate_value_type(self.module, &resolved_elem, span, false)?;
+                self.ensure_value_copyable(&resolved_elem, span)?;
                 let tlen = self.check_expr(len)?;
                 if tlen.ty != Type::Int {
                     return Err(self.err(
@@ -225,6 +225,7 @@ impl<'a> FnChecker<'a> {
                 if elem_ty == Type::Void || elem_ty == Type::Null {
                     return Err(self.err("E0301", elems[0].span, "invalid array element type"));
                 }
+                self.ensure_value_copyable(&elem_ty, span)?;
                 telems.push(first);
                 for e in &elems[1..] {
                     let te = self.check_expr(e)?;
@@ -254,8 +255,15 @@ impl<'a> FnChecker<'a> {
                 module: mod_alias,
                 name,
                 fields,
+                is_heap,
                 ..
-            } => self.check_new_struct(mod_alias, name, fields, span),
+            } => {
+                if *is_heap {
+                    self.check_new_struct(mod_alias, name, fields, span)
+                } else {
+                    self.check_value_struct(mod_alias, name, fields, span)
+                }
+            }
             ExprKind::Move(inner) => {
                 let tinner = self.check_expr(inner)?;
                 match tinner.kind {
@@ -542,13 +550,13 @@ impl<'a> FnChecker<'a> {
         })
     }
 
-    fn check_new_struct(
+    fn resolve_struct_init(
         &mut self,
         mod_alias: &Option<String>,
         name: &str,
         fields: &[(String, Expr, Span)],
         span: Span,
-    ) -> Result<TExpr, CompileError> {
+    ) -> Result<(usize, String, StructLayout, Vec<(usize, Type, TExpr)>), CompileError> {
         let mut target_mod = match mod_alias {
             None => self.module.id,
             Some(alias) => {
@@ -572,7 +580,8 @@ impl<'a> FnChecker<'a> {
             return Err(self.err("E0307", span, format!("unknown struct '{}'", name)));
         };
 
-        let mut provided: HashMap<String, (usize, Type, TExpr)> = HashMap::new();
+        let mut seen: HashMap<String, ()> = HashMap::new();
+        let mut field_inits: Vec<(usize, Type, TExpr)> = Vec::new();
         for (fname, fexpr, fspan) in fields {
             let Some((_, expected_ty, offset)) = layout.fields.iter().find(|(n, _, _)| n == fname)
             else {
@@ -582,7 +591,7 @@ impl<'a> FnChecker<'a> {
                     format!("struct '{}' has no field '{}'", layout.display_name, fname),
                 ));
             };
-            if provided.contains_key(fname) {
+            if seen.insert(fname.clone(), ()).is_some() {
                 return Err(self.err(
                     "E0313",
                     *fspan,
@@ -607,12 +616,10 @@ impl<'a> FnChecker<'a> {
             if te.ty == Type::Null {
                 te.ty = expected_ty.clone();
             }
-            provided.insert(fname.clone(), (*offset, expected_ty.clone(), te));
+            field_inits.push((*offset, expected_ty.clone(), te));
         }
-
-        let mut field_inits = Vec::new();
         for (fname, _, _) in &layout.fields {
-            let Some(init) = provided.remove(fname) else {
+            if !seen.contains_key(fname) {
                 return Err(self.err(
                     "E0313",
                     span,
@@ -621,10 +628,25 @@ impl<'a> FnChecker<'a> {
                         fname, layout.display_name
                     ),
                 ));
-            };
-            field_inits.push(init);
+            }
         }
+        Ok((
+            target_mod,
+            key,
+            layout,
+            field_inits,
+        ))
+    }
 
+    fn check_new_struct(
+        &mut self,
+        mod_alias: &Option<String>,
+        name: &str,
+        fields: &[(String, Expr, Span)],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let (target_mod, key, layout, field_inits) =
+            self.resolve_struct_init(mod_alias, name, fields, span)?;
         Ok(TExpr {
             kind: TExprKind::NewStruct {
                 struct_key: key,
@@ -636,6 +658,29 @@ impl<'a> FnChecker<'a> {
                 Some(format!("m{}", target_mod)),
                 name.to_string(),
             ))),
+            span,
+        })
+    }
+
+    fn check_value_struct(
+        &mut self,
+        mod_alias: &Option<String>,
+        name: &str,
+        fields: &[(String, Expr, Span)],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let (target_mod, key, layout, field_inits) =
+            self.resolve_struct_init(mod_alias, name, fields, span)?;
+        let value_ty = Type::Struct(Some(format!("m{}", target_mod)), name.to_string());
+        self.ensure_value_copyable(&value_ty, span)?;
+        Ok(TExpr {
+            kind: TExprKind::NewStruct {
+                struct_key: key,
+                size_bytes: layout.size_bytes,
+                field_inits,
+                arena_slot: None,
+            },
+            ty: value_ty,
             span,
         })
     }
@@ -653,6 +698,13 @@ impl<'a> FnChecker<'a> {
                 let ta = self.check_expr(a)?;
                 if ta.ty == Type::Void {
                     return Err(self.err("E0301", a.span, "cannot print a 'void' value"));
+                }
+                if ta.ty.is_value_struct() {
+                    return Err(self.err(
+                        "E0301",
+                        a.span,
+                        "cannot print a struct value directly; print its fields or pass '*Struct'",
+                    ));
                 }
                 targs.push(ta);
             }

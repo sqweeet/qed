@@ -59,7 +59,7 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
   - `arr.len` → `int` (always `>= 0`)
   - `arr.ptr` → `*T` (direct pointer for C FFI)
   - `arr[i]` is bounds-checked (`0 <= i < arr.len`), proven statically when possible.
-- **Structs:** always heap-allocated and referenced as `*StructName` (cannot be passed by value).
+- **Structs:** `new Struct { ... }` creates a heap pointer `*Struct` (alias on assignment); `Struct { ... }` / `mod.Struct { ... }` / `Generic<T> { ... }` creates an inline copyable value stored directly in locals, frames, arrays, and call arguments (copies are independent; nested value fields occupy their full size; recursive value fields are rejected). Value structs with owning fields are rejected with a dedicated diagnostic; keep those behind `*Struct`.
 - **Enums:** strongly typed named integer variants (`enum Color { Red, Green = 5, Blue }`).
 
 ### Explicit Casts (`as`)
@@ -232,7 +232,7 @@ let d = a.add(b).len_sq(); // method chaining works directly
 - All fields must be specified in `new Struct { ... }`.
 - Inside `impl`, `self` without a type annotation automatically has type `*StructName`.
 - Use `own self` if a method consumes/takes ownership of the receiver.
-- **Memory layout:** every struct field occupies exactly 8 bytes in declaration order, matching C structs of `int64_t` / `double` / pointers directly.
+- **Memory layout:** every ordinary struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`, slices, enums) occupies an 8-byte slot; an inline value-struct field occupies its full recursively computed size (8-byte aligned). Heap `*Struct` layouts remain C-compatible; by-value aggregates are internal ABI only (`extern fn` rejects them). Value-struct calls use a hidden destination pointer and explicit frame copies — no heap allocation.
 
 ### Enums
 

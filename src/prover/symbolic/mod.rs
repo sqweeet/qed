@@ -197,7 +197,7 @@ impl<'a> FnVerifier<'a> {
                     state.assume(Form::Le(LinIneq { expr: neg_l }));
                 }
                 // A live buffer of `len` elements must satisfy len * elem_size <= i64::MAX.
-                let elem_size = inner.elem_size_bytes().max(1) as i128;
+                let elem_size = inner.size_bytes_with(self.layouts).max(1) as i128;
                 let max_len = (i64::MAX as i128) / elem_size;
                 if let Some(ub) = len.sub(&LinExpr::constant(max_len)) {
                     state.assume(Form::Le(LinIneq { expr: ub }));

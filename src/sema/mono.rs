@@ -666,6 +666,7 @@ impl Monomorphizer {
                 name,
                 type_args,
                 fields,
+                ..
             } => {
                 for (_, fe, _) in fields {
                     self.rewrite_expr(cur_mod, fe, new_structs, new_impls, new_fns)?;

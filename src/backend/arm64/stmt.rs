@@ -280,6 +280,17 @@ impl Codegen {
     pub(super) fn emit_stmt(&mut self, stmt: &TStmt, slot_types: &[Type]) {
         match stmt {
             TStmt::StoreLocal { slot, value, .. } => {
+                if slot_types
+                    .get(*slot)
+                    .map(|t| t.is_value_struct())
+                    .unwrap_or(false)
+                {
+                    let size = slot_types[*slot].size_bytes_with(&self.layouts);
+                    self.emit_expr(value, slot_types);
+                    self.emit_struct_slot_addr(*slot, "x1");
+                    self.emit_copy_bytes("x1", "x0", size);
+                    return;
+                }
                 if self.opt_enabled && self.try_emit_fast_store_local(*slot, value, slot_types) {
                     return;
                 }
@@ -295,6 +306,33 @@ impl Codegen {
                 value,
                 ..
             } => {
+                if elem_ty.is_value_struct() {
+                    let size = elem_ty.size_bytes_with(&self.layouts);
+                    let stride = size;
+                    self.emit_expr(base, slot_types);
+                    self.ins("str x0, [sp, #-16]!");
+                    self.emit_expr(index, slot_types);
+                    self.ins("str x0, [sp, #-16]!");
+                    self.emit_expr(value, slot_types);
+                    self.ins("ldr x2, [sp], #16");
+                    self.ins("ldr x1, [sp], #16");
+                    if *is_slice {
+                        if *check_bounds {
+                            let ok_lbl = self.next_label("bnd_ok");
+                            self.ins("ldr x10, [x1, #8]");
+                            self.ins("cmp x2, x10");
+                            self.ins(&format!("b.lo {}", ok_lbl));
+                            self.emit_trap_with_message("array index out of bounds");
+                            self.line(&format!("{}:", ok_lbl));
+                        }
+                        self.ins("ldr x1, [x1]");
+                    }
+                    self.emit_load_imm("x10", stride as i64);
+                    self.ins("mul x2, x2, x10");
+                    self.ins("add x1, x1, x2");
+                    self.emit_copy_bytes("x1", "x0", size);
+                    return;
+                }
                 // Fast path 1: Fused compound element update `arr[idx] op= rhs` (computes address ONCE!)
                 if self.opt_enabled
                     && !*check_bounds
@@ -486,7 +524,23 @@ impl Codegen {
                 value,
                 ..
             } => {
-                if self.opt_enabled && matches!(base.kind, TExprKind::LoadLocal(_)) {
+                if field_ty.is_value_struct() {
+                    let size = field_ty.size_bytes_with(&self.layouts);
+                    self.emit_expr(base, slot_types);
+                    self.ins("str x0, [sp, #-16]!");
+                    self.emit_expr(value, slot_types);
+                    self.ins("ldr x1, [sp], #16");
+                    if *offset > 0 {
+                        self.emit_load_imm("x10", *offset as i64);
+                        self.ins("add x1, x1, x10");
+                    }
+                    self.emit_copy_bytes("x1", "x0", size);
+                    return;
+                }
+                if self.opt_enabled
+                    && !base.ty.is_value_struct()
+                    && matches!(base.kind, TExprKind::LoadLocal(_))
+                {
                     self.emit_expr(value, slot_types);
                     let breg = self.resolve_int_atom(base, "x9").unwrap();
                     let reg = if *field_ty == Type::Float { "d0" } else { "x0" };
@@ -552,6 +606,34 @@ impl Codegen {
                 runtime_ensures,
                 ..
             } => {
+                if self.current_return_type.is_value_struct() {
+                    if let Some(expr) = value {
+                        self.emit_expr(expr, slot_types);
+                        if let Some(rel) = self.cur_hidden_ret_rel {
+                            let off = self.cur_extra_base + rel as i64;
+                            self.emit_frame_addr("x1", off);
+                            self.ins("ldr x1, [x1]");
+                            let size = self.current_return_type.size_bytes_with(&self.layouts);
+                            self.emit_copy_bytes("x1", "x0", size);
+                        }
+                    }
+                    for ens in runtime_ensures {
+                        let ok_lbl = self.next_label("ens_ok");
+                        self.emit_branch_if_true(&ens.expr, &ok_lbl, slot_types);
+                        self.emit_trap_with_message(&format!(
+                            "postcondition '{}' failed",
+                            ens.raw_text
+                        ));
+                        self.line(&format!("{}:", ok_lbl));
+                    }
+                    if self.cur_leaf_no_frame {
+                        self.ins("ret");
+                    } else {
+                        let ret = self.current_ret_label.clone();
+                        self.ins(&format!("b {}", ret));
+                    }
+                    return;
+                }
                 if let Some(expr) = value {
                     self.emit_expr(expr, slot_types);
                     if !runtime_ensures.is_empty() {

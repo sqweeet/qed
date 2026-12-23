@@ -11,6 +11,7 @@ pub struct Parser<'a> {
     pub(super) tokens: Vec<Token>,
     pub(super) pos: usize,
     pub(super) pending_gt: bool,
+    pub(super) allow_struct_lit: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -21,6 +22,7 @@ impl<'a> Parser<'a> {
             tokens,
             pos: 0,
             pending_gt: false,
+            allow_struct_lit: true,
         }
     }
 

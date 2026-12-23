@@ -250,13 +250,23 @@ pub(crate) fn build_struct_layouts(
     struct_exists: &HashMap<(usize, String), Span>,
     enums: &HashMap<(usize, String), EnumDef>,
 ) -> Result<HashMap<String, StructLayout>, CompileError> {
-    let mut layouts = HashMap::new();
+    struct RawStruct {
+        display_name: String,
+        source: String,
+        struct_name: String,
+        span: Span,
+        fields: Vec<(String, Type, bool)>,
+        is_std_vec: bool,
+    }
+
+    let mut raw: HashMap<String, RawStruct> = HashMap::new();
     for module in &program.modules {
+        let path_str = module.path.to_string_lossy().replace('\\', "/");
+        let is_std_vec_module = path_str.ends_with("/std/vec.qed") || path_str == "std/vec.qed";
         for sd in &module.ast.structs {
             let mut fields = Vec::new();
-            let mut owned_fields = Vec::new();
             let mut seen = HashMap::new();
-            for (idx, f) in sd.fields.iter().enumerate() {
+            for f in sd.fields.iter() {
                 if seen.insert(f.name.clone(), ()).is_some() {
                     return Err(CompileError::with_span(
                         "E0300",
@@ -267,67 +277,193 @@ pub(crate) fn build_struct_layouts(
                     ));
                 }
                 let resolved = resolve_type(module, &f.ty, f.span, struct_exists, enums, false)?;
-                if matches!(resolved, Type::Void | Type::Struct(_, _)) {
-                    let hint = if matches!(resolved, Type::Struct(_, _)) {
-                        format!(
-                            "structs are heap pointers in QED; use '*{}' instead of '{}'",
-                            resolved, resolved
-                        )
-                    } else {
-                        "field cannot have type 'void'".to_string()
-                    };
+                if resolved == Type::Void {
                     return Err(CompileError::with_span(
                         "E0301",
                         &module.display_name,
                         &module.source,
                         f.span,
-                        format!("invalid field type '{}' in struct '{}'", resolved, sd.name),
+                        format!("invalid field type 'void' in struct '{}'", sd.name),
                     )
-                    .with_hint(hint));
+                    .with_hint("field cannot have type 'void'"));
                 }
-                let offset = idx * 8;
-                if f.is_owned || matches!(resolved, Type::Slice(_)) {
-                    owned_fields.push((offset, resolved.clone()));
-                }
-                fields.push((f.name.clone(), resolved, offset));
+                fields.push((f.name.clone(), resolved, f.is_owned));
             }
             let key = canonical_struct_key(module.id, &sd.name);
-            let size_bytes = (fields.len().max(1)) * 8;
-            // Canonical std/vec.qed container owns elements 0..len separately from
-            // the raw `own data: *T` buffer allocation.
-            let path_str = module.path.to_string_lossy().replace('\\', "/");
-            let is_std_vec_module = path_str.ends_with("/std/vec.qed") || path_str == "std/vec.qed";
-            let live_elems = if is_std_vec_module {
-                let data_off = fields
-                    .iter()
-                    .find(|(n, _, _)| n == "data")
-                    .and_then(|(_, ty, off)| match ty {
-                        Type::Pointer(elem) => Some((*off, (**elem).clone())),
-                        _ => None,
-                    });
-                let len_off = fields
-                    .iter()
-                    .find(|(n, _, _)| n == "len")
-                    .map(|(_, _, off)| *off);
-                match (data_off, len_off) {
-                    (Some((d, elem)), Some(l)) => Some((d, l, elem)),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            layouts.insert(
-                key.clone(),
-                StructLayout {
-                    canonical_key: key,
-                    display_name: sd.name.clone(),
+            raw.insert(
+                key,
+                RawStruct {
+                    display_name: module.display_name.clone(),
+                    source: module.source.clone(),
+                    struct_name: sd.name.clone(),
+                    span: sd.span,
                     fields,
-                    owned_fields,
-                    size_bytes,
-                    live_elems,
+                    is_std_vec: is_std_vec_module,
                 },
             );
         }
+    }
+
+    struct Computed {
+        size_bytes: usize,
+        fields: Vec<(String, Type, usize)>,
+        owned_fields: Vec<(usize, Type)>,
+        live_elems: Option<(usize, usize, Type)>,
+    }
+
+    fn resolve_one(
+        key: &str,
+        raw: &HashMap<String, RawStruct>,
+        memo: &mut HashMap<String, Computed>,
+        visiting: &mut Vec<String>,
+    ) -> Result<usize, CompileError> {
+        if let Some(v) = memo.get(key) {
+            return Ok(v.size_bytes);
+        }
+        if visiting.iter().any(|k| k == key) {
+            let r = &raw[key];
+            return Err(CompileError::with_span(
+                "E0301",
+                &r.display_name,
+                &r.source,
+                r.span,
+                format!(
+                    "recursive by-value struct '{}' has infinite size",
+                    r.struct_name
+                ),
+            )
+            .with_hint("break the cycle with a pointer field (`*T`) instead of an inline value"));
+        }
+        let r = &raw[key];
+        visiting.push(key.to_string());
+        let mut offset = 0usize;
+        let mut fields_out = Vec::new();
+        let mut owned_out = Vec::new();
+        for (name, ty, is_owned) in &r.fields {
+            let sz = match ty {
+                Type::Struct(Some(m), sname) => {
+                    let fkey = format!("{}::{}", m, sname);
+                    if raw.contains_key(&fkey) {
+                        resolve_one(&fkey, raw, memo, visiting)?
+                    } else {
+                        8
+                    }
+                }
+                _ => 8,
+            };
+            fields_out.push((name.clone(), ty.clone(), offset));
+            if *is_owned || matches!(ty, Type::Slice(_)) {
+                owned_out.push((offset, ty.clone()));
+            }
+            offset = offset.checked_add(sz).ok_or_else(|| {
+                CompileError::with_span(
+                    "E0301",
+                    &r.display_name,
+                    &r.source,
+                    r.span,
+                    format!("struct '{}' size overflows", r.struct_name),
+                )
+            })?;
+        }
+        visiting.pop();
+        let size_bytes = offset.max(8);
+        let live_elems = if r.is_std_vec {
+            let data_off = fields_out
+                .iter()
+                .find(|(n, _, _)| n == "data")
+                .and_then(|(_, ty, off)| match ty {
+                    Type::Pointer(elem) => Some((*off, (**elem).clone())),
+                    _ => None,
+                });
+            let len_off = fields_out
+                .iter()
+                .find(|(n, _, _)| n == "len")
+                .map(|(_, _, off)| *off);
+            match (data_off, len_off) {
+                (Some((d, elem)), Some(l)) => Some((d, l, elem)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        memo.insert(
+            key.to_string(),
+            Computed {
+                size_bytes,
+                fields: fields_out,
+                owned_fields: owned_out,
+                live_elems,
+            },
+        );
+        Ok(size_bytes)
+    }
+
+    let keys: Vec<String> = raw.keys().cloned().collect();
+    let mut computed: HashMap<String, Computed> = HashMap::new();
+    for key in &keys {
+        let mut visiting = Vec::new();
+        resolve_one(key, &raw, &mut computed, &mut visiting)?;
+    }
+
+    let mut layouts: HashMap<String, StructLayout> = HashMap::new();
+    // Copyability: a value struct is copyable only if it has no owning fields and
+    // all inline struct fields are copyable.
+    let mut copyable: HashMap<String, bool> = HashMap::new();
+    fn is_copyable_key(
+        key: &str,
+        computed: &HashMap<String, Computed>,
+        memo: &mut HashMap<String, bool>,
+        visiting: &mut Vec<String>,
+    ) -> bool {
+        if let Some(v) = memo.get(key) {
+            return *v;
+        }
+        if visiting.iter().any(|k| k == key) {
+            return false;
+        }
+        let Some(c) = computed.get(key) else { return false };
+        if !c.owned_fields.is_empty() {
+            memo.insert(key.to_string(), false);
+            return false;
+        }
+        visiting.push(key.to_string());
+        let mut ok = true;
+        for (_, ty, _) in &c.fields {
+            if let Type::Struct(Some(m), sname) = ty {
+                let fkey = format!("{}::{}", m, sname);
+                if computed.contains_key(&fkey)
+                    && !is_copyable_key(&fkey, computed, memo, visiting)
+                {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        visiting.pop();
+        memo.insert(key.to_string(), ok);
+        ok
+    }
+    for key in &keys {
+        let mut visiting = Vec::new();
+        let ok = is_copyable_key(key, &computed, &mut copyable, &mut visiting);
+        copyable.insert(key.clone(), ok);
+    }
+
+    for key in keys {
+        let r = &raw[&key];
+        let c = &computed[&key];
+        layouts.insert(
+            key.clone(),
+            StructLayout {
+                canonical_key: key.clone(),
+                display_name: r.struct_name.clone(),
+                fields: c.fields.clone(),
+                owned_fields: c.owned_fields.clone(),
+                size_bytes: c.size_bytes,
+                live_elems: c.live_elems.clone(),
+                is_copyable: copyable.get(&key).copied().unwrap_or(false),
+            },
+        );
     }
     Ok(layouts)
 }

@@ -336,6 +336,7 @@ impl<'a> FnChecker<'a> {
                     false,
                 )?;
                 validate_value_type(self.module, &expected, span, false)?;
+                self.ensure_value_copyable(&expected, span)?;
                 if !self.types_compatible(&expected, &init_expr.ty) {
                     let mut err = self.err(
                         "E0301",
@@ -367,9 +368,11 @@ impl<'a> FnChecker<'a> {
                             "add an explicit type annotation like `let p: *float = null;`",
                         ));
                 }
+                self.ensure_value_copyable(&init_expr.ty, span)?;
                 init_expr.ty.clone()
             }
         };
+        self.ensure_value_copyable(&var_ty, span)?;
         let slot = self.declare_var(name, var_ty, span)?;
         Ok(TStmt::StoreLocal {
             slot,
@@ -419,9 +422,7 @@ impl<'a> FnChecker<'a> {
                     ));
                 }
                 let (elem_ty, is_slice) = match &tbase.ty {
-                    Type::Pointer(inner) if !matches!(inner.as_ref(), Type::Struct(_, _)) => {
-                        (inner.as_ref().clone(), false)
-                    }
+                    Type::Pointer(inner) => (inner.as_ref().clone(), false),
                     Type::Slice(inner) => (inner.as_ref().clone(), true),
                     other => {
                         return Err(self.err(

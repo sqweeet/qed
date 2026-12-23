@@ -21,12 +21,16 @@ impl Codegen {
                 self.emit_encrypted_str(bytes, *key, *step);
             }
             TExprKind::LoadLocal(slot) => {
-                let reg = if slot_types.get(*slot) == Some(&Type::Float) {
-                    "d0"
+                if slot_types.get(*slot).map(|t| t.is_value_struct()).unwrap_or(false) {
+                    self.emit_struct_slot_addr(*slot, "x0");
                 } else {
-                    "x0"
-                };
-                self.emit_load_local(*slot, reg);
+                    let reg = if slot_types.get(*slot) == Some(&Type::Float) {
+                        "d0"
+                    } else {
+                        "x0"
+                    };
+                    self.emit_load_local(*slot, reg);
+                }
             }
             TExprKind::Unary { op, expr: inner } => {
                 if self.opt_enabled && inner.ty != Type::Float {
@@ -94,7 +98,25 @@ impl Codegen {
                 runtime_requires,
                 ..
             } => {
-                self.emit_call(target_sym, args, *ret_is_i32, runtime_requires, slot_types);
+                let sret_rel = if expr.ty.is_value_struct() {
+                    self.cur_expr_scratch
+                        .get(&(expr as *const TExpr as usize))
+                        .map(|(r, _)| *r)
+                } else {
+                    None
+                };
+                self.emit_call(
+                    target_sym,
+                    args,
+                    *ret_is_i32,
+                    runtime_requires,
+                    slot_types,
+                    &expr.ty,
+                    sret_rel,
+                );
+                if expr.ty.is_value_struct() {
+                    self.emit_expr_scratch_addr(expr, "x0");
+                }
             }
             TExprKind::IndexLoad {
                 base,
@@ -103,6 +125,28 @@ impl Codegen {
                 is_slice,
                 check_bounds,
             } => {
+                if elem_ty.is_value_struct() {
+                    self.emit_expr(base, slot_types);
+                    self.ins("str x0, [sp, #-16]!");
+                    self.emit_expr(index, slot_types);
+                    self.ins("ldr x1, [sp], #16");
+                    if *is_slice {
+                        if *check_bounds {
+                            let ok_lbl = self.next_label("bnd_ok");
+                            self.ins("ldr x10, [x1, #8]");
+                            self.ins("cmp x0, x10");
+                            self.ins(&format!("b.lo {}", ok_lbl));
+                            self.emit_trap_with_message("array index out of bounds");
+                            self.line(&format!("{}:", ok_lbl));
+                        }
+                        self.ins("ldr x1, [x1]");
+                    }
+                    let stride = elem_ty.size_bytes_with(&self.layouts);
+                    self.emit_load_imm("x10", stride as i64);
+                    self.ins("mul x10, x0, x10");
+                    self.ins("add x0, x1, x10");
+                    return;
+                }
                 if self.opt_enabled && self.can_resolve_base_and_idx(base, index) {
                     let breg = self.resolve_simple_base(base, "x1").unwrap();
                     if *is_slice && *check_bounds {
@@ -179,7 +223,7 @@ impl Codegen {
                 offset,
                 field_ty,
             } => {
-                let breg = if self.opt_enabled {
+                let breg = if self.opt_enabled && !base.ty.is_value_struct() {
                     if let Some(r) = self.resolve_int_atom(base, "x0") {
                         r
                     } else {
@@ -190,6 +234,16 @@ impl Codegen {
                     self.emit_expr(base, slot_types);
                     "x0".to_string()
                 };
+                if field_ty.is_value_struct() {
+                    if breg != "x0" {
+                        self.ins(&format!("mov x0, {}", breg));
+                    }
+                    if *offset > 0 {
+                        self.emit_load_imm("x10", *offset as i64);
+                        self.ins("add x0, x0, x10");
+                    }
+                    return;
+                }
                 let dst = if *field_ty == Type::Float { "d0" } else { "x0" };
                 if *offset % 8 == 0 && *offset <= 32760 {
                     self.ins(&format!("ldr {}, [{}, #{}]", dst, breg, offset));
@@ -248,16 +302,19 @@ impl Codegen {
                     self.emit_trap_with_message("negative allocation length");
                     self.line(&format!("{}:", ok_lbl));
                 }
-                let stride = elem_ty.elem_size_bytes();
+                let stride = elem_ty.size_bytes_with(&self.layouts);
                 if let Some(a_slot) = arena_slot {
                     if stride == 8 {
                         self.ins("lsl x1, x0, #3");
-                    } else {
+                    } else if stride == 1 {
                         self.ins("mov x1, x0");
+                    } else {
+                        self.emit_load_imm("x10", stride as i64);
+                        self.ins("mul x1, x0, x10");
                     }
                     self.emit_arena_alloc_call(*a_slot);
                 } else {
-                    self.ins(&format!("mov x1, #{}", stride));
+                    self.emit_load_imm("x1", stride as i64);
                     self.ins("bl _calloc");
                 }
             }
@@ -276,19 +333,22 @@ impl Codegen {
                     self.line(&format!("{}:", ok_lbl));
                 }
                 self.ins("str x0, [sp, #-16]!");
-                let stride = elem_ty.elem_size_bytes();
+                let stride = elem_ty.size_bytes_with(&self.layouts);
                 if let Some(a_slot) = arena_slot {
                     if stride == 8 {
                         self.ins("lsl x1, x0, #3");
-                    } else {
+                    } else if stride == 1 {
                         self.ins("mov x1, x0");
+                    } else {
+                        self.emit_load_imm("x10", stride as i64);
+                        self.ins("mul x1, x0, x10");
                     }
                     self.emit_arena_alloc_call(*a_slot);
                     self.ins("str x0, [sp, #-16]!");
                     self.ins("mov x1, #16");
                     self.emit_arena_alloc_call(*a_slot);
                 } else {
-                    self.ins(&format!("mov x1, #{}", stride));
+                    self.emit_load_imm("x1", stride as i64);
                     self.ins("bl _calloc");
                     self.ins("str x0, [sp, #-16]!");
                     self.ins("mov x0, #1");
@@ -306,13 +366,50 @@ impl Codegen {
                 arena_slot,
             } => {
                 let n = elems.len() as i64;
-                let stride = elem_ty.elem_size_bytes() as i64;
+                let stride = elem_ty.size_bytes_with(&self.layouts) as i64;
+                if elem_ty.is_value_struct() {
+                    if let Some(a_slot) = arena_slot {
+                        self.emit_load_imm("x1", (n.max(1)) * stride);
+                        self.emit_arena_alloc_call(*a_slot);
+                    } else {
+                        self.emit_load_imm("x0", n.max(1));
+                        self.emit_load_imm("x1", stride);
+                        self.ins("bl _calloc");
+                    }
+                    self.ins("str x0, [sp, #-16]!");
+                    for (i, e) in elems.iter().enumerate() {
+                        self.emit_expr(e, slot_types);
+                        self.ins("ldr x9, [sp]");
+                        let off = (i as i64) * stride;
+                        if off > 0 {
+                            self.emit_load_imm("x10", off);
+                            self.ins("add x1, x9, x10");
+                        } else {
+                            self.ins("mov x1, x9");
+                        }
+                        let size = elem_ty.size_bytes_with(&self.layouts);
+                        self.emit_copy_bytes("x1", "x0", size);
+                    }
+                    if let Some(a_slot) = arena_slot {
+                        self.ins("mov x1, #16");
+                        self.emit_arena_alloc_call(*a_slot);
+                    } else {
+                        self.ins("mov x0, #1");
+                        self.ins("mov x1, #16");
+                        self.ins("bl _calloc");
+                    }
+                    self.ins("ldr x1, [sp], #16");
+                    self.emit_load_imm("x2", n);
+                    self.ins("str x1, [x0]");
+                    self.ins("str x2, [x0, #8]");
+                    return;
+                }
                 if let Some(a_slot) = arena_slot {
                     self.emit_load_imm("x1", (n.max(1)) * stride);
                     self.emit_arena_alloc_call(*a_slot);
                 } else {
                     self.emit_load_imm("x0", n.max(1));
-                    self.ins(&format!("mov x1, #{}", stride));
+                    self.emit_load_imm("x1", stride);
                     self.ins("bl _calloc");
                 }
                 self.ins("str x0, [sp, #-16]!");
@@ -358,6 +455,30 @@ impl Codegen {
                 arena_slot,
                 ..
             } => {
+                if expr.ty.is_value_struct() {
+                    for (offset, fty, fexpr) in field_inits {
+                        self.emit_expr(fexpr, slot_types);
+                        if fty.is_value_struct() {
+                            self.emit_expr_scratch_addr(expr, "x1");
+                            if *offset > 0 {
+                                self.emit_load_imm("x10", *offset as i64);
+                                self.ins("add x1, x1, x10");
+                            }
+                            let size = fty.size_bytes_with(&self.layouts);
+                            self.emit_copy_bytes("x1", "x0", size);
+                        } else {
+                            self.emit_expr_scratch_addr(expr, "x9");
+                            if *offset > 0 {
+                                self.emit_load_imm("x10", *offset as i64);
+                                self.ins("add x9, x9, x10");
+                            }
+                            let reg = if *fty == Type::Float { "d0" } else { "x0" };
+                            self.ins(&format!("str {}, [x9]", reg));
+                        }
+                    }
+                    self.emit_expr_scratch_addr(expr, "x0");
+                    return;
+                }
                 if let Some(a_slot) = arena_slot {
                     self.emit_load_imm("x1", *size_bytes as i64);
                     self.emit_arena_alloc_call(*a_slot);
@@ -381,12 +502,16 @@ impl Codegen {
                 self.ins("ldr x0, [sp], #16");
             }
             TExprKind::Move { slot } => {
-                let reg = if slot_types.get(*slot) == Some(&Type::Float) {
-                    "d0"
+                if slot_types.get(*slot).map(|t| t.is_value_struct()).unwrap_or(false) {
+                    self.emit_struct_slot_addr(*slot, "x0");
                 } else {
-                    "x0"
-                };
-                self.emit_load_local(*slot, reg);
+                    let reg = if slot_types.get(*slot) == Some(&Type::Float) {
+                        "d0"
+                    } else {
+                        "x0"
+                    };
+                    self.emit_load_local(*slot, reg);
+                }
             }
             TExprKind::BuiltinFree { ptr_expr, is_slice } => {
                 self.emit_expr(ptr_expr, slot_types);
@@ -445,6 +570,8 @@ impl Codegen {
         ret_is_i32: bool,
         runtime_requires: &[(TExpr, String)],
         slot_types: &[Type],
+        _ret_ty: &Type,
+        sret_rel: Option<usize>,
     ) {
         for (req_expr, msg) in runtime_requires {
             let ok_lbl = self.next_label("req_ok");
@@ -452,8 +579,10 @@ impl Codegen {
             self.emit_trap_with_message(msg);
             self.line(&format!("{}:", ok_lbl));
         }
+        let has_vs_arg = args.iter().any(|a| a.ty.is_value_struct());
+        let force_general = sret_rel.is_some() || has_vs_arg;
 
-        if args.is_empty() {
+        if !force_general && args.is_empty() {
             self.ins(&format!("bl {}", target_sym));
             if ret_is_i32 {
                 self.ins("sxtw x0, w0");
@@ -462,7 +591,7 @@ impl Codegen {
         }
 
         // Fast path 1: single-argument call (zero stack traffic)
-        if args.len() == 1 {
+        if !force_general && args.len() == 1 {
             self.emit_expr(&args[0], slot_types);
             self.ins(&format!("bl {}", target_sym));
             if ret_is_i32 {
@@ -474,7 +603,7 @@ impl Codegen {
         // Fast path 2: all args after args[0] are simple atoms (LoadLocal/literals) — zero stack traffic!
         // Because any function containing a Call is non-leaf, all reg-allocated locals live in x19..x28 / d8..d15,
         // completely disjoint from x0..x7 / d0..d7!
-        if self.opt_enabled && args[1..].iter().all(Self::is_direct_call_arg) {
+        if !force_general && self.opt_enabled && !args.is_empty() && args[1..].iter().all(Self::is_direct_call_arg) {
             self.emit_expr(&args[0], slot_types);
             let (mut int_idx, mut flt_idx) = if args[0].ty == Type::Float {
                 (0usize, 1usize)
@@ -498,7 +627,7 @@ impl Codegen {
         }
 
         let mut reg_plan = Vec::with_capacity(args.len());
-        let (mut int_idx, mut flt_idx) = (0usize, 0usize);
+        let (mut int_idx, mut flt_idx) = if sret_rel.is_some() { (1usize, 0usize) } else { (0usize, 0usize) };
         for arg in args {
             self.emit_expr(arg, slot_types);
             if arg.ty == Type::Float {
@@ -517,6 +646,10 @@ impl Codegen {
                 if is_flt { "d" } else { "x" },
                 idx
             ));
+        }
+        if let Some(rel) = sret_rel {
+            let off = self.cur_extra_base + rel as i64;
+            self.emit_frame_addr("x0", off);
         }
         self.ins(&format!("bl {}", target_sym));
         if ret_is_i32 {

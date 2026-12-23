@@ -388,6 +388,7 @@ pub enum ExprKind {
         name: String,
         type_args: Vec<Type>,
         fields: Vec<(String, Expr, Span)>,
+        is_heap: bool,
     },
     Move(Box<Expr>),
 }

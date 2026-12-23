@@ -2921,3 +2921,90 @@ fn main() {
     assert_eq!(err.code, "E0301");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_value_structs_copy_return_arrays_nested_and_frame_asm() {
+    let dir = temp_test_dir("value_structs");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+struct Pt { x: int; y: int; }
+struct Box { pt: Pt; tag: int; }
+struct Pair<T> { a: T; b: T; }
+struct Big { a: int; b: int; c: bool; d: float; }
+fn shifted(p: Pt) -> Pt { p.x += 1; return p; }
+fn flip(p: Pt) -> Pt { let t = p.x; p.x = p.y; p.y = t; return p; }
+fn build(x: int) -> Big { return Big { a: x, b: x + 1, c: true, d: 2.5 }; }
+fn rec(n: int, p: Pt) -> Pt {
+    if n <= 0 { return p; }
+    p.x += 1;
+    return rec(n - 1, p);
+}
+fn next(p: *int) -> int ensures result >= 0 { let v = p[0]; p[0] += 1; if v < 0 { return 0; } return v; }
+fn main() {
+    let a = Pt { x: 1, y: 2 };
+    let b = shifted(a);
+    println(a.x, b.x);
+    let c = flip(a);
+    println(a.x, c.x, c.y);
+    let arr = [a, b];
+    arr[0].y = 9;
+    println(a.y, arr[0].y, arr[1].x, arr[1].y);
+    let inner = Box { pt: a, tag: 77 };
+    let copy = inner;
+    copy.pt.x = 5;
+    println(inner.pt.x, copy.pt.x, copy.tag);
+    let p = Pair<int> { a: 7, b: 8 };
+    let q = p;
+    q.b = 0;
+    println(p.b, q.b);
+    let d = build(8);
+    println(d.a, d.d, d.c, d.b);
+    let r = rec(3, a);
+    println(r.x, a.x);
+    let same = b;
+    b = b;
+    println(same.x, b.x);
+    let side = new int[1];
+    side[0] = 0;
+    let arr2 = [a, c, b];
+    let chosen = arr2[next(side)];
+    println(chosen.x, chosen.y, side[0]);
+    let hp = new Pt { x: 3, y: 4 };
+    let hp2 = hp;
+    hp2.x = 99;
+    println(hp.x);
+}
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "1 2\n1 2 1\n2 9 2 2\n1 5 77\n8 0\n8 2.5 true 9\n4 1\n2 2\n1 2 1\n99\n"
+    );
+
+    // Nested asm must keep values in the frame, with no heap allocation.
+    fs::write(
+        dir.join("frame.qed"),
+        r#"
+struct Pt { x: int; y: int; }
+fn build_pt(x: int) -> Pt { return Pt { x: x, y: x + 1 }; }
+fn main() { let p = build_pt(3); let q = p; q.x = 9; }
+"#,
+    )
+    .unwrap();
+    let (asm, _) = qed::compile_to_asm_with_opt(
+        &dir.join("frame.qed"),
+        Target::host(),
+        VerifyMode::Hybrid,
+        false,
+        &OptConfig { enabled: false, ..Default::default() },
+        &ProtectConfig::default(),
+    )
+    .unwrap();
+    assert!(!asm.contains("_calloc"), "value structs must not heap-allocate:\n{}", asm);
+    assert!(!asm.contains("_malloc"), "value structs must not malloc:\n{}", asm);
+    let _ = fs::remove_dir_all(&dir);
+}

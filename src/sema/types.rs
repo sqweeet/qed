@@ -68,17 +68,19 @@ pub fn validate_value_type(
         ));
     }
     if let Type::Struct(_, name) = ty {
-        return Err(CompileError::with_span(
-            "E0301",
-            &module.display_name,
-            &module.source,
-            span,
-            format!(
-                "structs must be passed by pointer '*{}', not by value '{}'",
-                name, name
-            ),
-        )
-        .with_hint(format!("change type to '*{}'", name)));
+        if allow_i32 {
+            return Err(CompileError::with_span(
+                "E0301",
+                &module.display_name,
+                &module.source,
+                span,
+                format!(
+                    "extern fn cannot pass or return aggregate struct '{}' by value",
+                    name
+                ),
+            )
+            .with_hint(format!("use a pointer '*{}' in extern fn signatures", name)));
+        }
     }
     Ok(())
 }

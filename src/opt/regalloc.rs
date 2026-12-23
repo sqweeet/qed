@@ -48,8 +48,14 @@ impl RegPlan {
 /// - Non-leaf functions allocate hot locals into callee-saved `x19..x28` and `d8..d15`.
 /// - Leaf functions additionally allocate into caller-saved `x12..x15`, unused arg regs `x7..x3`,
 ///   and `d16..d31` with zero prologue/epilogue save/restore overhead.
+fn has_value_struct(func: &TFunction) -> bool {
+    func.slot_types.iter().any(|t| matches!(t, Type::Struct(_, _)))
+        || matches!(func.return_type, Type::Struct(_, _))
+        || func.params.iter().any(|(_, _, ty)| matches!(ty, Type::Struct(_, _)))
+}
+
 pub fn plan_arm64(func: &TFunction, opt_enabled: bool) -> RegPlan {
-    if !opt_enabled || func.zero_stack || has_state_machine(&func.body) {
+    if !opt_enabled || func.zero_stack || has_value_struct(func) || has_state_machine(&func.body) {
         return RegPlan::all_stack(func.slot_types.len());
     }
 
@@ -107,7 +113,7 @@ pub fn plan_arm64(func: &TFunction, opt_enabled: bool) -> RegPlan {
 /// - Leaf functions additionally use unused caller-saved int regs (`r9, r8, rsi, rdi`)
 ///   and caller-saved float regs `xmm8..xmm15` with zero save/restore overhead.
 pub fn plan_x86_64(func: &TFunction, opt_enabled: bool) -> RegPlan {
-    if !opt_enabled || func.zero_stack || has_state_machine(&func.body) {
+    if !opt_enabled || func.zero_stack || has_value_struct(func) || has_state_machine(&func.body) {
         return RegPlan::all_stack(func.slot_types.len());
     }
 
@@ -162,7 +168,7 @@ pub fn plan_x86_64(func: &TFunction, opt_enabled: bool) -> RegPlan {
 ///   `rcx/rdx/r8/r9` (int) or `xmm0..xmm3` (float), so a register is free only when its
 ///   position is not consumed by ANY parameter (floats included).
 pub fn plan_x86_64_win(func: &TFunction, opt_enabled: bool) -> RegPlan {
-    if !opt_enabled || func.zero_stack || has_state_machine(&func.body) {
+    if !opt_enabled || func.zero_stack || has_value_struct(func) || has_state_machine(&func.body) {
         return RegPlan::all_stack(func.slot_types.len());
     }
 

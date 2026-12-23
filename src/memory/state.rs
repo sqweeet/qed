@@ -15,7 +15,7 @@ impl DropKind {
     pub fn from_type(ty: &Type, layouts: &HashMap<String, StructLayout>) -> Option<Self> {
         match ty {
             Type::Slice(inner) => Some(DropKind::Slice {
-                elem_size: inner.elem_size_bytes(),
+                elem_size: inner.size_bytes_with(layouts),
             }),
             Type::Str => Some(DropKind::Ptr { zero_bytes: None }),
             Type::Pointer(inner) => match inner.as_ref() {

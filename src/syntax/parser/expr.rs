@@ -1,4 +1,4 @@
-use crate::diagnostics::CompileError;
+use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
 use crate::syntax::token::TokenKind;
 
@@ -312,6 +312,28 @@ impl<'a> Parser<'a> {
                         span,
                     };
                 } else {
+                    let mut generic_args = type_args;
+                    if generic_args.is_empty() && self.allow_struct_lit && self.check(&TokenKind::Lt) {
+                        generic_args = self.try_parse_struct_literal_type_args();
+                    }
+                    if self.allow_struct_lit && self.check(&TokenKind::LBrace) {
+                        if let ExprKind::Var(alias) = &expr.kind {
+                            let module = Some(alias.clone());
+                            let span = expr.span;
+                            let fields = self.parse_struct_literal_fields()?;
+                            expr = Expr {
+                                kind: ExprKind::NewStruct {
+                                    module,
+                                    name: member,
+                                    type_args: generic_args,
+                                    fields,
+                                    is_heap: false,
+                                },
+                                span,
+                            };
+                            continue;
+                        }
+                    }
                     let span = expr.span;
                     expr = Expr {
                         kind: ExprKind::FieldAccess {
@@ -364,7 +386,11 @@ impl<'a> Parser<'a> {
             TokenKind::LBracket => self.parse_array_lit(),
             TokenKind::LParen => {
                 self.advance();
-                let expr = self.parse_expr()?;
+                let saved = self.allow_struct_lit;
+                self.allow_struct_lit = true;
+                let expr = self.parse_expr();
+                self.allow_struct_lit = saved;
+                let expr = expr?;
                 self.expect_kind(&TokenKind::RParen, "E0218", "expected ')' after expression")?;
                 Ok(expr)
             }
@@ -379,6 +405,23 @@ impl<'a> Parser<'a> {
                             name,
                             type_args,
                             args,
+                        },
+                        span: tok.span,
+                    });
+                }
+                let mut generic_args = type_args;
+                if self.allow_struct_lit && generic_args.is_empty() && self.check(&TokenKind::Lt) {
+                    generic_args = self.try_parse_struct_literal_type_args();
+                }
+                if self.allow_struct_lit && self.check(&TokenKind::LBrace) {
+                    let fields = self.parse_struct_literal_fields()?;
+                    return Ok(Expr {
+                        kind: ExprKind::NewStruct {
+                            module: None,
+                            name,
+                            type_args: generic_args,
+                            fields,
+                            is_heap: false,
                         },
                         span: tok.span,
                     });
@@ -443,7 +486,7 @@ impl<'a> Parser<'a> {
                 span,
             });
         }
-        if self.eat(&TokenKind::LBrace) {
+        if self.check(&TokenKind::LBrace) {
             let (module, name, type_args) = match ty {
                 Type::Struct(m, n) => (m, n, Vec::new()),
                 Type::Generic(m, n, ta) => (m, n, ta),
@@ -457,24 +500,14 @@ impl<'a> Parser<'a> {
                     ));
                 }
             };
-            let mut fields = Vec::new();
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
-                let f_span = self.peek().span;
-                let fname = self.expect_ident("E0220", "expected field name in struct literal")?;
-                self.expect_kind(&TokenKind::Colon, "E0220", "expected ':' after field name")?;
-                let val = self.parse_expr()?;
-                fields.push((fname, val, f_span));
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-            }
-            self.expect_kind(&TokenKind::RBrace, "E0220", "expected '}' after struct fields")?;
+            let fields = self.parse_struct_literal_fields()?;
             return Ok(Expr {
                 kind: ExprKind::NewStruct {
                     module,
                     name,
                     type_args,
                     fields,
+                    is_heap: true,
                 },
                 span,
             });
@@ -484,12 +517,49 @@ impl<'a> Parser<'a> {
             .with_hint("use `new float[n]` for raw arrays, `make float[n]` for safe slices, or `new MyStruct { field: val }`"))
     }
 
+    fn try_parse_struct_literal_type_args(&mut self) -> Vec<Type> {
+        if !self.check(&TokenKind::Lt) {
+            return Vec::new();
+        }
+        let saved_pos = self.pos;
+        let saved_gt = self.pending_gt;
+        if let Ok(args) = self.parse_type_args() {
+            if !self.pending_gt && self.check(&TokenKind::LBrace) {
+                return args;
+            }
+        }
+        self.pos = saved_pos;
+        self.pending_gt = saved_gt;
+        Vec::new()
+    }
+
+    fn parse_struct_literal_fields(&mut self) -> Result<Vec<(String, Expr, Span)>, CompileError> {
+        self.expect_kind(&TokenKind::LBrace, "E0220", "expected '{' in struct literal")?;
+        let mut fields = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            let f_span = self.peek().span;
+            let fname = self.expect_ident("E0220", "expected field name in struct literal")?;
+            self.expect_kind(&TokenKind::Colon, "E0220", "expected ':' after field name")?;
+            let val = self.parse_expr()?;
+            fields.push((fname, val, f_span));
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect_kind(&TokenKind::RBrace, "E0220", "expected '}' after struct fields")?;
+        Ok(fields)
+    }
+
     fn parse_call_args(&mut self) -> Result<Vec<Expr>, CompileError> {
         self.expect_kind(&TokenKind::LParen, "E0221", "expected '(' for function call")?;
         let mut args = Vec::new();
         if !self.check(&TokenKind::RParen) {
             loop {
-                args.push(self.parse_expr()?);
+                let saved = self.allow_struct_lit;
+                self.allow_struct_lit = true;
+                let arg = self.parse_expr();
+                self.allow_struct_lit = saved;
+                args.push(arg?);
                 if !self.eat(&TokenKind::Comma) || self.check(&TokenKind::RParen) {
                     break;
                 }
