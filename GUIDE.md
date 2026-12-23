@@ -439,6 +439,8 @@ import std.str as s;                // aliased namespace -> s.contains(...)
 import std/math { clamp_i, PI };    // selective direct import -> clamp_i(...), PI
 import std.vec { Vec, new_vec };    // works with generic structs & functions too
 import std/math as m { PI };        // both alias AND selective symbols
+import math as m;                   // bare single-segment std fallback -> std/math.qed
+import math { clamp_i };            // selective short std import
 import "relative/helper.qed";       // explicit file path
 import mydep;                       // package from qed.toml [dependencies]
 import mydep.submod { helper };     // submodule inside a dependency
@@ -454,6 +456,7 @@ For `import a/b;` (or `import a.b;`):
 3. Relative to the importing file's directory (`<current_dir>/a/b.qed`).
 4. Relative to the owning dependency's `src/` (when inside a dependency).
 5. Relative to `<project_root>/src/a/b.qed` or `<project_root>/a/b.qed`.
+6. Bare single-segment names only (`import math;`): last-resort standard-library lookup `std/math.qed` via the same `QED_STD_PATH` / `std/` search. Local files and project modules win over this fallback; explicit `import std.math;` still selects the standard module. String-path imports (`import "math.qed";`) and multi-segment paths (`company.math`) never use this fallback. Equivalent spellings of the same canonical file load it once.
 
 ### `qed.toml` Manifest
 

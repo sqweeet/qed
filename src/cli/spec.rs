@@ -28,6 +28,8 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 ### Imports, Packages & Standard Library
 ```
 import std/fs;                          // fs.read_file(p)->str ("" on err), fs.try_read_file(p)->Result<str,IoError>, fs.write_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite
+import fs;                              // bare single-segment std fallback (local/project files win)
+import net; import url; import json;    // short std modules -> std/net.qed, std/url.qed, std/json.qed
 import std.str as s;                    // s.len(s)->int, s.equals(a,b)->bool, s.byte_at(s,i)->u8, s.concat/slice/trim (owned), s.starts_with, s.contains, s.to_int, s.to_float, s.parse_int(str)->Result<int,ParseError>
 import std/option { Option };           // enum Option<T> { None, Some(T) }
 import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }

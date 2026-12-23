@@ -204,6 +204,14 @@ fn resolve_import_path(base_dir: &Path, imp: &ImportDecl, project: &ResolvedProj
             }
         }
 
+        // 6. Bare standard-library fallback (`import math;`) only for a
+        // single-segment name and only after project/local candidates missed.
+        if !imp.target.contains('/') {
+            if let Some(found) = find_std_file(&format!("std/{}.qed", imp.target)) {
+                return found;
+            }
+        }
+
         return rel_cand;
     }
 

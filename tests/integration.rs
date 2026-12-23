@@ -4493,3 +4493,51 @@ fn main() -> int {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_short_std_imports_resolution_and_precedence() {
+    let dir = temp_test_dir("short_imports");
+    fs::write(
+        dir.join("main.qed"),
+        r#"import math as m;
+import math { clamp_i };
+import vec { Vec };
+import std.vec as v;
+import "local_url.qed" as local;
+fn main() {
+    let xs: *Vec<int> = v.new_vec<int>();
+    xs.push(9);
+    println(m.clamp_i(15, 0, 9), clamp_i(-1, 0, 4), xs.get(0), local.local_id());
+}
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("local_url.qed"), "fn local_id() -> int { return 22; }\n").unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "9 0 9 22\n");
+
+    // Local module wins over bare std fallback; explicit std.net/std.math still chooses std.
+    fs::create_dir_all(dir.join("local_net")).unwrap();
+    fs::write(dir.join("local_net/net.qed"), "fn local_id() -> int { return 17; }\n").unwrap();
+    fs::write(
+        dir.join("local_net/main.qed"),
+        "import net;\nimport std.math as m;\nfn main() { println(net.local_id(), m.clamp_i(8, 0, 4)); }\n",
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "local_net/main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "17 4\n");
+
+    // String path imports never fall back to std, nested paths never fall back either.
+    fs::write(dir.join("bad_string.qed"), "import \"math.qed\";\nfn main() {}\n").unwrap();
+    let err = qed::verify_file(&dir.join("bad_string.qed"), VerifyMode::Hybrid, true)
+        .expect_err("string path import must not use std fallback");
+    assert_eq!(err.code, "E0250");
+    fs::write(dir.join("bad_nested.qed"), "import company.math;\nfn main() {}\n").unwrap();
+    let err = qed::verify_file(&dir.join("bad_nested.qed"), VerifyMode::Hybrid, true)
+        .expect_err("nested import must not use std fallback");
+    assert_eq!(err.code, "E0250");
+
+    let _ = fs::remove_dir_all(&dir);
+}
