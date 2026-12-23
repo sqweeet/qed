@@ -4023,3 +4023,127 @@ fn test_pointer_param_aliasing_soundness_and_precision() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn test_arm64_value_struct_field_fast_paths_all_modes() {
+    let dir = temp_test_dir("arm64_vs_fields");
+    let modes: Vec<(&str, BuildOptions)> = vec![
+        ("opt", BuildOptions::default()),
+        (
+            "no-opt",
+            BuildOptions {
+                opt: OptConfig { enabled: false },
+                ..Default::default()
+            },
+        ),
+        (
+            "safe",
+            BuildOptions {
+                protect: ProtectConfig {
+                    enabled: true,
+                    seed: Some(1337),
+                },
+                ..Default::default()
+            },
+        ),
+        (
+            "safe-noopt",
+            BuildOptions {
+                opt: OptConfig { enabled: false },
+                protect: ProtectConfig {
+                    enabled: true,
+                    seed: Some(42),
+                },
+                ..Default::default()
+            },
+        ),
+    ];
+
+    fs::write(
+        dir.join("seven.qed"),
+        "struct Pt { x: int; y: int; }\nfn main() {\n    let p = Pt { x: 3, y: 4 };\n    println(p.x + p.y);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("eighteen.qed"),
+        "struct Pt { x: int; y: int; }\nfn sum(a: Pt[]) -> int {\n    let s = 0;\n    for p in a { s += p.x + p.y; }\n    return s;\n}\nfn main() { let a = [Pt { x: 3,y: 4 },Pt { x: 5,y: 6 }]; println(sum(a)); }\n",
+    )
+    .unwrap();
+    for (mode_name, opts) in &modes {
+        let (code, out) = compile_and_run(&dir, "seven.qed", opts.clone());
+        assert_eq!(code, 0, "seven mode {}", mode_name);
+        assert_eq!(out, "7\n", "seven mode {}", mode_name);
+        let (code, out) = compile_and_run(&dir, "eighteen.qed", opts.clone());
+        assert_eq!(code, 0, "eighteen mode {}", mode_name);
+        assert_eq!(out, "18\n", "eighteen mode {}", mode_name);
+    }
+
+    fs::write(
+        dir.join("matrix.qed"),
+        r#"import std.vec { Vec, new_vec };
+struct Pt { x: int; y: int; }
+struct Pf { i: int; a: float; b: float; }
+struct Inner { x: int; y: int; }
+struct Outer { inner: Inner; tag: int; }
+fn add_pt(p: Pt) -> int { return p.x + p.y; }
+fn rev_pt(p: Pt) -> int { return p.y + p.x; }
+fn mk_pt(x: int, y: int) -> Pt { return Pt { x: x, y: y }; }
+fn sum_arr(a: Pt[]) -> int {
+    let s = 0;
+    for p in a { s += p.x + p.y; }
+    return s;
+}
+fn main() {
+    let p = Pt { x: 3, y: 4 };
+    println(p.x + p.y);
+    println(p.y + p.x);
+    println(p.x - p.y);
+    println(p.y - p.x);
+    println(p.x * p.y);
+    println(p.y * p.x);
+    println(p.x, p.y);
+    let pf = Pf { i: 5, a: 1.5, b: 2.25 };
+    println(pf.a + pf.b);
+    println(pf.b + pf.a);
+    println(pf.a * pf.b);
+    println(pf.a + (pf.i as float));
+    println((pf.i as float) + pf.b);
+    if pf.a < pf.b { println(1); }
+    let o = Outer { inner: Inner { x: 10, y: 20 }, tag: 5 };
+    println(o.inner.x + o.inner.y);
+    println(o.inner.y + o.inner.x);
+    println(o.inner.x + o.tag);
+    println(o.tag + o.inner.y);
+    println(o.inner.x * o.tag);
+    let a = [Pt { x: 3, y: 4 }, Pt { x: 5, y: 6 }];
+    println(sum_arr(a));
+    let q = a[1];
+    println(q.x + q.y);
+    println(a[0].x + a[0].y);
+    let vp = new_vec<Pt>();
+    vp.push(p);
+    vp.push(Pt { x: 5, y: 6 });
+    let g = vp.get(1);
+    println(g.x + g.y);
+    let g0 = vp.get(0);
+    println(g0.x + g0.y);
+    println(add_pt(p), rev_pt(p));
+    let r = mk_pt(8, 9);
+    println(r.x + r.y);
+    let h = new Pt { x: 11, y: 12 };
+    println(h.x + h.y);
+    let pf2 = Pf { i: 2, a: 1.25, b: 3.5 };
+    println(pf2.a + pf2.b, pf2.b + pf2.a);
+}
+"#,
+    )
+    .unwrap();
+    let expected = "7\n7\n-1\n1\n12\n12\n3 4\n3.75\n3.75\n3.375\n6.5\n7.25\n1\n30\n30\n15\n25\n50\n18\n11\n7\n11\n7\n7 7\n17\n23\n4.75 4.75\n";
+    for (mode_name, opts) in &modes {
+        let (code, out) = compile_and_run(&dir, "matrix.qed", opts.clone());
+        assert_eq!(code, 0, "matrix mode {}", mode_name);
+        assert_eq!(out, expected, "matrix mode {}", mode_name);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

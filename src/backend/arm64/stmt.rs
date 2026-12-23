@@ -143,17 +143,17 @@ impl Codegen {
         self.emit_cond_branch(cond, true_lbl, true, slot_types);
     }
 
-    fn is_small_rotatable_cond(cond: &TExpr) -> bool {
+    fn is_small_rotatable_cond(&self, cond: &TExpr) -> bool {
         if !expr_is_leaf(cond) {
             return false;
         }
         match &cond.kind {
             TExprKind::LoadLocal(_) | TExprKind::BoolLit(_) => true,
-            TExprKind::Unary { expr: i, .. } => Self::is_small_rotatable_cond(i),
+            TExprKind::Unary { expr: i, .. } => self.is_small_rotatable_cond(i),
             TExprKind::Binary { op, lhs, rhs, .. } => {
                 !matches!(op, BinOp::And | BinOp::Or)
-                    && Self::is_simple_int_expr(lhs)
-                    && Self::is_simple_int_expr(rhs)
+                    && self.is_simple_int_expr(lhs)
+                    && self.is_simple_int_expr(rhs)
             }
             _ => false,
         }
@@ -683,7 +683,7 @@ impl Codegen {
             } => {
                 if self.opt_enabled {
                     if let Some(else_stmts) = else_body {
-                        if self.try_emit_branchless_if(cond, then_body, else_stmts) {
+                        if self.try_emit_branchless_if(cond, then_body, else_stmts, slot_types) {
                             return;
                         }
                     }
@@ -771,7 +771,7 @@ impl Codegen {
                 }
 
                 // Bottom-tested loop rotation (1 branch per iteration instead of 2!)
-                if self.opt_enabled && !has_rt_inv && Self::is_small_rotatable_cond(cond) {
+                if self.opt_enabled && !has_rt_inv && self.is_small_rotatable_cond(cond) {
                     let body_lbl = self.next_label("while_body");
                     let cond_lbl = self.next_label("while_cond");
                     let end_lbl = self.next_label("while_end");
@@ -827,7 +827,7 @@ impl Codegen {
                 // Bottom-tested rotated `for` loop (1 branch per iteration!)
                 if self.opt_enabled && !has_rt_inv {
                     if let Some(c) = cond {
-                        if Self::is_small_rotatable_cond(c) {
+                        if self.is_small_rotatable_cond(c) {
                             let body_lbl = self.next_label("for_body");
                             let step_lbl = self.next_label("for_step");
                             let end_lbl = self.next_label("for_end");
@@ -1015,10 +1015,18 @@ impl Codegen {
         cond: &TExpr,
         then_body: &[TStmt],
         else_body: &[TStmt],
+        slot_types: &[Type],
     ) -> bool {
         let Some(dst_slot) = Self::can_emit_branchless_if(cond, then_body, else_body, None) else {
             return false;
         };
+        if slot_types
+            .get(dst_slot)
+            .map(|t| t.is_value_aggregate(&self.layouts))
+            .unwrap_or(false)
+        {
+            return false;
+        }
         self.emit_branchless_if_unchecked(cond, then_body, else_body, dst_slot);
         true
     }

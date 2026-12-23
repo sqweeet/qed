@@ -264,6 +264,15 @@ impl Codegen {
     pub(super) fn resolve_int_atom(&mut self, expr: &TExpr, scratch: &str) -> Option<String> {
         match &expr.kind {
             TExprKind::LoadLocal(slot) => {
+                if expr.ty == Type::Float {
+                    return None;
+                }
+                if expr.ty.is_value_aggregate(&self.layouts) {
+                    // A value aggregate local's operand is the address of its
+                    // inline frame storage, not a scalar loaded from that slot.
+                    self.emit_struct_slot_addr(*slot, scratch);
+                    return Some(scratch.to_string());
+                }
                 if let Some(r) = self.cur_plan.reg_of(*slot) {
                     Some(r.to_string())
                 } else {
@@ -295,6 +304,9 @@ impl Codegen {
         dst: &str,
         tmp: &str,
     ) -> Option<String> {
+        if !self.can_resolve_simple_int(expr) {
+            return None;
+        }
         if let Some(r) = self.resolve_int_atom(expr, dst) {
             return Some(r);
         }
@@ -312,7 +324,11 @@ impl Codegen {
                 base,
                 offset,
                 field_ty,
-            } if *field_ty != Type::Float && *offset % 8 == 0 && *offset <= 32760 => {
+            } if *field_ty != Type::Float
+                && !field_ty.is_value_aggregate(&self.layouts)
+                && *offset % 8 == 0
+                && *offset <= 32760 =>
+            {
                 let breg = self.resolve_int_atom(base, dst)?;
                 self.ins(&format!("ldr {}, [{}, #{}]", dst, breg, offset));
                 Some(dst.to_string())
@@ -387,12 +403,39 @@ impl Codegen {
         }
     }
 
+    fn can_resolve_int_atom_or_mul_shift(&self, expr: &TExpr) -> bool {
+        if Self::is_simple_int_atom(expr) {
+            return true;
+        }
+        if let TExprKind::Binary { op, lhs, rhs, .. } = &expr.kind {
+            if lhs.ty != Type::Int || !Self::is_simple_int_atom(lhs) {
+                return false;
+            }
+            if let TExprKind::IntLit(imm) = rhs.kind {
+                if *op == BinOp::Shl && (0..64).contains(&imm) {
+                    return true;
+                }
+                if matches!(op, BinOp::Add | BinOp::Sub) && (0..=4095).contains(&imm) {
+                    return true;
+                }
+            }
+            return matches!(
+                op,
+                BinOp::Mul | BinOp::Add | BinOp::Sub | BinOp::Shl
+            ) && Self::is_simple_int_atom(rhs);
+        }
+        false
+    }
+
     fn resolve_int_atom_or_mul_shift(
         &mut self,
         expr: &TExpr,
         dst: &str,
         tmp: &str,
     ) -> Option<String> {
+        if !self.can_resolve_int_atom_or_mul_shift(expr) {
+            return None;
+        }
         if let Some(r) = self.resolve_int_atom(expr, dst) {
             return Some(r);
         }
@@ -427,6 +470,10 @@ impl Codegen {
                         self.ins(&format!("sub {}, {}, {}", dst, lreg, rreg));
                         return Some(dst.to_string());
                     }
+                    BinOp::Shl => {
+                        self.ins(&format!("lsl {}, {}, {}", dst, lreg, rreg));
+                        return Some(dst.to_string());
+                    }
                     _ => {}
                 }
             }
@@ -437,6 +484,9 @@ impl Codegen {
     /// Resolves a simple float operand directly into a D-register without touching `d0` or `sp`.
     /// Uses only `d_scratch`, `x9`, `x10`, `x11`.
     pub(super) fn resolve_simple_flt(&mut self, expr: &TExpr, d_scratch: &str) -> Option<String> {
+        if !self.can_resolve_simple_flt(expr) {
+            return None;
+        }
         match &expr.kind {
             TExprKind::LoadLocal(slot) => {
                 if let Some(r) = self.cur_plan.reg_of(*slot) {
@@ -492,33 +542,57 @@ impl Codegen {
 
     pub(super) fn can_resolve_base_and_idx(&self, base: &TExpr, index: &TExpr) -> bool {
         let base_ok = match &base.kind {
-            TExprKind::LoadLocal(_) => true,
+            TExprKind::LoadLocal(_) => Self::is_simple_int_atom(base),
             TExprKind::FieldLoad {
                 base: inner,
                 offset,
                 field_ty,
             } => {
                 *field_ty != Type::Float
+                    && !field_ty.is_value_aggregate(&self.layouts)
                     && *offset % 8 == 0
                     && *offset <= 32760
                     && matches!(inner.kind, TExprKind::LoadLocal(_))
+                    && Self::is_simple_int_atom(inner)
             }
             _ => false,
         };
-        if !base_ok {
-            return false;
+        base_ok && self.is_simple_int_expr(index)
+    }
+
+    pub(super) fn can_resolve_simple_base(&self, base: &TExpr) -> bool {
+        match &base.kind {
+            TExprKind::LoadLocal(_) => Self::is_simple_int_atom(base),
+            TExprKind::FieldLoad {
+                base: inner,
+                offset,
+                field_ty,
+            } => {
+                *field_ty != Type::Float
+                    && !field_ty.is_value_aggregate(&self.layouts)
+                    && *offset % 8 == 0
+                    && *offset <= 32760
+                    && Self::is_simple_int_atom(inner)
+            }
+            _ => false,
         }
-        Self::is_simple_int_expr(index)
     }
 
     pub(super) fn resolve_simple_base(&mut self, base: &TExpr, scratch: &str) -> Option<String> {
+        if !self.can_resolve_simple_base(base) {
+            return None;
+        }
         match &base.kind {
             TExprKind::LoadLocal(_) => self.resolve_int_atom(base, scratch),
             TExprKind::FieldLoad {
                 base: inner,
                 offset,
                 field_ty,
-            } if *field_ty != Type::Float && *offset % 8 == 0 && *offset <= 32760 => {
+            } if *field_ty != Type::Float
+                && !field_ty.is_value_aggregate(&self.layouts)
+                && *offset % 8 == 0
+                && *offset <= 32760 =>
+            {
                 let b = self.resolve_int_atom(inner, scratch)?;
                 self.ins(&format!("ldr {}, [{}, #{}]", scratch, b, offset));
                 Some(scratch.to_string())
@@ -528,16 +602,14 @@ impl Codegen {
     }
 
     pub(super) fn is_simple_int_atom(expr: &TExpr) -> bool {
-        matches!(
-            expr.kind,
-            TExprKind::LoadLocal(_)
-                | TExprKind::IntLit(_)
-                | TExprKind::BoolLit(_)
-                | TExprKind::NullLit
-        )
+        match &expr.kind {
+            TExprKind::LoadLocal(_) => expr.ty != Type::Float,
+            TExprKind::IntLit(_) | TExprKind::BoolLit(_) | TExprKind::NullLit => true,
+            _ => false,
+        }
     }
 
-    pub(super) fn is_simple_int_expr(expr: &TExpr) -> bool {
+    pub(super) fn can_resolve_simple_int(&self, expr: &TExpr) -> bool {
         if Self::is_simple_int_atom(expr) {
             return true;
         }
@@ -549,6 +621,7 @@ impl Codegen {
                 field_ty,
             } => {
                 *field_ty != Type::Float
+                    && !field_ty.is_value_aggregate(&self.layouts)
                     && *offset % 8 == 0
                     && *offset <= 32760
                     && Self::is_simple_int_atom(base)
@@ -568,25 +641,51 @@ impl Codegen {
                         | BinOp::Shl
                         | BinOp::Shr
                 );
-                if !op_ok || !Self::is_simple_int_atom(rhs) {
+                if !op_ok || !self.can_resolve_int_atom_or_mul_shift(lhs) {
                     return false;
                 }
-                if Self::is_simple_int_atom(lhs) {
-                    return true;
+                if let TExprKind::IntLit(imm) = rhs.kind {
+                    let imm_ok = match op {
+                        BinOp::Add | BinOp::Sub => (0..=4095).contains(&imm),
+                        BinOp::Shl | BinOp::Shr => (0..64).contains(&imm),
+                        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                            Self::is_arm64_bitmask_imm(imm)
+                        }
+                        _ => false,
+                    };
+                    if imm_ok {
+                        return true;
+                    }
                 }
-                if let TExprKind::Binary {
-                    op: inner_op,
-                    lhs: il,
-                    rhs: ir,
-                    ..
-                } = &lhs.kind
-                {
-                    return il.ty == Type::Int
-                        && matches!(inner_op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl)
-                        && Self::is_simple_int_atom(il)
-                        && Self::is_simple_int_atom(ir);
-                }
-                false
+                Self::is_simple_int_atom(rhs)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_simple_int_expr(&self, expr: &TExpr) -> bool {
+        self.can_resolve_simple_int(expr)
+    }
+
+    pub(super) fn can_resolve_simple_flt(&self, expr: &TExpr) -> bool {
+        match &expr.kind {
+            TExprKind::LoadLocal(_) => expr.ty == Type::Float,
+            TExprKind::FloatLit(_) => true,
+            TExprKind::FieldLoad {
+                base,
+                offset,
+                field_ty: Type::Float,
+            } => *offset % 8 == 0 && *offset <= 32760 && Self::is_simple_int_atom(base),
+            TExprKind::IndexLoad {
+                base,
+                index,
+                elem_ty: Type::Float,
+                check_bounds: false,
+                ..
+            } => {
+                self.can_resolve_base_and_idx(base, index)
+                    && self.can_resolve_simple_base(base)
+                    && self.can_resolve_simple_int(index)
             }
             _ => false,
         }

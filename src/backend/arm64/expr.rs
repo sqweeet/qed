@@ -739,22 +739,7 @@ impl Codegen {
     }
 
     pub(super) fn is_simple_flt_expr(&self, expr: &TExpr) -> bool {
-        match &expr.kind {
-            TExprKind::LoadLocal(_) | TExprKind::FloatLit(_) => true,
-            TExprKind::FieldLoad {
-                base,
-                offset,
-                field_ty: Type::Float,
-            } => *offset % 8 == 0 && *offset <= 32760 && Self::is_simple_int_atom(base),
-            TExprKind::IndexLoad {
-                base,
-                index,
-                elem_ty: Type::Float,
-                check_bounds: false,
-                ..
-            } => self.can_resolve_base_and_idx(base, index),
-            _ => false,
-        }
+        self.can_resolve_simple_flt(expr)
     }
 
     fn emit_binary(
@@ -950,7 +935,7 @@ impl Codegen {
             }
 
             // Fast path 2: RHS is a simple integer expression (LoadLocal, IntLit, `a >> 3`, `row + j`, etc.)
-            if lhs.ty == Type::Int && self.opt_enabled && Self::is_simple_int_expr(rhs) {
+            if lhs.ty == Type::Int && self.opt_enabled && self.is_simple_int_expr(rhs) {
                 if !matches!(op, BinOp::Div | BinOp::Mod) || !check_div_zero {
                     let lreg = if let Some(r) = self.resolve_int_atom(lhs, "x0") {
                         r
