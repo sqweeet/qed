@@ -1,0 +1,29 @@
+// Pick one entry from a directory without loading the files.
+import fs;
+import path;
+import random;
+import result { Result };
+import vec { Vec };
+
+fn pick(dir: str, entries: *Vec<str>) {
+    if entries.len <= 0 {
+        println("Directory is empty");
+        return;
+    }
+    let i = random.range(0, entries.len);
+    let entry = entries.get(i);
+    println(path.join(dir, entry));
+}
+
+fn main(argc: int, argv: *str) -> int {
+    let dir = ".";
+    if argc > 1 { dir = argv[1]; }
+    match fs.list_dir(dir) {
+        Result.Ok(entries) => { pick(dir, entries); }
+        Result.Err(e) => {
+            println("Cannot read directory", dir);
+            return 1;
+        }
+    }
+    return 0;
+}

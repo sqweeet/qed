@@ -1,0 +1,34 @@
+// QED Standard Library: random helpers for simulation and random choice.
+// Non-cryptographic: do not use for secrets, keys, tokens, or passwords.
+
+extern "qed_random_range" fn c_range(start: int, end: int) -> int
+    requires start < end
+    ensures result >= start && result < end;
+
+extern "qed_random_index" fn c_index(n: int) -> int
+    requires n > 0
+    ensures result >= 0 && result < n;
+
+extern "qed_random_unit" fn c_unit() -> float;
+
+// Returns a uniform integer in [start, end), unbiased and overflow-safe.
+fn range(start: int, end: int) -> int
+    requires start < end
+    ensures result >= start && result < end
+{
+    return c_range(start, end);
+}
+
+// Returns a value in [0.0, 1.0).
+fn unit() -> float {
+    return c_unit();
+}
+
+// Returns one element from a non-empty slice. Value types are copied; borrowed
+// pointer/string results stay tied to the owner of `items`.
+fn choice<T>(items: T[]) -> T
+    requires items.len > 0
+{
+    let i = c_index(items.len);
+    return items[i];
+}

@@ -104,7 +104,21 @@ Run [the bytes example](examples/bytes/main.qed) with `qedc run examples/bytes/m
 
 ## HTTP, URL and JSON
 
-Synchronous textual HTTP(S) is in `std/net` (backed by the system libcurl through a small built-in C adapter); `url` and `json` work without libcurl:
+Use `net.get` for text and `net.get_bytes` for binary responses up to 4 MiB. For larger files, `net.download` streams to disk. It replaces the destination only after a successful 2xx transfer.
+
+```qed
+import net;
+import bytes;
+
+fn save(url: str, path: str) -> bool {
+    let r = net.get_bytes(url);
+    return r.ok() && bytes.write_file(path, r.body);
+}
+```
+
+[Download a file](examples/web_client/download.qed) with `qedc run examples/web_client/download.qed --strict -- URL OUTPUT`. The [binary HTTP guide](GUIDE.md#binary-http) also covers POST and multipart uploads.
+
+For a JSON API, combine `net` with `url` and `json`.
 
 ```qed
 import net;
@@ -153,6 +167,10 @@ fn post_name(endpoint: str, untrusted: str) -> int {
 - Programs resolving the canonical `std/net` automatically link the built-in adapter and `-lcurl`; no manual C file or linker flag is required. `qedc verify`/`asm` and programs without `std/net` do not need libcurl. TLS verification is always on; `QED_NET_CA_FILE` may select an explicit CA file. Missing libcurl headers/library gives `E0502` with a platform hint.
 - See [`examples/web_client/main.qed`](examples/web_client/main.qed) and [`examples/web_client/post.qed`](examples/web_client/post.qed).
 
+## Files, paths, clocks and random selection
+
+[Pick a directory entry](examples/pick_entry/main.qed) with `qedc run examples/pick_entry/main.qed --strict -- std`. The example combines `fs.list_dir`, `random.range` and `path.join`. Use `time.monotonic_ms()` for elapsed time or `time.iso_utc(time.unix())` for a timestamp. See the [standard library guide](GUIDE.md#files-paths-time-and-random-selection) for edge cases.
+
 ## CLI
 
 ```bash
@@ -174,7 +192,7 @@ Targets (`--target`): `arm64-macos`, `x86_64-linux`, `x86_64-windows` (`win64`).
 - **Zero-GC Memory** — lexical RAII auto-drop, `own` fields/params, `move`, `defer`, O(1) `arena` bump allocator, static UAF/double-free/escape checks.
 - **Direct C FFI** — `extern fn`, direct `.c` file linking, `-l<lib>` / `-framework <Name>`.
 - **Release Hardening (`--safe`)** — control-flow flattening, opaque predicates, MBA constants, encrypted strings, symbol stripping, stack/heap zeroing.
-- **Standard Library** — `std/math`, `std/str`, `std/bytes`, `std/fs`, `std/os`, `std/io`, `std/vec` (`Vec<T>`), `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
+- **Standard Library** — `std/math`, `std/str`, `std/bytes`, `std/fs`, `std/path`, `std/time`, `std/random`, `std/os`, `std/io`, `std/vec` (`Vec<T>`), `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
 - **LLM Tooling** — `qedc spec` and structured `--json` diagnostics (`code`, `file`, `line`, `col`, `hint`, `counterexample`).
 
 ## Documentation

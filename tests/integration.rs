@@ -5332,6 +5332,34 @@ mod path;
 
 #[path = "integration/fs.rs"]
 mod fs_tests;
-
 #[path = "integration/time.rs"]
 mod time;
+#[path = "integration/random.rs"]
+mod random;
+
+#[test]
+fn standard_adapters_respect_local_modules_and_transitive_imports() {
+    use qed::syntax::loader::load_program;
+
+    let dir = TestDir(temp_test_dir("std_adapters"));
+    let entry = dir.0.join("main.qed");
+    for module in ["time", "fs", "random", "net"] {
+        fs::write(dir.0.join(format!("{}.qed", module)), "fn local() -> int { return 1; }").unwrap();
+    }
+    fs::write(&entry, "import time; import fs; import random; import net; fn main() {}").unwrap();
+    let local = load_program(&entry).unwrap().native;
+    assert!(!local.net && !local.fs && !local.time && !local.random);
+
+    fs::write(dir.0.join("helpers.qed"), r#"import std.time as clock;
+import std.fs { is_dir };
+import std.random as rng;
+fn check() -> bool {
+    return clock.unix() > 0 && is_dir(".") && rng.range(1, 2) == 1;
+}
+"#).unwrap();
+    fs::write(&entry, "import helpers; fn main() { println(helpers.check()); }").unwrap();
+    let native = load_program(&entry).unwrap().native;
+    assert!(native.time && native.fs && native.random && !native.net);
+    let (code, out) = compile_and_run(&dir.0, "main.qed", BuildOptions::default());
+    assert_eq!((code, out), (0, "true\n".into()));
+}

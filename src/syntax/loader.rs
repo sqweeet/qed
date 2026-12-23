@@ -26,6 +26,7 @@ pub struct NativeModules {
     pub net: bool,
     pub fs: bool,
     pub time: bool,
+    pub random: bool,
 }
 
 impl NativeModules {
@@ -34,6 +35,7 @@ impl NativeModules {
             "net" => self.net = true,
             "fs" => self.fs = true,
             "time" => self.time = true,
+            "random" => self.random = true,
             _ => {}
         }
     }
