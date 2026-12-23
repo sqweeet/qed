@@ -920,16 +920,28 @@ impl<'a> FnMemAnalyzer<'a> {
                         .with_hint("arena memory is freed automatically when the `arena` block exits"));
                 }
                 if let Some(s) = freed_slot {
+                    let old_state = self.slot_states[s].clone();
                     self.slot_states[s] = SlotState::Freed { span };
-                    // Emit free, then null out the slot so conditional merges (MaybeOwned) are null-safe!
-                    pre.push(TStmt::Expr(TExpr {
-                        kind: TExprKind::BuiltinFree {
-                            ptr_expr: Box::new(tptr),
-                            is_slice,
-                        },
-                        ty: Type::Void,
-                        span,
-                    }));
+                    // Free owned struct fields recursively (same path as automatic
+                    // drops) before releasing the owner pointer itself. Raw/slice/
+                    // pointer ownership also goes through the same drop emitter.
+                    if matches!(
+                        old_state,
+                        SlotState::Owned { .. } | SlotState::MaybeOwned { .. }
+                    ) {
+                        pre.extend(self.build_drop_for_slot(s, &old_state));
+                    } else {
+                        pre.push(TStmt::Expr(TExpr {
+                            kind: TExprKind::BuiltinFree {
+                                ptr_expr: Box::new(tptr),
+                                is_slice,
+                            },
+                            ty: Type::Void,
+                            span,
+                        }));
+                    }
+                    // Null out the slot so conditional merges and defer/auto-cleanup
+                    // are null-safe and never free the owner twice.
                     pre.push(TStmt::StoreLocal {
                         slot: s,
                         value: TExpr {

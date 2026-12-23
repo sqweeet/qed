@@ -5084,3 +5084,84 @@ fn main() {{
     }
     let _ = fs::remove_dir_all(&dir);
 }
+#[test]
+fn test_manual_free_drops_owned_struct_fields_without_leaks() {
+    let dir = temp_test_dir("manual_free_struct");
+    fs::write(
+        dir.join("main.qed"),
+        r#"import json;
+import net;
+struct Plain { own s: str; n: int; }
+fn make_plain() -> *Plain {
+    let s = json.quote("x");
+    return new Plain { s: s, n: 3 };
+}
+fn main() {
+    for i in 0..10 {
+        let d = json.parse("0");
+        free(d);
+    }
+    let r = net.get("not-a-url");
+    free(r);
+    let p = make_plain();
+    free(p);
+    let a = new int[4];
+    free(a);
+    let b = json.parse("{\"a\":[1,2]}");
+    if true {
+        free(b);
+    }
+    let c = json.parse("{\"k\":1}");
+    defer free(c);
+}
+"#,
+    )
+    .unwrap();
+    // Double free remains a compile-time E0407 error.
+    fs::write(
+        dir.join("double.qed"),
+        "import json;\nfn main() { let d = json.parse(\"0\"); free(d); free(d); }\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("double.qed"), VerifyMode::Hybrid, true)
+        .expect_err("double free must be rejected");
+    assert_eq!(err.code, "E0407");
+
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/usr/bin/leaks").is_file() {
+            for (name, opts) in [
+                ("default", BuildOptions::default()),
+                (
+                    "safe",
+                    BuildOptions {
+                        protect: ProtectConfig {
+                            enabled: true,
+                            seed: Some(11),
+                        },
+                        ..Default::default()
+                    },
+                ),
+            ] {
+                let bin = bin_path(&dir, &format!("manual_free_{}", name));
+                qed::compile_to_binary(&dir.join("main.qed"), &bin, &opts)
+                    .unwrap_or_else(|e| panic!("compile manual free test: {}", e));
+                let out = Command::new("/usr/bin/leaks")
+                    .arg("-atExit")
+                    .arg("--")
+                    .arg(&bin)
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    text.contains("0 leaks for 0 total leaked bytes"),
+                    "manual free leak report ({}):\n{}",
+                    name,
+                    text
+                );
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+

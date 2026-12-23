@@ -202,7 +202,7 @@ Valid signatures for the entry module's `main`:
 - `print(a, b, ...)` / `println(a, b, ...)` — prints any number of values (space-separated; `println` appends `\n`). Supports `int`, `u8`, `float`, `bool`, `str`, `ptr`, `*T`, `enum`.
 - `assert(cond, "message");` — aborts with an error message if `cond` is false (used in runtime checks and `test` blocks).
 - `prove(cond);` / `prove(cond, "message");` — compile-time formal proof obligation.
-- `free(p);` — optional manual deallocation of a heap pointer or slice (statically verified against double-free and use-after-free).
+- `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free.
 
 ---
 
