@@ -1,8 +1,6 @@
-// Настоящая CLI-утилита `wc` на QED v0.2:
-// Использует std/fs, std/str, main(argc, argv), u8, enum, match и верифицированные слайсы!
-
-import std/fs;
-import std/str as s;
+// Считаем слова и строки в слайсе байтов. Нулевой байт внутри файла тоже входит в его размер.
+import std.bytes;
+import std.result { Result };
 
 enum CharKind {
     Newline,
@@ -32,28 +30,14 @@ fn sum_counts(counts: int[]) -> int {
     return total;
 }
 
-fn main(argc: int, argv: *str) -> int {
-    if argc < 2 {
-        println("Usage: wordcount <file>");
-        return 1;
-    }
-
-    let path = argv[1];
-    if !fs.exists(path) {
-        println("File not found:", path);
-        return 1;
-    }
-
-    let text = fs.read_file(path);
-    let n = s.len(text);
-    let bytes = text as *u8;
-
+fn count(data: u8[]) {
+    let n = data.len;
     let lines = 0;
     let words = 0;
     let in_word = false;
 
-    for (let i = 0; i < n; i += 1) {
-        let kind = classify(bytes[i]);
+    for i in 0..n {
+        let kind = classify(data[i]);
         match kind {
             CharKind.Newline => {
                 lines += 1;
@@ -74,6 +58,25 @@ fn main(argc: int, argv: *str) -> int {
     let stats = [lines, words, n];
     println("lines:", stats[0], "words:", stats[1], "bytes:", stats[2], "checksum:", sum_counts(stats));
     free(stats);
-    free(text as ptr);
+}
+
+fn main(argc: int, argv: *str) -> int {
+    if argc < 2 {
+        println("Usage: wordcount <file>");
+        return 1;
+    }
+
+    let path = argv[1];
+    match bytes.read_file(path) {
+        Result.Ok(data) => { count(data); }
+        Result.Err(err) => {
+            if err == bytes.BytesError.OpenFailed {
+                println("File not found:", path);
+            } else {
+                println("Cannot read file:", path);
+            }
+            return 1;
+        }
+    }
     return 0;
 }

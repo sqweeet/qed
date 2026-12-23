@@ -37,11 +37,17 @@ fn wordcount_inlines_tag_enum_despite_aggregate_imports() {
     let dir = TestDir(temp_test_dir("wordcount_enum"));
     let exe = bin_path(&dir.0, "wc");
     let input = dir.0.join("words.txt");
-    fs::write(&input, "a b\nc\t\rd\n").unwrap();
     qed::compile_to_binary(entry, &exe, &BuildOptions::default()).unwrap();
-    let output = Command::new(exe).arg(input).output().unwrap();
-    assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "lines: 2 words: 4 bytes: 9 checksum: 15");
+    for (bytes, expected) in [
+        ("a b\nc\t\rd\n", "lines: 2 words: 4 bytes: 9 checksum: 15"),
+        ("", "lines: 0 words: 0 bytes: 0 checksum: 0"),
+        ("a\0b\tc\n", "lines: 1 words: 2 bytes: 6 checksum: 9"),
+    ] {
+        fs::write(&input, bytes).unwrap();
+        let output = Command::new(&exe).arg(&input).output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+    }
 }
 
 #[test]
