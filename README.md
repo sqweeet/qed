@@ -183,9 +183,12 @@ The optional [gpu package](packages/gpu/README.md) supports Metal on Apple Silic
 qedc run examples/gpu/main.qed       # animated mesh, Esc to close
 qedc run examples/gpu/compute.qed    # square four numbers without opening a window
 qedc run examples/gpu/binary.qed     # steer two particle disks with the mouse
+qedc run examples/evolution/main.qed # observe neural evolution in a living pond
 ```
 
 In [Binary](examples/gpu/binary.qed), click for a shockwave or hold and drag to pull the particles into a vortex. Add `-- --stress` to raise the particle count from 2,097,152 to 8,388,608.
+
+In [Evolution](examples/evolution/README.md), select a fish to follow its family and inspect its neural network. Add `-- --seed 77 --stats 120` to simulate two minutes without opening a window.
 
 ## CLI
 

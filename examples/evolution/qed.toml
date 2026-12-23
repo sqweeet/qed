@@ -1,0 +1,12 @@
+[package]
+name = "evolution"
+version = "0.1.0"
+entry = "main.qed"
+
+[build]
+strict = true
+c_files = ["font.m"]
+frameworks = ["CoreText", "CoreGraphics"]
+
+[dependencies]
+gpu = { path = "../../packages/gpu" }

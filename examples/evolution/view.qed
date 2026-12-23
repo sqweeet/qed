@@ -1,0 +1,191 @@
+import gpu;
+import pond { World, CAP, GRAZERS, HZ, WIDTH, HEIGHT, wrap, delta };
+import life;
+import brain;
+import std.math;
+
+const PANEL = 308.0;
+const HISTORY = 61;
+const OBSERVE = 0;
+const FEED = 1;
+const HUNT = 2;
+const PAUSE = 3;
+const SLOW = 4;
+const MEDIUM = 5;
+const FAST = 6;
+const OUT = 7;
+const IN = 8;
+const RESTART = 9;
+
+struct View {
+    sea: float; cx: float; cy: float; scale: float;
+    mx: float; my: float; hover: int; dragging: bool; feeding: bool;
+    mode: int; speed: int; paused: bool; following: bool;
+    slot: int; id: int; elapsed: int; lag: float;
+    own past: *int;
+}
+
+fn create() -> *View {
+    let past = new int[HISTORY * 2];
+    return new View {
+        sea: 972.0, cx: WIDTH * 0.5, cy: HEIGHT * 0.5, scale: 1.24,
+        mx: -1.0, my: -1.0, hover: -1, dragging: false, feeding: false,
+        mode: OBSERVE, speed: 1, paused: false, following: false,
+        slot: -1, id: 0, elapsed: 0, lag: 0.0, past: past
+    };
+}
+
+impl View {
+    fn sample(self, w: *World) {
+        let k = (w.tick / HZ) % HISTORY;
+        self.past[k] = w.grazers;
+        self.past[k + HISTORY] = w.hunters;
+    }
+
+    fn select(self, w: *World, i: int, follow: bool) {
+        self.slot = i;
+        self.following = follow && i >= 0;
+        self.id = 0;
+        if i >= 0 { self.id = w.fish[i].id; }
+    }
+
+    fn nearest(self, w: *World, x: float, y: float, radius: float, predators: bool) -> int {
+        let best = radius * radius;
+        let slot = -1;
+        let a = w.fish;
+        for i in 0..CAP {
+            if a[i].energy <= 0.0 || (predators && i < GRAZERS) { continue; }
+            let dx = delta(a[i].x - x, WIDTH);
+            let dy = delta(a[i].y - y, HEIGHT);
+            let dist = dx * dx + dy * dy;
+            if dist < best { best = dist; slot = i; }
+        }
+        return slot;
+    }
+
+    // Keep watching the same family across deaths and storage reuse.
+    fn inspect(self, w: *World) {
+        let i = self.slot;
+        let a = w.fish;
+        if i >= 0 && a[i].energy > 0.0 && a[i].id == self.id {
+            let x = math.fabs(delta(a[i].x - self.cx, WIDTH)) * self.scale;
+            let y = math.fabs(delta(a[i].y - self.cy, HEIGHT)) * self.scale;
+            if self.following || (x < self.sea * 0.5 && y < 400.0) { return; }
+        } else if self.id > 0 {
+            for j in 0..CAP {
+                if a[j].energy > 0.0 && a[j].parent == self.id {
+                    self.select(w, j, self.following);
+                    return;
+                }
+            }
+        }
+        let next = self.nearest(w, self.cx, self.cy, 310.0 / self.scale, true);
+        if next < 0 { next = self.nearest(w, self.cx, self.cy, WIDTH, false); }
+        self.select(w, next, false);
+    }
+
+    fn toolbar(self) -> float { return (self.sea - 608.0) * 0.5; }
+
+    fn hit(self) -> int {
+        let u = self.mx - self.toolbar();
+        let y = self.my;
+        if self.mx >= self.sea - 126.0 && self.mx <= self.sea - 26.0 && y >= 27.0 && y <= 69.0 {
+            return RESTART;
+        }
+        if u < 0.0 || u > 608.0 || y < 712.0 || y > 772.0 { return -1; }
+        if u < 118.0 { return OBSERVE; }
+        if u < 211.0 { return FEED; }
+        if u < 331.0 { return HUNT; }
+        if u < 381.0 { return PAUSE; }
+        if u < 422.0 { return SLOW; }
+        if u < 463.0 { return MEDIUM; }
+        if u < 511.0 { return FAST; }
+        if u < 561.0 { return OUT; }
+        return IN;
+    }
+
+    fn control(self, action: int) {
+        if action >= OBSERVE && action <= HUNT {
+            self.mode = action;
+            self.following = false;
+        }
+        if action == PAUSE { self.paused = !self.paused; }
+        if action == SLOW { self.speed = 1; self.paused = false; }
+        if action == MEDIUM { self.speed = 3; self.paused = false; }
+        if action == FAST { self.speed = 8; self.paused = false; }
+        if action == OUT { self.scale /= 1.38; }
+        if action == IN { self.scale *= 1.38; }
+    }
+
+    fn mouse(self, w: *World, m: *gpu.WindowInput) -> bool {
+        if m.width > 0 && m.height > 0 {
+            self.sea = brain.clamp(800.0 * m.width as float / m.height as float - PANEL, 648.0, 2200.0);
+        }
+        let old_x = self.mx;
+        let old_y = self.my;
+        self.mx = m.x * (self.sea + PANEL);
+        self.my = (1.0 - m.y) * 800.0;
+        if !m.inside { self.mx = -1.0; self.my = -1.0; }
+        self.hover = -1;
+        if m.inside { self.hover = self.hit(); }
+        if !m.down || m.pressed { self.dragging = false; self.feeding = false; }
+        if m.pressed && self.hover >= 0 { self.control(self.hover); }
+        let minimum = brain.clamp(self.sea / WIDTH, 800.0 / HEIGHT, 1.0);
+        self.scale = brain.clamp(self.scale, minimum, 3.4);
+        if !m.inside || self.mx >= self.sea || self.hover >= 0 {
+            return m.pressed && self.hover == RESTART;
+        }
+        if self.dragging {
+            self.cx = wrap(self.cx + (old_x - self.mx) / self.scale, WIDTH);
+            self.cy = wrap(self.cy + (old_y - self.my) / self.scale, HEIGHT);
+        }
+        let x = wrap(self.cx + (self.mx - self.sea * 0.5) / self.scale, WIDTH);
+        let y = wrap(self.cy + (self.my - 400.0) / self.scale, HEIGHT);
+        if m.pressed {
+            if self.mode == OBSERVE {
+                let i = self.nearest(w, x, y, 10.0 + 9.0 / self.scale, false);
+                if i >= 0 { self.select(w, i, true); }
+                else { self.following = false; self.dragging = true; }
+            }
+            if self.mode == FEED { w.scatter(x, y, 45); self.feeding = true; }
+            if self.mode == HUNT {
+                let i = w.spawn(true, x, y, -1);
+                if i >= 0 { self.select(w, i, false); }
+            }
+        }
+        return false;
+    }
+
+    fn step(self, w: *World) {
+        if self.feeding && self.hover < 0 && self.mx < self.sea {
+            let x = wrap(self.cx + (self.mx - self.sea * 0.5) / self.scale, WIDTH);
+            let y = wrap(self.cy + (self.my - 400.0) / self.scale, HEIGHT);
+            w.scatter(x, y, 5);
+        }
+        life.tick(w);
+        if w.tick % HZ == 0 { self.sample(w); }
+    }
+
+    // Fixed simulation clock. A long pause in the window manager cannot
+    // force an unbounded number of catch-up steps.
+    fn update(self, w: *World, ms: int) {
+        let dt = math.clamp_i(ms, 0, 100);
+        if !self.paused {
+            self.elapsed += dt * HZ * self.speed;
+            while self.elapsed >= 1000 {
+                self.step(w);
+                self.elapsed -= 1000;
+            }
+            self.lag = 1.0 - self.elapsed as float * 0.001;
+        }
+        self.inspect(w);
+        if self.following && self.slot >= 0 {
+            let a = w.fish[self.slot];
+            let blend = 1.0 - math.exp(-dt as float * 0.008);
+            let dx = delta(a.x - a.dx * self.lag - self.cx, WIDTH);
+            let dy = delta(a.y - a.dy * self.lag - self.cy, HEIGHT);
+            self.cx = wrap(self.cx + dx * blend, WIDTH);
+            self.cy = wrap(self.cy + dy * blend, HEIGHT);
+        }
+    }
+}

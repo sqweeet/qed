@@ -1,0 +1,158 @@
+// Live population history and the exact network driving the selected fish.
+import draw { Canvas, FISH };
+import view { View, PANEL, HISTORY };
+import pond { World, GRAZERS, HZ };
+import brain;
+import std.math;
+
+const WHITE = 0xEFF9FD;
+const DIM = 0x90AABE;
+const FAINT = 0x243644;
+const AQUA = 0x57E9CB;
+const CORAL = 0xFF8365;
+
+fn chart(c: *Canvas, w: *World, v: *View, x: float) {
+    let seconds = w.tick / HZ;
+    let available = math.min_i(seconds, HISTORY - 1);
+    for i in 0..4 {
+        c.rect(x, 148.0 + 25.0 * i as float, 260.0, 1.0, 0.0, FAINT, 0.76);
+    }
+    for band in 0..2 {
+        let color = AQUA;
+        if band == 1 { color = CORAL; }
+        let px = x;
+        let py = 0.0;
+        for i in 0..(available + 1) {
+            let ago = available - i;
+            let n = v.past[(seconds - ago) % HISTORY + band * HISTORY];
+            let u = x + 258.0 * (1.0 - ago as float / 60.0);
+            let y = 223.0 - n as float * 75.0 / 3072.0;
+            if i > 0 { c.line(px, py, u, y, 2.0, color, 1.0); }
+            px = u;
+            py = y;
+        }
+        c.dot(px, py, 3.2, color, 1.0);
+    }
+    c.text("-60 с", x, 234.0, 12.0, DIM);
+    c.text("Сейчас", x + 218.0, 234.0, 12.0, DIM);
+}
+
+fn stat(c: *Canvas, x: float, y: float, label: str, value: int) {
+    let n = f"{value}";
+    c.text(label, x, y, 13.0, DIM);
+    c.text(n, x, y + 21.0, 20.0, WHITE);
+}
+
+fn population(c: *Canvas, w: *World, v: *View, x: float) {
+    c.text("Популяция", x, 30.0, 23.0, WHITE);
+    let total = w.grazers + w.hunters;
+    let count = f"{total}";
+    c.text(count, x + 207.0, 33.0, 19.0, DIM);
+    let grazers = w.grazers;
+    let hunters = w.hunters;
+    let green = f"{grazers}";
+    let red = f"{hunters}";
+    c.dot(x + 4.0, 80.0, 4.0, AQUA, 1.0);
+    c.text("Травоядные", x + 16.0, 75.0, 14.0, AQUA);
+    c.dot(x + 151.0, 80.0, 4.0, CORAL, 1.0);
+    c.text("Хищники", x + 163.0, 75.0, 14.0, CORAL);
+    c.text(green, x, 101.0, 32.0, WHITE);
+    c.text(red, x + 147.0, 101.0, 32.0, WHITE);
+    chart(c, w, v, x);
+    c.rect(x, 264.0, 260.0, 1.0, 0.0, FAINT, 1.0);
+    stat(c, x, 284.0, "Поколение", w.record);
+    stat(c, x + 101.0, 284.0, "Рождений", w.births);
+    stat(c, x + 201.0, 284.0, "Охот", w.kills);
+}
+
+fn signal(value: float) -> int {
+    if value < 0.0 { return CORAL; }
+    return AQUA;
+}
+
+fn neuron(c: *Canvas, x: float, y: float, value: float) {
+    let strength = brain.clamp(math.fabs(value), 0.0, 1.0);
+    c.dot(x, y, 6.2, 0x081321, 1.0);
+    c.ring(x, y, 4.8, 1.0, signal(value), 0.45 + strength * 0.55);
+    c.dot(x, y, 3.6, signal(value), 0.1 + strength * 0.9);
+}
+
+fn network(c: *Canvas, w: *World, slot: int, x: float) {
+    let net = w.brains;
+    let a = slot * brain.NODES;
+    let b = slot * brain.WEIGHTS;
+    c.text("Нейросеть", x, 573.0, 20.0, WHITE);
+    c.text("7   /   5   /   2", x + 187.0, 577.0, 13.0, DIM);
+    let inputs = ["Курс", "Вперед", "Цель", "Уход", "Угроза", "Энергия", "Смещение"];
+    let u = x + 74.0;
+    let v = x + 131.0;
+    let z = x + 188.0;
+    for j in 0..brain.HIDDEN {
+        let mid = 639.0 + j as float * 28.0;
+        for i in 0..brain.INPUTS {
+            let weight = net.weights[b + j * brain.INPUTS + i];
+            let strength = brain.clamp(math.fabs(weight * net.activity[a + i]), 0.0, 1.0);
+            c.line(u, 620.0 + i as float * 25.0, v, mid, 1.1 + strength, signal(weight), 0.17 + 0.65 * strength);
+        }
+        for k in 0..brain.OUTPUTS {
+            let weight = net.weights[b + 35 + k * brain.HIDDEN + j];
+            let strength = brain.clamp(math.fabs(weight * net.activity[a + 7 + j]), 0.0, 1.0);
+            c.line(v, mid, z, 671.0 + k as float * 48.0, 1.1 + strength, signal(weight), 0.23 + 0.68 * strength);
+        }
+    }
+    for i in 0..inputs.len {
+        let y = 620.0 + i as float * 25.0;
+        c.text(inputs[i], x, y - 4.5, 12.0, DIM);
+        neuron(c, u, y, net.activity[a + i]);
+    }
+    for j in 0..brain.HIDDEN { neuron(c, v, 639.0 + j as float * 28.0, net.activity[a + 7 + j]); }
+    neuron(c, z, 671.0, net.activity[a + 12]);
+    neuron(c, z, 719.0, net.activity[a + 13]);
+    c.text("Поворот", z + 13.0, 666.5, 12.0, WHITE);
+    c.text("Скорость", z + 13.0, 714.5, 12.0, WHITE);
+}
+
+fn panel(c: *Canvas, w: *World, v: *View) {
+    let x = v.sea + 24.0;
+    c.rect(v.sea, 0.0, PANEL, 800.0, 0.0, 0x091421, 1.0);
+    c.rect(v.sea, 0.0, 1.0, 800.0, 0.0, FAINT, 1.0);
+    population(c, w, v, x);
+    c.rect(v.sea, 342.0, PANEL, 1.0, 0.0, FAINT, 1.0);
+    let i = v.slot;
+    if i < 0 {
+        c.text("Водоем опустел", x, 375.0, 20.0, WHITE);
+        c.text("Нажми на Заново", x, 411.0, 15.0, DIM);
+        return;
+    }
+    let fish = w.fish[i];
+    let hue = fish.hue;
+    let color = AQUA;
+    let name = "Травоядное";
+    if i >= GRAZERS { hue += 2.0; name = "Хищник"; color = CORAL; }
+    let id = fish.id;
+    let gen = fish.generation;
+    let title = f"{name} #{id}";
+    let parent = fish.parent;
+    let size = 18.0;
+    if id >= 10000 { size = 16.0; }
+    c.text(title, x, 374.0, size, WHITE);
+    if parent == 0 {
+        c.text("Поколение 1", x, 401.0, 14.0, color);
+    } else {
+        let detail = f"Пок. {gen}   От #{parent}";
+        c.text(detail, x, 401.0, 14.0, color);
+    }
+    c.quad(FISH, x + 219.0, 394.0, 96.0, 66.0, 0, 1.0, -0.21, hue, id as float);
+    let fraction = brain.clamp(fish.energy / 1.95, 0.0, 1.0);
+    let percent = (fraction * 100.0) as int;
+    let energy = f"{percent}%";
+    c.text("Запас энергии", x, 438.0, 14.0, DIM);
+    c.text(energy, x + 222.0, 438.0, 14.0, WHITE);
+    c.rect(x, 462.0, 260.0, 6.0, 3.0, FAINT, 1.0);
+    if fraction > 0.01 { c.rect(x, 462.0, 260.0 * fraction, 6.0, 3.0, color, 1.0); }
+    stat(c, x, 488.0, "Возраст, с", (w.tick - fish.born) / HZ);
+    stat(c, x + 101.0, 488.0, "Съедено", fish.meals);
+    stat(c, x + 201.0, 488.0, "Детей", fish.children);
+    c.rect(x, 548.0, 260.0, 1.0, 0.0, FAINT, 1.0);
+    network(c, w, i, x);
+}

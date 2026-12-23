@@ -163,9 +163,18 @@ impl Device {
     }
 
     fn render(self, shader: Shader, vertex: str, fragment: str) -> RenderPipeline {
+        return self.render_pipeline(shader, vertex, fragment, 0);
+    }
+
+    // Source-over compositing with straight (unpremultiplied) fragment colors.
+    fn render_alpha(self, shader: Shader, vertex: str, fragment: str) -> RenderPipeline {
+        return self.render_pipeline(shader, vertex, fragment, 1);
+    }
+
+    fn render_pipeline(self, shader: Shader, vertex: str, fragment: str, alpha: int) -> RenderPipeline {
         let lib = self.lookup(shader.key, Kind.Shader);
         if lib == null { return RenderPipeline { key: invalid() }; }
-        let obj = metal.render(self.raw, lib, vertex, fragment);
+        let obj = metal.render(self.raw, lib, vertex, fragment, alpha);
         return RenderPipeline { key: self.keep(Kind.Render, obj) };
     }
 

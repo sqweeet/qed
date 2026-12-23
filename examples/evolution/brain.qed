@@ -1,0 +1,100 @@
+// One 7 -> 5 -> 2 network per animal. The last input is a constant bias.
+// Keep activations for the live inspector as well as the motor outputs.
+const INPUTS = 7;
+const HIDDEN = 5;
+const OUTPUTS = 2;
+const WEIGHTS = 45;
+const NODES = 14;
+
+struct Brains {
+    own weights: *float;
+    own activity: *float;
+    seed: int;
+}
+
+fn create(capacity: int, seed: int) -> *Brains
+    requires capacity > 0 && capacity <= 100000
+{
+    let weights = new float[capacity * WEIGHTS];
+    let activity = new float[capacity * NODES];
+    return new Brains { weights: weights, activity: activity, seed: seed & 4294967295 };
+}
+
+fn clamp(x: float, low: float, high: float) -> float {
+    if x < low { return low; }
+    if x > high { return high; }
+    return x;
+}
+
+// A cheap saturating activation with a signed output in (-1, 1).
+fn activate(x: float) -> float {
+    if x < 0.0 { return x / (1.0 - x); }
+    return x / (1.0 + x);
+}
+
+impl Brains {
+    fn unit(self) -> float {
+        self.seed = (1664525 * self.seed + 1013904223) & 4294967295;
+        return self.seed as float * 2.3283064365386963e-10;
+    }
+
+    fn noise(self) -> float {
+        return self.unit() + self.unit() - 1.0;
+    }
+
+    // Seed weak approach and avoidance reflexes. All connections, including
+    // these priors, can change when a new generation is born.
+    fn seed_network(self, index: int) {
+        let b = index * WEIGHTS;
+        let w = self.weights;
+        for j in 0..WEIGHTS { w[b + j] = self.noise() * 0.86; }
+        w[b] += 2.1;
+        w[b + 8] += 1.4;
+        w[b + 17] += 2.6;
+        w[b + 25] += 1.8;
+        w[b + 30] += 1.3;
+        w[b + 35] += 2.0;
+        w[b + 37] -= 2.3;
+        w[b + 41] += 1.1;
+        w[b + 43] += 1.7;
+        w[b + 44] += 0.65;
+    }
+
+    fn inherit(self, parent: int, child: int) {
+        let w = self.weights;
+        let a = parent * WEIGHTS;
+        let b = child * WEIGHTS;
+        for j in 0..WEIGHTS {
+            let weight = w[a + j];
+            if self.unit() < 0.16 { weight += self.noise() * 0.55; }
+            w[b + j] = clamp(weight, -4.0, 4.0);
+        }
+    }
+
+    // Inputs are target bearing, forward alignment, target proximity,
+    // danger bearing, danger level, energy and bias. Outputs steer and swim.
+    fn think(self, index: int, side: float, front: float, near: float,
+             danger: float, risk: float, energy: float) {
+        let x = self.activity;
+        let w = self.weights;
+        let a = index * NODES;
+        let b = index * WEIGHTS;
+        x[a] = side;
+        x[a + 1] = front;
+        x[a + 2] = near;
+        x[a + 3] = danger;
+        x[a + 4] = risk;
+        x[a + 5] = energy - 0.75;
+        x[a + 6] = 1.0;
+        for h in 0..HIDDEN {
+            let sum = 0.0;
+            for j in 0..INPUTS { sum += x[a + j] * w[b + h * INPUTS + j]; }
+            x[a + INPUTS + h] = activate(sum);
+        }
+        for k in 0..OUTPUTS {
+            let sum = 0.0;
+            for h in 0..HIDDEN { sum += x[a + INPUTS + h] * w[b + 35 + k * HIDDEN + h]; }
+            x[a + 12 + k] = activate(sum);
+        }
+    }
+}

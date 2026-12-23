@@ -1,0 +1,135 @@
+import pond { World, CAP, GRAZERS, TILE, COLS, ROWS, WIDTH, HEIGHT, delta, wrap };
+import std.math;
+import brain;
+
+struct Senses {
+    target: int; dx: float; dy: float; range2: float;
+    danger_x: float; danger_y: float; threat2: float;
+}
+
+// A vision radius is at most one tile. Query just nine buckets, including
+// across the seam of the toroidal habitat. Removed animals are skipped.
+fn sense(w: *World, index: int) -> Senses {
+    let a = w.fish;
+    let f = w.food;
+    let x = a[index].x;
+    let y = a[index].y;
+    let r2 = a[index].vision * a[index].vision;
+    let best = Senses { target: -1, dx: 0.0, dy: 0.0, range2: r2,
+        danger_x: 0.0, danger_y: 0.0, threat2: r2 };
+    let cx = (x / TILE) as int;
+    let cy = (y / TILE) as int;
+    for v in 0..3 {
+        let row = (cy + ROWS + v - 1) % ROWS;
+        for u in 0..3 {
+            let col = (cx + COLS + u - 1) % COLS;
+            let node = w.heads[row * COLS + col];
+            while node >= 0 {
+                let j = node;
+                node = w.next[j];
+                if j >= CAP {
+                    if index >= GRAZERS || !f[j - CAP].live { continue; }
+                    let dx = delta(f[j - CAP].x - x, WIDTH);
+                    let dy = delta(f[j - CAP].y - y, HEIGHT);
+                    let dist = dx * dx + dy * dy;
+                    if dist < best.range2 {
+                        best.target = j;
+                        best.dx = dx;
+                        best.dy = dy;
+                        best.range2 = dist;
+                    }
+                } else {
+                    if (index < GRAZERS) == (j < GRAZERS) { continue; }
+                    if a[j].energy <= 0.0 || a[j].born == w.tick { continue; }
+                    let dx = delta(a[j].x - x, WIDTH);
+                    let dy = delta(a[j].y - y, HEIGHT);
+                    let dist = dx * dx + dy * dy;
+                    if index >= GRAZERS && dist < best.range2 {
+                        best.target = j;
+                        best.dx = dx;
+                        best.dy = dy;
+                        best.range2 = dist;
+                    }
+                    if index < GRAZERS && dist < best.threat2 {
+                        best.danger_x = dx;
+                        best.danger_y = dy;
+                        best.threat2 = dist;
+                    }
+                }
+            }
+        }
+    }
+    return best;
+}
+
+fn swim(w: *World, i: int) {
+    let a = w.fish;
+    let me = a[i];
+    let s = sense(w, i);
+    let fx = math.cos(me.angle);
+    let fy = math.sin(me.angle);
+    let distance = math.sqrt(s.range2 + 0.01);
+    let danger = math.sqrt(s.threat2 + 0.01);
+    let near = brain.clamp(1.0 - distance / me.vision, 0.0, 1.0);
+    let risk = brain.clamp(1.0 - danger / me.vision, 0.0, 1.0);
+    let side = (fx * s.dy - fy * s.dx) / distance;
+    let front = (fx * s.dx + fy * s.dy) / distance;
+    let evade = (fx * s.danger_y - fy * s.danger_x) / danger;
+    let nets = w.brains;
+    nets.think(i, side, front, near, evade * risk * 2.0, risk, me.energy);
+    let turn = nets.activity[i * brain.NODES + 12];
+    let motor = nets.activity[i * brain.NODES + 13];
+    let angle = me.angle + 0.27 * turn + 0.012 * math.sin((w.tick + me.id) as float * 0.16);
+    let thrust = me.speed * (0.86 + motor * 0.46);
+    let step = 1.69 * thrust;
+    let cost = 0.00081 + 0.00069 * thrust * thrust + 0.000004 * me.vision;
+    let gain = 0.0;
+    let hunter = i >= GRAZERS;
+    if hunter {
+        step *= 1.35;
+        cost *= 1.63;
+        if s.target >= 0 && s.range2 < 196.0 && w.tick - me.last_meal > 66 {
+            w.remove(s.target);
+            w.kills += 1;
+            gain = 0.373;
+        }
+    } else {
+        if s.target >= CAP && s.range2 < 81.0 && w.tick - me.last_meal > 9 {
+            w.food[s.target - CAP].live = false;
+            w.grazed += 1;
+            gain = 0.185;
+        }
+    }
+    if gain > 0.0 {
+        a[i].last_meal = w.tick;
+        a[i].meals += 1;
+    }
+    let energy = me.energy + gain - cost;
+    if energy <= 0.0 || w.tick - me.born >= me.lifetime {
+        w.remove(i);
+        return;
+    }
+    a[i].turn = angle - me.angle;
+    a[i].angle = angle;
+    a[i].energy = brain.clamp(energy, 0.0, 1.95);
+    a[i].dx = math.cos(angle) * step;
+    a[i].dy = math.sin(angle) * step;
+    a[i].x = wrap(me.x + a[i].dx, WIDTH);
+    a[i].y = wrap(me.y + a[i].dy, HEIGHT);
+    if energy >= 1.55 && w.tick - me.born > 85 && w.tick - me.last_birth > 110 {
+        w.spawn(hunter, me.x - fx * 15.0, me.y - fy * 15.0, i);
+    }
+}
+
+fn tick(w: *World) {
+    w.tick += 1;
+    let rng = w.brains;
+    for k in 0..6 { w.scatter(rng.unit() * WIDTH, rng.unit() * HEIGHT, 6); }
+    w.index_entities();
+    // Alternate traversal order to avoid permanent priority for the same slots.
+    for j in 0..CAP {
+        let i = j;
+        if w.tick % 2 == 0 { i = CAP - 1 - j; }
+        if w.fish[i].energy > 0.0 && w.fish[i].born != w.tick { swim(w, i); }
+    }
+}

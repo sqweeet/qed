@@ -79,13 +79,22 @@ QGPUPipeline *qgpu_compute(QGPU *gpu, id<MTLLibrary> lib, const char *entry) {
     }
 }
 
-QGPUPipeline *qgpu_render(QGPU *gpu, id<MTLLibrary> lib, const char *vertex, const char *fragment) {
+QGPUPipeline *qgpu_render(QGPU *gpu, id<MTLLibrary> lib, const char *vertex, const char *fragment,
+                          int64_t alpha) {
     @autoreleasepool {
         MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor new] autorelease];
         desc.vertexFunction = function(gpu, lib, vertex, MTLFunctionTypeVertex);
         desc.fragmentFunction = function(gpu, lib, fragment, MTLFunctionTypeFragment);
         if (!desc.vertexFunction || !desc.fragmentFunction) return nil;
-        desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        MTLRenderPipelineColorAttachmentDescriptor *color = desc.colorAttachments[0];
+        color.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        if (alpha) {
+            color.blendingEnabled = YES;
+            color.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            color.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            color.sourceAlphaBlendFactor = MTLBlendFactorOne;
+            color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        }
         NSError *error = nil;
         MTLRenderPipelineReflection *info = nil;
         QGPUPipeline *p = [QGPUPipeline new];

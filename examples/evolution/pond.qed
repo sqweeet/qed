@@ -1,0 +1,173 @@
+// Fixed pools keep identities separate from storage slots. A newborn can
+// reuse a slot immediately but only joins the spatial index on the next tick.
+import brain;
+
+const GRAZERS = 3072;
+const HUNTERS = 320;
+const CAP = GRAZERS + HUNTERS;
+const PELLETS = 4096;
+const COLS = 40;
+const ROWS = 24;
+const CELLS = COLS * ROWS;
+const TILE = 96.0;
+const WIDTH = 3840.0;
+const HEIGHT = 2304.0;
+const HZ = 30;
+
+struct Animal {
+    x: float; y: float; angle: float;
+    dx: float; dy: float; turn: float;
+    energy: float; speed: float; vision: float; hue: float;
+    id: int; parent: int; generation: int;
+    born: int; lifetime: int; last_meal: int; last_birth: int;
+    meals: int; children: int;
+}
+
+struct Pellet { x: float; y: float; live: bool; }
+
+struct World {
+    own fish: *Animal;
+    own food: *Pellet;
+    own brains: *brain.Brains;
+    own free_ids: *int;
+    own heads: *int;
+    own next: *int;
+    tick: int; serial: int; grazers: int; hunters: int;
+    cursor: int; births: int; deaths: int; kills: int; grazed: int;
+    record: int;
+}
+
+fn wrap(x: float, limit: float) -> float {
+    if x < 0.0 { return x + limit; }
+    if x >= limit { return x - limit; }
+    return x;
+}
+
+fn delta(x: float, limit: float) -> float {
+    if x > limit * 0.5 { return x - limit; }
+    if x < -limit * 0.5 { return x + limit; }
+    return x;
+}
+
+fn empty(seed: int) -> *World {
+    let fish = new Animal[CAP];
+    let food = new Pellet[PELLETS];
+    let nets = brain.create(CAP, seed);
+    let ids = new int[CAP];
+    for i in 0..CAP { ids[i] = i; }
+    let heads = new int[CELLS];
+    let links = new int[CAP + PELLETS];
+    return new World {
+        fish: fish, food: food, brains: nets, free_ids: ids, heads: heads, next: links,
+        tick: 0, serial: 0, grazers: 0, hunters: 0, cursor: 0, births: 0,
+        deaths: 0, kills: 0, grazed: 0, record: 0
+    };
+}
+
+impl World {
+    fn feed(self, x: float, y: float) {
+        let k = self.cursor;
+        self.food[k] = Pellet { x: wrap(x, WIDTH), y: wrap(y, HEIGHT), live: true };
+        self.cursor = (k + 1) % PELLETS;
+    }
+
+    fn scatter(self, x: float, y: float, amount: int) {
+        let rng = self.brains;
+        for j in 0..amount {
+            self.feed(x + rng.noise() * 108.0, y + rng.noise() * 108.0);
+        }
+    }
+
+    fn reserve(self, hunter: bool) -> int {
+        if hunter {
+            if self.hunters >= HUNTERS { return -1; }
+            self.hunters += 1;
+            return self.free_ids[GRAZERS + self.hunters - 1];
+        }
+        if self.grazers >= GRAZERS { return -1; }
+        self.grazers += 1;
+        return self.free_ids[self.grazers - 1];
+    }
+
+    fn remove(self, slot: int) {
+        if self.fish[slot].energy <= 0.0 { return; }
+        self.fish[slot].energy = 0.0;
+        self.deaths += 1;
+        if slot >= GRAZERS {
+            self.hunters -= 1;
+            self.free_ids[GRAZERS + self.hunters] = slot;
+        } else {
+            self.grazers -= 1;
+            self.free_ids[self.grazers] = slot;
+        }
+    }
+
+    // A negative parent denotes a founder. Reproduction always costs the
+    // parent energy and partitions the remainder between parent and child.
+    fn spawn(self, hunter: bool, x: float, y: float, parent: int) -> int {
+        let i = self.reserve(hunter);
+        if i < 0 { return -1; }
+        let rng = self.brains;
+        for k in 0..brain.NODES { rng.activity[i * brain.NODES + k] = 0.0; }
+        let a = self.fish;
+        self.serial += 1;
+        let animal = Animal {
+            x: wrap(x, WIDTH), y: wrap(y, HEIGHT), angle: rng.unit() * 6.283185307,
+            dx: 0.0, dy: 0.0, turn: 0.0,
+            energy: 0.66 + 0.60 * rng.unit(), speed: 0.8 + 0.4 * rng.unit(),
+            vision: 61.0 + rng.unit() * 34.0, hue: rng.unit(),
+            id: self.serial, parent: 0, generation: 1,
+            born: self.tick, lifetime: 900 + (rng.unit() * 690.0) as int,
+            last_meal: -1000, last_birth: -1000, meals: 0, children: 0
+        };
+        if parent >= 0 {
+            let p = a[parent];
+            animal.generation = p.generation + 1;
+            animal.parent = p.id;
+            animal.speed = brain.clamp(p.speed + 0.09 * rng.noise(), 0.65, 1.45);
+            animal.vision = brain.clamp(p.vision + 6.0 * rng.noise(), 35.0, TILE);
+            animal.hue = wrap(p.hue + 0.06 * rng.noise(), 1.0);
+            animal.energy = (p.energy - 0.10) * 0.46;
+            a[parent].energy -= animal.energy + 0.10;
+            a[parent].children += 1;
+            a[parent].last_birth = self.tick;
+            rng.inherit(parent, i);
+            self.births += 1;
+        } else {
+            rng.seed_network(i);
+        }
+        if animal.generation > self.record { self.record = animal.generation; }
+        a[i] = animal;
+        return i;
+    }
+
+    fn seed(self) {
+        let rng = self.brains;
+        for i in 0..1670 {
+            self.spawn(i >= 1550, rng.unit() * WIDTH, rng.unit() * HEIGHT, -1);
+        }
+        for i in 0..220 {
+            self.scatter(rng.unit() * WIDTH, rng.unit() * HEIGHT, 14);
+        }
+    }
+
+    fn link(self, index: int, x: float, y: float) {
+        let col = (x / TILE) as int;
+        let row = (y / TILE) as int;
+        let k = row * COLS + col;
+        self.next[index] = self.heads[k];
+        self.heads[k] = index;
+    }
+
+    fn index_entities(self) {
+        for k in 0..CELLS { self.heads[k] = -1; }
+        let a = self.fish;
+        for i in 0..CAP {
+            if a[i].energy > 0.0 { self.link(i, a[i].x, a[i].y); }
+        }
+        let f = self.food;
+        for j in 0..PELLETS {
+            if f[j].live { self.link(CAP + j, f[j].x, f[j].y); }
+        }
+    }
+}

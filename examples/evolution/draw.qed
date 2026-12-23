@@ -1,0 +1,131 @@
+// One Metal draw for the entire frame. Each entry expands into two triangles
+// in the vertex shader. Screen coordinates are in points from the top left.
+import gpu;
+import std.fs;
+import std.math;
+
+extern "evo_font" fn font(dst: ptr, count: int) -> int;
+
+const MAX_QUADS = 9600;
+const STRIDE = 12;
+const GLYPHS = 192;
+const WATER = 0;
+const PELLET = 1;
+const FISH = 2;
+const BOX = 3;
+const RING = 4;
+const LETTER = 5;
+const SEGMENT = 6;
+const PLAY = 7;
+
+struct Canvas {
+    pipeline: gpu.RenderPipeline;
+    buffers: gpu.Buffer[];
+    data: float[];
+    frame: float[];
+    own widths: *float;
+    count: int;
+}
+
+fn canvas(d: *gpu.Device) -> *Canvas {
+    let path = "examples/evolution/scene.metal";
+    if !fs.exists(path) { path = "scene.metal"; }
+    let lib = d.shader_file(path);
+    let pipeline = d.render_alpha(lib, "place", "paint");
+    let atlas = make float[GLYPHS * 4097];
+    assert(font(atlas.ptr as ptr, atlas.len) != 0, "failed to load system font");
+    let widths = new float[GLYPHS];
+    for i in 0..GLYPHS { widths[i] = atlas[i]; }
+    let data = make float[MAX_QUADS * STRIDE];
+    let frame = make float[8];
+    let buffers = [d.zeros(data.len), d.zeros(frame.len), d.buffer(atlas)];
+    return new Canvas {
+        pipeline: pipeline, buffers: buffers, data: data, frame: frame, widths: widths, count: 0
+    };
+}
+
+impl Canvas {
+    fn start(self, span: float, seconds: float, cx: float, cy: float, scale: float, sea: float) {
+        let f = self.frame;
+        assert(f.len == 8, "frame layout");
+        f[0] = span;
+        f[1] = seconds;
+        f[2] = cx;
+        f[3] = cy;
+        f[4] = scale;
+        f[5] = sea;
+        self.count = 0;
+        self.quad(WATER, sea * 0.5, 400.0, sea, 800.0, 0, 1.0, 0.0, 0.0, 0.0);
+    }
+
+    fn submit(self, d: *gpu.Device, surface: gpu.Surface) -> bool {
+        let b = self.buffers;
+        assert(b.len == 3, "scene buffers");
+        return d.write(b[0], self.data) && d.write(b[1], self.frame)
+            && d.draw(surface, self.pipeline, b, self.count * 6);
+    }
+
+    fn quad(self, kind: int, x: float, y: float, w: float, h: float,
+            rgb: int, opacity: float, a: float, b: float, c: float) {
+        let index = self.count;
+        assert(index >= 0 && index < MAX_QUADS, "scene capacity");
+        let offset = index * STRIDE;
+        let p = self.data;
+        assert(p.len == MAX_QUADS * STRIDE, "command buffer layout");
+        p[offset] = x;
+        p[offset + 1] = y;
+        p[offset + 2] = w;
+        p[offset + 3] = h;
+        p[offset + 4] = kind as float;
+        p[offset + 5] = rgb as float;
+        p[offset + 6] = opacity;
+        p[offset + 7] = a;
+        p[offset + 8] = b;
+        p[offset + 9] = c;
+        self.count += 1;
+    }
+
+    fn rect(self, x: float, y: float, w: float, h: float, radius: float, rgb: int, alpha: float) {
+        self.quad(BOX, x + w * 0.5, y + h * 0.5, w, h, rgb, alpha, radius, 0.0, 0.0);
+    }
+
+    fn dot(self, x: float, y: float, radius: float, rgb: int, alpha: float) {
+        self.quad(BOX, x, y, radius * 2.0, radius * 2.0, rgb, alpha, radius, 0.0, 0.0);
+    }
+
+    fn ring(self, x: float, y: float, r: float, thickness: float, rgb: int, alpha: float) {
+        self.quad(RING, x, y, r * 2.0, r * 2.0, rgb, alpha, thickness, 0.0, 0.0);
+    }
+
+    fn line(self, x: float, y: float, u: float, v: float, width: float, rgb: int, alpha: float) {
+        let dx = u - x;
+        let dy = v - y;
+        let length = math.sqrt(dx * dx + dy * dy);
+        if length > 0.001 {
+            self.quad(SEGMENT, (x + u) * 0.5, (y + v) * 0.5, length + width, width,
+                      rgb, alpha, dx / length, dy / length, 0.0);
+        }
+    }
+
+    // The atlas contains ASCII and the contiguous Cyrillic range А..я.
+    fn text(self, label: str, x: float, y: float, size: float, color: int) {
+        let p = label as *u8;
+        let j = 0;
+        let left = x;
+        let factor = size / 44.0;
+        while j < label.len {
+            let code = p[j] as int;
+            j += 1;
+            if code >= 128 && j < label.len {
+                code = (code & 31) * 64 + (p[j] as int & 63) - 1040 + 128;
+                j += 1;
+            }
+            if code < 32 || code >= GLYPHS { code = 63; }
+            if code != 32 {
+                self.quad(LETTER, left + 28.0 * factor, y + 15.0 * factor,
+                          64.0 * factor, 64.0 * factor, color, 1.0, code as float, 0.0, 0.0);
+            }
+            left += self.widths[code] * size;
+        }
+    }
+}

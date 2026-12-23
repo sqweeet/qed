@@ -1,0 +1,162 @@
+import pond { World, CAP, GRAZERS, PELLETS, WIDTH, HEIGHT, HZ, delta };
+import view { View, PANEL, OBSERVE, FEED, HUNT, PAUSE, SLOW, MEDIUM, FAST, IN, OUT, RESTART };
+import draw { Canvas, PELLET, FISH, PLAY };
+import inspector { panel, WHITE, AQUA, CORAL, DIM };
+import brain;
+import std.math;
+
+const GLASS = 0x071522;
+const LIME = 0xD5FA77;
+
+fn water(c: *Canvas, w: *World, v: *View) {
+    let zoom = v.scale;
+    let cx = v.sea * 0.5;
+    let t = (w.tick as float - v.lag) / HZ as float;
+    c.start(v.sea + PANEL, t, v.cx, v.cy, zoom, v.sea);
+    let food = w.food;
+    let dot = 3.2 + 11.0 * zoom;
+    for i in 0..PELLETS {
+        if !food[i].live { continue; }
+        let x = cx + delta(food[i].x - v.cx, WIDTH) * zoom;
+        let y = 400.0 + delta(food[i].y - v.cy, HEIGHT) * zoom;
+        if x < -dot || x > v.sea + dot || y < -dot || y > 800.0 + dot { continue; }
+        c.quad(PELLET, x, y, dot, dot, 0, 1.0, i as float, 0.0, 0.0);
+    }
+    let a = w.fish;
+    let margin = zoom * 40.0;
+    for i in 0..CAP {
+        if a[i].energy <= 0.0 { continue; }
+        let x = cx + delta(a[i].x - a[i].dx * v.lag - v.cx, WIDTH) * zoom;
+        let y = 400.0 + delta(a[i].y - a[i].dy * v.lag - v.cy, HEIGHT) * zoom;
+        if x < -margin || x > v.sea + margin || y < -margin || y > 800.0 + margin { continue; }
+        let hue = a[i].hue;
+        let size = 25.0 + 7.0 * a[i].energy;
+        if i >= GRAZERS { size *= 1.65; hue += 2.0; }
+        let age = (w.tick - a[i].born) as float;
+        size *= zoom * brain.clamp(0.68 + age / 160.0, 0.68, 1.0);
+        let flash = brain.clamp(1.0 - (w.tick - a[i].last_meal) as float / 10.0, 0.0, 1.0);
+        let angle = a[i].angle - a[i].turn * v.lag;
+        c.quad(FISH, x, y, size, size * 0.69, 0, 1.0 - flash, angle, hue, a[i].id as float);
+        if i == v.slot {
+            let r = 10.0 + size * 0.5 + math.sin(3.0 * t);
+            c.ring(x, y, r, 1.3, WHITE, 0.88);
+            c.ring(x, y, r + 4.0, 1.0, WHITE, 0.28);
+            c.dot(x, y - r - 4.0, 2.7, WHITE, 1.0);
+        }
+    }
+    if v.mode != OBSERVE && v.hover < 0 && v.mx > 0.0 && v.mx < v.sea {
+        let color = LIME;
+        if v.mode == HUNT { color = CORAL; }
+        c.ring(v.mx, v.my, 23.0, 1.0, color, 0.8);
+    }
+}
+
+fn clock_label(seconds: int) -> str {
+    let minutes = seconds / 60;
+    let secs = seconds % 60;
+    let a = "";
+    let b = "";
+    if minutes < 10 { a = "0"; }
+    if secs < 10 { b = "0"; }
+    return f"{a}{minutes}:{b}{secs}";
+}
+
+// A double helix made from the same geometry used by the neural inspector.
+fn brand(c: *Canvas, x: float, y: float) {
+    for j in 0..9 {
+        let k = j as float;
+        let a = math.cos(k * 0.62) * 9.2;
+        let b = math.cos((k + 1.0) * 0.62) * 9.2;
+        let u = x + k * 2.2;
+        let v = y + k * 3.7;
+        if j % 2 == 0 { c.line(u - a, v + a * 0.5, u + a, v - a * 0.5, 1.6, AQUA, 0.63); }
+        c.line(u - a, v + a * 0.5, u + 2.2 - b, v + 3.7 + b * 0.5, 3.0, AQUA, 1.0);
+        c.line(u + a, v - a * 0.5, u + 2.2 + b, v + 3.7 - b * 0.5, 3.0, WHITE, 1.0);
+    }
+}
+
+fn header(c: *Canvas, w: *World, v: *View) {
+    c.rect(26.0, 26.0, 284.0, 54.0, 17.0, GLASS, 0.90);
+    brand(c, 49.0, 36.0);
+    c.text("Evolution", 87.0, 42.0, 28.0, WHITE);
+    c.rect(220.0, 40.0, 1.0, 26.0, 0.0, DIM, 0.36);
+    let time = clock_label(w.tick / HZ);
+    c.text(time, 236.0, 46.0, 17.0, AQUA);
+    let x = v.sea - 126.0;
+    let back = GLASS;
+    if v.hover == RESTART { back = 0x254254; }
+    c.rect(x, 27.0, 100.0, 42.0, 13.0, back, 0.93);
+    c.text("Заново", x + 23.0, 42.0, 15.0, WHITE);
+}
+
+fn button(c: *Canvas, v: *View, x: float, width: float, action: int, selected: bool) {
+    if selected { c.rect(x, 721.0, width, 42.0, 11.0, 0x20504F, 1.0); }
+    else if v.hover == action { c.rect(x, 721.0, width, 42.0, 11.0, 0x203849, 1.0); }
+}
+
+fn rate(c: *Canvas, v: *View, x: float, action: int, speed: int, label: str) {
+    let active = v.speed == speed && !v.paused;
+    button(c, v, x, 39.0, action, active);
+    let color = WHITE;
+    if active { color = AQUA; }
+    c.text(label, x + 10.0, 736.0, 15.0, color);
+}
+
+fn hint(c: *Canvas, v: *View, x: float) {
+    if v.hover == OBSERVE {
+        c.rect(x, 668.0, 367.0, 34.0, 11.0, GLASS, 0.94);
+        c.text("Нажми на рыбу для слежения или тяни за воду", x + 15.0, 680.0, 14.0, WHITE);
+    } else if v.hover == FEED {
+        c.rect(x + 46.0, 668.0, 255.0, 34.0, 11.0, GLASS, 0.94);
+        c.text("Удерживай мышь для кормления", x + 61.0, 680.0, 14.0, WHITE);
+    } else if v.hover == HUNT {
+        c.rect(x + 126.0, 668.0, 282.0, 34.0, 11.0, GLASS, 0.94);
+        c.text("Нажми на воду, чтобы выпустить рыбу", x + 141.0, 680.0, 14.0, WHITE);
+    } else if v.following {
+        c.rect(x + 217.0, 668.0, 174.0, 34.0, 11.0, GLASS, 0.94);
+        c.dot(x + 235.0, 685.0, 3.5, AQUA, 1.0);
+        c.text("Слежение за семьей", x + 248.0, 680.0, 13.0, WHITE);
+    }
+}
+
+fn toolbar(c: *Canvas, v: *View) {
+    let x = v.toolbar();
+    hint(c, v, x);
+    c.rect(x - 1.0, 711.0, 610.0, 62.0, 20.0, 0x6FA4B6, 0.33);
+    c.rect(x, 712.0, 608.0, 60.0, 19.0, GLASS, 0.97);
+    button(c, v, x + 9.0, 108.0, OBSERVE, v.mode == OBSERVE);
+    button(c, v, x + 119.0, 91.0, FEED, v.mode == FEED);
+    button(c, v, x + 212.0, 112.0, HUNT, v.mode == HUNT);
+    c.ring(x + 32.0, 742.0, 8.0, 1.6, AQUA, 1.0);
+    c.dot(x + 32.0, 742.0, 3.2, AQUA, 1.0);
+    c.text("Обзор", x + 51.0, 736.0, 16.0, WHITE);
+    c.dot(x + 142.0, 737.0, 3.2, LIME, 1.0);
+    c.dot(x + 137.0, 746.0, 2.6, LIME, 1.0);
+    c.dot(x + 147.0, 746.0, 3.1, LIME, 1.0);
+    c.text("Корм", x + 159.0, 736.0, 16.0, WHITE);
+    c.quad(FISH, x + 234.0, 742.0, 31.0, 22.0, 0, 1.0, -0.2, 2.42, 4.0);
+    c.text("Хищник", x + 253.0, 736.0, 16.0, WHITE);
+    c.rect(x + 330.0, 728.0, 1.0, 28.0, 0.0, DIM, 0.3);
+    button(c, v, x + 338.0, 42.0, PAUSE, false);
+    if v.paused { c.quad(PLAY, x + 360.0, 742.0, 14.0, 16.0, AQUA, 1.0, 0.0, 0.0, 0.0); }
+    else {
+        c.rect(x + 353.0, 734.0, 4.0, 16.0, 1.0, WHITE, 1.0);
+        c.rect(x + 361.0, 734.0, 4.0, 16.0, 1.0, WHITE, 1.0);
+    }
+    rate(c, v, x + 382.0, SLOW, 1, "1x");
+    rate(c, v, x + 423.0, MEDIUM, 3, "3x");
+    rate(c, v, x + 464.0, FAST, 8, "8x");
+    c.rect(x + 511.0, 728.0, 1.0, 28.0, 0.0, DIM, 0.3);
+    button(c, v, x + 518.0, 40.0, OUT, false);
+    button(c, v, x + 561.0, 39.0, IN, false);
+    c.rect(x + 531.0, 741.0, 14.0, 2.0, 1.0, WHITE, 1.0);
+    c.rect(x + 573.0, 741.0, 14.0, 2.0, 1.0, WHITE, 1.0);
+    c.rect(x + 579.0, 735.0, 2.0, 14.0, 1.0, WHITE, 1.0);
+}
+
+fn paint(c: *Canvas, w: *World, v: *View) {
+    water(c, w, v);
+    header(c, w, v);
+    toolbar(c, v);
+    panel(c, w, v);
+}

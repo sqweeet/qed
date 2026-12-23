@@ -10,6 +10,7 @@ qedc run examples/gpu/main.qed                # animated wave, Esc or Cmd-W to c
 qedc run examples/gpu/main.qed -- --frames 60
 qedc run examples/gpu/binary.qed              # interactive particle disks
 qedc run examples/gpu/binary.qed -- --stress --frames 480
+qedc run examples/evolution/main.qed         # interactive ecosystem
 qedc test packages/gpu/tests.qed --strict     # GPU tests without a window
 qedc test examples/gpu/binary.qed --strict    # simulate a click and inspect GPU output
 ```
@@ -71,6 +72,7 @@ if !d.draw(surface, mesh, bindings, COLUMNS * ROWS * 6) { break; }
 | --- | --- |
 | `shader(source)`, `shader_file(path)` | Compile MSL from a string or a file relative to the working directory. |
 | `compute(shader, entry)`, `render(shader, vertex, fragment)` | Build a typed pipeline once and reuse it. |
+| `render_alpha(shader, vertex, fragment)` | Composite triangles in draw order using source-over blending. Return straight (unpremultiplied) RGBA from the fragment shader. |
 | `buffer(values)`, `zeros(count)` | Allocate a positive number of 32-bit floats. Upload converts QED `float` (64-bit) to Metal `float` (32-bit). |
 | `write(buffer, values)`, `read(buffer, values)` | Transfer a whole `float[]` of matching length. Read waits for queued work and converts back to 64-bit. |
 | `dispatch(pipeline, buffers, threads)` | Submit exactly `threads` invocations on a one-dimensional grid. |
@@ -78,6 +80,8 @@ if !d.draw(surface, mesh, bindings, COLUMNS * ROWS * 6) { break; }
 | `set_title(window, title)` | Update an open window's title. Returns false on error. |
 | `offscreen(width, height)`, `read_pixels(surface, rgba)` | Draw without a window. Read a rendered surface into a `u8[]` of exactly `width * height * 4` bytes in RGBA order, top row first. |
 | `clear_color(r, g, b, a)`, `draw(surface, pipeline, buffers, vertices)` | Clear the surface and draw a triangle list. A window presents automatically. The default clear color is opaque black. |
+
+The [Evolution example](../../examples/evolution/README.md) batches the water, fish, chart and text into one triangle list. It uses `render_alpha` to draw fins, highlights and glyph coverage over the background.
 
 ## Interactive particles
 
