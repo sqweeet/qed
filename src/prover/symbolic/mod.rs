@@ -51,6 +51,13 @@ pub(super) struct SymState {
     /// Symbolic field facts keyed by `(object_identity, field_offset)`.
     /// All aliases of the same pointer carry the same object identity.
     pub fields: HashMap<(usize, usize), SymVal>,
+    /// Conservative may-alias relation between abstract object identities.
+    /// Distinct function parameters, nested pointer fields, and branch merges
+    /// can point at the same runtime object. New allocations are fresh.
+    pub aliases: HashMap<usize, HashSet<usize>>,
+    /// Object identities definitely created by an allocation inside the
+    /// current function/summary (fresh relative to entry parameters).
+    pub fresh_objs: HashSet<usize>,
 }
 
 impl SymState {
@@ -63,6 +70,60 @@ impl SymState {
             known_null: HashSet::new(),
             non_null: HashSet::new(),
             fields: HashMap::new(),
+            aliases: HashMap::new(),
+            fresh_objs: HashSet::new(),
+        }
+    }
+
+    pub(super) fn add_may_alias(&mut self, a: usize, b: usize) {
+        if a == b {
+            return;
+        }
+        self.aliases.entry(a).or_default().insert(b);
+        self.aliases.entry(b).or_default().insert(a);
+    }
+
+    pub(super) fn may_alias(&self, a: usize, b: usize) -> bool {
+        a == b || self.aliases.get(&a).map_or(false, |s| s.contains(&b))
+    }
+
+    pub(super) fn alias_group(&self, obj: usize) -> Vec<usize> {
+        let mut group = vec![obj];
+        if let Some(set) = self.aliases.get(&obj) {
+            group.extend(set.iter().copied());
+        }
+        group.sort_unstable();
+        group.dedup();
+        group
+    }
+
+    /// Writing one field through `obj` may change the same offset of every
+    /// object in its possible-alias group. Facts become explicitly unknown.
+    pub(super) fn invalidate_alias_fields_except(&mut self, obj: usize, offset: usize) {
+        for alias in self.alias_group(obj) {
+            if alias != obj {
+                self.fields.insert((alias, offset), SymVal::Opaque);
+            }
+        }
+    }
+
+    pub(super) fn invalidate_alias_group_fields(&mut self, obj: usize) {
+        let group = self.alias_group(obj);
+        let keys: Vec<(usize, usize)> = self
+            .fields
+            .keys()
+            .filter(|(o, _)| group.contains(o))
+            .copied()
+            .collect();
+        for key in keys {
+            self.fields.insert(key, SymVal::Opaque);
+        }
+    }
+
+    pub(super) fn invalidate_all_fields(&mut self) {
+        let keys: Vec<(usize, usize)> = self.fields.keys().copied().collect();
+        for key in keys {
+            self.fields.insert(key, SymVal::Opaque);
         }
     }
 
@@ -89,6 +150,24 @@ impl SymState {
             other => self.path_conds.push(other),
         }
     }
+}
+
+pub(super) fn collect_entry_objs(state: &SymState) -> Vec<usize> {
+    let mut set = HashSet::new();
+    for val in state.env.values() {
+        if let SymVal::Obj(obj) = val {
+            set.insert(*obj);
+        }
+    }
+    for ((obj, _), val) in &state.fields {
+        set.insert(*obj);
+        if let SymVal::Obj(child) = val {
+            set.insert(*child);
+        }
+    }
+    let mut out: Vec<usize> = set.into_iter().collect();
+    out.sort_unstable();
+    out
 }
 
 pub(crate) fn verify_function(
@@ -123,6 +202,14 @@ pub(crate) fn verify_function(
     for (pname, slot, pty) in &func.params {
         let val = verifier.fresh_sym_for_type(pname.clone(), pty, &mut state);
         state.env.insert(*slot, val);
+    }
+    // Distinct formal parameters (and pointers loaded from their fields) are
+    // not automatically unique. Only fresh allocations are known disjoint.
+    let entry_objs = collect_entry_objs(&state);
+    for i in 0..entry_objs.len() {
+        for j in (i + 1)..entry_objs.len() {
+            state.add_may_alias(entry_objs[i], entry_objs[j]);
+        }
     }
 
     for req in &func.requires {
@@ -310,6 +397,7 @@ impl<'a> FnVerifier<'a> {
                 let mut then_eqs: Vec<Form> = Vec::new();
                 let mut else_eqs: Vec<Form> = Vec::new();
                 let mut changed_lin_count = 0usize;
+                let mut obj_merges: Vec<(usize, usize, usize, bool)> = Vec::new();
 
                 for slot in all_slots {
                     let tval = then_s.env.get(&slot);
@@ -331,6 +419,14 @@ impl<'a> FnVerifier<'a> {
                             .cloned()
                             .unwrap_or_else(|| format!("__slot_{}", slot));
                         let slot_ty = self.slot_types.get(slot).cloned().unwrap_or(Type::Void);
+                        let branch_objs = match (tval, eval) {
+                            (Some(SymVal::Obj(a)), Some(SymVal::Obj(b))) => Some((
+                                *a,
+                                *b,
+                                then_s.fresh_objs.contains(a) && else_s.fresh_objs.contains(b),
+                            )),
+                            _ => None,
+                        };
                         let fresh_val = self.fresh_sym_for_type(name, &slot_ty, state);
                         if let (
                             SymVal::Lin(ref new_l),
@@ -351,6 +447,11 @@ impl<'a> FnVerifier<'a> {
                                     Box::new(Form::Le(LinIneq { expr: d2 })),
                                 ));
                             }
+                        }
+                        if let (SymVal::Obj(new_obj), Some((a, b, fresh))) =
+                            (&fresh_val, branch_objs)
+                        {
+                            obj_merges.push((*new_obj, a, b, fresh));
                         }
                         state.env.insert(slot, fresh_val);
                     }
@@ -388,17 +489,77 @@ impl<'a> FnVerifier<'a> {
                     .copied()
                     .collect();
 
+                // Merge possible-alias facts and opaque/unknown state.
+                state.has_opaque_assumption = then_s.has_opaque_assumption
+                    || else_s.has_opaque_assumption
+                    || state.has_opaque_assumption;
+                let mut merged_aliases: HashMap<usize, HashSet<usize>> = HashMap::new();
+                for map in [&then_s.aliases, &else_s.aliases] {
+                    for (&obj, set) in map {
+                        merged_aliases
+                            .entry(obj)
+                            .or_default()
+                            .extend(set.iter().copied());
+                    }
+                }
+                state.aliases = merged_aliases;
+                state.fresh_objs = then_s
+                    .fresh_objs
+                    .intersection(&else_s.fresh_objs)
+                    .copied()
+                    .collect();
+
                 // Merge object field facts: keep only values identical on both branches;
-                // incompatible or missing facts are invalidated.
+                // incompatible or missing facts become explicitly unknown.
                 let mut merged_fields = HashMap::new();
-                for (key, tval) in &then_s.fields {
-                    if let Some(eval) = else_s.fields.get(key) {
-                        if symval_structurally_eq(tval, eval) {
-                            merged_fields.insert(*key, tval.clone());
+                let mut field_keys: Vec<(usize, usize)> = then_s
+                    .fields
+                    .keys()
+                    .chain(else_s.fields.keys())
+                    .copied()
+                    .collect::<HashSet<(usize, usize)>>()
+                    .into_iter()
+                    .collect();
+                field_keys.sort_unstable();
+                for key in field_keys {
+                    match (then_s.fields.get(&key), else_s.fields.get(&key)) {
+                        (Some(tval), Some(eval)) if symval_structurally_eq(tval, eval) => {
+                            merged_fields.insert(key, tval.clone());
+                        }
+                        _ => {
+                            merged_fields.insert(key, SymVal::Opaque);
                         }
                     }
                 }
                 state.fields = merged_fields;
+                for (new_obj, a, b, fresh) in obj_merges {
+                    let mut neighbors = HashSet::new();
+                    neighbors.insert(a);
+                    neighbors.insert(b);
+                    for src in [&then_s.aliases, &else_s.aliases] {
+                        if let Some(set) = src.get(&a) {
+                            neighbors.extend(set.iter().copied());
+                        }
+                        if let Some(set) = src.get(&b) {
+                            neighbors.extend(set.iter().copied());
+                        }
+                    }
+                    for n in neighbors {
+                        state.add_may_alias(new_obj, n);
+                    }
+                    if fresh {
+                        state.fresh_objs.insert(new_obj);
+                    }
+                    let mut offsets = HashSet::new();
+                    for ((o, off), _) in then_s.fields.iter().chain(else_s.fields.iter()) {
+                        if *o == a || *o == b {
+                            offsets.insert(*off);
+                        }
+                    }
+                    for off in offsets {
+                        state.fields.insert((new_obj, off), SymVal::Opaque);
+                    }
+                }
             }
         }
     }

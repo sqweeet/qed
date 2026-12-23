@@ -558,11 +558,12 @@ impl<'a> FnVerifier<'a> {
                 for a in args.iter_mut() {
                     self.eval_expr(a, state)?;
                 }
-                state.fields.clear();
+                state.invalidate_all_fields();
                 Ok(SymVal::Opaque)
             }
             TExprKind::NewStruct { field_inits, .. } => {
                 let obj = self.fresh_sym("__obj_new".to_string());
+                state.fresh_objs.insert(obj);
                 for (offset, _, fexpr) in field_inits.iter_mut() {
                     let val = self.eval_expr(fexpr, state)?;
                     state.fields.insert((obj, *offset), val);
@@ -878,20 +879,9 @@ impl<'a> FnVerifier<'a> {
         }
         let summary = self.summaries.get(callee_key).cloned();
         let Some(callee) = self.registry.get(callee_key).cloned() else {
-            for av in &arg_vals {
-                if let SymVal::Obj(obj) = av {
-                    state.fields.retain(|(o, _), _| o != obj);
-                }
-            }
+            super::summary::invalidate_call_args(state, &arg_vals);
             return Ok(SymVal::Opaque);
         };
-        if callee.is_extern || summary.is_none() {
-            for av in &arg_vals {
-                if let SymVal::Obj(obj) = av {
-                    state.fields.retain(|(o, _), _| o != obj);
-                }
-            }
-        }
 
         let mut call_env = HashMap::new();
         for (idx, av) in arg_vals.iter().enumerate() {
@@ -905,13 +895,23 @@ impl<'a> FnVerifier<'a> {
             known_null: HashSet::new(),
             non_null: HashSet::new(),
             fields: state.fields.clone(),
+            aliases: state.aliases.clone(),
+            fresh_objs: state.fresh_objs.clone(),
         };
 
         for req in &callee.requires {
             let goal = self.eval_bool_pure(&req.expr, &call_state);
             let mut needs_rt = false;
             let kind = format!("call requires {}", callee.display_name);
-            self.check_obligation(&kind, &req.raw_text, span, state, &goal, &mut needs_rt, "E0402")?;
+            self.check_obligation(
+                &kind,
+                &req.raw_text,
+                span,
+                state,
+                &goal,
+                &mut needs_rt,
+                "E0402",
+            )?;
             if needs_rt {
                 // Keep the contract expression in callee parameter-slot form; the
                 // memory lowering pass substitutes the once-evaluated argument temps.
@@ -925,13 +925,40 @@ impl<'a> FnVerifier<'a> {
             }
         }
 
-        let ret_struct = matches!(ret_ty, Type::Pointer(inner) if matches!(inner.as_ref(), Type::Struct(_, _)));
+        let selected = if callee.is_extern {
+            None
+        } else {
+            summary.as_ref().and_then(|s| {
+                super::summary::select_scenario(s, state, &arg_vals).map(|sc| (s, sc))
+            })
+        };
+
+        let ret_struct = matches!(
+            ret_ty,
+            Type::Pointer(inner) if matches!(inner.as_ref(), Type::Struct(_, _))
+        );
+        let snapshot = state.clone();
         let mut ret_obj: Option<usize> = None;
         let ret_val = if ret_struct {
-            if let Some(s) = &summary {
-                if s.return_fields.is_some() {
+            if let Some((_, scenario)) = selected {
+                if let Some(pidx) = scenario.return_param {
+                    match arg_vals.get(pidx) {
+                        Some(val @ SymVal::Obj(obj)) => {
+                            ret_obj = Some(*obj);
+                            val.clone()
+                        }
+                        _ => SymVal::Opaque,
+                    }
+                } else if let Some(fields) = &scenario.return_fields {
                     let obj = self.fresh_sym(format!("__obj_ret_{}", callee.display_name));
-                    super::summary::initialize_return_fields(s, state, &arg_vals, obj);
+                    state.fresh_objs.insert(obj);
+                    super::summary::initialize_return_fields(
+                        fields,
+                        state,
+                        &snapshot,
+                        &arg_vals,
+                        obj,
+                    );
                     ret_obj = Some(obj);
                     SymVal::Obj(obj)
                 } else {
@@ -944,14 +971,25 @@ impl<'a> FnVerifier<'a> {
             self.fresh_sym_for_type(format!("__ret_{}", callee.display_name), ret_ty, state)
         };
 
-        if let Some(s) = &summary {
-            super::summary::apply_call_effects(s, state, &arg_vals);
+        if let Some((summary, scenario)) = selected {
+            super::summary::apply_call_effects(
+                scenario,
+                &summary.struct_params,
+                state,
+                &arg_vals,
+            );
+        } else {
+            // Unknown/extern call or an alias partition without a summary:
+            // invalidate every object that may alias an actual argument.
+            super::summary::invalidate_call_args(state, &arg_vals);
         }
 
         if !callee.ensures.is_empty() {
             let mut post_state = call_state;
             post_state.fields = state.fields.clone();
             post_state.path_conds = state.path_conds.clone();
+            post_state.aliases = state.aliases.clone();
+            post_state.fresh_objs = state.fresh_objs.clone();
             if let Some(res_slot) = callee.result_slot {
                 post_state.env.insert(res_slot, ret_val.clone());
             }

@@ -178,10 +178,12 @@ impl<'a> FnVerifier<'a> {
                 self.check_not_known_null(&bv, *span)?;
                 let vv = self.eval_expr(value, state)?;
                 if let SymVal::Obj(obj) = bv {
+                    // A write through one pointer may affect every possible alias.
+                    state.invalidate_alias_fields_except(obj, *offset);
                     state.fields.insert((obj, *offset), vv);
                 } else {
-                    // Store through an unknown/aliased pointer: invalidate all field facts.
-                    state.fields.clear();
+                    // Store through an unknown/aliased pointer: every field fact becomes unknown.
+                    state.invalidate_all_fields();
                 }
             }
             TStmt::Expr(expr) => {

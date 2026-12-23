@@ -3859,3 +3859,167 @@ fn main() { let a = [1]; println(f(a)); }
 fn assert_eq_span_line(err: &qed::diagnostics::CompileError, line: usize) {
     assert_eq!(err.span.map(|s| s.line), Some(line), "span: {:?}", err.span);
 }
+
+#[test]
+fn test_pointer_param_aliasing_soundness_and_precision() {
+    let dir = temp_test_dir("alias_params");
+
+    // 1. Direct field writes through two formal parameters that may alias.
+    fs::write(
+        dir.join("cell_alias.qed"),
+        "struct Cell { n: int; }\nfn check_pair(a: *Cell, b: *Cell) {\n    a.n = 10;\n    b.n = 20;\n    prove(a.n == 10);\n    println(a.n);\n}\nfn main() {\n    let c = new Cell { n: 0 };\n    check_pair(c,c);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("cell_alias.qed"), VerifyMode::Strict, true)
+        .expect_err("prove(a.n == 10) must not be proven when a and b may alias");
+    assert_eq!(err.code, "E0400", "cell_alias: {:?}", err);
+    assert_eq_span_line(&err, 5);
+    let rep = qed::verify_file(&dir.join("cell_alias.qed"), VerifyMode::Hybrid, true).unwrap();
+    assert_eq!(rep.disproven_count(), 0, "alias loss must not fabricate a model: {:?}", rep.obligations);
+    assert!(rep.runtime_count() >= 1, "expected runtime prove check: {:?}", rep.obligations);
+    let (code, out) = compile_and_run(&dir, "cell_alias.qed", BuildOptions::default());
+    assert_ne!(code, 0);
+    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+    assert!(!out.contains("\n20\n"), "println after failed prove: {:?}", out);
+
+    // 2. Vec mutation through aliased parameters: get(0) is invalid after b.clear().
+    fs::write(
+        dir.join("vec_alias.qed"),
+        "import std.vec { Vec, new_vec };\nfn check_pair(a: *Vec<int>, b: *Vec<int>) {\n    a.clear();\n    a.push(7);\n    b.clear();\n    println(a.len,a.get(0));\n}\nfn main() {\n    let v = new_vec<int>();\n    check_pair(v,v);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("vec_alias.qed"), VerifyMode::Strict, true)
+        .expect_err("get(0) precondition must not be proven after clearing a possible alias");
+    assert_eq!(err.code, "E0402", "vec_alias: {:?}", err);
+    assert_eq_span_line(&err, 6);
+    let rep = qed::verify_file(&dir.join("vec_alias.qed"), VerifyMode::Hybrid, true).unwrap();
+    assert_eq!(rep.disproven_count(), 0, "alias loss must not fabricate a model: {:?}", rep.obligations);
+    assert!(rep.runtime_count() >= 1, "expected runtime precondition check: {:?}", rep.obligations);
+    let (code, out) = compile_and_run(&dir, "vec_alias.qed", BuildOptions::default());
+    assert_ne!(code, 0);
+    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+    assert!(!out.contains("0 7"), "println after invalid get: {:?}", out);
+
+    // 3. Mutation through a third-party function invalidates possible aliases.
+    fs::write(
+        dir.join("third_party.qed"),
+        "struct Cell { n: int; }\nfn mutate(p: *Cell) { p.n = 9; }\nfn caller(a: *Cell, b: *Cell) {\n    a.n = 1;\n    mutate(b);\n    prove(a.n == 1);\n}\nfn main() {\n    let c = new Cell { n: 0 };\n    caller(c,c);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("third_party.qed"), VerifyMode::Strict, true)
+        .expect_err("mutation through b must invalidate a's field on possible alias");
+    assert_eq!(err.code, "E0400", "third_party: {:?}", err);
+    assert_eq_span_line(&err, 6);
+    let rep = qed::verify_file(&dir.join("third_party.qed"), VerifyMode::Hybrid, true).unwrap();
+    assert_eq!(rep.disproven_count(), 0);
+    assert!(rep.runtime_count() >= 1);
+    let (code, out) = compile_and_run(&dir, "third_party.qed", BuildOptions::default());
+    assert_ne!(code, 0);
+    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+
+    // 4. Alias introduced through let.
+    fs::write(
+        dir.join("let_alias.qed"),
+        "struct Cell { n: int; }\nfn aliased(a: *Cell, b: *Cell) {\n    let p = b;\n    a.n = 10;\n    p.n = 20;\n    prove(a.n == 10);\n}\nfn main() {\n    let c = new Cell { n: 0 };\n    aliased(c,c);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("let_alias.qed"), VerifyMode::Strict, true)
+        .expect_err("local let alias must be treated as possible alias");
+    assert_eq!(err.code, "E0400", "let_alias: {:?}", err);
+    assert_eq_span_line(&err, 6);
+    let rep = qed::verify_file(&dir.join("let_alias.qed"), VerifyMode::Hybrid, true).unwrap();
+    assert_eq!(rep.disproven_count(), 0);
+    assert!(rep.runtime_count() >= 1);
+    let (code, out) = compile_and_run(&dir, "let_alias.qed", BuildOptions::default());
+    assert_ne!(code, 0);
+    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+
+    // 5. Alias through a pointer stored in a struct field.
+    fs::write(
+        dir.join("field_alias.qed"),
+        "struct Cell { n: int; }\nstruct Holder { p: *Cell; }\nfn touch(h: *Holder, b: *Cell) {\n    b.n = 0;\n    h.p.n = 7;\n    prove(b.n == 0);\n}\nfn main() {\n    let h = new Holder { p: new Cell { n: 0 } };\n    touch(h, h.p);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("field_alias.qed"), VerifyMode::Strict, true)
+        .expect_err("field pointer may alias parameter b");
+    assert_eq!(err.code, "E0400", "field_alias: {:?}", err);
+    assert_eq_span_line(&err, 6);
+    let rep = qed::verify_file(&dir.join("field_alias.qed"), VerifyMode::Hybrid, true).unwrap();
+    assert_eq!(rep.disproven_count(), 0);
+    assert!(rep.runtime_count() >= 1);
+    let (code, out) = compile_and_run(&dir, "field_alias.qed", BuildOptions::default());
+    assert_ne!(code, 0);
+    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+
+    // 6. Indirect call may mutate any reachable struct object.
+    fs::write(
+        dir.join("indirect_alias.qed"),
+        "struct Cell { n: int; }\nfn set(p: *Cell) { p.n = 9; }\nfn caller(a: *Cell, b: *Cell) {\n    a.n = 1;\n    let g: fn(*Cell) -> void = set;\n    g(b);\n    prove(a.n == 1);\n}\nfn main() {\n    let c = new Cell { n: 0 };\n    caller(c,c);\n}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("indirect_alias.qed"), VerifyMode::Strict, true)
+        .expect_err("indirect call must invalidate aliased field facts");
+    assert_eq!(err.code, "E0400", "indirect_alias: {:?}", err);
+    assert_eq_span_line(&err, 7);
+    let rep = qed::verify_file(&dir.join("indirect_alias.qed"), VerifyMode::Hybrid, true).unwrap();
+    assert_eq!(rep.disproven_count(), 0);
+    assert!(rep.runtime_count() >= 1);
+    let (code, out) = compile_and_run(&dir, "indirect_alias.qed", BuildOptions::default());
+    assert_ne!(code, 0);
+    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+
+    // 7. Wrapper chain longer than the old five-iteration summary fixed point:
+    // distinct objects must retain precise field effects through all wrappers.
+    fs::write(
+        dir.join("wrappers.qed"),
+        "struct Cell { n: int; }\nfn w7(a: *Cell, b: *Cell) { a.n = 1; b.n = 2; }\nfn w6(a: *Cell, b: *Cell) { w7(a,b); }\nfn w5(a: *Cell, b: *Cell) { w6(a,b); }\nfn w4(a: *Cell, b: *Cell) { w5(a,b); }\nfn w3(a: *Cell, b: *Cell) { w4(a,b); }\nfn w2(a: *Cell, b: *Cell) { w3(a,b); }\nfn w1(a: *Cell, b: *Cell) { w2(a,b); }\nfn main() {\n    let x = new Cell { n: 0 };\n    let y = new Cell { n: 0 };\n    w1(x,y);\n    prove(x.n == 1);\n    prove(y.n == 2);\n    println(x.n, y.n);\n}\n",
+    )
+    .unwrap();
+    let rep = qed::verify_file(&dir.join("wrappers.qed"), VerifyMode::Strict, true)
+        .unwrap_or_else(|e| panic!("distinct wrapper chain must stay proven: {}", e));
+    assert_eq!(rep.runtime_count(), 0, "wrapper chain lost precision: {:?}", rep.obligations);
+    assert_eq!(rep.disproven_count(), 0);
+    let (code, out) = compile_and_run(
+        &dir,
+        "wrappers.qed",
+        BuildOptions { verify_mode: Some(VerifyMode::Strict), ..Default::default() },
+    );
+    assert_eq!(code, 0);
+    assert_eq!(out, "1 2\n");
+
+    // 8. Positive: two independent `new` objects remain distinct and precise.
+    fs::write(
+        dir.join("two_new.qed"),
+        "struct Cell { n: int; }\nfn main() {\n    let a = new Cell { n: 0 };\n    let b = new Cell { n: 0 };\n    a.n = 10;\n    b.n = 20;\n    prove(a.n == 10);\n    prove(b.n == 20);\n    println(a.n, b.n);\n}\n",
+    )
+    .unwrap();
+    let rep = qed::verify_file(&dir.join("two_new.qed"), VerifyMode::Strict, true).unwrap();
+    assert_eq!(rep.runtime_count(), 0);
+    assert_eq!(rep.disproven_count(), 0);
+    let (code, out) = compile_and_run(
+        &dir,
+        "two_new.qed",
+        BuildOptions { verify_mode: Some(VerifyMode::Strict), ..Default::default() },
+    );
+    assert_eq!(code, 0);
+    assert_eq!(out, "10 20\n");
+
+    // 9. Positive: push/get precision on one vector must survive alias-aware summaries.
+    fs::write(
+        dir.join("one_vec.qed"),
+        "import std.vec { Vec, new_vec };\nfn main() {\n    let v = new_vec<int>();\n    v.push(7);\n    prove(v.len == 1);\n    println(v.get(0));\n}\n",
+    )
+    .unwrap();
+    let rep = qed::verify_file(&dir.join("one_vec.qed"), VerifyMode::Strict, true).unwrap();
+    assert_eq!(rep.runtime_count(), 0);
+    assert_eq!(rep.disproven_count(), 0);
+    let (code, out) = compile_and_run(
+        &dir,
+        "one_vec.qed",
+        BuildOptions { verify_mode: Some(VerifyMode::Strict), ..Default::default() },
+    );
+    assert_eq!(code, 0);
+    assert_eq!(out, "7\n");
+
+    let _ = fs::remove_dir_all(&dir);
+}
