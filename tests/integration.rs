@@ -24,6 +24,11 @@ fn temp_test_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// Escape text inserted inside a quoted QED string, including Windows path separators.
+fn escape_qed_string(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 /// Compiled-binary path with the correct extension for the host OS (.exe on Windows).
 fn bin_path(dir: &Path, name: &str) -> PathBuf {
     if cfg!(target_os = "windows") {
@@ -3090,7 +3095,7 @@ fn main() {
     .unwrap();
     let src_fixed = fs::read_to_string(dir.join("main.qed"))
         .unwrap()
-        .replace("@@DIR@@", &dir.to_string_lossy());
+        .replace("@@DIR@@", &escape_qed_string(&dir.to_string_lossy()));
     fs::write(dir.join("main.qed"), src_fixed).unwrap();
     let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
     assert_eq!(code, 0);
@@ -3185,7 +3190,7 @@ fn main() {
 "#).unwrap();
         let leak_fixed = fs::read_to_string(dir.join("leak.qed"))
             .unwrap()
-            .replace("@@DIR@@", &dir.to_string_lossy());
+            .replace("@@DIR@@", &escape_qed_string(&dir.to_string_lossy()));
         fs::write(dir.join("leak.qed"), leak_fixed).unwrap();
         if Path::new("/usr/bin/leaks").is_file() {
             let bin = bin_path(&dir, "leak_bin");
@@ -3653,7 +3658,7 @@ fn main() {
     let missing = analyze("@@DIR@@/missing.txt");
     println(missing.numbers);
 }
-"#.replace("@@DIR@@", &dir.to_string_lossy()),
+"#.replace("@@DIR@@", &escape_qed_string(&dir.to_string_lossy())),
     )
     .unwrap();
     fs::write(dir.join("numbers.txt"), "2\n3\n2\nbad\n4\n").unwrap();
@@ -5238,8 +5243,7 @@ fn main() {{
 struct RustLit<'a>(&'a str);
 impl std::fmt::Display for RustLit<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let escaped = self.0.replace('\\', "\\\\").replace('"', "\\\"");
-        write!(f, "\"{}\"", escaped)
+        write!(f, "\"{}\"", escape_qed_string(self.0))
     }
 }
 

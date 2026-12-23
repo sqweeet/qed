@@ -1,5 +1,7 @@
 # QED
 
+[![CI](https://github.com/sqweeet/qed/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sqweeet/qed/actions/workflows/ci.yml)
+
 A statically typed, C-compatible systems programming language with built-in formal verification, zero-GC memory management, and native code generation for **ARM64 macOS**, **x86_64 Linux**, and **x86_64 Windows** — implemented in pure Rust with zero external dependencies.
 
 ## Install
@@ -20,11 +22,13 @@ Optional global install (macOS / Linux):
 ln -sf "$(pwd)/target/release/qedc" /usr/local/bin/qedc
 ```
 
-Run tests:
+The integration tests need libcurl headers and libraries. Use `libcurl4-openssl-dev` on Ubuntu or `mingw-w64-ucrt-x86_64-curl` with MSYS2 UCRT64 on Windows. The macOS SDK includes libcurl.
 
 ```bash
 cargo test
 ```
+
+[CI](.github/workflows/ci.yml) runs on every push and pull request on Linux x86_64, macOS ARM64 and Windows x86_64. It treats Rust compiler warnings as errors, runs the test suite, builds the release compiler and exercises strict verification, QED tests, C interop and the XOR example.
 
 ## Quick Start
 

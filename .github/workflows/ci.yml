@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+  RUSTFLAGS: -D warnings
+
+jobs:
+  native:
+    name: Native (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Install libcurl headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev
+
+      - name: Install MinGW-w64 GCC and libcurl
+        if: runner.os == 'Windows'
+        id: msys2
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-curl
+
+      - name: Use the same MinGW toolchain for linking and runtime DLLs
+        if: runner.os == 'Windows'
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: '"$env:MSYS2_ROOT\ucrt64\bin" >> $env:GITHUB_PATH'
+
+      - name: Run Rust and native integration tests
+        run: cargo test --no-fail-fast
+
+      - name: Build release compiler
+        run: cargo build --release
+
+      - name: Verify contracts in strict mode
+        run: ./target/release/qedc verify examples/verified/main.qed --strict
+
+      - name: Run QED tests in strict mode
+        run: ./target/release/qedc test examples/verified/main.qed --strict
+
+      - name: Test C interop
+        run: ./target/release/qedc run examples/c_ffi/main.qed examples/c_ffi/native.c -lm --strict
+
+      - name: Train the XOR network
+        run: ./target/release/qedc run examples/neural_net/xor_net.qed -lm
