@@ -320,7 +320,7 @@ impl Codegen {
     ) {
         let sym = sym_override.unwrap_or(&func.sym_name);
         let ret_label = format!("Lret_fn_{}", fn_idx);
-        let plan = plan_arm64(func, self.opt_enabled);
+        let plan = plan_arm64(func, &self.layouts, self.opt_enabled);
 
         let save_int_bytes = ((plan.saved_int_regs.len() + 1) / 2) * 16;
         let save_flt_bytes = ((plan.saved_flt_regs.len() + 1) / 2) * 16;

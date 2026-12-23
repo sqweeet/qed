@@ -38,7 +38,10 @@ fn inline_round(program: &mut CheckedProgram) -> bool {
 
     let mut candidates: HashMap<String, TFunction> = HashMap::new();
     for f in &program.functions {
-        if f.is_entry_main || f.body.is_empty() {
+        if f.is_entry_main
+            || f.body.is_empty()
+            || f.involves_value_aggregate(&program.struct_layouts)
+        {
             continue;
         }
         if is_recursive(&f.sym_name, &call_graph) {
@@ -64,7 +67,10 @@ fn inline_round(program: &mut CheckedProgram) -> bool {
     }
 
     let mut any_changed = false;
-    for f in &mut program.functions {
+    for f in program.functions.iter_mut().chain(&mut program.tests) {
+        if f.involves_value_aggregate(&program.struct_layouts) {
+            continue;
+        }
         let mut budget = MAX_CALLER_GROWTH;
         let sym = f.sym_name.clone();
         let mut body = std::mem::take(&mut f.body);
@@ -79,23 +85,6 @@ fn inline_round(program: &mut CheckedProgram) -> bool {
         ctx.inline_stmts(&mut body);
         any_changed |= ctx.changed;
         f.body = body;
-    }
-
-    for t in &mut program.tests {
-        let mut budget = MAX_CALLER_GROWTH;
-        let sym = t.sym_name.clone();
-        let mut body = std::mem::take(&mut t.body);
-        let mut ctx = InlineCtx {
-            caller_sym: &sym,
-            slot_names: &mut t.slot_names,
-            slot_types: &mut t.slot_types,
-            candidates: &candidates,
-            budget: &mut budget,
-            changed: false,
-        };
-        ctx.inline_stmts(&mut body);
-        any_changed |= ctx.changed;
-        t.body = body;
     }
 
     any_changed

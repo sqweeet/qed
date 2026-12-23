@@ -322,7 +322,7 @@ impl Codegen {
             .map(|s| s.to_string())
             .unwrap_or_else(|| coff_sym(&func.sym_name));
         let ret_label = format!(".Lret_fn_{}", fn_idx);
-        let plan = plan_x86_64_win(func, self.opt_enabled);
+        let plan = plan_x86_64_win(func, &self.layouts, self.opt_enabled);
 
         let n_params = func.params.len();
         let saved_count = plan.saved_int_regs.len();

@@ -136,6 +136,16 @@ pub struct TFunction {
     pub body: Vec<TStmt>,
 }
 
+impl TFunction {
+    /// Only inline aggregates need special frame slots or a hidden return pointer.
+    /// A payload-free enum has the same representation as an integer.
+    pub fn involves_value_aggregate(&self, layouts: &HashMap<String, StructLayout>) -> bool {
+        self.return_type.is_value_aggregate(layouts)
+            || self.params.iter().any(|(_, _, ty)| ty.is_value_aggregate(layouts))
+            || self.slot_types.iter().any(|ty| ty.is_value_aggregate(layouts))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TStmt {
     StoreLocal {

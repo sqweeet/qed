@@ -334,7 +334,7 @@ impl Codegen {
             .map(|s| s.to_string())
             .unwrap_or_else(|| elf_sym(&func.sym_name));
         let ret_label = format!(".Lret_fn_{}", fn_idx);
-        let plan = plan_x86_64(func, self.opt_enabled);
+        let plan = plan_x86_64(func, &self.layouts, self.opt_enabled);
 
         let n_int_params = func
             .params

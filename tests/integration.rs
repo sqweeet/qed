@@ -5363,3 +5363,6 @@ fn check() -> bool {
     let (code, out) = compile_and_run(&dir.0, "main.qed", BuildOptions::default());
     assert_eq!((code, out), (0, "true\n".into()));
 }
+
+#[path = "integration/optimizer.rs"]
+mod optimizer;
