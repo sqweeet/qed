@@ -521,6 +521,7 @@ extern "exit" fn c_exit(code: i32);
 | **`std/set`** | `Set<T>`, `new_set<T>() -> *Set<T>` backed by `Map<T, bool>` with `len`, `insert(own k) -> bool`, `contains(k) -> bool`, `remove(k) -> bool`, `clear()`. |
 | **`std/str`** | `len(s: str) -> int`, `equals(a: str, b: str) -> bool`, `byte_at(s: str, i: int) -> u8`, `concat(a: str, b: str) -> str` *(owned)*, `slice(s: str, start: int, end: int) -> str` *(owned)*, `trim(s: str) -> str` *(owned)*, `starts_with(s: str, prefix: str) -> bool`, `contains(s: str, needle: str) -> bool`, `to_int(s: str) -> int`, `to_float(s: str) -> float`, `parse_int(s: str) -> Result<int, ParseError>` *(Empty/Invalid/Overflow, strict-checked bounds before multiplication)* |
 | **`std/path`** | `join(base, child)`, `basename(p)`, `dirname(p)`, `ext(p)` return owned strings. `is_absolute(p)` returns a boolean. |
+| **`std/time`** | `unix()`, `unix_ms()`, `monotonic_ms()`, `sleep_ms(ms)`, `iso_utc(seconds)`. |
 | **`std/fs`** | [Directory operations and copying](#files-paths-time-and-random-selection), `exists(path: str) -> bool`, `read_file(path: str) -> str` *(returns `""` on error)*, `try_read_file(path: str) -> Result<str, IoError>`, `write_file(path: str, content: str) -> bool`, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int` |
 | **`std/os`** | `exit(code: int)`, `getenv_or(name: str, fallback: str) -> str`, `unix_time() -> int` |
 | **`std/io`** | `read_line(max_len: int) -> str`, `write_byte(b: u8)` |
@@ -562,6 +563,7 @@ fn upload(endpoint: str, filename: str) -> bool {
 - `fs.is_file(p)` and `fs.is_dir(p)` check the entry type. `fs.mkdir(p)` creates one directory and accepts an existing directory. `fs.remove_file(p)` removes a file or link. `fs.remove_dir(p)` removes only an empty directory. `fs.copy_file(src, dst)` preserves binary contents and refuses an existing destination. Each returns `bool`.
 - `fs.list_dir(p)` returns `Result<*Vec<str>, fs.IoError>` with owned names in filesystem order, excluding `.` and `..`. An empty directory succeeds. Errors are `NotFound` and `ReadError`. Use `for name in entries` in the `Result.Ok` branch.
 - `path` works on strings, accepts both slash styles and preserves roots including `C:/`. Trailing separators are ignored when extracting a component. An absolute child replaces the base in `path.join`, which inserts `/` when needed. No filesystem access or resolution of `..` occurs. `path.dirname("name")` is empty. `path.ext("a.tar.gz")` is `".gz"`. Both `.env` and `file.` have empty extensions.
+- `time.unix()` and `time.unix_ms()` give seconds and milliseconds since the Unix epoch. Use differences of `time.monotonic_ms()` for durations. `time.sleep_ms(ms)` returns `false` on failure or outside 0–86,400,000 ms. `time.iso_utc(seconds)` produces an owned UTC string such as `1970-01-01T00:00:00Z`, or an empty string outside 1970–9999.
 
 ### Binary data
 

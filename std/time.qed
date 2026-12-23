@@ -1,0 +1,51 @@
+// QED Standard Library: UTC clocks, monotonic clock, sleeping and ISO-8601 UTC.
+
+extern "qed_time_unix" fn c_unix() -> int;
+extern "qed_time_unix_ms" fn c_unix_ms() -> int;
+extern "qed_time_monotonic_ms" fn c_monotonic_ms() -> int;
+extern "qed_time_sleep_ms" fn c_sleep_ms(ms: int) -> int;
+extern "qed_time_iso_utc" fn c_iso_utc(seconds: int, buf: ptr, cap: int) -> int;
+
+const MAX_SLEEP_MS: int = 86400000;
+const ISO_MIN: int = 0;
+const ISO_MAX: int = 253402300799;
+const ISO_CAP: int = 21;
+
+fn unix() -> int {
+    return c_unix();
+}
+
+fn unix_ms() -> int {
+    return c_unix_ms();
+}
+
+fn monotonic_ms() -> int {
+    return c_monotonic_ms();
+}
+
+// Returns true on success; negative or over 24 hours returns false immediately.
+fn sleep_ms(ms: int) -> bool {
+    if ms < 0 || ms > MAX_SLEEP_MS {
+        return false;
+    }
+    return c_sleep_ms(ms) == 0;
+}
+
+fn empty_string() -> str {
+    let buf = new u8[1];
+    buf[0] = 0 as u8;
+    return buf as str;
+}
+
+// Formats 1970..9999 UTC as YYYY-MM-DDTHH:MM:SSZ. Out-of-range returns an owned "".
+fn iso_utc(seconds: int) -> str {
+    if seconds < ISO_MIN || seconds > ISO_MAX {
+        return empty_string();
+    }
+    let buf = new u8[ISO_CAP];
+    if c_iso_utc(seconds, buf as ptr, ISO_CAP) == 0 {
+        free(buf);
+        return empty_string();
+    }
+    return buf as str;
+}

@@ -31,6 +31,7 @@ import std/fs;                          // fs.read_file(p)->str ("" on err), fs.
 // fs.is_file(p), is_dir(p), mkdir(p), remove_file(p), remove_dir(p) (empty only), copy_file(src,dst) (no overwrite) -> bool
 // fs.list_dir(p) -> Result<*Vec<str>,IoError> (names without . and .., filesystem order)
 import path;                            // join(base,child), basename(p), dirname(p), ext(p) (includes dot), is_absolute(p)
+import time;                            // unix(), unix_ms(), monotonic_ms(), sleep_ms(ms)->bool (0..86400000 inclusive), iso_utc(seconds)->str
 import fs;                              // bare single-segment std fallback (local/project files win)
 import bytes;                           // binary u8[] buffers (also import std.bytes;)
 // bytes.from_str(s)->u8[], to_str(data)->Result<str,BytesError> (rejects NUL and invalid UTF-8)

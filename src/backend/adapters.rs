@@ -51,6 +51,7 @@ pub(super) fn sources(modules: NativeModules) -> Result<Vec<Adapter>, CompileErr
     for (enabled, name, source) in [
         (modules.net, "net", include_str!("net_adapter.c")),
         (modules.fs, "fs", include_str!("fs_adapter.c")),
+        (modules.time, "time", include_str!("time_adapter.c")),
     ] {
         if enabled {
             files.push(Adapter::create(name, source).map_err(|err| {

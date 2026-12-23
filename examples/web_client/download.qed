@@ -1,0 +1,22 @@
+// Stream a URL to disk. An existing output is replaced only on success.
+import net;
+import time;
+
+fn main(argc: int, argv: *str) -> int {
+    if argc != 3 {
+        println("Pass a URL and a destination file");
+        return 2;
+    }
+    let start = time.monotonic_ms();
+    let r = net.download(argv[1], argv[2]);
+    if !r.ok() {
+        if r.status == 0 {
+            println("Download failed", r.error);
+        } else {
+            println("HTTP", r.status);
+        }
+        return 1;
+    }
+    println("Saved", argv[2], "in", time.monotonic_ms() - start, "ms");
+    return 0;
+}

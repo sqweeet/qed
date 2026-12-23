@@ -25,6 +25,7 @@ pub struct LoadedModule {
 pub struct NativeModules {
     pub net: bool,
     pub fs: bool,
+    pub time: bool,
 }
 
 impl NativeModules {
@@ -32,6 +33,7 @@ impl NativeModules {
         match target.strip_prefix("std/").unwrap_or(target) {
             "net" => self.net = true,
             "fs" => self.fs = true,
+            "time" => self.time = true,
             _ => {}
         }
     }

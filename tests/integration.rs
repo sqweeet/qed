@@ -5332,3 +5332,6 @@ mod path;
 
 #[path = "integration/fs.rs"]
 mod fs_tests;
+
+#[path = "integration/time.rs"]
+mod time;
