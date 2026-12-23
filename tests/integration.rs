@@ -2513,3 +2513,69 @@ fn main() -> int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_short_circuit_guards_and_single_evaluation() {
+    let dir = temp_test_dir("short_circuit");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+fn has(a: int[], i: int) -> bool { return i >= 0 && i < a.len && a[i] != 0; }
+fn ok(n: int) -> bool { return n == 0 || 100 / n > 1; }
+fn hit(p: *int, b: bool) -> bool { p[0] += 1; return b; }
+fn main() {
+    let a = [42];
+    println(has(a,-1), has(a,0), has(a,1), ok(0), ok(2), ok(100));
+    println(false && 4/0 == 1, true || 4/0 == 1);
+    let p = new int[1];
+    let x = hit(p,false) && hit(p,true);
+    let y = hit(p,true) || hit(p,false);
+    println(x, y, p[0]);
+}
+"#,
+    )
+    .unwrap();
+    let report = qed::verify_file(&dir.join("main.qed"), VerifyMode::Strict, true).unwrap();
+    assert_eq_helper(&report, 0);
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "false true false true true false\nfalse true\nfalse true 2\n");
+
+    fs::write(
+        dir.join("leak.qed"),
+        r#"
+fn f(n: int) -> int { let ok = n != 0 && 1/n == 0;
+return 2/n; }
+fn main() {}
+"#,
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("leak.qed"), VerifyMode::Strict, true)
+        .expect_err("guarded division must not prove a later division");
+    assert_eq!(err.code, "E0404");
+    assert_eq!(err.span.unwrap().line, 3);
+
+    fs::write(
+        dir.join("wrong.qed"),
+        "fn f(n: int) -> bool { return n != 0 || 1/n == 0; } fn main() {}\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("wrong.qed"), VerifyMode::Strict, true)
+        .expect_err("OR branch must only guard RHS on false LHS");
+    assert_eq!(err.code, "E0404");
+
+    fs::write(
+        dir.join("type.qed"),
+        "fn main() { let x = false && 3; }\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("type.qed"), VerifyMode::Strict, true)
+        .expect_err("unreachable RHS must still be type checked");
+    assert_eq!(err.code, "E0301");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn assert_eq_helper(report: &qed::prover::report::VerificationReport, runtime: usize) {
+    assert_eq!(report.runtime_count(), runtime);
+    assert_eq!(report.disproven_count(), 0);
+}

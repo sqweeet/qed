@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::diagnostics::{CompileError, Span};
 use crate::prover::linear::{lin_eq_zero, lin_neq_zero, Form, LinExpr, LinIneq};
 use crate::prover::report::ObligationStatus;
-use crate::prover::solver::{prove_implication, ProveOutcome};
+use crate::prover::solver::{is_path_unsat, prove_implication, ProveOutcome};
 use crate::prover::VerifyMode;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
@@ -42,6 +42,13 @@ impl<'a> FnVerifier<'a> {
             }
             TExprKind::Binary { op, lhs, rhs, .. } => {
                 let lv = self.eval_expr_pure(lhs, state);
+                if let SymVal::Bool(f) = &lv {
+                    if (*op == BinOp::And && matches!(f, Form::False))
+                        || (*op == BinOp::Or && matches!(f, Form::True))
+                    {
+                        return lv;
+                    }
+                }
                 let rv = self.eval_expr_pure(rhs, state);
                 self.combine_binary(*op, lv, rv)
             }
@@ -85,6 +92,79 @@ impl<'a> FnVerifier<'a> {
                     (UnaryOp::Not, SymVal::Bool(f)) => Ok(SymVal::Bool(f.negate())),
                     (UnaryOp::BitNot, _) | _ => Ok(SymVal::Opaque),
                 }
+            }
+            TExprKind::Binary {
+                op: op @ (BinOp::And | BinOp::Or),
+                lhs,
+                rhs,
+                ..
+            } => {
+                let is_and = *op == BinOp::And;
+                let lv = self.eval_expr(lhs, state)?;
+                let left_form = match lv {
+                    SymVal::Bool(f) => f,
+                    _ => Form::Opaque,
+                };
+
+                // Branch where the right-hand side is actually evaluated.
+                let mut rhs_state = state.clone();
+                rhs_state.assume(if is_and {
+                    left_form.clone()
+                } else {
+                    left_form.negate()
+                });
+                super::stmt::apply_null_branch_facts(lhs, is_and, &mut rhs_state);
+                let rhs_reachable = !is_path_unsat(&rhs_state.path_conds);
+
+                // Branch where the left-hand side short-circuits the whole expression.
+                let mut skip_state = state.clone();
+                skip_state.assume(if is_and {
+                    left_form.negate()
+                } else {
+                    left_form.clone()
+                });
+                super::stmt::apply_null_branch_facts(lhs, !is_and, &mut skip_state);
+                let skip_reachable = !is_path_unsat(&skip_state.path_conds);
+
+                let rhs_form = if rhs_reachable {
+                    let rv = self.eval_expr(rhs, &mut rhs_state)?;
+                    match rv {
+                        SymVal::Bool(f) => f,
+                        _ => {
+                            if is_and {
+                                Form::True
+                            } else {
+                                Form::False
+                            }
+                        }
+                    }
+                } else if is_and {
+                    Form::True
+                } else {
+                    Form::False
+                };
+
+                let result = if is_and {
+                    Form::And(Box::new(left_form.clone()), Box::new(rhs_form))
+                } else {
+                    Form::Or(Box::new(left_form.clone()), Box::new(rhs_form))
+                };
+
+                if rhs_reachable && skip_reachable {
+                    let (then_s, else_s) = if is_and {
+                        (rhs_state, skip_state)
+                    } else {
+                        (skip_state, rhs_state)
+                    };
+                    self.merge_branches(state, &left_form, then_s, else_s);
+                } else if rhs_reachable {
+                    *state = rhs_state;
+                } else if skip_reachable {
+                    *state = skip_state;
+                } else {
+                    state.terminated = true;
+                }
+                Ok(SymVal::Bool(result))
             }
             TExprKind::Binary {
                 op,

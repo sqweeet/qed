@@ -1085,6 +1085,76 @@ impl<'a> FnMemAnalyzer<'a> {
                 ))
             }
             TExprKind::Binary {
+                op: op @ (BinOp::And | BinOp::Or),
+                lhs,
+                rhs,
+                check_div_zero,
+            } => {
+                let (tl, _) = self.lower_expr(*lhs, pre)?;
+                let before = self.slot_states.clone();
+                let mut rhs_pre = Vec::new();
+                let (tr, _) = self.lower_expr(*rhs, &mut rhs_pre)?;
+                let after = self.slot_states.clone();
+                let n = self.slot_states.len();
+                let mut merged = vec![SlotState::Unowned; n];
+                for i in 0..n {
+                    let a = before.get(i).unwrap_or(&SlotState::Unowned);
+                    let b = after.get(i).unwrap_or(&SlotState::Unowned);
+                    merged[i] = merge_slot_states(a, b);
+                }
+                self.slot_states = merged;
+
+                let lhs_expr = if rhs_pre.is_empty() {
+                    tl
+                } else {
+                    // Evaluate the left operand exactly once into a temporary, then guard
+                    // the right operand's pre-statements (runtime checks, moves, drops).
+                    let cond_slot = self.alloc_temp_slot("__sc_cond", Type::Bool);
+                    pre.push(TStmt::StoreLocal {
+                        slot: cond_slot,
+                        value: tl,
+                        span,
+                    });
+                    let load_cond = TExpr {
+                        kind: TExprKind::LoadLocal(cond_slot),
+                        ty: Type::Bool,
+                        span,
+                    };
+                    let guard = if op == BinOp::And {
+                        load_cond.clone()
+                    } else {
+                        TExpr {
+                            kind: TExprKind::Unary {
+                                op: crate::syntax::ast::UnaryOp::Not,
+                                expr: Box::new(load_cond.clone()),
+                            },
+                            ty: Type::Bool,
+                            span,
+                        }
+                    };
+                    pre.push(TStmt::If {
+                        cond: guard,
+                        then_body: rhs_pre,
+                        else_body: None,
+                        span,
+                    });
+                    load_cond
+                };
+                Ok((
+                    TExpr {
+                        kind: TExprKind::Binary {
+                            op,
+                            lhs: Box::new(lhs_expr),
+                            rhs: Box::new(tr),
+                            check_div_zero,
+                        },
+                        ty,
+                        span,
+                    },
+                    ExprOrigin::Unowned,
+                ))
+            }
+            TExprKind::Binary {
                 op,
                 lhs,
                 rhs,

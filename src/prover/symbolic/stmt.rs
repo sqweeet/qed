@@ -392,7 +392,11 @@ fn collect_modified_slots_stmt(stmt: &TStmt, out: &mut HashSet<usize>) {
     }
 }
 
-fn apply_null_branch_facts(cond: &crate::sema::ir::TExpr, is_then: bool, state: &mut SymState) {
+pub(super) fn apply_null_branch_facts(
+    cond: &crate::sema::ir::TExpr,
+    is_then: bool,
+    state: &mut SymState,
+) {
     use crate::sema::ir::TExprKind;
     use crate::syntax::ast::BinOp;
     if let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind {
