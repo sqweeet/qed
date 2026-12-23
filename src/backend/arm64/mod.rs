@@ -2,6 +2,7 @@ mod asm;
 mod counters;
 mod expr;
 mod float;
+mod float_block;
 mod float_loops;
 mod memory;
 mod protect;
@@ -26,6 +27,7 @@ pub fn emit_arm64_macos(program: &CheckedProgram, test_mode: bool, opt_enabled: 
         opt_enabled,
         cur_plan: RegPlan::all_stack(0),
         float_scratch_busy: false,
+        float_reads: HashMap::new(),
         loop_floats: None,
         cur_use_pos_frame: false,
         cur_save_total: 0,
@@ -90,6 +92,7 @@ pub(super) struct Codegen {
     pub(super) opt_enabled: bool,
     pub(super) cur_plan: RegPlan,
     float_scratch_busy: bool,
+    float_reads: HashMap<usize, usize>,
     loop_floats: Option<float_loops::LoopFloats>,
     pub(super) cur_use_pos_frame: bool,
     pub(super) cur_save_total: usize,
@@ -478,9 +481,11 @@ impl Codegen {
         }
 
         let start_idx = if skip_first { 1 } else { 0 };
-        for stmt in &func.body[start_idx..] {
-            self.emit_stmt(stmt, &func.slot_types);
+        self.float_reads.clear();
+        if self.opt_enabled && func.slot_types.contains(&Type::Float) {
+            crate::opt::copyprop::count_reads_in_stmts(&func.body, &mut self.float_reads);
         }
+        self.emit_stmts(&func.body[start_idx..], &func.slot_types);
 
         if export_global && func.return_type == Type::Void {
             self.ins("mov x0, #0");

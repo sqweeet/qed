@@ -598,9 +598,7 @@ impl Codegen {
             }
             TStmt::Expr(expr) => self.emit_expr(expr, slot_types),
             TStmt::Block(stmts) => {
-                for s in stmts {
-                    self.emit_stmt(s, slot_types);
-                }
+                self.emit_stmts(stmts, slot_types);
             }
             TStmt::Prove {
                 cond,
@@ -725,9 +723,7 @@ impl Codegen {
                     let else_lbl = self.next_label("else");
                     let end_lbl = self.next_label("endif");
                     self.emit_branch_if_false(cond, &else_lbl, slot_types);
-                    for s in then_body {
-                        self.emit_stmt(s, slot_types);
-                    }
+                    self.emit_stmts(then_body, slot_types);
                     let then_term = matches!(
                         then_body.last(),
                         Some(TStmt::Return { .. } | TStmt::Break | TStmt::Continue)
@@ -736,16 +732,12 @@ impl Codegen {
                         self.ins(&format!("b {}", end_lbl));
                     }
                     self.line(&format!("{}:", else_lbl));
-                    for s in else_stmts {
-                        self.emit_stmt(s, slot_types);
-                    }
+                    self.emit_stmts(else_stmts, slot_types);
                     self.line(&format!("{}:", end_lbl));
                 } else {
                     let end_lbl = self.next_label("endif");
                     self.emit_branch_if_false(cond, &end_lbl, slot_types);
-                    for s in then_body {
-                        self.emit_stmt(s, slot_types);
-                    }
+                    self.emit_stmts(then_body, slot_types);
                     self.line(&format!("{}:", end_lbl));
                 }
             }
@@ -774,9 +766,7 @@ impl Codegen {
                             let end_lbl = self.next_label("while_end");
                             self.line(&format!("{}:", start_lbl));
                             self.loop_stack.push((start_lbl.clone(), end_lbl.clone()));
-                            for s in &body[..body.len() - 1] {
-                                self.emit_stmt(s, slot_types);
-                            }
+                            self.emit_stmts(&body[..body.len() - 1], slot_types);
                             self.loop_stack.pop();
                             self.emit_branch_if_false(break_cond, &start_lbl, slot_types);
                             self.line(&format!("{}:", end_lbl));
@@ -788,9 +778,7 @@ impl Codegen {
                     let end_lbl = self.next_label("while_end");
                     self.line(&format!("{}:", start_lbl));
                     self.loop_stack.push((start_lbl.clone(), end_lbl.clone()));
-                    for s in body {
-                        self.emit_stmt(s, slot_types);
-                    }
+                    self.emit_stmts(body, slot_types);
                     self.loop_stack.pop();
                     let body_term = matches!(
                         body.last(),
@@ -811,9 +799,7 @@ impl Codegen {
                     self.emit_branch_if_false(cond, &end_lbl, slot_types);
                     self.line(&format!("{}:", body_lbl));
                     self.loop_stack.push((cond_lbl.clone(), end_lbl.clone()));
-                    for s in body {
-                        self.emit_stmt(s, slot_types);
-                    }
+                    self.emit_stmts(body, slot_types);
                     self.loop_stack.pop();
                     self.line(&format!("{}:", cond_lbl));
                     self.emit_branch_if_true(cond, &body_lbl, slot_types);
@@ -837,9 +823,7 @@ impl Codegen {
                 }
                 self.emit_branch_if_false(cond, &end_lbl, slot_types);
                 self.loop_stack.push((start_lbl.clone(), end_lbl.clone()));
-                for s in body {
-                    self.emit_stmt(s, slot_types);
-                }
+                self.emit_stmts(body, slot_types);
                 self.loop_stack.pop();
                 self.ins(&format!("b {}", start_lbl));
                 self.line(&format!("{}:", end_lbl));
@@ -867,9 +851,7 @@ impl Codegen {
                             self.emit_branch_if_false(c, &end_lbl, slot_types);
                             self.line(&format!("{}:", body_lbl));
                             self.loop_stack.push((step_lbl.clone(), end_lbl.clone()));
-                            for s in body {
-                                self.emit_stmt(s, slot_types);
-                            }
+                            self.emit_stmts(body, slot_types);
                             self.loop_stack.pop();
                             self.line(&format!("{}:", step_lbl));
                             if let Some(step_stmt) = step {
@@ -902,9 +884,7 @@ impl Codegen {
                     self.emit_branch_if_false(c, &end_lbl, slot_types);
                 }
                 self.loop_stack.push((step_lbl.clone(), end_lbl.clone()));
-                for s in body {
-                    self.emit_stmt(s, slot_types);
-                }
+                self.emit_stmts(body, slot_types);
                 self.loop_stack.pop();
 
                 self.line(&format!("{}:", step_lbl));

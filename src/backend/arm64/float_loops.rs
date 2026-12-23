@@ -53,6 +53,12 @@ impl Codegen {
         })
     }
 
+    pub(super) fn cached_loop_product(&self, expr: &TExpr) -> Option<Reg> {
+        let plan = self.loop_floats.as_ref()?;
+        let product = plan.products.get(&(expr as *const TExpr as usize))?;
+        product.operands.is_none().then_some(product.dst)
+    }
+
     pub(super) fn emit_loop_product(&mut self, expr: &TExpr) -> Option<Reg> {
         let plan = self.loop_floats.as_ref()?;
         let product = *plan.products.get(&(expr as *const TExpr as usize))?;

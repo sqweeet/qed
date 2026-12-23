@@ -615,7 +615,7 @@ fn eliminate_dead_stores(stmts: &mut Vec<TStmt>, reads: &HashSet<usize>) -> bool
     changed
 }
 
-fn count_reads_in_stmts(stmts: &[TStmt], counts: &mut HashMap<usize, usize>) {
+pub(crate) fn count_reads_in_stmts(stmts: &[TStmt], counts: &mut HashMap<usize, usize>) {
     for s in stmts {
         count_reads_in_stmt(s, counts);
     }
