@@ -1,0 +1,25 @@
+// Count primes below n. The upper bound keeps p * p within signed 64 bits.
+fn sieve(n: int) -> int
+    requires n >= 2 && n <= 3037000499
+{
+    let marked = make bool[n];
+    let count = 0;
+    let p = 2;
+    while p < n {
+        if !marked[p] {
+            count += 1;
+            let k = p * p;
+            while k < n {
+                marked[k] = true;
+                k += p;
+            }
+        }
+        p += 1;
+    }
+    return count;
+}
+
+fn main() -> int {
+    println(sieve(2), sieve(100), sieve(1000000));
+    return 0;
+}

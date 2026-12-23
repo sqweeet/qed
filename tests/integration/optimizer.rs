@@ -217,3 +217,53 @@ fn main() -> int {
 }
 "#, "43 0 9 2\n");
 }
+
+#[test]
+fn sieve_indices_are_proven_in_while_and_range_loops() {
+    let source = fs::read_to_string("examples/sieve/main.qed").unwrap();
+    let range = source
+        .replace("let p = 2;\n    while p < n", "for p in 2..n")
+        .replace("p += 1;", "");
+    assert!(range.contains("for p in 2..n"));
+    for (name, program) in [("sieve_while", source), ("sieve_range", range)] {
+        assert_eq!(run_strict_qed(name, &program), "0 25 78498\n");
+    }
+}
+
+#[test]
+fn induction_keeps_checks_for_wraparound_and_unstable_steps() {
+    let dir = TestDir(temp_test_dir("unsafe_stride"));
+    let entry = dir.0.join("main.qed");
+    let template = r#"
+fn mark(p: int) {
+    let flags = make bool[2];
+    let stride = 1;
+    let n = 2;
+    let i = START;
+    while i < n {
+        flags[i] = true;
+        STEP
+    }
+}
+fn main() -> int {
+    mark(3037000500);
+    return 0;
+}
+"#;
+    for (start, step) in [
+        ("1", "i += 9223372036854775807;"),
+        ("p * p", "i += 1;"),
+        ("-1", "i += 1;"),
+        ("0", "stride = -1; i += stride;"),
+        ("0", "if i == 0 { i = -1; continue; } i += 1;"),
+        ("0", "n = 9223372036854775807; i += 9223372036854775806;"),
+    ] {
+        let src = template.replace("START", start).replace("STEP", step);
+        fs::write(&entry, &src).unwrap();
+        let err = qed::verify_file(&entry, VerifyMode::Strict, true).unwrap_err();
+        assert_eq!(err.code, "E0405", "{src}");
+        let (code, output) = compile_and_run(&dir.0, "main.qed", BuildOptions::default());
+        assert_eq!(code, 1, "{src}");
+        assert!(output.contains("array index out of bounds"), "{src}\n{output}");
+    }
+}

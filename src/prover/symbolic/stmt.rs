@@ -116,19 +116,22 @@ impl<'a> FnVerifier<'a> {
         stmts: &mut [TStmt],
         state: &mut SymState,
     ) -> Result<(), CompileError> {
+        let mut previous = None;
         for stmt in stmts {
             if state.terminated {
                 break;
             }
-            self.verify_stmt(stmt, state)?;
+            self.verify_stmt(stmt, state, previous)?;
+            previous = Some(&*stmt);
         }
         Ok(())
     }
 
-    pub(super) fn verify_stmt(
+    fn verify_stmt(
         &mut self,
         stmt: &mut TStmt,
         state: &mut SymState,
+        previous: Option<&TStmt>,
     ) -> Result<(), CompileError> {
         match stmt {
             TStmt::StoreLocal { slot, value, .. } => {
@@ -313,7 +316,14 @@ impl<'a> FnVerifier<'a> {
                 }
 
                 let mut modified = HashSet::new();
-                collect_modified_slots(body, &mut modified);
+                let counter = body.split_last().and_then(|(step, prefix)| {
+                    collect_modified_slots(prefix, &mut modified);
+                    let counter = super::induction::nonnegative_counter(
+                        cond, step, &modified, previous, state,
+                    );
+                    collect_modified_slots_stmt(step, &mut modified);
+                    counter
+                });
                 self.havoc_slots(state, &modified);
                 // Loop bodies may mutate struct fields through calls/aliases.
                 if self.stmts_may_mutate_fields(body) {
@@ -321,6 +331,9 @@ impl<'a> FnVerifier<'a> {
                 }
 
                 let mut body_state = state.clone();
+                if let Some(slot) = counter {
+                    super::induction::assume_nonnegative(slot, &mut body_state);
+                }
                 for inv in invariants.iter() {
                     let f = self.eval_bool_pure(&inv.expr, &body_state);
                     body_state.assume(f);
@@ -357,7 +370,7 @@ impl<'a> FnVerifier<'a> {
             }
             TStmt::For { init, cond, step, invariants, body, .. } => {
                 if let Some(init_stmt) = init {
-                    self.verify_stmt(init_stmt, state)?;
+                    self.verify_stmt(init_stmt, state, None)?;
                 }
                 for inv in invariants.iter_mut() {
                     let goal = self.eval_bool_pure(&inv.expr, state);
@@ -405,7 +418,7 @@ impl<'a> FnVerifier<'a> {
                 body_res?;
                 if !body_state.terminated {
                     if let Some(step_stmt) = step {
-                        self.verify_stmt(step_stmt, &mut body_state)?;
+                        self.verify_stmt(step_stmt, &mut body_state, None)?;
                     }
                     for inv in invariants.iter_mut() {
                         let goal = self.eval_bool_pure(&inv.expr, &body_state);
@@ -468,7 +481,7 @@ impl<'a> FnVerifier<'a> {
                 if let Some((invs, step_opt)) = self.loop_stack.last().cloned() {
                     let mut cont_state = state.clone();
                     if let Some(mut step_stmt) = step_opt {
-                        self.verify_stmt(&mut step_stmt, &mut cont_state)?;
+                        self.verify_stmt(&mut step_stmt, &mut cont_state, None)?;
                     }
                     for inv in invs {
                         let goal = self.eval_bool_pure(&inv.expr, &cont_state);
@@ -490,7 +503,7 @@ impl<'a> FnVerifier<'a> {
             TStmt::Arena { body, .. } | TStmt::Block(body) => self.verify_stmts(body, state)?,
             TStmt::Defer { stmt: inner, .. } => {
                 let mut defer_state = state.clone();
-                self.verify_stmt(inner, &mut defer_state)?;
+                self.verify_stmt(inner, &mut defer_state, None)?;
             }
             TStmt::ArenaDestroy { .. } | TStmt::DropPtr { .. } | TStmt::DropSlice { .. } => {}
         }
@@ -516,6 +529,7 @@ fn collect_modified_slots_stmt(stmt: &TStmt, out: &mut HashSet<usize>) {
             }
         }
         TStmt::While { body, .. } => collect_modified_slots(body, out),
+        TStmt::Defer { stmt, .. } => collect_modified_slots_stmt(stmt, out),
         TStmt::For { init, step, body, .. } => {
             if let Some(i) = init {
                 collect_modified_slots_stmt(i, out);
