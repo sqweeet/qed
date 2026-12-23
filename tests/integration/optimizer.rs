@@ -310,3 +310,6 @@ fn main() -> int {
     assert_eq!(route.matches("cmp ").count(), 2, "{route}");
     assert!(!route.contains("cbnz ") && !route.contains("cbz "), "{route}");
 }
+
+#[path = "counters.rs"]
+mod counters;

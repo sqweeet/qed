@@ -712,6 +712,9 @@ impl Codegen {
                 ..
             } => {
                 if self.opt_enabled {
+                    if !self.loop_stack.is_empty() && self.try_emit_counter_if(stmt).is_some() {
+                        return;
+                    }
                     if let Some(else_stmts) = else_body {
                         if self.try_emit_branchless_if(cond, then_body, else_stmts, slot_types) {
                             return;
