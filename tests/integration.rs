@@ -5084,6 +5084,7 @@ fn main() {{
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
 #[test]
 fn test_manual_free_drops_owned_struct_fields_without_leaks() {
     let dir = temp_test_dir("manual_free_struct");
@@ -5242,3 +5243,28 @@ impl std::fmt::Display for RustLit<'_> {
     }
 }
 
+#[test]
+fn test_std_net_malformed_urls_return_invalid_url() {
+    let dir = temp_test_dir("std_net_bad_urls");
+    fs::write(
+        dir.join("main.qed"),
+        r#"import net;
+fn main() {
+    let a = net.get("http://127.0.0.1:99999/");
+    let b = net.get("http://[bad");
+    let c = net.get("http://host:0/");
+    println(a.ok(), a.status, a.error);
+    println(b.ok(), b.status, b.error);
+    println(c.ok(), c.status, c.error);
+}
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "false 0 invalid_url\nfalse 0 invalid_url\nfalse 0 invalid_url\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

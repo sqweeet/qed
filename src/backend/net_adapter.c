@@ -88,24 +88,22 @@ static size_t qed_header_cb(char *ptr, size_t size, size_t nmemb, void *userdata
     return n;
 }
 
-static int qed_tls_curl_code(int code) {
+static int qed_tls_curl_code(CURLcode code) {
     switch (code) {
-        case 35: /* CURLE_SSL_CONNECT_ERROR */
-        case 51: /* CURLE_SSL_ENGINE_NOTFOUND */
-        case 53: /* CURLE_SSL_ENGINE_SETFAILED */
-        case 54: /* CURLE_SSL_CERTPROBLEM */
-        case 58: /* CURLE_SSL_CIPHER */
-        case 59: /* CURLE_PEER_FAILED_VERIFICATION */
-        case 60: /* CURLE_SSL_CACERT */
-        case 64: /* CURLE_USE_SSL_FAILED */
-        case 66: /* CURLE_SSL_ENGINE_INITFAILED */
-        case 77: /* CURLE_SSL_CACERT_BADFILE */
-        case 80: /* CURLE_SSL_SHUTDOWN_FAILED */
-        case 82: /* CURLE_SSL_CRL_BADFILE */
-        case 83: /* CURLE_SSL_ISSUER_ERROR */
-        case 90: /* CURLE_SSL_PINNEDPUBKEYNOTMATCH */
-        case 91: /* CURLE_SSL_INVALIDCERTSTATUS */
-        case 98: /* CURLE_SSL_CLIENTCERT */
+        case CURLE_SSL_CONNECT_ERROR:
+        case CURLE_SSL_ENGINE_NOTFOUND:
+        case CURLE_SSL_ENGINE_SETFAILED:
+        case CURLE_SSL_CERTPROBLEM:
+        case CURLE_SSL_CIPHER:
+        case CURLE_PEER_FAILED_VERIFICATION:
+        case CURLE_USE_SSL_FAILED:
+        case CURLE_SSL_ENGINE_INITFAILED:
+        case CURLE_SSL_CACERT_BADFILE:
+        case CURLE_SSL_SHUTDOWN_FAILED:
+        case CURLE_SSL_CRL_BADFILE:
+        case CURLE_SSL_ISSUER_ERROR:
+        case CURLE_SSL_PINNEDPUBKEYNOTMATCH:
+        case CURLE_SSL_INVALIDCERTSTATUS:
             return 1;
         default:
             return 0;
@@ -207,7 +205,8 @@ long long qed_http_request(void *p, const char *method, const char *url,
     if (ctx->alloc_failed) return 4;
     if (res != CURLE_OK) {
         if (res == CURLE_OPERATION_TIMEDOUT) return 1;
-        if (qed_tls_curl_code((int)res)) return 2;
+        if (qed_tls_curl_code(res)) return 2;
+        if (res == CURLE_URL_MALFORMAT) return 5;
         return 4;
     }
     long http_code = 0;

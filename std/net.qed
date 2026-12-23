@@ -155,6 +155,7 @@ fn valid_url(url: str) -> bool {
         }
         i += 1;
     }
+    let host_start = scheme_end;
     let host_end = scheme_end;
     while host_end < n {
         let c = p[host_end] as int;
@@ -166,8 +167,97 @@ fn valid_url(url: str) -> bool {
         }
         host_end += 1;
     }
-    if host_end == scheme_end {
+    if host_end == host_start {
         return false;
+    }
+    if p[host_start] as int == '[' {
+        let close = -1;
+        let k = host_start + 1;
+        while k < host_end {
+            let c = p[k] as int;
+            if c == ']' {
+                close = k;
+                break;
+            }
+            if c == '[' {
+                return false;
+            }
+            k += 1;
+        }
+        if close < 0 || close == host_start + 1 {
+            return false;
+        }
+        if close + 1 < host_end {
+            if p[close + 1] as int != ':' {
+                return false;
+            }
+            if close + 2 >= host_end {
+                return false;
+            }
+            let v = 0;
+            let j = close + 2;
+            while j < host_end {
+                let c = p[j] as int;
+                if c < '0' || c > '9' {
+                    return false;
+                }
+                let d = c - '0';
+                if v > 6553 {
+                    return false;
+                }
+                if v == 6553 && d > 5 {
+                    return false;
+                }
+                v = v * 10 + d;
+                j += 1;
+            }
+            if v < 1 {
+                return false;
+            }
+        }
+    } else {
+        let colon = -1;
+        let k = host_start;
+        while k < host_end {
+            let c = p[k] as int;
+            if c == ':' {
+                if colon >= 0 {
+                    return false;
+                }
+                colon = k;
+            } else if c == '[' || c == ']' {
+                return false;
+            }
+            k += 1;
+        }
+        if colon == host_start {
+            return false;
+        }
+        if colon >= 0 {
+            if colon + 1 >= host_end {
+                return false;
+            }
+            let v = 0;
+            let j = colon + 1;
+            while j < host_end {
+                let c = p[j] as int;
+                if c < '0' || c > '9' {
+                    return false;
+                }
+                let d = c - '0';
+                if v > 6553 {
+                    return false;
+                }
+                if v == 6553 && d > 5 {
+                    return false;
+                }
+                v = v * 10 + d;
+                j += 1;
+            }
+            if v < 1 {
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -230,6 +320,9 @@ fn request(method: str, url: str, headers: str[], body: str, timeout_ms: int) ->
         }
         if code == 3 {
             return error_response(0, "too_large");
+        }
+        if code == 5 {
+            return error_response(0, "invalid_url");
         }
         return error_response(0, "network");
     }
