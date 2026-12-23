@@ -23,7 +23,13 @@ impl Codegen {
                 self.emit_encrypted_str(bytes, *key, *step);
             }
             TExprKind::LoadLocal(slot) => {
-                if slot_types.get(*slot) == Some(&Type::Float) {
+                if slot_types
+                    .get(*slot)
+                    .map(|t| t.is_value_aggregate(&self.layouts))
+                    .unwrap_or(false)
+                {
+                    self.emit_struct_slot_addr(*slot, "rax");
+                } else if slot_types.get(*slot) == Some(&Type::Float) {
                     self.emit_load_local_flt(*slot, "xmm0");
                 } else {
                     self.emit_load_local_int(*slot, "rax");
@@ -80,7 +86,17 @@ impl Codegen {
                 self.ins(&format!("lea rax, [rip + {}]", clean));
             }
             TExprKind::CallIndirect { callee, args } => {
-                self.emit_call_indirect(callee, args, slot_types);
+                let sret_rel = if expr.ty.is_value_aggregate(&self.layouts) {
+                    self.cur_expr_scratch
+                        .get(&(expr as *const TExpr as usize))
+                        .map(|(r, _)| *r)
+                } else {
+                    None
+                };
+                self.emit_call_indirect(callee, args, slot_types, sret_rel);
+                if expr.ty.is_value_aggregate(&self.layouts) {
+                    self.emit_expr_scratch_addr(expr, "rax");
+                }
             }
             TExprKind::Call {
                 target_sym,
@@ -89,7 +105,25 @@ impl Codegen {
                 runtime_requires,
                 ..
             } => {
-                self.emit_call(target_sym, args, *ret_is_i32, runtime_requires, slot_types);
+                let sret_rel = if expr.ty.is_value_aggregate(&self.layouts) {
+                    self.cur_expr_scratch
+                        .get(&(expr as *const TExpr as usize))
+                        .map(|(r, _)| *r)
+                } else {
+                    None
+                };
+                self.emit_call(
+                    target_sym,
+                    args,
+                    *ret_is_i32,
+                    runtime_requires,
+                    slot_types,
+                    &expr.ty,
+                    sret_rel,
+                );
+                if expr.ty.is_value_aggregate(&self.layouts) {
+                    self.emit_expr_scratch_addr(expr, "rax");
+                }
             }
             TExprKind::IndexLoad {
                 base,
@@ -98,6 +132,36 @@ impl Codegen {
                 is_slice,
                 check_bounds,
             } => {
+                if elem_ty.is_value_aggregate(&self.layouts) {
+                    let stride = elem_ty.size_bytes_with(&self.layouts) as i64;
+                    self.emit_expr(base, slot_types);
+                    self.ins("sub rsp, 16");
+                    self.ins("mov qword ptr [rsp], rax");
+                    self.emit_expr(index, slot_types);
+                    self.ins("mov rdx, qword ptr [rsp]");
+                    self.ins("add rsp, 16");
+                    if *is_slice {
+                        if *check_bounds {
+                            let ok_lbl = self.next_label("bnd_ok");
+                            self.ins("mov r10, qword ptr [rdx + 8]");
+                            self.ins("cmp rax, r10");
+                            self.ins(&format!("jb {}", ok_lbl));
+                            self.emit_trap_with_message("array index out of bounds");
+                            self.line(&format!("{}:", ok_lbl));
+                        }
+                        self.ins("mov rdx, qword ptr [rdx]");
+                    }
+                    if stride == 1 {
+                        // byte-sized aggregate is impossible, but harmless
+                    } else if stride == 8 {
+                        self.ins("shl rax, 3");
+                    } else {
+                        self.emit_load_imm("r10", stride);
+                        self.ins("imul rax, r10");
+                    }
+                    self.ins("add rax, rdx");
+                    return;
+                }
                 if self.opt_enabled && self.can_resolve_base_and_idx(base, index) {
                     let breg = self.resolve_simple_base(base, "rdx").unwrap();
                     let ireg = self.resolve_simple_int(index, "rcx", "r10").unwrap();
@@ -166,6 +230,15 @@ impl Codegen {
                     self.emit_expr(base, slot_types);
                     "rax".to_string()
                 };
+                if field_ty.is_value_aggregate(&self.layouts) {
+                    if breg != "rax" {
+                        self.ins(&format!("mov rax, {}", breg));
+                    }
+                    if *offset > 0 {
+                        self.ins(&format!("add rax, {}", offset));
+                    }
+                    return;
+                }
                 if *field_ty == Type::Float {
                     self.ins(&format!("movsd xmm0, qword ptr [{} + {}]", breg, offset));
                 } else {
@@ -222,7 +295,7 @@ impl Codegen {
                     self.emit_trap_with_message("negative allocation length");
                     self.line(&format!("{}:", ok_lbl));
                 }
-                let stride = elem_ty.elem_size_bytes();
+                let stride = elem_ty.size_bytes_with(&self.layouts);
                 if let Some(a_slot) = arena_slot {
                     self.ins("mov rsi, rax");
                     if stride == 8 {
@@ -251,7 +324,7 @@ impl Codegen {
                 }
                 self.ins("sub rsp, 16");
                 self.ins("mov qword ptr [rsp], rax");
-                let stride = elem_ty.elem_size_bytes();
+                let stride = elem_ty.size_bytes_with(&self.layouts);
                 if let Some(a_slot) = arena_slot {
                     self.ins("mov rsi, rax");
                     if stride == 8 {
@@ -285,7 +358,7 @@ impl Codegen {
                 arena_slot,
             } => {
                 let n = elems.len() as i64;
-                let stride = elem_ty.elem_size_bytes() as i64;
+                let stride = elem_ty.size_bytes_with(&self.layouts) as i64;
                 if let Some(a_slot) = arena_slot {
                     self.emit_load_imm("rsi", (n.max(1)) * stride);
                     self.emit_arena_alloc_call(*a_slot);
@@ -299,14 +372,23 @@ impl Codegen {
 
                 for (i, e) in elems.iter().enumerate() {
                     self.emit_expr(e, slot_types);
-                    self.ins("mov rdx, qword ptr [rsp]");
                     let off = (i as i64) * stride;
-                    if *elem_ty == Type::U8 {
-                        self.ins(&format!("mov byte ptr [rdx + {}], al", off));
-                    } else if *elem_ty == Type::Float {
-                        self.ins(&format!("movsd qword ptr [rdx + {}], xmm0", off));
+                    if elem_ty.is_value_aggregate(&self.layouts) {
+                        let size = elem_ty.size_bytes_with(&self.layouts);
+                        self.ins("mov r11, qword ptr [rsp]");
+                        if off > 0 {
+                            self.ins(&format!("add r11, {}", off));
+                        }
+                        self.emit_copy_bytes_with("r11", "rax", size, "r10");
                     } else {
-                        self.ins(&format!("mov qword ptr [rdx + {}], rax", off));
+                        self.ins("mov rdx, qword ptr [rsp]");
+                        if *elem_ty == Type::U8 {
+                            self.ins(&format!("mov byte ptr [rdx + {}], al", off));
+                        } else if *elem_ty == Type::Float {
+                            self.ins(&format!("movsd qword ptr [rdx + {}], xmm0", off));
+                        } else {
+                            self.ins(&format!("mov qword ptr [rdx + {}], rax", off));
+                        }
                     }
                 }
 
@@ -330,6 +412,41 @@ impl Codegen {
                 arena_slot,
                 ..
             } => {
+                if expr.ty.is_value_aggregate(&self.layouts) {
+                    let total = expr.ty.size_bytes_with(&self.layouts);
+                    let mut zoff = 0usize;
+                    while zoff < total {
+                        self.emit_expr_scratch_addr(expr, "r10");
+                        if zoff > 0 {
+                            self.ins(&format!("add r10, {}", zoff));
+                        }
+                        self.ins("mov qword ptr [r10], 0");
+                        zoff += 8;
+                    }
+                    for (offset, fty, fexpr) in field_inits {
+                        self.emit_expr(fexpr, slot_types);
+                        if fty.is_value_aggregate(&self.layouts) {
+                            let size = fty.size_bytes_with(&self.layouts);
+                            self.emit_expr_scratch_addr(expr, "r11");
+                            if *offset > 0 {
+                                self.ins(&format!("add r11, {}", offset));
+                            }
+                            self.emit_copy_bytes_with("r11", "rax", size, "r10");
+                        } else {
+                            self.emit_expr_scratch_addr(expr, "r11");
+                            if *offset > 0 {
+                                self.ins(&format!("add r11, {}", offset));
+                            }
+                            if *fty == Type::Float {
+                                self.ins("movsd qword ptr [r11], xmm0");
+                            } else {
+                                self.ins("mov qword ptr [r11], rax");
+                            }
+                        }
+                    }
+                    self.emit_expr_scratch_addr(expr, "rax");
+                    return;
+                }
                 if let Some(a_slot) = arena_slot {
                     self.emit_load_imm("rsi", *size_bytes as i64);
                     self.emit_arena_alloc_call(*a_slot);
@@ -342,18 +459,33 @@ impl Codegen {
                 self.ins("mov qword ptr [rsp], rax");
                 for (offset, fty, fexpr) in field_inits {
                     self.emit_expr(fexpr, slot_types);
-                    self.ins("mov rdx, qword ptr [rsp]");
-                    if *fty == Type::Float {
-                        self.ins(&format!("movsd qword ptr [rdx + {}], xmm0", offset));
+                    if fty.is_value_aggregate(&self.layouts) {
+                        let size = fty.size_bytes_with(&self.layouts);
+                        self.ins("mov r11, qword ptr [rsp]");
+                        if *offset > 0 {
+                            self.ins(&format!("add r11, {}", offset));
+                        }
+                        self.emit_copy_bytes_with("r11", "rax", size, "r10");
                     } else {
-                        self.ins(&format!("mov qword ptr [rdx + {}], rax", offset));
+                        self.ins("mov rdx, qword ptr [rsp]");
+                        if *fty == Type::Float {
+                            self.ins(&format!("movsd qword ptr [rdx + {}], xmm0", offset));
+                        } else {
+                            self.ins(&format!("mov qword ptr [rdx + {}], rax", offset));
+                        }
                     }
                 }
                 self.ins("mov rax, qword ptr [rsp]");
                 self.ins("add rsp, 16");
             }
             TExprKind::Move { slot } => {
-                if slot_types.get(*slot) == Some(&Type::Float) {
+                if slot_types
+                    .get(*slot)
+                    .map(|t| t.is_value_aggregate(&self.layouts))
+                    .unwrap_or(false)
+                {
+                    self.emit_struct_slot_addr(*slot, "rax");
+                } else if slot_types.get(*slot) == Some(&Type::Float) {
                     self.emit_load_local_flt(*slot, "xmm0");
                 } else {
                     self.emit_load_local_int(*slot, "rax");
@@ -436,6 +568,8 @@ impl Codegen {
         ret_is_i32: bool,
         runtime_requires: &[(TExpr, String)],
         slot_types: &[Type],
+        _ret_ty: &Type,
+        sret_rel: Option<usize>,
     ) {
         for (req_expr, msg) in runtime_requires {
             let ok_lbl = self.next_label("req_ok");
@@ -444,7 +578,12 @@ impl Codegen {
             self.line(&format!("{}:", ok_lbl));
         }
 
-        if args.is_empty() {
+        let has_vs_arg = args
+            .iter()
+            .any(|a| a.ty.is_value_aggregate(&self.layouts));
+        let force_general = sret_rel.is_some() || has_vs_arg;
+
+        if !force_general && args.is_empty() {
             self.emit_call_target(target_sym);
             if ret_is_i32 {
                 self.ins("movsxd rax, eax");
@@ -452,7 +591,7 @@ impl Codegen {
             return;
         }
 
-        if args.len() == 1 {
+        if !force_general && args.len() == 1 {
             self.emit_expr(&args[0], slot_types);
             if args[0].ty != Type::Float {
                 self.ins("mov rdi, rax");
@@ -466,7 +605,8 @@ impl Codegen {
 
         let n_int_args = args.iter().filter(|a| a.ty != Type::Float).count();
         let n_flt_args = args.iter().filter(|a| a.ty == Type::Float).count();
-        if self.opt_enabled
+        if !force_general
+            && self.opt_enabled
             && n_int_args <= 6
             && n_flt_args <= 8
             && args[1..].iter().all(Self::is_direct_call_arg)
@@ -501,7 +641,11 @@ impl Codegen {
         }
 
         let mut plan = Vec::with_capacity(args.len());
-        let (mut int_idx, mut flt_idx, mut stack_idx) = (0usize, 0usize, 0usize);
+        let (mut int_idx, mut flt_idx, mut stack_idx) = if sret_rel.is_some() {
+            (1usize, 0usize, 0usize)
+        } else {
+            (0usize, 0usize, 0usize)
+        };
         for arg in args {
             self.emit_expr(arg, slot_types);
             self.ins("sub rsp, 16");
@@ -558,6 +702,10 @@ impl Codegen {
                 self.ins("mov qword ptr [rsp + 8], r11");
             }
         }
+        if let Some(rel) = sret_rel {
+            let off = self.cur_extra_base + rel as i64;
+            self.emit_rbp_addr("rdi", off);
+        }
 
         self.emit_call_target(target_sym);
 
@@ -569,7 +717,13 @@ impl Codegen {
         }
     }
 
-    fn emit_call_indirect(&mut self, callee: &TExpr, args: &[TExpr], slot_types: &[Type]) {
+    fn emit_call_indirect(
+        &mut self,
+        callee: &TExpr,
+        args: &[TExpr],
+        slot_types: &[Type],
+        sret_rel: Option<usize>,
+    ) {
         enum ArgLoc {
             IntReg(usize),
             FltReg(usize),
@@ -579,7 +733,11 @@ impl Codegen {
         self.ins("sub rsp, 16");
         self.ins("mov qword ptr [rsp], rax");
         let mut plan = Vec::with_capacity(args.len());
-        let (mut int_idx, mut flt_idx, mut stack_idx) = (0usize, 0usize, 0usize);
+        let (mut int_idx, mut flt_idx, mut stack_idx) = if sret_rel.is_some() {
+            (1usize, 0usize, 0usize)
+        } else {
+            (0usize, 0usize, 0usize)
+        };
         for arg in args {
             self.emit_expr(arg, slot_types);
             self.ins("sub rsp, 16");
@@ -634,6 +792,10 @@ impl Codegen {
             if spilled_slots[1] {
                 self.ins("mov qword ptr [rsp + 8], r11");
             }
+        }
+        if let Some(rel) = sret_rel {
+            let off = self.cur_extra_base + rel as i64;
+            self.emit_rbp_addr("rdi", off);
         }
         self.ins("call rax");
         if overflow_bytes > 0 {

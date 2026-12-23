@@ -4147,3 +4147,83 @@ fn main() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_x86_value_struct_copy_by_value_and_heap_new_static() {
+    let dir = temp_test_dir("x86_vs_copy");
+    fs::write(
+        dir.join("copy.qed"),
+        "struct Pt { x: int; y: int; }\nfn main() { let a = Pt { x: 1, y: 2 }; let b = a; b.x = 9; println(a.x,b.x,b.y); }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("heap.qed"),
+        "struct Pt { x: int; y: int; }\nfn main() { let a = new Pt { x: 1, y: 2 }; let b = a; b.x = 9; println(a.x,b.x,b.y); }\n",
+    )
+    .unwrap();
+
+    for target in [Target::X86_64Linux, Target::X86_64Windows] {
+        let (asm, _) = qed::compile_to_asm_with_opt(
+            &dir.join("copy.qed"),
+            target,
+            VerifyMode::Hybrid,
+            false,
+            &OptConfig::default(),
+            &ProtectConfig::default(),
+        )
+        .unwrap();
+        let body = asm_main_body(&asm);
+        assert!(
+            !body.contains("calloc") && !body.contains("malloc") && !body.contains("realloc"),
+            "{} main must copy value structs on the frame without heap allocation:\n{}",
+            target.name(),
+            body
+        );
+        assert!(
+            body.contains("qword ptr") && body.matches("mov ").count() >= 10,
+            "{} main should emit real frame copy instructions:\n{}",
+            target.name(),
+            body
+        );
+
+        let (asm_heap, _) = qed::compile_to_asm_with_opt(
+            &dir.join("heap.qed"),
+            target,
+            VerifyMode::Hybrid,
+            false,
+            &OptConfig::default(),
+            &ProtectConfig::default(),
+        )
+        .unwrap();
+        let heap_body = asm_main_body(&asm_heap);
+        assert!(
+            heap_body.contains("calloc"),
+            "{} `new Pt` must keep shared heap pointer behavior:\n{}",
+            target.name(),
+            heap_body
+        );
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let (code, out) = compile_and_run(&dir, "copy.qed", BuildOptions::default());
+        assert_eq!(code, 0);
+        assert_eq!(out, "1 9 2\n");
+        let (code, out) = compile_and_run(&dir, "heap.qed", BuildOptions::default());
+        assert_eq!(code, 0);
+        assert_eq!(out, "9 9 2\n");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn asm_main_body(asm: &str) -> &str {
+    let start = asm
+        .find("\nmain:\n")
+        .map(|i| i + 1)
+        .unwrap_or_else(|| panic!("missing main label in asm:\n{}", asm));
+    let tail = &asm[start..];
+    let end = tail
+        .find("\n.Lret_fn_")
+        .unwrap_or(tail.len());
+    &tail[..end]
+}

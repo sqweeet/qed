@@ -127,9 +127,69 @@ impl Codegen {
         }
     }
 
+    pub(super) fn emit_rbp_addr(&mut self, dst: &str, off: i64) {
+        if off == 0 {
+            self.ins(&format!("lea {}, [rbp]", dst));
+        } else if off < 0 {
+            self.ins(&format!("lea {}, [rbp - {}]", dst, -off));
+        } else {
+            self.ins(&format!("lea {}, [rbp + {}]", dst, off));
+        }
+    }
+
+    pub(super) fn emit_struct_slot_addr(&mut self, slot: usize, dst: &str) {
+        let rel = self
+            .cur_struct_slot_rels
+            .get(slot)
+            .and_then(|r| *r)
+            .unwrap_or(0);
+        let off = self.cur_extra_base + rel as i64;
+        self.emit_rbp_addr(dst, off);
+    }
+
+    pub(super) fn emit_expr_scratch_addr(&mut self, expr: &TExpr, dst: &str) {
+        let key = expr as *const TExpr as usize;
+        let rel = self
+            .cur_expr_scratch
+            .get(&key)
+            .map(|(r, _)| *r)
+            .unwrap_or(0);
+        let off = self.cur_extra_base + rel as i64;
+        self.emit_rbp_addr(dst, off);
+    }
+
+    pub(super) fn emit_hidden_ret_addr(&mut self, dst: &str) {
+        let rel = self.cur_hidden_ret_rel.unwrap_or(0);
+        let off = self.cur_extra_base + rel as i64;
+        self.emit_rbp_addr(dst, off);
+    }
+
+    /// Copies `size` bytes (multiple of 8) from `[src]` to `[dst]` using `tmp`.
+    /// `tmp` must not alias `src` or `dst`.
+    pub(super) fn emit_copy_bytes_with(&mut self, dst: &str, src: &str, size: usize, tmp: &str) {
+        let mut off = 0usize;
+        while off < size {
+            let disp = if off == 0 {
+                String::new()
+            } else {
+                format!(" + {}", off)
+            };
+            self.ins(&format!("mov {}, qword ptr [{}{}]", tmp, src, disp));
+            self.ins(&format!("mov qword ptr [{}{}], {}", dst, disp, tmp));
+            off += 8;
+        }
+    }
+
     pub(super) fn resolve_int_atom(&mut self, expr: &TExpr, scratch: &str) -> Option<String> {
         match &expr.kind {
             TExprKind::LoadLocal(slot) => {
+                if expr.ty == Type::Float {
+                    return None;
+                }
+                if expr.ty.is_value_aggregate(&self.layouts) {
+                    self.emit_struct_slot_addr(*slot, scratch);
+                    return Some(scratch.to_string());
+                }
                 if let Some(r) = self.cur_plan.reg_of(*slot) {
                     Some(r.to_string())
                 } else {
@@ -154,13 +214,11 @@ impl Codegen {
     }
 
     pub(super) fn is_simple_int_atom(expr: &TExpr) -> bool {
-        matches!(
-            expr.kind,
-            TExprKind::LoadLocal(_)
-                | TExprKind::IntLit(_)
-                | TExprKind::BoolLit(_)
-                | TExprKind::NullLit
-        )
+        match &expr.kind {
+            TExprKind::LoadLocal(_) => expr.ty != Type::Float,
+            TExprKind::IntLit(_) | TExprKind::BoolLit(_) | TExprKind::NullLit => true,
+            _ => false,
+        }
     }
 
     pub(super) fn is_simple_int_expr(expr: &TExpr) -> bool {

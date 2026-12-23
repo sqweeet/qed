@@ -257,6 +257,17 @@ impl Codegen {
     pub(super) fn emit_stmt(&mut self, stmt: &TStmt, slot_types: &[Type]) {
         match stmt {
             TStmt::StoreLocal { slot, value, .. } => {
+                if slot_types
+                    .get(*slot)
+                    .map(|t| t.is_value_aggregate(&self.layouts))
+                    .unwrap_or(false)
+                {
+                    let size = slot_types[*slot].size_bytes_with(&self.layouts);
+                    self.emit_expr(value, slot_types);
+                    self.emit_struct_slot_addr(*slot, "r11");
+                    self.emit_copy_bytes_with("r11", "rax", size, "r10");
+                    return;
+                }
                 if self.opt_enabled && self.try_emit_fast_store_local(*slot, value, slot_types) {
                     return;
                 }
@@ -276,6 +287,41 @@ impl Codegen {
                 value,
                 ..
             } => {
+                if elem_ty.is_value_aggregate(&self.layouts) {
+                    let size = elem_ty.size_bytes_with(&self.layouts);
+                    let stride = size as i64;
+                    self.emit_expr(base, slot_types);
+                    self.ins("sub rsp, 16");
+                    self.ins("mov qword ptr [rsp], rax");
+                    self.emit_expr(index, slot_types);
+                    self.ins("sub rsp, 16");
+                    self.ins("mov qword ptr [rsp], rax");
+                    self.emit_expr(value, slot_types);
+                    self.ins("mov rcx, qword ptr [rsp]");
+                    self.ins("add rsp, 16");
+                    self.ins("mov rdx, qword ptr [rsp]");
+                    self.ins("add rsp, 16");
+                    if *is_slice {
+                        if *check_bounds {
+                            let ok_lbl = self.next_label("bnd_ok");
+                            self.ins("mov r10, qword ptr [rdx + 8]");
+                            self.ins("cmp rcx, r10");
+                            self.ins(&format!("jb {}", ok_lbl));
+                            self.emit_trap_with_message("array index out of bounds");
+                            self.line(&format!("{}:", ok_lbl));
+                        }
+                        self.ins("mov rdx, qword ptr [rdx]");
+                    }
+                    if stride == 8 {
+                        self.ins("shl rcx, 3");
+                    } else if stride != 1 {
+                        self.emit_load_imm("r10", stride);
+                        self.ins("imul rcx, r10");
+                    }
+                    self.ins("add rdx, rcx");
+                    self.emit_copy_bytes_with("rdx", "rax", size, "r10");
+                    return;
+                }
                 // Fast path 1: Fused compound element update `arr[idx] op= rhs`
                 if self.opt_enabled
                     && !*check_bounds
@@ -446,6 +492,20 @@ impl Codegen {
                 value,
                 ..
             } => {
+                if field_ty.is_value_aggregate(&self.layouts) {
+                    let size = field_ty.size_bytes_with(&self.layouts);
+                    self.emit_expr(base, slot_types);
+                    self.ins("sub rsp, 16");
+                    self.ins("mov qword ptr [rsp], rax");
+                    self.emit_expr(value, slot_types);
+                    self.ins("mov rdx, qword ptr [rsp]");
+                    self.ins("add rsp, 16");
+                    if *offset > 0 {
+                        self.ins(&format!("add rdx, {}", offset));
+                    }
+                    self.emit_copy_bytes_with("rdx", "rax", size, "r10");
+                    return;
+                }
                 if self.opt_enabled && matches!(base.kind, TExprKind::LoadLocal(_)) {
                     self.emit_expr(value, slot_types);
                     let breg = self.resolve_int_atom(base, "rdx").unwrap();
@@ -508,6 +568,33 @@ impl Codegen {
                 runtime_ensures,
                 ..
             } => {
+                if self.current_return_type.is_value_aggregate(&self.layouts) {
+                    if let Some(expr) = value {
+                        self.emit_expr(expr, slot_types);
+                        self.ins("mov r10, rax");
+                        self.emit_hidden_ret_addr("r11");
+                        self.ins("mov r11, qword ptr [r11]");
+                        let size = self.current_return_type.size_bytes_with(&self.layouts);
+                        self.emit_copy_bytes_with("r11", "r10", size, "rax");
+                        self.ins("mov rax, r11");
+                    }
+                    for ens in runtime_ensures {
+                        let ok_lbl = self.next_label("ens_ok");
+                        self.emit_branch_if_true(&ens.expr, &ok_lbl, slot_types);
+                        self.emit_trap_with_message(&format!(
+                            "postcondition '{}' failed",
+                            ens.raw_text
+                        ));
+                        self.line(&format!("{}:", ok_lbl));
+                    }
+                    if self.cur_leaf_no_frame {
+                        self.ins("ret");
+                    } else {
+                        let ret = self.current_ret_label.clone();
+                        self.ins(&format!("jmp {}", ret));
+                    }
+                    return;
+                }
                 if let Some(expr) = value {
                     self.emit_expr(expr, slot_types);
                     if !runtime_ensures.is_empty() {
@@ -561,7 +648,7 @@ impl Codegen {
             } => {
                 if self.opt_enabled {
                     if let Some(else_stmts) = else_body {
-                        if self.try_emit_branchless_if(cond, then_body, else_stmts) {
+                        if self.try_emit_branchless_if(cond, then_body, else_stmts, slot_types) {
                             return;
                         }
                     }
@@ -889,10 +976,18 @@ impl Codegen {
         cond: &TExpr,
         then_body: &[TStmt],
         else_body: &[TStmt],
+        slot_types: &[Type],
     ) -> bool {
         let Some(dst_slot) = Self::can_emit_branchless_if(cond, then_body, else_body, None) else {
             return false;
         };
+        if slot_types
+            .get(dst_slot)
+            .map(|t| t.is_value_aggregate(&self.layouts))
+            .unwrap_or(false)
+        {
+            return false;
+        }
         self.emit_branchless_if_unchecked(cond, then_body, else_body, dst_slot);
         true
     }
