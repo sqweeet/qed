@@ -13,8 +13,9 @@ pub(super) fn analyze_function(
     summaries: &HashMap<String, FnMemSummary>,
     layouts: &HashMap<String, StructLayout>,
     cfg: &MemoryConfig,
+    helpers: &mut Vec<TFunction>,
 ) -> Result<(), CompileError> {
-    let mut analyzer = FnMemAnalyzer::new(func, summaries, layouts, *cfg);
+    let mut analyzer = FnMemAnalyzer::new(func, summaries, layouts, *cfg, helpers);
     let body = std::mem::take(&mut func.body);
     let mut lowered = analyzer.lower_block_stmts(body, false, false, None)?;
 
@@ -42,6 +43,7 @@ struct FnMemAnalyzer<'a> {
     summaries: &'a HashMap<String, FnMemSummary>,
     layouts: &'a HashMap<String, StructLayout>,
     cfg: MemoryConfig,
+    helpers: &'a mut Vec<TFunction>,
     active_iter_sources: Vec<usize>,
     moved_enum_slots: std::collections::HashSet<usize>,
 }
@@ -52,6 +54,7 @@ impl<'a> FnMemAnalyzer<'a> {
         summaries: &'a HashMap<String, FnMemSummary>,
         layouts: &'a HashMap<String, StructLayout>,
         cfg: MemoryConfig,
+        helpers: &'a mut Vec<TFunction>,
     ) -> Self {
         let n = func.slot_types.len();
         let mut slot_states = vec![SlotState::Unowned; n];
@@ -83,6 +86,7 @@ impl<'a> FnMemAnalyzer<'a> {
             summaries,
             layouts,
             cfg,
+            helpers,
             active_iter_sources: Vec::new(),
             moved_enum_slots: std::collections::HashSet::new(),
         }
@@ -808,6 +812,23 @@ impl<'a> FnMemAnalyzer<'a> {
         Ok(out)
     }
 
+    /// Keep the owner of a temporary alive when a call only borrows its value.
+    fn borrow_argument(
+        &mut self,
+        value: TExpr,
+        origin: &ExprOrigin,
+        pre: &mut Vec<TStmt>,
+    ) -> TExpr {
+        let ExprOrigin::Owned(drop) = origin else { return value };
+        let ty = value.ty.clone();
+        let span = value.span;
+        let slot = self.alloc_temp_slot("__arg_temp", ty.clone());
+        pre.push(TStmt::StoreLocal { slot, value, span });
+        self.slot_states[slot] = SlotState::Owned { drop: drop.clone() };
+        self.register_drop_in_decl_scope(slot);
+        TExpr { kind: TExprKind::LoadLocal(slot), ty, span }
+    }
+
     fn lower_expr(
         &mut self,
         expr: TExpr,
@@ -974,7 +995,11 @@ impl<'a> FnMemAnalyzer<'a> {
                 ))
             }
             TExprKind::StrLen { expr: inner } => {
-                let (ti, _) = self.lower_expr(*inner, pre)?;
+                let (ti, origin) = self.lower_expr(*inner, pre)?;
+                if let ExprOrigin::Owned(drop) = origin {
+                    let len = super::temporary::take_len(self.helpers, ti, drop, self.cfg);
+                    return Ok((len, ExprOrigin::Unowned));
+                }
                 Ok((
                     TExpr {
                         kind: TExprKind::StrLen { expr: Box::new(ti) },
@@ -1259,23 +1284,7 @@ impl<'a> FnMemAnalyzer<'a> {
                     let arg_slot = arg_slots_orig.get(idx).copied().unwrap_or(None);
                     let (mut ta, a_origin) = self.lower_expr(a, pre)?;
                     if !consumes {
-                        if let ExprOrigin::Owned(drop) = &a_origin {
-                            let ty_tmp = ta.ty.clone();
-                            let tmp = self.alloc_temp_slot("__arg_temp", ty_tmp.clone());
-                            let sp = ta.span;
-                            pre.push(TStmt::StoreLocal {
-                                slot: tmp,
-                                value: ta,
-                                span: sp,
-                            });
-                            self.slot_states[tmp] = SlotState::Owned { drop: drop.clone() };
-                            self.register_drop_in_decl_scope(tmp);
-                            ta = TExpr {
-                                kind: TExprKind::LoadLocal(tmp),
-                                ty: ty_tmp,
-                                span: sp,
-                            };
-                        }
+                        ta = self.borrow_argument(ta, &a_origin, pre);
                     }
                     if consumes {
                         if matches!(a_origin, ExprOrigin::Arena(_)) {
@@ -1395,17 +1404,8 @@ impl<'a> FnMemAnalyzer<'a> {
                 let (tc, _) = self.lower_expr(*callee, pre)?;
                 let mut targs = Vec::with_capacity(args.len());
                 for a in args {
-                    let (mut ta, a_origin) = self.lower_expr(a, pre)?;
-                    if let ExprOrigin::Owned(drop) = &a_origin {
-                        let ty_tmp = ta.ty.clone();
-                        let tmp = self.alloc_temp_slot("__arg_temp", ty_tmp.clone());
-                        let sp = ta.span;
-                        pre.push(TStmt::StoreLocal { slot: tmp, value: ta, span: sp });
-                        self.slot_states[tmp] = SlotState::Owned { drop: drop.clone() };
-                        self.register_drop_in_decl_scope(tmp);
-                        ta = TExpr { kind: TExprKind::LoadLocal(tmp), ty: ty_tmp, span: sp };
-                    }
-                    targs.push(ta);
+                    let (ta, origin) = self.lower_expr(a, pre)?;
+                    targs.push(self.borrow_argument(ta, &origin, pre));
                 }
                 Ok((
                     TExpr {
@@ -1554,7 +1554,28 @@ impl<'a> FnMemAnalyzer<'a> {
             TExprKind::BuiltinPrint { newline, args } => {
                 let mut targs = Vec::with_capacity(args.len());
                 for a in args {
-                    let (ta, _) = self.lower_expr(a, pre)?;
+                    let mut setup = Vec::new();
+                    let (ta, origin) = self.lower_expr(a, &mut setup)?;
+                    let ta = self.borrow_argument(ta, &origin, &mut setup);
+                    if !setup.is_empty() && !targs.is_empty() {
+                        // Print evaluates each argument after printing the previous
+                        // one and its space. Preserve that order even when the next
+                        // argument needs a temporary. The empty tail emits the space.
+                        targs.push(TExpr {
+                            kind: TExprKind::StrLit(String::new()),
+                            ty: Type::Str,
+                            span,
+                        });
+                        pre.push(TStmt::Expr(TExpr {
+                            kind: TExprKind::BuiltinPrint {
+                                newline: false,
+                                args: std::mem::take(&mut targs),
+                            },
+                            ty: Type::Void,
+                            span,
+                        }));
+                    }
+                    pre.extend(setup);
                     targs.push(ta);
                 }
                 Ok((
@@ -1617,7 +1638,11 @@ impl<'a> FnMemAnalyzer<'a> {
                 ))
             }
             TExprKind::SliceLen { slice } => {
-                let (ts, _) = self.lower_expr(*slice, pre)?;
+                let (ts, origin) = self.lower_expr(*slice, pre)?;
+                if let ExprOrigin::Owned(drop) = origin {
+                    let len = super::temporary::take_len(self.helpers, ts, drop, self.cfg);
+                    return Ok((len, ExprOrigin::Unowned));
+                }
                 Ok((
                     TExpr {
                         kind: TExprKind::SliceLen {

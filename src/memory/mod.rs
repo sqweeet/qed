@@ -1,6 +1,7 @@
 mod analyzer;
 mod state;
 mod summary;
+mod temporary;
 
 use crate::diagnostics::CompileError;
 use crate::sema::ir::CheckedProgram;
@@ -22,11 +23,10 @@ pub fn analyze_and_lower(
     let summaries = summary::compute_summaries(program);
     let layouts = program.struct_layouts.clone();
 
-    for func in &mut program.functions {
-        analyzer::analyze_function(func, &summaries, &layouts, cfg)?;
+    let mut helpers = Vec::new();
+    for func in program.functions.iter_mut().chain(&mut program.tests) {
+        analyzer::analyze_function(func, &summaries, &layouts, cfg, &mut helpers)?;
     }
-    for tfn in &mut program.tests {
-        analyzer::analyze_function(tfn, &summaries, &layouts, cfg)?;
-    }
+    program.functions.extend(helpers);
     Ok(())
 }

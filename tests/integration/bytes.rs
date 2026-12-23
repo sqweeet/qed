@@ -365,3 +365,67 @@ fn main() -> int {
     assert!(!dir.join("no_such_dir").exists());
     assert!(dir.join("subdir").is_dir());
 }
+
+#[test]
+fn test_bytes_temporary_lengths_and_print_order() {
+    let dir = temp_test_dir("bytes_raii");
+    let _cleanup = Cleanup(dir.clone());
+    let entry = dir.join("main.qed");
+    fs::write(&entry, r#"import bytes;
+import result { Result };
+
+fn width(i: int) -> u8[] {
+    print(i);
+    if i >= 3 { return make u8[0]; }
+    return bytes.from_str("a");
+}
+
+fn encode(data: u8[]) -> str {
+    print("b");
+    return bytes.to_hex(data);
+}
+
+fn first() -> int { print("a"); return 1; }
+
+fn main() {
+    let input = [0 as u8, 255 as u8];
+    let i = 0;
+    while i < 6 && width(i).len > 0 { i += 1; }
+    println();
+    for j in 0..8 {
+        println(first(), encode(input), bytes.to_hex(input),
+            bytes.concat(input, input).len, bytes.to_hex(input).len);
+        let bad = bytes.from_hex("ffgg");
+        match bad {
+            Result.Ok(b) => { assert(false, "accepted bad hex"); }
+            Result.Err(e) => { assert(e == bytes.BytesError.InvalidHex, "wrong error"); }
+        }
+        let valid = bytes.from_hex("00FF");
+        match move valid {
+            Result.Ok(b) => { assert(bytes.equals(input, b), "round trip"); }
+            Result.Err(e) => { assert(false, "invalid"); }
+        }
+    }
+}
+"#).unwrap();
+    for enabled in [false, true] {
+        let opts = BuildOptions {
+            verify_mode: Some(VerifyMode::Strict),
+            protect: ProtectConfig { enabled, seed: Some(1337) },
+            ..Default::default()
+        };
+        let (code, out) = compile_and_run(&dir, "main.qed", opts);
+        assert_eq!(code, 0);
+        assert_eq!(out, format!("0123\n{}", "a1 b00ff 00ff 4 4\n".repeat(8)));
+        #[cfg(target_os = "macos")]
+        if Path::new("/usr/bin/leaks").is_file() {
+            let report = Command::new("/usr/bin/leaks")
+                .args(["-atExit", "--"])
+                .arg(bin_path(&dir, "app_bin"))
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&report.stdout);
+            assert!(text.contains("0 leaks for 0 total leaked bytes"), "{}", text);
+        }
+    }
+}
