@@ -520,6 +520,7 @@ extern "exit" fn c_exit(code: i32);
 | **`std/map`** | `Map<K, V>`, `new_map<K, V>() -> *Map<K,V>` with `len`, `insert(own k, own v) -> bool`, `get(k) -> Option<V>`, `contains(k) -> bool`, `remove(k) -> bool`, `clear()`. Open addressing (power-of-two capacity, empty/live/deleted states, 70–75% growth rehashing only live entries); keys supported: `int`, `u8`, `bool`, ordinary enum, `str` (content-hashed/compared, copied on insert, independent copies returned for string values); float and data-enum keys are rejected (`E0301`). |
 | **`std/set`** | `Set<T>`, `new_set<T>() -> *Set<T>` backed by `Map<T, bool>` with `len`, `insert(own k) -> bool`, `contains(k) -> bool`, `remove(k) -> bool`, `clear()`. |
 | **`std/str`** | `len(s: str) -> int`, `equals(a: str, b: str) -> bool`, `byte_at(s: str, i: int) -> u8`, `concat(a: str, b: str) -> str` *(owned)*, `slice(s: str, start: int, end: int) -> str` *(owned)*, `trim(s: str) -> str` *(owned)*, `starts_with(s: str, prefix: str) -> bool`, `contains(s: str, needle: str) -> bool`, `to_int(s: str) -> int`, `to_float(s: str) -> float`, `parse_int(s: str) -> Result<int, ParseError>` *(Empty/Invalid/Overflow, strict-checked bounds before multiplication)* |
+| **`std/path`** | `join(base, child)`, `basename(p)`, `dirname(p)`, `ext(p)` return owned strings. `is_absolute(p)` returns a boolean. |
 | **`std/fs`** | `exists(path: str) -> bool`, `read_file(path: str) -> str` *(returns `""` on error)*, `try_read_file(path: str) -> Result<str, IoError>`, `write_file(path: str, content: str) -> bool`, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int` |
 | **`std/os`** | `exit(code: int)`, `getenv_or(name: str, fallback: str) -> str`, `unix_time() -> int` |
 | **`std/io`** | `read_line(max_len: int) -> str`, `write_byte(b: u8)` |
@@ -555,6 +556,10 @@ fn upload(endpoint: str, filename: str) -> bool {
     return response.ok();
 }
 ```
+
+### Files, paths, time and random selection
+
+- `path` works on strings, accepts both slash styles and preserves roots including `C:/`. Trailing separators are ignored when extracting a component. An absolute child replaces the base in `path.join`, which inserts `/` when needed. No filesystem access or resolution of `..` occurs. `path.dirname("name")` is empty. `path.ext("a.tar.gz")` is `".gz"`. Both `.env` and `file.` have empty extensions.
 
 ### Binary data
 

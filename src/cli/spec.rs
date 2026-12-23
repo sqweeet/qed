@@ -28,6 +28,7 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 ### Imports, Packages & Standard Library
 ```
 import std/fs;                          // fs.read_file(p)->str ("" on err), fs.try_read_file(p)->Result<str,IoError>, fs.write_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite
+import path;                            // join(base,child), basename(p), dirname(p), ext(p) (includes dot), is_absolute(p)
 import fs;                              // bare single-segment std fallback (local/project files win)
 import bytes;                           // binary u8[] buffers (also import std.bytes;)
 // bytes.from_str(s)->u8[], to_str(data)->Result<str,BytesError> (rejects NUL and invalid UTF-8)

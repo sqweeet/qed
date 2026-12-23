@@ -1,0 +1,271 @@
+// QED Standard Library: lexical path helpers for POSIX and Windows separators.
+//
+// Semantics (pure lexical, no filesystem access and no normalization):
+// - Both '/' and '\' are path separators. UTF-8 bytes are copied verbatim.
+// - Roots are preserved as written:
+//     * a leading run of separators: "/", "//", "\\", ...
+//     * a drive root: ASCII letter + ':' + a separator run: "C:/", "C:\\", ...
+//   A bare "C:" or drive-relative "C:name" is not an absolute root.
+// - Empty path: basename("") == "", dirname("") == "", ext("") == "",
+//   is_absolute("") == false.
+// - Trailing separators are ignored when locating the final component:
+//   basename("/a/b/") == "b", dirname("/a/b/") == "/a".
+// - basename(root) == ""; dirname(root) == root (owned copy).
+// - dirname of a path without a parent component returns "".
+// - ext returns the suffix starting at the final dot, including that dot.
+//   The final component must have a byte before and after the dot, so ".env",
+//   "file.", ".", ".." and names without a dot have an empty extension.
+// - join(base, child):
+//     * absolute child replaces base;
+//     * empty child returns an owned copy of base;
+//     * empty base returns an owned copy of child;
+//     * otherwise child is appended with '/' only if base does not already end
+//       in a separator (preserving the base's root and trailing separator).
+// - Every result is freshly allocated and owned, including empty results.
+//   Input arguments are borrowed and never returned directly.
+
+const MAX_JOIN_PART: int = 4611686018427387902;
+
+// Returns a non-negative length safe for allocating len + 1 bytes.
+fn slen(s: str) -> int
+    ensures result >= 0 && result <= 9223372036854775806
+{
+    if s == null {
+        return 0;
+    }
+    let n = s.len;
+    if n <= 0 {
+        return 0;
+    }
+    assert(n <= 9223372036854775806, "path length overflow");
+    return n;
+}
+
+fn empty_string() -> str {
+    let buf = new u8[1];
+    buf[0] = 0 as u8;
+    return buf as str;
+}
+
+fn is_sep(c: int) -> bool {
+    return c == '/' || c == '\\';
+}
+
+fn is_ascii_alpha(c: int) -> bool {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+// Copies the clamped byte range [start, end) of s into a new owned string.
+fn copy_range(s: str, start: int, end: int) -> str {
+    let n = slen(s);
+    let lo = start;
+    let hi = end;
+    if lo < 0 {
+        lo = 0;
+    }
+    if lo > n {
+        lo = n;
+    }
+    if hi < 0 {
+        hi = 0;
+    }
+    if hi > n {
+        hi = n;
+    }
+    if hi < lo {
+        hi = lo;
+    }
+    let count = hi - lo;
+    let buf = new u8[count + 1];
+    let src = s as *u8;
+    let i = 0;
+    while i < count
+        invariant i >= 0 && i <= count
+    {
+        buf[i] = src[lo + i];
+        i += 1;
+    }
+    buf[count] = 0 as u8;
+    return buf as str;
+}
+
+// Returns the length of the root prefix of p, or 0 for a relative path.
+fn root_len(p: str, n: int) -> int
+    requires n >= 0 && n <= 9223372036854775806
+    ensures result >= 0 && result <= n
+{
+    if n <= 0 {
+        return 0;
+    }
+    let b = p as *u8;
+    let first = b[0] as int;
+    if is_sep(first) {
+        let i = 1;
+        while i < n && is_sep(b[i] as int)
+            invariant i >= 1 && i <= n
+        {
+            i += 1;
+        }
+        return i;
+    }
+    if n >= 3 {
+        if is_ascii_alpha(first) && b[1] as int == ':' && is_sep(b[2] as int) {
+            let i = 3;
+            while i < n && is_sep(b[i] as int)
+                invariant i >= 3 && i <= n
+            {
+                i += 1;
+            }
+            return i;
+        }
+    }
+    return 0;
+}
+
+// Finds the start of the final non-root component; returns end when none exists.
+// Callers pass an already trimmed end and root length satisfying 0 <= root <= end.
+fn component_start(p: str, root: int, end: int) -> int
+    requires root >= 0 && end >= root
+    ensures result >= root && result <= end
+{
+    let b = p as *u8;
+    let start = end;
+    while start > root && !is_sep(b[start - 1] as int)
+        invariant start >= root && start <= end
+    {
+        start -= 1;
+    }
+    return start;
+}
+
+// Trims trailing separators but stops at the root prefix.
+fn trimmed_end(p: str, n: int, root: int) -> int
+    requires n >= 0 && root >= 0 && root <= n
+    ensures result >= root && result <= n
+{
+    let b = p as *u8;
+    let end = n;
+    while end > root && is_sep(b[end - 1] as int)
+        invariant end >= root && end <= n
+    {
+        end -= 1;
+    }
+    return end;
+}
+
+fn basename(p: str) -> str {
+    let n = slen(p);
+    if n == 0 {
+        return empty_string();
+    }
+    let root = root_len(p, n);
+    let end = trimmed_end(p, n, root);
+    if end <= root {
+        return empty_string();
+    }
+    let start = component_start(p, root, end);
+    return copy_range(p, start, end);
+}
+
+fn dirname(p: str) -> str {
+    let n = slen(p);
+    if n == 0 {
+        return empty_string();
+    }
+    let root = root_len(p, n);
+    let end = trimmed_end(p, n, root);
+    if end <= root {
+        return copy_range(p, 0, root);
+    }
+    let b = p as *u8;
+    let sep = end - 1;
+    while sep >= root && !is_sep(b[sep] as int)
+        invariant sep >= root - 1 && sep < end
+    {
+        sep -= 1;
+    }
+    if sep < 0 {
+        return empty_string();
+    }
+    if sep < root {
+        return copy_range(p, 0, root);
+    }
+    let head_end = trimmed_end(p, sep, root);
+    return copy_range(p, 0, head_end);
+}
+
+fn ext(p: str) -> str {
+    let n = slen(p);
+    if n == 0 {
+        return empty_string();
+    }
+    let root = root_len(p, n);
+    let end = trimmed_end(p, n, root);
+    if end <= root {
+        return empty_string();
+    }
+    let start = component_start(p, root, end);
+    let b = p as *u8;
+    let dot = -1;
+    let i = start;
+    while i < end
+        invariant i >= start && i <= end
+    {
+        if b[i] as int == '.' {
+            dot = i;
+        }
+        i += 1;
+    }
+    if dot <= start {
+        return empty_string();
+    }
+    if dot == end - 1 {
+        return empty_string();
+    }
+    return copy_range(p, dot, end);
+}
+
+fn is_absolute(p: str) -> bool {
+    let n = slen(p);
+    if n == 0 {
+        return false;
+    }
+    return root_len(p, n) > 0;
+}
+
+fn join(base: str, child: str) -> str {
+    let bn = slen(base);
+    let cn = slen(child);
+    if cn == 0 {
+        return copy_range(base, 0, bn);
+    }
+    let croot = root_len(child, cn);
+    if croot > 0 {
+        return copy_range(child, 0, cn);
+    }
+    if bn == 0 {
+        return copy_range(child, 0, cn);
+    }
+    if bn > MAX_JOIN_PART || cn > MAX_JOIN_PART {
+        return empty_string();
+    }
+    let bp = base as *u8;
+    let sep_len = 0;
+    if !is_sep(bp[bn - 1] as int) {
+        sep_len = 1;
+    }
+    let total = bn + sep_len + cn;
+    let buf = new u8[total + 1];
+    for i in 0..bn {
+        buf[i] = bp[i];
+    }
+    if sep_len == 1 {
+        buf[bn] = '/' as u8;
+    }
+    let cp = child as *u8;
+    for j in 0..cn {
+        buf[bn + sep_len + j] = cp[j];
+    }
+    buf[total] = 0 as u8;
+    return buf as str;
+}

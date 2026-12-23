@@ -5312,5 +5312,20 @@ impl Drop for TestDir {
     }
 }
 
+fn run_strict_qed(name: &str, src: &str) -> String {
+    let dir = TestDir(temp_test_dir(name));
+    fs::write(dir.0.join("main.qed"), src).unwrap();
+    let opts = BuildOptions {
+        verify_mode: Some(VerifyMode::Strict),
+        ..Default::default()
+    };
+    let (code, out) = compile_and_run(&dir.0, "main.qed", opts);
+    assert_eq!(code, 0, "{} exited with status {}", name, code);
+    out
+}
+
 #[path = "integration/net_bytes.rs"]
 mod net_bytes;
+
+#[path = "integration/path.rs"]
+mod path;
