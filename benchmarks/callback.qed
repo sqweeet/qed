@@ -1,0 +1,24 @@
+// Dispatch small user-defined filters over the same sample buffer.
+fn invert(x: int) -> int { return 255 - x; }
+fn contrast(x: int) -> int {
+    if x < 64 { return 0; }
+    if x >= 192 { return 255; }
+    return (x - 64) * 2;
+}
+fn apply(data: int[], f: fn(int) -> int) -> int {
+    let sum = 0;
+    for i in 0..data.len { sum += f(data[i]); }
+    return sum;
+}
+fn main() -> int {
+    let data = make int[4096];
+    for i in 0..data.len { data[i] = (i * 41 + 83) & 255; }
+    let a = 0;
+    let b = 0;
+    for pass in 0..4200 {
+        a += apply(data, invert);
+        b += apply(data, contrast);
+    }
+    println(a, b);
+    return 0;
+}

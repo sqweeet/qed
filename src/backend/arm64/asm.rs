@@ -94,17 +94,27 @@ impl Codegen {
         self.emit_frame_addr(dst, self.cur_extra_base + rel as i64);
     }
 
-    /// Copies `size` bytes (multiple of 8) from `[src]` to `[dst]` using x12/x13 scratch.
+    /// Inline aggregate copies must preserve leaf locals x12..x15 and all
+    /// remaining incoming arguments, including x8 when sret shifts them.
     pub(super) fn emit_copy_bytes(&mut self, dst: &str, src: &str, size: usize) {
+        debug_assert!(!matches!(src, "x10" | "x11") && !matches!(dst, "x10" | "x11"));
         let mut off = 0usize;
-        while off + 16 <= size {
-            self.ins(&format!("ldp x12, x13, [{}, #{}]", src, off));
-            self.ins(&format!("stp x12, x13, [{}, #{}]", dst, off));
+        // Paired offsets are signed seven-bit multiples of eight.
+        while off + 16 <= size && off <= 504 {
+            self.ins(&format!("ldp x10, x11, [{}, #{}]", src, off));
+            self.ins(&format!("stp x10, x11, [{}, #{}]", dst, off));
             off += 16;
         }
-        if off < size {
-            self.ins(&format!("ldr x12, [{}, #{}]", src, off));
-            self.ins(&format!("str x12, [{}, #{}]", dst, off));
+        while off < size {
+            let offset = if off <= 32760 {
+                format!("#{off}")
+            } else {
+                self.emit_load_imm("x11", off as i64);
+                "x11".to_string()
+            };
+            self.ins(&format!("ldr x10, [{src}, {offset}]"));
+            self.ins(&format!("str x10, [{dst}, {offset}]"));
+            off += 8;
         }
     }
 

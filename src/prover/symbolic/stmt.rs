@@ -210,6 +210,7 @@ impl<'a> FnVerifier<'a> {
                 message,
                 span,
                 emit_runtime_check,
+                ..
             } => {
                 let goal = match self.eval_expr(cond, state)? {
                     SymVal::Bool(f) => f,

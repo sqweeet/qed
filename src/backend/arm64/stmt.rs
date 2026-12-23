@@ -603,13 +603,18 @@ impl Codegen {
             TStmt::Prove {
                 cond,
                 raw_text,
+                runtime_failure,
                 emit_runtime_check,
                 ..
             } => {
                 if *emit_runtime_check {
                     let ok_lbl = self.next_label("prove_ok");
                     self.emit_branch_if_true(cond, &ok_lbl, slot_types);
-                    self.emit_trap_with_message(&format!("prove({}) failed at runtime", raw_text));
+                    if let Some(msg) = runtime_failure {
+                        self.emit_trap_with_message(msg);
+                    } else {
+                        self.emit_trap_with_message(&format!("prove({}) failed at runtime", raw_text));
+                    }
                     self.line(&format!("{}:", ok_lbl));
                 }
             }

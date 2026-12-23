@@ -1,0 +1,19 @@
+// Fixed-point particle integrated in a bouncing box.
+struct Body { x: int, y: int, vx: int, vy: int }
+fn step(p: *Body, n: int) -> int {
+    let path = 0;
+    for i in 0..n {
+        p.x += p.vx;
+        p.y += p.vy;
+        if p.x < 0 || p.x > 4095 { p.vx = -p.vx; }
+        if p.y < 0 || p.y > 4095 { p.vy = -p.vy; }
+        path += p.x * p.x + p.y * p.y;
+    }
+    return path;
+}
+fn main() -> int {
+    let p = new Body { x: 90, y: 25, vx: 17, vy: 11 };
+    let path = step(p, 24000000);
+    println(p.x, p.y, p.vx, p.vy, path);
+    return 0;
+}

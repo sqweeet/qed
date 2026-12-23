@@ -11,6 +11,15 @@ enum PropVal {
     Float(u64), // store bits for exact Eq comparison
     Bool(bool),
     Local(usize),
+    Function(String),
+}
+
+/// After an outer helper is inlined its callback parameter can have a
+/// single known value. Reuse normal branch joins and loop invalidation.
+pub(super) fn expose_callbacks(func: &mut TFunction) {
+    if func.slot_types.iter().any(|t| matches!(t, Type::Fn { .. })) {
+        prop_stmts(&mut func.body, &mut HashMap::new(), &func.slot_types);
+    }
 }
 
 /// Runs control-flow-aware constant & copy propagation, single-use temp store coalescing,
@@ -89,6 +98,9 @@ fn prop_stmt(stmt: &mut TStmt, env: &mut HashMap<usize, PropVal>, slot_types: &[
                 }
                 TExprKind::BoolLit(b) => {
                     env.insert(s, PropVal::Bool(*b));
+                }
+                TExprKind::FuncRef { target_sym } => {
+                    env.insert(s, PropVal::Function(target_sym.clone()));
                 }
                 TExprKind::LoadLocal(src) if *src != s => {
                     if slot_types.get(s) == slot_types.get(*src) {
@@ -231,6 +243,9 @@ fn prop_expr(expr: &mut TExpr, env: &HashMap<usize, PropVal>) {
                     PropVal::Float(bits) => expr.kind = TExprKind::FloatLit(f64::from_bits(*bits)),
                     PropVal::Bool(b) => expr.kind = TExprKind::BoolLit(*b),
                     PropVal::Local(src) => *slot = *src,
+                    PropVal::Function(sym) => {
+                        expr.kind = TExprKind::FuncRef { target_sym: sym.clone() };
+                    }
                 }
             }
         }

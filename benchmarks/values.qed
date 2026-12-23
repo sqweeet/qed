@@ -1,0 +1,21 @@
+// Track a point and its running distances, mixing by-value and scalar locals.
+struct Point { x: int, y: int }
+fn track(p: Point, n: int, stride: int) -> int {
+    let total = 0;
+    let far = 0;
+    let t = 0;
+    for i in 0..18000000 {
+        t = (t + stride) & 4095;
+        let dx = t - p.x;
+        let dy = ((t * 7 + n) & 4095) - p.y;
+        let dist = dx * dx + dy * dy;
+        if dist > far { far = dist; }
+        total += dist;
+    }
+    return total + far;
+}
+fn main() -> int {
+    let p = Point { x: 111, y: 912 };
+    println(track(p, 901, 31));
+    return 0;
+}

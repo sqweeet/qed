@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFunction, TStmt};
-use crate::syntax::ast::{BinOp, Type};
+use crate::syntax::ast::Type;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotLoc {
@@ -46,48 +46,49 @@ impl RegPlan {
     }
 }
 
-fn requires_all_stack(func: &TFunction, layouts: &HashMap<String, StructLayout>) -> bool {
-    func.zero_stack || func.involves_value_aggregate(layouts) || has_state_machine(&func.body)
+fn requires_all_stack(func: &TFunction) -> bool {
+    func.zero_stack || has_state_machine(&func.body)
+}
+
+// QED passes an aggregate result pointer before all declared parameters.
+// Reserve the shifted incoming arguments until the prologue has copied them.
+fn int_param_count(func: &TFunction, layouts: &HashMap<String, StructLayout>) -> usize {
+    func.params.iter().filter(|(_, _, ty)| *ty != Type::Float).count()
+        + usize::from(func.return_type.is_value_aggregate(layouts))
 }
 
 /// Computes a register allocation plan for ARM64 macOS (AAPCS64).
-/// - Non-leaf functions allocate hot locals into callee-saved `x19..x28` and `d8..d15`.
-/// - Leaf functions additionally allocate into caller-saved `x12..x15`, unused arg regs `x7..x3`,
+/// - Locals spanning calls use callee-saved `x19..x28` and `d8..d15`.
+/// - Leaf functions and locals confined to call-free regions can use `x12..x15`, unused arg regs `x7..x3`,
 ///   and `d16..d31` with zero prologue/epilogue save/restore overhead.
 pub fn plan_arm64(
     func: &TFunction,
     layouts: &HashMap<String, StructLayout>,
     opt_enabled: bool,
 ) -> RegPlan {
-    if !opt_enabled || requires_all_stack(func, layouts) {
+    if !opt_enabled || requires_all_stack(func) {
         return RegPlan::all_stack(func.slot_types.len());
     }
 
     let is_leaf = is_leaf_function(func);
     let weights = compute_slot_weights(func);
-    let n_int_params = func
-        .params
-        .iter()
-        .filter(|(_, _, ty)| *ty != Type::Float)
-        .count();
+    let n_int_params = int_param_count(func, layouts);
 
     let mut int_pool: Vec<(&'static str, bool)> = Vec::new();
-    if is_leaf {
-        // Caller-saved regs (saved=false): never overlap incoming params or scratch (x0..x2, x9..x11)
-        for r in ["x12", "x13", "x14", "x15"] {
+    // Caller-saved regs (saved=false): never overlap incoming params or scratch (x0..x2, x9..x11)
+    for r in ["x12", "x13", "x14", "x15"] {
+        int_pool.push((r, false));
+    }
+    let extra_param_regs: [(&'static str, usize); 5] = [
+        ("x7", 7),
+        ("x6", 6),
+        ("x5", 5),
+        ("x4", 4),
+        ("x3", 3),
+    ];
+    for (r, idx) in extra_param_regs {
+        if idx >= n_int_params {
             int_pool.push((r, false));
-        }
-        let extra_param_regs: [(&'static str, usize); 5] = [
-            ("x7", 7),
-            ("x6", 6),
-            ("x5", 5),
-            ("x4", 4),
-            ("x3", 3),
-        ];
-        for (r, idx) in extra_param_regs {
-            if idx >= n_int_params {
-                int_pool.push((r, false));
-            }
         }
     }
     for r in [
@@ -97,80 +98,70 @@ pub fn plan_arm64(
     }
 
     let mut flt_pool: Vec<(&'static str, bool)> = Vec::new();
-    if is_leaf {
-        for r in [
-            "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23", "d24", "d25", "d26", "d27",
-            "d28", "d29", "d30", "d31",
-        ] {
-            flt_pool.push((r, false));
-        }
+    for r in [
+        "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23", "d24", "d25", "d26", "d27",
+        "d28", "d29", "d30", "d31",
+    ] {
+        flt_pool.push((r, false));
     }
     for r in ["d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15"] {
         flt_pool.push((r, true));
     }
 
-    assign_slots(func, is_leaf, &weights, &int_pool, &flt_pool)
+    assign_slots(func, layouts, is_leaf, &weights, &int_pool, &flt_pool)
 }
 
 /// Computes a register allocation plan for x86_64 Linux (System V AMD64 ABI).
-/// - Non-leaf functions allocate hot integer locals into callee-saved `rbx, r12..r15`.
-/// - Leaf functions additionally use unused caller-saved int regs (`r9, r8, rsi, rdi`)
+/// - Integer locals spanning calls use callee-saved `rbx, r12..r15`.
+/// - Leaf functions and call-free regions can use volatile int regs (`r9, r8, rsi, rdi`)
 ///   and caller-saved float regs `xmm8..xmm15` with zero save/restore overhead.
 pub fn plan_x86_64(
     func: &TFunction,
     layouts: &HashMap<String, StructLayout>,
     opt_enabled: bool,
 ) -> RegPlan {
-    if !opt_enabled || requires_all_stack(func, layouts) {
+    if !opt_enabled || requires_all_stack(func) {
         return RegPlan::all_stack(func.slot_types.len());
     }
 
     let is_leaf = is_leaf_function(func);
     let weights = compute_slot_weights(func);
-    let n_int_params = func
-        .params
-        .iter()
-        .filter(|(_, _, ty)| *ty != Type::Float)
-        .count();
+    let n_int_params = int_param_count(func, layouts);
 
     let mut int_pool: Vec<(&'static str, bool)> = Vec::new();
-    if is_leaf {
-        // Scratch regs are rax, rcx, rdx, r10, r11; SysV params are rdi(0), rsi(1), rdx(2), rcx(3), r8(4), r9(5)
-        if n_int_params <= 5 {
-            int_pool.push(("r9", false));
-        }
-        if n_int_params <= 4 {
-            int_pool.push(("r8", false));
-        }
-        if n_int_params <= 1 {
-            int_pool.push(("rsi", false));
-        }
-        if n_int_params == 0 {
-            int_pool.push(("rdi", false));
-        }
+    // Scratch regs are rax, rcx, rdx, r10, r11; SysV params are rdi(0), rsi(1), rdx(2), rcx(3), r8(4), r9(5)
+    if n_int_params <= 5 {
+        int_pool.push(("r9", false));
+    }
+    if n_int_params <= 4 {
+        int_pool.push(("r8", false));
+    }
+    if n_int_params <= 1 {
+        int_pool.push(("rsi", false));
+    }
+    if n_int_params == 0 {
+        int_pool.push(("rdi", false));
     }
     for r in ["rbx", "r12", "r13", "r14", "r15"] {
         int_pool.push((r, true));
     }
 
     let mut flt_pool: Vec<(&'static str, bool)> = Vec::new();
-    if is_leaf {
-        for r in [
-            "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
-        ] {
-            flt_pool.push((r, false));
-        }
+    for r in [
+        "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+    ] {
+        flt_pool.push((r, false));
     }
 
-    assign_slots(func, is_leaf, &weights, &int_pool, &flt_pool)
+    assign_slots(func, layouts, is_leaf, &weights, &int_pool, &flt_pool)
 }
 
 /// Computes a register allocation plan for x86_64 Windows (Microsoft x64 ABI).
-/// - Non-leaf functions allocate hot integer locals into callee-saved `rbx, rsi, rdi, r12..r15`.
-/// - Leaf functions additionally use volatile int regs `r9, r8` and volatile float regs
+/// - Integer locals spanning calls use callee-saved `rbx, rsi, rdi, r12..r15`.
+/// - Leaf functions and call-free regions can use volatile int regs `r9, r8` and volatile float regs
 ///   `xmm2..xmm5` not occupied by positional arguments, with zero save/restore overhead.
 /// - `xmm6..xmm15` are callee-saved on Windows: they are deliberately NEVER allocated, so no
-///   xmm save/restore is needed and non-leaf float locals spill to the stack (like Linux).
+///   xmm save/restore is needed and floats spanning calls spill to the stack (like Linux).
 /// - `rax, rcx, rdx, r10, r11` are codegen scratch and `xmm0/xmm1` are float scratch, so they
 ///   are never allocated either. Argument registers are positional: slot i uses
 ///   `rcx/rdx/r8/r9` (int) or `xmm0..xmm3` (float), so a register is free only when its
@@ -180,47 +171,46 @@ pub fn plan_x86_64_win(
     layouts: &HashMap<String, StructLayout>,
     opt_enabled: bool,
 ) -> RegPlan {
-    if !opt_enabled || requires_all_stack(func, layouts) {
+    if !opt_enabled || requires_all_stack(func) {
         return RegPlan::all_stack(func.slot_types.len());
     }
 
     let is_leaf = is_leaf_function(func);
     let weights = compute_slot_weights(func);
-    let n_params = func.params.len();
+    // Unlike the separate integer and floating-point banks above, Win64
+    // shifts both classes one position for a hidden return pointer.
+    let n_params = func.params.len() + usize::from(func.return_type.is_value_aggregate(layouts));
 
     let mut int_pool: Vec<(&'static str, bool)> = Vec::new();
-    if is_leaf {
-        // Scratch regs are rax, rcx, rdx, r10, r11; positional params use rcx(0), rdx(1), r8(2), r9(3)
-        if n_params <= 3 {
-            int_pool.push(("r9", false));
-        }
-        if n_params <= 2 {
-            int_pool.push(("r8", false));
-        }
+    // Scratch regs are rax, rcx, rdx, r10, r11; positional params use rcx(0), rdx(1), r8(2), r9(3)
+    if n_params <= 3 {
+        int_pool.push(("r9", false));
+    }
+    if n_params <= 2 {
+        int_pool.push(("r8", false));
     }
     for r in ["rbx", "rsi", "rdi", "r12", "r13", "r14", "r15"] {
         int_pool.push((r, true));
     }
 
     let mut flt_pool: Vec<(&'static str, bool)> = Vec::new();
-    if is_leaf {
-        // xmm0/xmm1 are float scratch; positional float params use xmm0..xmm3;
-        // xmm4/xmm5 are volatile and never carry parameters.
-        flt_pool.push(("xmm4", false));
-        flt_pool.push(("xmm5", false));
-        if n_params <= 3 {
-            flt_pool.push(("xmm3", false));
-        }
-        if n_params <= 2 {
-            flt_pool.push(("xmm2", false));
-        }
+    // xmm0/xmm1 are float scratch; positional float params use xmm0..xmm3;
+    // xmm4/xmm5 are volatile and never carry parameters.
+    flt_pool.push(("xmm4", false));
+    flt_pool.push(("xmm5", false));
+    if n_params <= 3 {
+        flt_pool.push(("xmm3", false));
+    }
+    if n_params <= 2 {
+        flt_pool.push(("xmm2", false));
     }
 
-    assign_slots(func, is_leaf, &weights, &int_pool, &flt_pool)
+    assign_slots(func, layouts, is_leaf, &weights, &int_pool, &flt_pool)
 }
 
 fn assign_slots(
     func: &TFunction,
+    layouts: &HashMap<String, StructLayout>,
     is_leaf: bool,
     weights: &[u64],
     int_pool: &[(&'static str, bool)],
@@ -235,7 +225,9 @@ fn assign_slots(
     let mut spill_count = 0usize;
 
     for (slot, ty) in func.slot_types.iter().enumerate() {
-        if pinned_stack[slot] {
+        // Aggregates need stable frame addresses for copies and field views.
+        // Scalar neighbours still compete for registers by access frequency.
+        if pinned_stack[slot] || ty.is_value_aggregate(layouts) {
             locations[slot] = SlotLoc::Stack(spill_count);
             spill_count += 1;
             continue;
@@ -258,29 +250,25 @@ fn assign_slots(
     let mut saved_int_regs = Vec::new();
     let mut saved_flt_regs = Vec::new();
 
-    for (i, (slot, _)) in int_slots.into_iter().enumerate() {
-        if let Some(&(reg, callee_saved)) = int_pool.get(i) {
-            locations[slot] = SlotLoc::Reg(reg);
-            if callee_saved {
-                saved_int_regs.push(reg);
+    let regional = if is_leaf { Vec::new() } else { region_locals(func, weights) };
+    let mut assign = |slots: Vec<(usize, u64)>, pool: &[(&'static str, bool)], saved: &mut Vec<&'static str>| {
+        let mut volatile = pool.iter().filter(|(_, preserve)| !preserve);
+        let mut preserved = pool.iter().filter(|(_, preserve)| *preserve);
+        for (slot, _) in slots {
+            let preferred = if is_leaf || regional[slot] { volatile.next() } else { None };
+            if let Some(&(reg, callee_saved)) = preferred.or_else(|| preserved.next()) {
+                locations[slot] = SlotLoc::Reg(reg);
+                if callee_saved {
+                    saved.push(reg);
+                }
+            } else {
+                locations[slot] = SlotLoc::Stack(spill_count);
+                spill_count += 1;
             }
-        } else {
-            locations[slot] = SlotLoc::Stack(spill_count);
-            spill_count += 1;
         }
-    }
-
-    for (i, (slot, _)) in flt_slots.into_iter().enumerate() {
-        if let Some(&(reg, callee_saved)) = flt_pool.get(i) {
-            locations[slot] = SlotLoc::Reg(reg);
-            if callee_saved {
-                saved_flt_regs.push(reg);
-            }
-        } else {
-            locations[slot] = SlotLoc::Stack(spill_count);
-            spill_count += 1;
-        }
-    }
+    };
+    assign(int_slots, int_pool, &mut saved_int_regs);
+    assign(flt_slots, flt_pool, &mut saved_flt_regs);
 
     RegPlan {
         is_leaf,
@@ -297,154 +285,10 @@ fn has_state_machine(stmts: &[TStmt]) -> bool {
         .any(|s| matches!(s, TStmt::StateMachine { .. }))
 }
 
-/// Returns true iff `func` performs ZERO calls (including allocations, print, free, strcmp, traps).
-pub fn is_leaf_function(func: &TFunction) -> bool {
-    stmts_are_leaf(&func.body)
-}
-
-fn stmts_are_leaf(stmts: &[TStmt]) -> bool {
-    for s in stmts {
-        if !stmt_is_leaf(s) {
-            return false;
-        }
-    }
-    true
-}
-
-pub(crate) fn stmt_is_leaf(stmt: &TStmt) -> bool {
-    match stmt {
-        TStmt::StoreLocal { value, .. } => expr_is_leaf(value),
-        TStmt::StoreIndex {
-            base,
-            index,
-            is_slice,
-            check_bounds,
-            value,
-            ..
-        } => {
-            if *is_slice && *check_bounds {
-                return false;
-            }
-            expr_is_leaf(base) && expr_is_leaf(index) && expr_is_leaf(value)
-        }
-        TStmt::StoreField { base, value, .. } => expr_is_leaf(base) && expr_is_leaf(value),
-        TStmt::Expr(e) => expr_is_leaf(e),
-        TStmt::Prove {
-            emit_runtime_check, ..
-        } => !*emit_runtime_check,
-        TStmt::Assert { .. } | TStmt::StateMachine { .. } => false,
-        TStmt::If {
-            cond,
-            then_body,
-            else_body,
-            ..
-        } => {
-            expr_is_leaf(cond)
-                && stmts_are_leaf(then_body)
-                && else_body.as_deref().map_or(true, stmts_are_leaf)
-        }
-        TStmt::While {
-            cond,
-            invariants,
-            body,
-            ..
-        } => {
-            if invariants.iter().any(|inv| inv.runtime_check) {
-                return false;
-            }
-            expr_is_leaf(cond) && stmts_are_leaf(body)
-        }
-        TStmt::For {
-            init,
-            cond,
-            step,
-            invariants,
-            body,
-            ..
-        } => {
-            if invariants.iter().any(|inv| inv.runtime_check) {
-                return false;
-            }
-            init.as_deref().map_or(true, stmt_is_leaf)
-                && cond.as_ref().map_or(true, expr_is_leaf)
-                && step.as_deref().map_or(true, stmt_is_leaf)
-                && stmts_are_leaf(body)
-        }
-        TStmt::Return {
-            value,
-            runtime_ensures,
-            ..
-        } => {
-            if !runtime_ensures.is_empty() {
-                return false;
-            }
-            value.as_ref().map_or(true, expr_is_leaf)
-        }
-        TStmt::Block(inner) => stmts_are_leaf(inner),
-        TStmt::Break | TStmt::Continue => true,
-        TStmt::Defer { .. }
-        | TStmt::Arena { .. }
-        | TStmt::ArenaDestroy { .. }
-        | TStmt::DropPtr { .. }
-        | TStmt::DropSlice { .. } => false,
-    }
-}
-
-pub fn expr_is_leaf(expr: &TExpr) -> bool {
-    match &expr.kind {
-        TExprKind::IntLit(_)
-        | TExprKind::EncodedInt(_)
-        | TExprKind::FloatLit(_)
-        | TExprKind::BoolLit(_)
-        | TExprKind::StrLit(_)
-        | TExprKind::NullLit
-        | TExprKind::LoadLocal(_)
-        | TExprKind::FuncRef { .. } => true,
-        TExprKind::Unary { expr: i, .. }
-        | TExprKind::Cast { expr: i, .. }
-        | TExprKind::FieldLoad { base: i, .. }
-        | TExprKind::SliceLen { slice: i }
-        | TExprKind::SlicePtr { slice: i } => expr_is_leaf(i),
-        TExprKind::Binary {
-            op,
-            lhs,
-            rhs,
-            check_div_zero,
-        } => {
-            if *check_div_zero && matches!(op, BinOp::Div | BinOp::Mod) {
-                return false;
-            }
-            if lhs.ty == Type::Str && matches!(op, BinOp::Eq | BinOp::Neq) {
-                return false;
-            }
-            expr_is_leaf(lhs) && expr_is_leaf(rhs)
-        }
-        TExprKind::IndexLoad {
-            base,
-            index,
-            is_slice,
-            check_bounds,
-            ..
-        } => {
-            if *is_slice && *check_bounds {
-                return false;
-            }
-            expr_is_leaf(base) && expr_is_leaf(index)
-        }
-        TExprKind::EncryptedStr { .. }
-        | TExprKind::Call { .. }
-        | TExprKind::BuiltinPrint { .. }
-        | TExprKind::BuiltinFree { .. }
-        | TExprKind::StrLen { .. }
-        | TExprKind::StrBuild { .. }
-        | TExprKind::NewArray { .. }
-        | TExprKind::MakeSlice { .. }
-        | TExprKind::ArrayLit { .. }
-        | TExprKind::NewStruct { .. }
-        | TExprKind::CallIndirect { .. }
-        | TExprKind::Move { .. } => false,
-    }
-}
+mod calls;
+pub use calls::{expr_is_leaf, is_leaf_function};
+pub(crate) use calls::stmt_is_leaf;
+use calls::region_locals;
 
 fn compute_slot_weights(func: &TFunction) -> Vec<u64> {
     let mut weights = vec![0u64; func.slot_types.len()];

@@ -335,6 +335,7 @@ impl<'a> FnMemAnalyzer<'a> {
                 cond,
                 raw_text,
                 message,
+                runtime_failure,
                 span,
                 emit_runtime_check,
             } => {
@@ -344,6 +345,7 @@ impl<'a> FnMemAnalyzer<'a> {
                     cond: tc,
                     raw_text,
                     message,
+                    runtime_failure,
                     span,
                     emit_runtime_check,
                 });

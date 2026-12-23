@@ -1,0 +1,18 @@
+// Two coupled damped filters with a periodic input signal.
+fn filter(n: int, weight: float, scale: float) -> float {
+    let x = 0.0;
+    let y = 1.0;
+    let energy = 0.0;
+    for i in 0..n {
+        let signal = ((i & 255) as float) * scale;
+        x = x * (1.0 - weight) + signal * weight;
+        y = y * (1.0 - weight) + x * weight;
+        energy += (x - y) * (x - y);
+    }
+    return energy;
+}
+fn main() -> int {
+    let energy = filter(24000000, 0.125, 0.00390625);
+    println((energy * 1000000.0) as int);
+    return 0;
+}

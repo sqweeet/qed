@@ -174,6 +174,9 @@ pub enum TStmt {
         cond: TExpr,
         raw_text: String,
         message: Option<String>,
+        /// A precondition moved out of an inlined call retains its original
+        /// diagnostic. Ordinary prove statements use the source expression.
+        runtime_failure: Option<String>,
         span: Span,
         emit_runtime_check: bool,
     },

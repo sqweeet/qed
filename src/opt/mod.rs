@@ -1,9 +1,13 @@
 mod bool_slice;
+mod bounds;
 pub mod copyprop;
+mod cse;
 pub mod dce;
 pub mod fold;
 pub mod inline;
+mod licm;
 pub mod peephole;
+mod promote;
 pub mod regalloc;
 pub mod tco;
 mod thread;
@@ -26,7 +30,8 @@ impl Default for OptConfig {
 /// 2. Tail-recursion & associative accumulator-recursion elimination (TCO)
 /// 3. Small non-recursive function inlining (bottom-up, 2 rounds)
 /// 4. Control-flow-aware constant/copy propagation & dead local store elimination
-/// 5. Second round of folding, DCE, and copy propagation to clean up after inlining/TCO
+/// 5. Promote local fields and hoist invariant arithmetic out of loops
+/// 6. Reuse local integer computations and previously checked slice indices
 pub fn optimize_program(program: &mut CheckedProgram, config: &OptConfig) {
     if !config.enabled {
         return;
@@ -60,7 +65,11 @@ pub fn optimize_program(program: &mut CheckedProgram, config: &OptConfig) {
             dce::eliminate_dead_code(&mut func.body);
         }
         if scalar {
+            promote::promote_fields(func);
+            licm::hoist_invariants(func);
             bool_slice::shrink_private_buffers(func);
         }
+        cse::eliminate(func);
+        bounds::reuse_checks(&mut func.body);
     }
 }

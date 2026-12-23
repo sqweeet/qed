@@ -1,0 +1,23 @@
+// Array transforms over a matrix with a bias and scale shared within each row.
+fn transform(input: int[], output: int[], width: int, height: int) -> int {
+    let total = 0;
+    for repeat in 0..10240 {
+        for row in 0..height {
+            for col in 0..width {
+                let v = input[row * width + col];
+                let w = v * ((row * 3 + repeat) & 255) + (row + repeat) * 31;
+                output[row * width + col] = w;
+                total += w;
+            }
+        }
+    }
+    return total;
+}
+fn main() -> int {
+    let a = make int[4096];
+    let b = make int[4096];
+    for i in 0..a.len { a[i] = i & 255; }
+    let sum = transform(a, b, 64, 64);
+    println(sum, b[251], b[4095]);
+    return 0;
+}

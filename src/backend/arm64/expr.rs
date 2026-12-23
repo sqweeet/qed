@@ -633,8 +633,8 @@ impl Codegen {
         }
 
         // Fast path 2: all args after args[0] are simple atoms (LoadLocal/literals) — zero stack traffic!
-        // Because any function containing a Call is non-leaf, all reg-allocated locals live in x19..x28 / d8..d15,
-        // completely disjoint from x0..x7 / d0..d7!
+        // Locals used in a call stay in preserved registers or on the stack.
+        // Volatile locals are confined to separate call-free regions.
         if !force_general && self.opt_enabled && !args.is_empty() && args[1..].iter().all(Self::is_direct_call_arg) {
             self.emit_expr(&args[0], slot_types);
             let (mut int_idx, mut flt_idx) = if args[0].ty == Type::Float {

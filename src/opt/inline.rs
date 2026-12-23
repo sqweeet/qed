@@ -23,6 +23,11 @@ pub fn inline_functions(program: &mut CheckedProgram) {
 }
 
 fn inline_round(program: &mut CheckedProgram) -> bool {
+    for f in program.functions.iter_mut().chain(&mut program.tests) {
+        if !f.involves_value_aggregate(&program.struct_layouts) {
+            super::copyprop::expose_callbacks(f);
+        }
+    }
     let mut call_graph: HashMap<String, HashSet<String>> = HashMap::new();
     let mut call_counts: HashMap<String, usize> = HashMap::new();
 
@@ -39,7 +44,9 @@ fn inline_round(program: &mut CheckedProgram) -> bool {
     let mut candidates: HashMap<String, TFunction> = HashMap::new();
     for f in &program.functions {
         if f.is_entry_main
-            || f.body.is_empty()
+            // After memory lowering an empty void body has no destructor
+            // work. Its argument stores still preserve observable effects.
+            || (f.body.is_empty() && f.return_type != Type::Void)
             || f.involves_value_aggregate(&program.struct_layouts)
         {
             continue;
@@ -114,7 +121,69 @@ impl<'a> InlineCtx<'a> {
         }
     }
 
+    // A checked call may start a statement, but lifting it out of a larger
+    // expression could move a trap past another argument, a print or a guard.
+    // Return true only when the entire statement (a void call) was consumed.
+    fn inline_checked_call(&mut self, stmt: &mut TStmt, out: &mut Vec<TStmt>) -> bool {
+        let standalone = matches!(stmt, TStmt::Expr(_));
+        let call = match stmt {
+            TStmt::Expr(e)
+            | TStmt::StoreLocal { value: e, .. }
+            | TStmt::Return { value: Some(e), .. }
+            | TStmt::If { cond: e, .. } => e,
+            _ => return false,
+        };
+        let TExprKind::Call { target_sym, args, runtime_requires, .. } = &mut call.kind
+        else { return false };
+        if runtime_requires.is_empty() || target_sym == self.caller_sym {
+            return false;
+        }
+        let Some(callee) = self.candidates.get(target_sym) else { return false };
+        if !standalone && callee.return_type == Type::Void {
+            return false;
+        }
+        // Memory lowering has already evaluated each argument once and
+        // substituted its caller slot into the checks. No callee remapping
+        // applies to those slots. Require the resulting operands to be atoms.
+        if args.len() != callee.params.len() || !args.iter().all(|arg| matches!(
+            arg.kind,
+            TExprKind::LoadLocal(_) | TExprKind::IntLit(_) | TExprKind::FloatLit(_)
+                | TExprKind::BoolLit(_) | TExprKind::StrLit(_) | TExprKind::NullLit
+                | TExprKind::FuncRef { .. }
+        )) {
+            return false;
+        }
+        let cost = stmts_cost(&callee.body)
+            + runtime_requires.iter().map(|(r, _)| 2 + expr_cost(r)).sum::<usize>();
+        if *self.budget < cost {
+            return false;
+        }
+        *self.budget -= cost;
+        self.changed = true;
+        for (cond, msg) in std::mem::take(runtime_requires) {
+            out.push(TStmt::Prove {
+                cond,
+                raw_text: String::new(),
+                message: None,
+                runtime_failure: Some(msg),
+                span: call.span,
+                emit_runtime_check: true,
+            });
+        }
+        let ret = (callee.return_type != Type::Void)
+            .then(|| self.alloc_temp("__inl_ret", callee.return_type.clone()));
+        self.emit_inlined_call(callee, std::mem::take(args), ret, call.span, out);
+        if let Some(slot) = ret {
+            call.kind = TExprKind::LoadLocal(slot);
+            return false;
+        }
+        true
+    }
+
     fn inline_stmt(&mut self, mut stmt: TStmt, out: &mut Vec<TStmt>) {
+        if self.inline_checked_call(&mut stmt, out) {
+            return;
+        }
         // Direct void call statement check before borrowing `stmt`
         let is_inline_void = matches!(
             &stmt,
@@ -329,6 +398,21 @@ impl<'a> InlineCtx<'a> {
     }
 
     fn inline_in_expr(&mut self, expr: &mut TExpr, prefix: &mut Vec<TStmt>) {
+        // Only named QED functions in our candidate table have a known
+        // internal ABI. Keep foreign and dynamically selected calls indirect.
+        if let TExprKind::CallIndirect { callee, args } = &mut expr.kind {
+            if let TExprKind::FuncRef { target_sym } = &callee.kind {
+                if let Some(target) = self.candidates.get(target_sym) {
+                    expr.kind = TExprKind::Call {
+                        target_sym: target_sym.clone(),
+                        callee_key: target.key.clone(),
+                        args: std::mem::take(args),
+                        ret_is_i32: false,
+                        runtime_requires: Vec::new(),
+                    };
+                }
+            }
+        }
         match &mut expr.kind {
             TExprKind::Unary { expr: inner, .. } | TExprKind::Cast { expr: inner, .. } => {
                 self.inline_in_expr(inner, prefix);
@@ -368,9 +452,15 @@ impl<'a> InlineCtx<'a> {
                 self.inline_in_expr(len, prefix);
             }
             TExprKind::BuiltinFree { ptr_expr, .. } => self.inline_in_expr(ptr_expr, prefix),
-            TExprKind::BuiltinPrint { args, .. } | TExprKind::ArrayLit { elems: args, .. } => {
-                self.inline_in_expr_list(args, prefix);
+            TExprKind::BuiltinPrint { args, .. } => {
+                // Each argument is printed before the next is evaluated.
+                // A prefix for a later argument could move output or a trap
+                // ahead of text already printed in the original program.
+                if let Some(first) = args.first_mut() {
+                    self.inline_in_expr(first, prefix);
+                }
             }
+            TExprKind::ArrayLit { elems, .. } => self.inline_in_expr_list(elems, prefix),
             TExprKind::NewStruct { field_inits, .. } => {
                 for i in 0..field_inits.len() {
                     let mut sub_pre = Vec::new();
@@ -417,7 +507,12 @@ impl<'a> InlineCtx<'a> {
             }
             TExprKind::CallIndirect { callee, args } => {
                 self.inline_in_expr(callee, prefix);
-                self.inline_in_expr_list(args, prefix);
+                let mut arg_pre = Vec::new();
+                self.inline_in_expr_list(args, &mut arg_pre);
+                if !arg_pre.is_empty() && !is_local_only_expr(callee) {
+                    self.hoist_expr_to_temp(callee, prefix);
+                }
+                prefix.extend(arg_pre);
             }
             TExprKind::IntLit(_)
             | TExprKind::EncodedInt(_)
@@ -598,6 +693,10 @@ fn collect_calls_in_expr(
             }
         }
         TExprKind::CallIndirect { callee, args } => {
+            if let TExprKind::FuncRef { target_sym } = &callee.kind {
+                callees.insert(target_sym.clone());
+                *counts.entry(target_sym.clone()).or_insert(0) += 1;
+            }
             collect_calls_in_expr(callee, callees, counts);
             for a in args {
                 collect_calls_in_expr(a, callees, counts);
@@ -633,6 +732,9 @@ fn is_recursive(start: &str, graph: &HashMap<String, HashSet<String>>) -> bool {
 fn can_inline_body(stmts: &[TStmt]) -> bool {
     for (idx, stmt) in stmts.iter().enumerate() {
         match stmt {
+            // A later round must not hoist an extracted call-site check
+            // into an enclosing expression with different evaluation order.
+            TStmt::Prove { runtime_failure: Some(_), .. } => return false,
             TStmt::Return {
                 runtime_ensures, ..
             } => {

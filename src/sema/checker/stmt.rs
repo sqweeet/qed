@@ -38,6 +38,7 @@ impl<'a> FnChecker<'a> {
                     cond: tcond,
                     raw_text: raw_text.clone(),
                     message: message.clone(),
+                    runtime_failure: None,
                     span: *span,
                     emit_runtime_check: false,
                 })

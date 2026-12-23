@@ -1,0 +1,25 @@
+// Score samples with a dead zone, saturation, and a bias depending on the sign.
+fn clamp(x: int) -> int {
+    if x < -90 { return -90; }
+    if x > 90 { return 90; }
+    return x;
+}
+fn score(x: int, y: int) -> int {
+    let d = clamp(x - y);
+    if d < -20 { return d * 3 + 11; }
+    if d > 20 { return d * 2 - 9; }
+    return d;
+}
+fn main() -> int {
+    let total = 0;
+    let positives = 0;
+    for i in 0..24000000 {
+        let x = (i * 17 + 5) & 255;
+        let y = (i * 41 + 9) & 255;
+        let delta = score(x, y);
+        if delta > 0 { positives += 1; }
+        total += delta;
+    }
+    println(total, positives);
+    return 0;
+}

@@ -322,3 +322,13 @@ mod bool_slice;
 mod simd_bytes;
 #[path = "reductions.rs"]
 mod reductions;
+#[path = "mixed_regs.rs"]
+mod mixed_regs;
+#[path = "licm.rs"]
+mod licm;
+#[path = "promote.rs"]
+mod promote;
+#[path = "global_opt.rs"]
+mod global_opt;
+#[path = "checked_inline.rs"]
+mod checked_inline;
