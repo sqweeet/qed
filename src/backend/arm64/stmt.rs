@@ -110,14 +110,8 @@ impl Codegen {
                     _ => None,
                 };
                 if let Some(cc) = cc {
-                    if self.is_simple_flt_expr(rhs) {
-                        let lreg = if matches!(lhs.kind, TExprKind::LoadLocal(_)) {
-                            self.resolve_simple_flt(lhs, "d0").unwrap()
-                        } else {
-                            self.emit_expr(lhs, slot_types);
-                            "d0".to_string()
-                        };
-                        let rreg = self.resolve_simple_flt(rhs, "d1").unwrap();
+                    if self.opt_enabled || self.is_simple_flt_expr(rhs) {
+                        let (lreg, rreg) = self.emit_float_operands(lhs, rhs, slot_types);
                         self.ins(&format!("fcmp {}, {}", lreg, rreg));
                         self.ins(&format!("b.{} {}", cc, target_lbl));
                         return;

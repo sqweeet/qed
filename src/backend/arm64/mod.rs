@@ -1,5 +1,6 @@
 mod asm;
 mod expr;
+mod float;
 mod memory;
 mod protect;
 mod stmt;
@@ -22,6 +23,7 @@ pub fn emit_arm64_macos(program: &CheckedProgram, test_mode: bool, opt_enabled: 
         label_counter: 0,
         opt_enabled,
         cur_plan: RegPlan::all_stack(0),
+        float_scratch_busy: false,
         cur_use_pos_frame: false,
         cur_save_total: 0,
         cur_leaf_no_frame: false,
@@ -84,6 +86,7 @@ pub(super) struct Codegen {
     pub(super) label_counter: usize,
     pub(super) opt_enabled: bool,
     pub(super) cur_plan: RegPlan,
+    float_scratch_busy: bool,
     pub(super) cur_use_pos_frame: bool,
     pub(super) cur_save_total: usize,
     pub(super) cur_leaf_no_frame: bool,

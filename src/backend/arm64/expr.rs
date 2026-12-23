@@ -704,44 +704,6 @@ impl Codegen {
         self.ins("blr x16");
     }
 
-    fn emit_float_op(&mut self, op: BinOp, lreg: &str, rreg: &str) {
-        match op {
-            BinOp::Add => self.ins(&format!("fadd d0, {}, {}", lreg, rreg)),
-            BinOp::Sub => self.ins(&format!("fsub d0, {}, {}", lreg, rreg)),
-            BinOp::Mul => self.ins(&format!("fmul d0, {}, {}", lreg, rreg)),
-            BinOp::Div => self.ins(&format!("fdiv d0, {}, {}", lreg, rreg)),
-            BinOp::Eq => {
-                self.ins(&format!("fcmp {}, {}", lreg, rreg));
-                self.ins("cset x0, eq");
-            }
-            BinOp::Neq => {
-                self.ins(&format!("fcmp {}, {}", lreg, rreg));
-                self.ins("cset x0, ne");
-            }
-            BinOp::Lt => {
-                self.ins(&format!("fcmp {}, {}", lreg, rreg));
-                self.ins("cset x0, mi");
-            }
-            BinOp::Lte => {
-                self.ins(&format!("fcmp {}, {}", lreg, rreg));
-                self.ins("cset x0, ls");
-            }
-            BinOp::Gt => {
-                self.ins(&format!("fcmp {}, {}", lreg, rreg));
-                self.ins("cset x0, gt");
-            }
-            BinOp::Gte => {
-                self.ins(&format!("fcmp {}, {}", lreg, rreg));
-                self.ins("cset x0, ge");
-            }
-            _ => unreachable!(),
-        }
-    }
-
-    pub(super) fn is_simple_flt_expr(&self, expr: &TExpr) -> bool {
-        self.can_resolve_simple_flt(expr)
-    }
-
     fn emit_binary(
         &mut self,
         op: BinOp,
@@ -768,34 +730,13 @@ impl Codegen {
         }
 
         if lhs.ty == Type::Float {
-            if self.opt_enabled {
-                // Fast path F1: RHS is simple (LoadLocal, FloatLit, FieldLoad, IndexLoad) — ZERO stack traffic!
-                if self.is_simple_flt_expr(rhs) {
-                    let lreg = if matches!(lhs.kind, TExprKind::LoadLocal(_)) {
-                        self.resolve_simple_flt(lhs, "d0").unwrap()
-                    } else {
-                        self.emit_expr(lhs, slot_types);
-                        "d0".to_string()
-                    };
-                    let rreg = self.resolve_simple_flt(rhs, "d1").unwrap();
-                    self.emit_float_op(op, &lreg, &rreg);
-                    return;
-                }
-                // Fast path F2: LHS is local/literal and RHS is complex (even contains a call like `exp(-x)`!)
-                // Locals cannot be mutated by calls, so evaluating RHS first is 100% safe and avoids stack spill!
-                if matches!(lhs.kind, TExprKind::LoadLocal(_) | TExprKind::FloatLit(_)) {
-                    self.emit_expr(rhs, slot_types);
-                    let lreg = self.resolve_simple_flt(lhs, "d1").unwrap();
-                    self.emit_float_op(op, &lreg, "d0");
-                    return;
-                }
-            }
-
-            self.emit_expr(lhs, slot_types);
-            self.ins("str d0, [sp, #-16]!");
-            self.emit_expr(rhs, slot_types);
-            self.ins("ldr d1, [sp], #16");
-            self.emit_float_op(op, "d1", "d0");
+            let (left, right) = if self.opt_enabled {
+                self.emit_float_operands(lhs, rhs, slot_types)
+            } else {
+                self.emit_expr(lhs, slot_types);
+                self.preserve_float_lhs(rhs, slot_types)
+            };
+            self.emit_float_op(op, &left, &right);
             return;
         }
 

@@ -128,3 +128,34 @@ fn main() -> int {
     assert!(loops.contains("fcmp ") && !loops.contains("cset "), "{loops}");
     assert!(!loops.contains("b Lwhile_start_"), "{loops}");
 }
+
+#[test]
+fn arm64_float_scratch_survives_nesting_and_calls() {
+    let text = check_modes("arm64_float_scratch", r#"
+fn diff(a: float, b: float, c: float, d: float) -> float {
+    return a*b - c*d;
+}
+fn deep(a: float, b: float, c: float, d: float) -> float {
+    return (a*b + c*d) - ((a*b - c*d) * (a*d + b*c));
+}
+fn sum(a: float, b: float, c: float) -> float { return a + b + c; }
+fn across_call(a: float, b: float, f: fn(float, float, float) -> float) -> float {
+    return a*b - f(1.0, 2.0, 17.0);
+}
+fn compare(a: float, b: float, c: float, d: float) -> int {
+    if a*b < c*d { return 1; }
+    return 0;
+}
+fn main() -> int {
+    println(diff(2.0, 3.0, 4.0, 5.0), deep(2.0, 3.0, 4.0, 5.0));
+    println(across_call(2.0, 3.0, sum), compare(2.0, 3.0, 4.0, 5.0));
+    return 0;
+}
+"#, "-14 334\n-14 1\n");
+    for name in ["__diff", "__compare"] {
+        let body = function(&text, name);
+        assert!(!body.contains("[sp") && !body.contains("cset "), "{body}");
+    }
+    let across_call = function(&text, "__across_call");
+    assert!(across_call.contains("blr ") && across_call.contains("str d0, [sp"), "{across_call}");
+}
