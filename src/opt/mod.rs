@@ -1,3 +1,4 @@
+mod bool_slice;
 pub mod copyprop;
 pub mod dce;
 pub mod fold;
@@ -57,6 +58,9 @@ pub fn optimize_program(program: &mut CheckedProgram, config: &OptConfig) {
             }
             fold::fold_stmts(&mut func.body);
             dce::eliminate_dead_code(&mut func.body);
+        }
+        if scalar {
+            bool_slice::shrink_private_buffers(func);
         }
     }
 }

@@ -315,3 +315,5 @@ fn main() -> int {
 mod counters;
 #[path = "float_block.rs"]
 mod float_block;
+#[path = "bool_slice.rs"]
+mod bool_slice;
