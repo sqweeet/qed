@@ -3210,3 +3210,222 @@ fn main() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_map_set_reference_deterministic_and_ownership_balance() {
+    let dir = temp_test_dir("map_set");
+    let mut expected_all = String::new();
+    for seed in [1i64, 7, 12345] {
+        let mut ref_map: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+        let mut ref_set: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let mut state = seed;
+        let mut sum = 0i64;
+        let mut sets = 0i64;
+        let mut present_count = 0i64;
+        for i in 0..10_000i64 {
+            state = state.wrapping_mul(1103515245).wrapping_add(12345) & 2147483647;
+            let key = (state % 256) - 128;
+            let op = (state / 65536) % 4;
+            match op {
+                0 => { ref_map.insert(key, i); ref_set.insert(key); }
+                1 => { ref_map.remove(&key); ref_set.remove(&key); }
+                2 => {
+                    if let Some(v) = ref_map.get(&key) {
+                        sum = sum.wrapping_add(*v + 1);
+                        present_count += 1;
+                    }
+                }
+                _ => {
+                    if let Some(v) = ref_map.get_mut(&key) {
+                        *v = v.wrapping_add(3);
+                    }
+                    if ref_set.contains(&key) { sets += 1; }
+                }
+            }
+        }
+        expected_all.push_str(&format!(
+            "{} {} {} {} {} {}\n",
+            seed,
+            ref_map.len(),
+            sum,
+            present_count,
+            ref_set.len(),
+            sets
+        ));
+    }
+    let qed_src = format!(
+        r#"
+import std.map {{ Map, new_map }};
+import std.set {{ Set, new_set }};
+import std.option {{ Option }};
+fn run(seed: int) {{
+    let m = new_map<int, int>();
+    let s = new_set<int>();
+    let state = seed;
+    let sum = 0;
+    let pc = 0;
+    let sc = 0;
+    for i in 0..10000 {{
+        state = (state * 1103515245 + 12345) & 2147483647;
+        let key = (state % 256) - 128;
+        let op = (state / 65536) % 4;
+        if op == 0 {{
+            m.insert(key, i);
+            s.insert(key);
+        }} else if op == 1 {{
+            m.remove(key);
+            s.remove(key);
+        }} else if op == 2 {{
+            let o = m.get(key);
+            match o {{
+                Option.Some(v) => {{ sum += v + 1; pc += 1; }}
+                Option.None => {{ }}
+            }}
+        }} else {{
+            if m.contains(key) {{
+                let o = m.get(key);
+                match o {{
+                    Option.Some(v) => {{ m.insert(key, v + 3); }}
+                    Option.None => {{ }}
+                }}
+            }}
+            if s.contains(key) {{ sc += 1; }}
+        }}
+    }}
+    println(seed, m.len, sum, pc, s.len, sc);
+}}
+fn main() {{ run(1); run(7); run(12345); }}
+"#
+    );
+    fs::write(dir.join("ref.qed"), qed_src).unwrap();
+    let (code, out) = compile_and_run(&dir, "ref.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, expected_all);
+
+    // Collision chain (keys share initial slot for power-of-two capacity) + edge keys.
+    fs::write(
+        dir.join("collide.qed"),
+        r#"
+import std.map { Map, new_map };
+import std.set { Set, new_set };
+import std.option { Option };
+import std.str;
+fn main() {
+    let m = new_map<int, int>();
+    for i in 0..32 { m.insert(i * 8, i); }
+    for i in 0..32 { if i % 3 == 0 { m.remove(i * 8); } }
+    for i in 0..32 { if i % 3 == 0 { m.insert(i * 8, i + 100); } }
+    let total = 0;
+    for i in 0..32 {
+        let o = m.get(i * 8);
+        match o { Option.Some(v) => { total += v; } Option.None => { total += 1000; } }
+    }
+    m.insert(-9223372036854775807 - 1, 9);
+    let mn = m.get(-9223372036854775807 - 1);
+    let mnv = 0;
+    match mn { Option.Some(v) => { mnv = v; } Option.None => { } }
+    let ms = new_map<str, int>();
+    let a = str.concat("ke", "y");
+    let b = str.concat("k", "ey");
+    ms.insert(a, 42);
+    let hit = ms.get(b);
+    let hv = 0;
+    match hit { Option.Some(v) => { hv = v; } Option.None => { } }
+    m.clear();
+    let s = new_set<int>();
+    for i in 0..16 { s.insert(i * 8); }
+    for i in 0..16 { s.remove(i * 8); }
+    println(total, m.len, mnv, hv, s.len, s.contains(0));
+}
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "collide.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    // expected total computed with the same rule
+    let mut refm: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    for i in 0..32i64 { refm.insert(i * 8, i); }
+    for i in 0..32i64 { if i % 3 == 0 { refm.remove(&(i * 8)); } }
+    for i in 0..32i64 { if i % 3 == 0 { refm.insert(i * 8, i + 100); } }
+    let total: i64 = (0..32i64).map(|i| *refm.get(&(i * 8)).unwrap_or(&1000)).sum();
+    assert_eq!(out, format!("{} 0 9 42 0 false\n", total));
+
+    // Empty string key, UTF-8 content equality, and independent value copies.
+    fs::write(
+        dir.join("strings.qed"),
+        r#"
+import std.map { Map, new_map };
+import std.set { Set, new_set };
+import std.option { Option };
+import std.str;
+struct Val { x: int; y: int; }
+fn main() {
+    let ms = new_map<str, str>();
+    ms.insert("", "empty");
+    ms.insert("я🙂", "utf");
+    let copy = ms.get("я🙂");
+    ms.clear();
+    match copy { Option.Some(v) => { println(v, ms.len, ms.contains("")); } Option.None => { println("missing"); } }
+    let mv = new_map<int, Val>();
+    mv.insert(1, Val { x: 3, y: 4 });
+    let ov = mv.get(1);
+    mv.clear();
+    match ov { Option.Some(p) => { println(p.x, p.y); } Option.None => { println(-1); } }
+    let st = new_set<str>();
+    st.insert("same");
+    let t = str.concat("sa", "me");
+    println(st.contains(t), st.len);
+}
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "strings.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "utf 0 false\n3 4\ntrue 1\n");
+
+    // Leak balance with repeated growth/remove/clear/drop of string maps and sets.
+    #[cfg(target_os = "macos")]
+    {
+        fs::write(dir.join("leak.qed"), r#"
+import std.map { Map, new_map };
+import std.set { Set, new_set };
+import std.option { Option };
+fn main() {
+    for round in 0..4 {
+        let m = new_map<str, str>();
+        for i in 0..80 { m.insert(f"k{i}", f"v{i}"); }
+        m.insert("k3", f"new{3}");
+        m.insert("k3", f"new{4}");
+        for i in 0..40 { m.remove(f"k{i}"); }
+        let o = m.get("k60");
+        match o { Option.Some(v) => { let l = v.len; } Option.None => { } }
+        let s = new_set<str>();
+        for i in 0..80 { s.insert(f"s{i}"); }
+        s.remove("s1");
+        s.contains("s2");
+    }
+}
+"#).unwrap();
+        if Path::new("/usr/bin/leaks").is_file() {
+            let bin = bin_path(&dir, "leak_bin");
+            qed::compile_to_binary(
+                &dir.join("leak.qed"),
+                &bin,
+                &BuildOptions {
+                    protect: ProtectConfig { enabled: true, seed: Some(11) },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let out = Command::new("/usr/bin/leaks")
+                .arg("-atExit")
+                .arg("--")
+                .arg(&bin)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(text.contains("0 leaks for 0 total leaked bytes"), "leak report:\n{}", text);
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

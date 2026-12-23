@@ -493,6 +493,21 @@ pub(crate) fn build_struct_layouts(
     for key in keys {
         let r = &raw[&key];
         let c = &computed[&key];
+        let is_std_map_module = r.display_name.ends_with("map.qed")
+            && (r.source.contains("hash_str_key") || r.struct_name.starts_with("Map"));
+        let map_drop = if is_std_map_module && r.struct_name.starts_with("Map") {
+            let off_of = |n: &str| c.fields.iter().find(|(fname, _, _)| fname == n).map(|(_, _, o)| *o);
+            let ptr_inner = |n: &str| c.fields.iter().find(|(fname, _, _)| fname == n).and_then(|(_, ty, _)| match ty {
+                Type::Pointer(inner) => Some((**inner).clone()),
+                _ => None,
+            });
+            match (off_of("keys"), off_of("vals"), off_of("states"), off_of("cap"), ptr_inner("keys"), ptr_inner("vals")) {
+                (Some(k), Some(v), Some(st), Some(cap), Some(kt), Some(vt)) => Some((k, v, st, cap, kt, vt)),
+                _ => None,
+            }
+        } else {
+            None
+        };
         layouts.insert(
             key.clone(),
             StructLayout {
@@ -505,6 +520,7 @@ pub(crate) fn build_struct_layouts(
                 is_copyable: copyable.get(&key).copied().unwrap_or(false),
                 is_data_enum: false,
                 enum_variants: Vec::new(),
+                map_drop,
             },
         );
     }
@@ -588,6 +604,7 @@ pub(crate) fn build_struct_layouts(
                         .enumerate()
                         .map(|(i, (_, tag))| (*tag, edef.payloads.get(i).cloned().flatten()))
                         .collect(),
+                    map_drop: None,
                 },
             );
         }

@@ -1,0 +1,42 @@
+// QED Standard Library: Generic hash set Set<T> backed by Map<T, bool>
+
+import std.map { Map, new_map };
+import std.result { Result };
+import std.option { Option };
+
+struct Set<T> {
+    own map: *Map<T, bool>;
+    len: int;
+}
+
+fn new_set<T>() -> *Set<T> {
+    let m = new_map<T, bool>();
+    return new Set<T> { map: m, len: 0 };
+}
+
+impl<T> Set<T> {
+    fn insert(self, own k: T) -> bool {
+        if self.map.insert(k, true) {
+            self.len = self.len + 1;
+            return true;
+        }
+        return false;
+    }
+
+    fn contains(self, k: T) -> bool {
+        return self.map.contains(k);
+    }
+
+    fn remove(self, k: T) -> bool {
+        if self.map.remove(k) {
+            self.len = self.len - 1;
+            return true;
+        }
+        return false;
+    }
+
+    fn clear(self) {
+        self.map.clear();
+        self.len = 0;
+    }
+}

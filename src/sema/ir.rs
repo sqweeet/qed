@@ -19,6 +19,8 @@ pub struct StructLayout {
     pub is_data_enum: bool,
     /// For synthetic data-enum layouts: `(tag, payload_type)` per variant.
     pub enum_variants: Vec<(i64, Option<Type>)>,
+    /// For canonical `std/map.qed` Map: (keys_off, vals_off, states_off, cap_off, key_ty, val_ty).
+    pub map_drop: Option<(usize, usize, usize, usize, Type, Type)>,
 }
 
 #[derive(Debug, Clone)]

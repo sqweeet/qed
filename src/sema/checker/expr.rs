@@ -503,6 +503,139 @@ impl<'a> FnChecker<'a> {
         })
     }
 
+    fn local_helper_call(
+        &self,
+        helper_name: &str,
+        args: Vec<TExpr>,
+        ret_ty: Type,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let Some(sig) = self.sigs[self.module.id].get(helper_name) else {
+            return Err(self.err(
+                "E0317",
+                span,
+                format!("internal helper '{}' is unavailable", helper_name),
+            ));
+        };
+        Ok(TExpr {
+            kind: TExprKind::Call {
+                target_sym: sig.sym_name.clone(),
+                callee_key: sig.key.clone(),
+                args,
+                ret_is_i32: sig.ret_is_i32,
+                runtime_requires: Vec::new(),
+            },
+            ty: ret_ty,
+            span,
+        })
+    }
+
+    fn check_supported_key_type(&self, ty: &Type, span: Span) -> Result<(), CompileError> {
+        match ty {
+            Type::Int | Type::U8 | Type::Bool | Type::Str => Ok(()),
+            Type::Enum(key, name) => {
+                if self
+                    .find_enum_def_by_key(key)
+                    .map(|e| e.is_data)
+                    .unwrap_or(false)
+                {
+                    return Err(self
+                        .err(
+                            "E0301",
+                            span,
+                            format!("data enum '{}' cannot be used as a Map/Set key", name),
+                        )
+                        .with_hint("only int, u8, bool, ordinary enums, and str keys are supported"));
+                }
+                Ok(())
+            }
+            other => Err(self
+                .err(
+                    "E0301",
+                    span,
+                    format!("unsupported Map/Set key type '{}'", other),
+                )
+                .with_hint("supported key types: int, u8, bool, str, ordinary enum (float keys are rejected)")),
+        }
+    }
+
+    fn check_map_intrinsic(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        match name {
+            "__qed_hash" => {
+                if args.len() != 1 {
+                    return Err(self.err("E0318", span, "__qed_hash expects 1 argument"));
+                }
+                let ta = self.check_expr(&args[0])?;
+                self.check_supported_key_type(&ta.ty, args[0].span)?;
+                let key_ty = ta.ty.clone();
+                if key_ty == Type::Str {
+                    self.local_helper_call("hash_str_key", vec![ta], Type::Int, span)
+                } else {
+                    let as_int = if key_ty == Type::Int {
+                        ta
+                    } else {
+                        TExpr {
+                            kind: TExprKind::Cast {
+                                expr: Box::new(ta),
+                                from_ty: key_ty,
+                                to_ty: Type::Int,
+                            },
+                            ty: Type::Int,
+                            span,
+                        }
+                    };
+                    self.local_helper_call("hash_int_key", vec![as_int], Type::Int, span)
+                }
+            }
+            "__qed_eq" => {
+                if args.len() != 2 {
+                    return Err(self.err("E0318", span, "__qed_eq expects 2 arguments"));
+                }
+                let a = self.check_expr(&args[0])?;
+                let b = self.check_expr_expected(&args[1], Some(&a.ty))?;
+                self.check_supported_key_type(&a.ty, args[0].span)?;
+                if a.ty != b.ty {
+                    return Err(self.err(
+                        "E0301",
+                        args[1].span,
+                        format!("key equality requires matching types, found '{}' and '{}'", a.ty, b.ty),
+                    ));
+                }
+                if a.ty == Type::Str {
+                    self.local_helper_call("keys_equal_str", vec![a, b], Type::Bool, span)
+                } else {
+                    Ok(TExpr {
+                        kind: TExprKind::Binary {
+                            op: BinOp::Eq,
+                            lhs: Box::new(a),
+                            rhs: Box::new(b),
+                            check_div_zero: false,
+                        },
+                        ty: Type::Bool,
+                        span,
+                    })
+                }
+            }
+            "__qed_clone" => {
+                if args.len() != 1 {
+                    return Err(self.err("E0318", span, "__qed_clone expects 1 argument"));
+                }
+                let a = self.check_expr(&args[0])?;
+                if a.ty == Type::Str {
+                    self.local_helper_call("clone_str_val", vec![a], Type::Str, span)
+                } else {
+                    Ok(a)
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn check_field_or_const_or_enum(
         &mut self,
         base: &Expr,
@@ -896,6 +1029,11 @@ impl<'a> FnChecker<'a> {
         args: &[Expr],
         span: Span,
     ) -> Result<TExpr, CompileError> {
+        if module.is_none()
+            && matches!(name, "__qed_hash" | "__qed_eq" | "__qed_clone")
+        {
+            return self.check_map_intrinsic(name, args, span);
+        }
         if module.is_none() && (name == "print" || name == "println") {
             let mut targs = Vec::with_capacity(args.len());
             for a in args {

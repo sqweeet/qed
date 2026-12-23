@@ -1246,6 +1246,25 @@ impl<'a> FnMemAnalyzer<'a> {
                         .unwrap_or(false);
                     let arg_slot = arg_slots_orig.get(idx).copied().unwrap_or(None);
                     let (mut ta, a_origin) = self.lower_expr(a, pre)?;
+                    if !consumes {
+                        if let ExprOrigin::Owned(drop) = &a_origin {
+                            let ty_tmp = ta.ty.clone();
+                            let tmp = self.alloc_temp_slot("__arg_temp", ty_tmp.clone());
+                            let sp = ta.span;
+                            pre.push(TStmt::StoreLocal {
+                                slot: tmp,
+                                value: ta,
+                                span: sp,
+                            });
+                            self.slot_states[tmp] = SlotState::Owned { drop: drop.clone() };
+                            self.register_drop_in_decl_scope(tmp);
+                            ta = TExpr {
+                                kind: TExprKind::LoadLocal(tmp),
+                                ty: ty_tmp,
+                                span: sp,
+                            };
+                        }
+                    }
                     if consumes {
                         if matches!(a_origin, ExprOrigin::Arena(_)) {
                             return Err(self
@@ -2019,6 +2038,169 @@ impl<'a> FnMemAnalyzer<'a> {
         self.build_drop_for_kind(slot, &drop, 0)
     }
 
+    fn build_cell_array_drop(
+        &mut self,
+        container_slot: usize,
+        cap_off: usize,
+        states_off: usize,
+        arr_off: usize,
+        elem_ty: &Type,
+        elem_drop: &DropKind,
+        depth: usize,
+    ) -> Vec<TStmt> {
+        let mut out = Vec::new();
+        let cont_ty = self.slot_types[container_slot].clone();
+        let states_ptr_ty = Type::Pointer(Box::new(Type::U8));
+        let arr_ptr_ty = Type::Pointer(Box::new(elem_ty.clone()));
+        let cap_slot = self.alloc_temp_slot("__md_cap", Type::Int);
+        let states_slot = self.alloc_temp_slot("__md_states", states_ptr_ty.clone());
+        let arr_slot = self.alloc_temp_slot("__md_arr", arr_ptr_ty.clone());
+        let idx_slot = self.alloc_temp_slot("__md_idx", Type::Int);
+        let elem_slot = self.alloc_temp_slot("__md_elem", elem_ty.clone());
+        for (slot_dst, off, fty) in [
+            (cap_slot, cap_off, Type::Int),
+            (states_slot, states_off, states_ptr_ty),
+            (arr_slot, arr_off, arr_ptr_ty),
+        ] {
+            out.push(TStmt::StoreLocal {
+                slot: slot_dst,
+                value: TExpr {
+                    kind: TExprKind::FieldLoad {
+                        base: Box::new(TExpr {
+                            kind: TExprKind::LoadLocal(container_slot),
+                            ty: cont_ty.clone(),
+                            span: Span::dummy(),
+                        }),
+                        offset: off,
+                        field_ty: fty,
+                    },
+                    ty: self.slot_types[slot_dst].clone(),
+                    span: Span::dummy(),
+                },
+                span: Span::dummy(),
+            });
+        }
+        out.push(TStmt::StoreLocal {
+            slot: idx_slot,
+            value: TExpr {
+                kind: TExprKind::IntLit(0),
+                ty: Type::Int,
+                span: Span::dummy(),
+            },
+            span: Span::dummy(),
+        });
+        let state_at = TExpr {
+            kind: TExprKind::IndexLoad {
+                base: Box::new(TExpr {
+                    kind: TExprKind::LoadLocal(states_slot),
+                    ty: Type::Pointer(Box::new(Type::U8)),
+                    span: Span::dummy(),
+                }),
+                index: Box::new(TExpr {
+                    kind: TExprKind::LoadLocal(idx_slot),
+                    ty: Type::Int,
+                    span: Span::dummy(),
+                }),
+                elem_ty: Type::U8,
+                is_slice: false,
+                check_bounds: false,
+            },
+            ty: Type::U8,
+            span: Span::dummy(),
+        };
+        let mut inner = vec![TStmt::StoreLocal {
+            slot: elem_slot,
+            value: TExpr {
+                kind: TExprKind::IndexLoad {
+                    base: Box::new(TExpr {
+                        kind: TExprKind::LoadLocal(arr_slot),
+                        ty: self.slot_types[arr_slot].clone(),
+                        span: Span::dummy(),
+                    }),
+                    index: Box::new(TExpr {
+                        kind: TExprKind::LoadLocal(idx_slot),
+                        ty: Type::Int,
+                        span: Span::dummy(),
+                    }),
+                    elem_ty: elem_ty.clone(),
+                    is_slice: false,
+                    check_bounds: false,
+                },
+                ty: elem_ty.clone(),
+                span: Span::dummy(),
+            },
+            span: Span::dummy(),
+        }];
+        inner.extend(self.build_drop_for_kind(elem_slot, elem_drop, depth + 1));
+        let cond = TExpr {
+            kind: TExprKind::Binary {
+                op: BinOp::Eq,
+                lhs: Box::new(state_at),
+                rhs: Box::new(TExpr {
+                    kind: TExprKind::IntLit(1),
+                    ty: Type::U8,
+                    span: Span::dummy(),
+                }),
+                check_div_zero: false,
+            },
+            ty: Type::Bool,
+            span: Span::dummy(),
+        };
+        let mut loop_body = vec![TStmt::If {
+            cond,
+            then_body: inner,
+            else_body: None,
+            span: Span::dummy(),
+        }];
+        loop_body.push(TStmt::StoreLocal {
+            slot: idx_slot,
+            value: TExpr {
+                kind: TExprKind::Binary {
+                    op: BinOp::Add,
+                    lhs: Box::new(TExpr {
+                        kind: TExprKind::LoadLocal(idx_slot),
+                        ty: Type::Int,
+                        span: Span::dummy(),
+                    }),
+                    rhs: Box::new(TExpr {
+                        kind: TExprKind::IntLit(1),
+                        ty: Type::Int,
+                        span: Span::dummy(),
+                    }),
+                    check_div_zero: false,
+                },
+                ty: Type::Int,
+                span: Span::dummy(),
+            },
+            span: Span::dummy(),
+        });
+        let while_cond = TExpr {
+            kind: TExprKind::Binary {
+                op: BinOp::Lt,
+                lhs: Box::new(TExpr {
+                    kind: TExprKind::LoadLocal(idx_slot),
+                    ty: Type::Int,
+                    span: Span::dummy(),
+                }),
+                rhs: Box::new(TExpr {
+                    kind: TExprKind::LoadLocal(cap_slot),
+                    ty: Type::Int,
+                    span: Span::dummy(),
+                }),
+                check_div_zero: false,
+            },
+            ty: Type::Bool,
+            span: Span::dummy(),
+        };
+        out.push(TStmt::While {
+            cond: while_cond,
+            invariants: Vec::new(),
+            body: loop_body,
+            span: Span::dummy(),
+        });
+        out
+    }
+
     fn build_drop_for_kind(&mut self, slot: usize, drop: &DropKind, depth: usize) -> Vec<TStmt> {
         if depth > 16 {
             return Vec::new();
@@ -2107,9 +2289,9 @@ impl<'a> FnMemAnalyzer<'a> {
                 let layout_info = self
                     .layouts
                     .get(key)
-                    .map(|l| (l.owned_fields.clone(), l.live_elems.clone()));
-                let (owned_fields, live_elems) =
-                    layout_info.unwrap_or_else(|| (Vec::new(), None));
+                    .map(|l| (l.owned_fields.clone(), l.live_elems.clone(), l.map_drop.clone()));
+                let (owned_fields, live_elems, map_drop) =
+                    layout_info.unwrap_or_else(|| (Vec::new(), None, None));
 
                 if owned_fields.is_empty() && live_elems.is_none() {
                     return vec![TStmt::DropPtr {
@@ -2124,6 +2306,31 @@ impl<'a> FnMemAnalyzer<'a> {
 
                 // Deep recursive drop: if slot != null { drop owned fields; free(slot); }
                 let mut body = Vec::new();
+
+                if let Some((keys_off, vals_off, states_off, cap_off, key_ty, val_ty)) = map_drop {
+                    if let Some(kdrop) = DropKind::from_type(&key_ty, self.layouts) {
+                        body.extend(self.build_cell_array_drop(
+                            slot,
+                            cap_off,
+                            states_off,
+                            keys_off,
+                            &key_ty,
+                            &kdrop,
+                            depth + 1,
+                        ));
+                    }
+                    if let Some(vdrop) = DropKind::from_type(&val_ty, self.layouts) {
+                        body.extend(self.build_cell_array_drop(
+                            slot,
+                            cap_off,
+                            states_off,
+                            vals_off,
+                            &val_ty,
+                            &vdrop,
+                            depth + 1,
+                        ));
+                    }
+                }
 
                 // Destroy only the live element range 0..len for canonical containers
                 // whose raw `own data: *T` field would otherwise free just the buffer.

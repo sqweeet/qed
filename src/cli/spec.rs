@@ -30,6 +30,8 @@ import std/fs;                          // fs.read_file(p)->str ("" on err), fs.
 import std.str as s;                    // s.len(s)->int, s.equals(a,b)->bool, s.byte_at(s,i)->u8, s.concat/slice/trim (owned), s.starts_with, s.contains, s.to_int, s.to_float, s.parse_int(str)->Result<int,ParseError>
 import std/option { Option };           // enum Option<T> { None, Some(T) }
 import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }
+import std/map { Map, new_map };        // generic open-addressing Map<K,V>: new_map<K,V>(), len, insert(own k, own v)->bool, get(k)->Option<V>, contains(k), remove(k)->bool, clear()
+import std/set { Set, new_set };        // generic Set<T> (Map<T,bool>): new_set<T>(), len, insert(own k)->bool, contains(k), remove(k)->bool, clear()
 import std/math { clamp_i, PI };        // selective direct imports (functions, consts, structs, enums, generics)
 import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), v.push(own x), v.get(i) [requires 0<=i<len], v.set(i, own x) [requires 0<=i<len], v.pop() [requires len>0], v.clear()
 import std/io;                          // io.read_line, io.write_byte

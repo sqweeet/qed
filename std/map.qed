@@ -1,0 +1,197 @@
+// QED Standard Library: Generic hash map Map<K, V> (open addressing)
+
+import std.option { Option };
+
+struct Map<K, V> {
+    own keys: *K;
+    own vals: *V;
+    own states: *u8;
+    cap: int;
+    len: int;
+    used: int;
+}
+
+extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
+extern fn strcmp(a: str, b: str) -> i32;
+
+fn hash_int_key(x: int) -> int {
+    return x * (-7046029254386353131);
+}
+
+fn hash_str_key(s: str) -> int {
+    let n = strlen(s);
+    let p = s as *u8;
+    let h = 0;
+    let i = 0;
+    while i < n {
+        h = h * 131 + (p[i] as int);
+        i += 1;
+    }
+    return h;
+}
+
+fn keys_equal_str(a: str, b: str) -> bool {
+    return strcmp(a, b) == 0;
+}
+
+fn clone_str_val(s: str) -> str {
+    let n = strlen(s);
+    let buf = new u8[n + 1];
+    let src = s as *u8;
+    let i = 0;
+    while i < n {
+        buf[i] = src[i];
+        i += 1;
+    }
+    buf[n] = 0 as u8;
+    return buf as str;
+}
+
+fn release_value<T>(own x: T) {
+}
+
+fn new_map<K, V>() -> *Map<K, V> {
+    let cap = 8;
+    let keys = new K[cap];
+    let vals = new V[cap];
+    let states = new u8[cap];
+    return new Map<K, V> { keys: keys, vals: vals, states: states, cap: cap, len: 0, used: 0 };
+}
+
+impl<K, V> Map<K, V> {
+    fn find_slot(self, key: K) -> int {
+        let cap = self.cap;
+        if cap <= 0 {
+            return -1;
+        }
+        let mask = cap - 1;
+        let idx = __qed_hash(key) & mask;
+        let steps = 0;
+        while steps < cap {
+            let st = self.states[idx] as int;
+            if st == 0 {
+                return -1;
+            }
+            if st == 1 && __qed_eq(self.keys[idx], key) {
+                return idx;
+            }
+            idx = (idx + 1) & mask;
+            steps += 1;
+        }
+        return -1;
+    }
+
+    fn grow(self) {
+        let old_cap = self.cap;
+        if old_cap <= 0 || old_cap > 4611686018427387903 {
+            assert(false, "Map capacity overflow");
+        }
+        let new_cap = old_cap * 2;
+        let new_keys = new K[new_cap];
+        let new_vals = new V[new_cap];
+        let new_states = new u8[new_cap];
+        let mask = new_cap - 1;
+        let i = 0;
+        while i < old_cap {
+            if self.states[i] == (1 as u8) {
+                let h = __qed_hash(self.keys[i]);
+                let j = h & mask;
+                while new_states[j] != (0 as u8) {
+                    j = (j + 1) & mask;
+                }
+                new_keys[j] = self.keys[i];
+                new_vals[j] = self.vals[i];
+                new_states[j] = 1 as u8;
+            }
+            i += 1;
+        }
+        self.keys = new_keys;
+        self.vals = new_vals;
+        self.states = new_states;
+        self.cap = new_cap;
+        self.used = self.len;
+    }
+
+    fn insert(self, own k: K, own v: V) -> bool {
+        if self.cap <= 0 || self.used < 0 || self.used > 4611686018427387903 {
+            assert(false, "invalid Map header");
+        }
+        if self.used + 1 >= (self.cap / 4) * 3 {
+            self.grow();
+        }
+        let cap = self.cap;
+        let mask = cap - 1;
+        let idx = __qed_hash(k) & mask;
+        let first_del = -1;
+        let steps = 0;
+        while steps < cap {
+            let st = self.states[idx] as int;
+            if st == 0 {
+                let target = idx;
+                if first_del >= 0 {
+                    target = first_del;
+                }
+                let prev = self.states[target] as int;
+                self.keys[target] = k;
+                self.vals[target] = v;
+                self.states[target] = 1 as u8;
+                if prev == 0 {
+                    self.used = self.used + 1;
+                }
+                self.len = self.len + 1;
+                return true;
+            }
+            if st == 1 {
+                if __qed_eq(self.keys[idx], k) {
+                    release_value<V>(self.vals[idx]);
+                    self.vals[idx] = v;
+                    release_value<K>(k);
+                    return false;
+                }
+            } else if first_del < 0 {
+                first_del = idx;
+            }
+            idx = (idx + 1) & mask;
+            steps += 1;
+        }
+        return false;
+    }
+
+    fn get(self, key: K) -> Option<V> {
+        let idx = self.find_slot(key);
+        if idx < 0 {
+            return Option.None;
+        }
+        return Option.Some(__qed_clone(self.vals[idx]));
+    }
+
+    fn contains(self, key: K) -> bool {
+        return self.find_slot(key) >= 0;
+    }
+
+    fn remove(self, key: K) -> bool {
+        let idx = self.find_slot(key);
+        if idx < 0 {
+            return false;
+        }
+        release_value<K>(self.keys[idx]);
+        release_value<V>(self.vals[idx]);
+        self.states[idx] = 2 as u8;
+        self.len = self.len - 1;
+        return true;
+    }
+
+    fn clear(self) {
+        let i = 0;
+        while i < self.cap {
+            if self.states[i] == (1 as u8) {
+                release_value<K>(self.keys[i]);
+                release_value<V>(self.vals[i]);
+            }
+            self.states[i] = 0 as u8;
+            i += 1;
+        }
+        self.len = 0;
+        self.used = 0;
+    }
+}
