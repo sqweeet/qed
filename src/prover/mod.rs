@@ -19,13 +19,15 @@ pub fn verify_program(
     mode: VerifyMode,
 ) -> Result<VerificationReport, CompileError> {
     let registry = program.func_registry.clone();
+    let layouts = program.struct_layouts.clone();
+    let summaries = symbolic::compute_summaries(program, &registry, &layouts);
     let mut report = VerificationReport::new();
 
     for func in &mut program.functions {
-        symbolic::verify_function(func, &registry, mode, &mut report)?;
+        symbolic::verify_function(func, &registry, &layouts, &summaries, mode, &mut report)?;
     }
     for test_fn in &mut program.tests {
-        symbolic::verify_function(test_fn, &registry, mode, &mut report)?;
+        symbolic::verify_function(test_fn, &registry, &layouts, &summaries, mode, &mut report)?;
     }
 
     Ok(report)

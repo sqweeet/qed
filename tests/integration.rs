@@ -2674,3 +2674,140 @@ fn main() { println(inc(9223372036854775806), same(9223372036854775807)); }
     assert_eq!(err.code, "E0402");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_vec_bounds_effects_ownership_and_leak_balance() {
+    let dir = temp_test_dir("vec_c");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+import std.vec { Vec, new_vec };
+struct Tok { own text: str; n: int; }
+fn main() {
+    let v = new_vec<int>();
+    v.push(10);
+    v.push(20);
+    v.set(1, 30);
+    println(v.get(0), v.get(1));
+    println(v.pop(), v.len);
+    v.clear();
+    let all = new_vec<int>();
+    for i in 0..1024 { all.push(i); }
+    let s = 0;
+    for i in 0..1024 { s += all.get(i); }
+    println(all.len, s);
+    // Repeated growth/clear cycles with owned strings and structs.
+    for round in 0..3 {
+        let vs = new_vec<str>();
+        vs.push("literal");
+        for i in 0..40 { vs.push(f"row{i}"); }
+        let last = vs.pop();
+        vs.set(0, "changed");
+        vs.clear();
+        let vt = new_vec<*Tok>();
+        for i in 0..40 { let t = new Tok { text: f"tok{i}", n: i }; vt.push(t); }
+        let one = vt.pop();
+        println(last, one.text, vs.len, vt.len);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let rep = qed::verify_file(&dir.join("main.qed"), VerifyMode::Hybrid, true).unwrap();
+    assert_eq!(rep.disproven_count(), 0);
+    fs::write(
+        dir.join("strict.qed"),
+        "import std.vec { Vec, new_vec };\nfn main() { let v = new_vec<int>(); v.push(10); v.push(20); v.set(1,30); println(v.get(0),v.get(1)); let x = v.pop(); v.clear(); println(x, v.len); }\n",
+    )
+    .unwrap();
+    let rep_strict = qed::verify_file(&dir.join("strict.qed"), VerifyMode::Strict, true).unwrap();
+    assert_eq!(rep_strict.runtime_count(), 0);
+    assert_eq!(rep_strict.disproven_count(), 0);
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    let expected = format!(
+        "10 30\n30 1\n1024 {}\n{}",
+        (0..1024i64).sum::<i64>(),
+        "row39 tok39 0 39\n".repeat(3)
+    );
+    assert_eq!(out, expected);
+
+    // Bounds negatives remain explicit contract failures.
+    for (name, body, code) in [
+        ("empty_get", "let v = new_vec<int>(); println(v.get(0));", "E0402"),
+        ("eq_len", "let v = new_vec<int>(); v.push(3); println(v.get(1));", "E0402"),
+        ("neg", "let v = new_vec<int>(); v.push(2); println(v.get(-1));", "E0402"),
+        ("set_len", "let v = new_vec<int>(); v.push(1); v.set(1,9);", "E0402"),
+        ("empty_pop", "let v = new_vec<int>(); println(v.pop());", "E0402"),
+        ("past_pop", "let v = new_vec<int>(); v.push(3); let x = v.pop(); println(v.get(0));", "E0402"),
+        ("after_clear", "let v = new_vec<int>(); v.push(42); v.clear(); println(v.get(0));", "E0402"),
+    ] {
+        let src = format!("import std.vec {{ Vec, new_vec }};\nfn main() {{ {} }}\n", body);
+        fs::write(dir.join(format!("{}.qed", name)), src).unwrap();
+        let err = qed::verify_file(&dir.join(format!("{}.qed", name)), VerifyMode::Strict, true)
+            .expect_err(name);
+        assert_eq!(err.code, code, "case {}", name);
+    }
+
+    // Borrow invalidation and use-after-move.
+    fs::write(
+        dir.join("borrow_mut.qed"),
+        "import std.vec { Vec, new_vec };\nfn main() { let v = new_vec<str>(); v.push(\"a\"); let t = v.get(0); v.clear(); println(t); }\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("borrow_mut.qed"), VerifyMode::Hybrid, true)
+        .expect_err("mutating a container with a live element borrow");
+    assert_eq!(err.code, "E0406");
+    fs::write(
+        dir.join("borrow_move.qed"),
+        "import std.vec { Vec, new_vec };\nfn main() { let v = new_vec<str>(); v.push(\"a\"); let t = v.get(0); let u = move v; println(t); }\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("borrow_move.qed"), VerifyMode::Hybrid, true)
+        .expect_err("reading borrowed element after moving owner");
+    assert_eq!(err.code, "E0406");
+
+    // Capacity calculation overflow traps before allocating.
+    fs::write(
+        dir.join("cap.qed"),
+        r#"
+import std.vec { Vec, new_vec };
+fn main() {
+    let buf = new int[8];
+    let v = new Vec<int> { data: buf, len: 4611686018427387904, cap: 4611686018427387904 };
+    v.push(1);
+}
+"#,
+    )
+    .unwrap();
+    let rep = qed::verify_file(&dir.join("cap.qed"), VerifyMode::Hybrid, true).unwrap();
+    assert_eq!(rep.disproven_count(), 0);
+    let (code, _out) = compile_and_run(&dir, "cap.qed", BuildOptions::default());
+    assert_ne!(code, 0);
+
+    // Leak balance on macOS via /usr/bin/leaks when available.
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/usr/bin/leaks").is_file() {
+            let bin = bin_path(&dir, "leak_bin");
+            qed::compile_to_binary(
+                &dir.join("main.qed"),
+                &bin,
+                &BuildOptions {
+                    protect: ProtectConfig { enabled: true, seed: Some(7) },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let out = Command::new("/usr/bin/leaks")
+                .arg("-atExit")
+                .arg("--")
+                .arg(&bin)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(text.contains("0 leaks for 0 total leaked bytes"), "leak report:\n{}", text);
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

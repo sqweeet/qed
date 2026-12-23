@@ -11,6 +11,106 @@ use crate::syntax::ast::Type;
 use super::{FnVerifier, SymState, SymVal};
 
 impl<'a> FnVerifier<'a> {
+    fn stmts_may_mutate_fields(&self, stmts: &[TStmt]) -> bool {
+        stmts.iter().any(|s| self.stmt_may_mutate_fields(s))
+    }
+
+    fn stmt_may_mutate_fields(&self, stmt: &TStmt) -> bool {
+        match stmt {
+            TStmt::StoreField { .. } => true,
+            TStmt::If { cond, then_body, else_body, .. } => {
+                self.expr_may_mutate_fields(cond)
+                    || self.stmts_may_mutate_fields(then_body)
+                    || else_body
+                        .as_deref()
+                        .map(|b| self.stmts_may_mutate_fields(b))
+                        .unwrap_or(false)
+            }
+            TStmt::While { cond, body, .. } => {
+                self.expr_may_mutate_fields(cond) || self.stmts_may_mutate_fields(body)
+            }
+            TStmt::For { init, cond, step, body, .. } => {
+                init.as_deref()
+                    .map(|s| self.stmt_may_mutate_fields(s))
+                    .unwrap_or(false)
+                    || cond
+                        .as_ref()
+                        .map(|c| self.expr_may_mutate_fields(c))
+                        .unwrap_or(false)
+                    || step
+                        .as_deref()
+                        .map(|s| self.stmt_may_mutate_fields(s))
+                        .unwrap_or(false)
+                    || self.stmts_may_mutate_fields(body)
+            }
+            TStmt::Block(inner) | TStmt::Arena { body: inner, .. } => {
+                self.stmts_may_mutate_fields(inner)
+            }
+            TStmt::Defer { stmt: inner, .. } => self.stmt_may_mutate_fields(inner),
+            TStmt::StoreLocal { value, .. }
+            | TStmt::Expr(value)
+            | TStmt::Prove { cond: value, .. }
+            | TStmt::Assert { cond: value, .. } => self.expr_may_mutate_fields(value),
+            TStmt::StoreIndex { base, index, value, .. } => {
+                self.expr_may_mutate_fields(base)
+                    || self.expr_may_mutate_fields(index)
+                    || self.expr_may_mutate_fields(value)
+            }
+            TStmt::Return { value: Some(v), .. } => self.expr_may_mutate_fields(v),
+            TStmt::ArenaDestroy { .. } | TStmt::DropPtr { .. } | TStmt::DropSlice { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn expr_may_mutate_fields(&self, expr: &crate::sema::ir::TExpr) -> bool {
+        use crate::sema::ir::TExprKind;
+        match &expr.kind {
+            TExprKind::Call { callee_key, args, .. } => {
+                if args.iter().any(|a| self.expr_may_mutate_fields(a)) {
+                    return true;
+                }
+                if let Some(summary) = self.summaries.get(callee_key) {
+                    summary.changes_fields
+                } else if let Some(callee) = self.registry.get(callee_key) {
+                    callee.param_types.iter().any(|t| {
+                        matches!(t, crate::syntax::ast::Type::Pointer(inner)
+                            if matches!(inner.as_ref(), crate::syntax::ast::Type::Struct(_, _)))
+                    })
+                } else {
+                    false
+                }
+            }
+            TExprKind::Unary { expr: inner, .. }
+            | TExprKind::Cast { expr: inner, .. }
+            | TExprKind::BuiltinFree { ptr_expr: inner, .. }
+            | TExprKind::SliceLen { slice: inner }
+            | TExprKind::SlicePtr { slice: inner }
+            | TExprKind::StrLen { expr: inner }
+            | TExprKind::NewArray { len: inner, .. }
+            | TExprKind::MakeSlice { len: inner, .. } => self.expr_may_mutate_fields(inner),
+            TExprKind::Binary { lhs, rhs, .. } => {
+                self.expr_may_mutate_fields(lhs) || self.expr_may_mutate_fields(rhs)
+            }
+            TExprKind::BuiltinPrint { args, .. } => {
+                args.iter().any(|a| self.expr_may_mutate_fields(a))
+            }
+            TExprKind::IndexLoad { base, index, .. } => {
+                self.expr_may_mutate_fields(base) || self.expr_may_mutate_fields(index)
+            }
+            TExprKind::FieldLoad { base, .. } => self.expr_may_mutate_fields(base),
+            TExprKind::StrBuild { parts, .. } => {
+                parts.iter().any(|p| self.expr_may_mutate_fields(p))
+            }
+            TExprKind::ArrayLit { elems, .. } => {
+                elems.iter().any(|e| self.expr_may_mutate_fields(e))
+            }
+            TExprKind::NewStruct { field_inits, .. } => field_inits
+                .iter()
+                .any(|(_, _, e)| self.expr_may_mutate_fields(e)),
+            _ => false,
+        }
+    }
+
     pub(super) fn verify_stmts(
         &mut self,
         stmts: &mut [TStmt],
@@ -67,17 +167,36 @@ impl<'a> FnVerifier<'a> {
                 }
                 self.eval_expr(value, state)?;
             }
-            TStmt::StoreField { base, value, span, .. } => {
+            TStmt::StoreField {
+                base,
+                value,
+                offset,
+                span,
+                ..
+            } => {
                 let bv = self.eval_expr(base, state)?;
                 self.check_not_known_null(&bv, *span)?;
-                self.eval_expr(value, state)?;
+                let vv = self.eval_expr(value, state)?;
+                if let SymVal::Obj(obj) = bv {
+                    state.fields.insert((obj, *offset), vv);
+                } else {
+                    // Store through an unknown/aliased pointer: invalidate all field facts.
+                    state.fields.clear();
+                }
             }
             TStmt::Expr(expr) => {
                 self.eval_expr(expr, state)?;
             }
             TStmt::Assert { cond, .. } => {
                 if let SymVal::Bool(f) = self.eval_expr(cond, state)? {
-                    state.assume(f);
+                    if matches!(f, Form::False) {
+                        state.terminated = true;
+                    } else {
+                        state.assume(f);
+                        if is_path_unsat(&state.path_conds) {
+                            state.terminated = true;
+                        }
+                    }
                 }
             }
             TStmt::Prove {
@@ -194,6 +313,10 @@ impl<'a> FnVerifier<'a> {
                 let mut modified = HashSet::new();
                 collect_modified_slots(body, &mut modified);
                 self.havoc_slots(state, &modified);
+                // Loop bodies may mutate struct fields through calls/aliases.
+                if self.stmts_may_mutate_fields(body) {
+                    state.fields.clear();
+                }
 
                 let mut body_state = state.clone();
                 for inv in invariants.iter() {
@@ -253,6 +376,14 @@ impl<'a> FnVerifier<'a> {
                     collect_modified_slots_stmt(step_stmt, &mut modified);
                 }
                 self.havoc_slots(state, &modified);
+                if self.stmts_may_mutate_fields(body)
+                    || step
+                        .as_deref()
+                        .map(|s| self.stmt_may_mutate_fields(s))
+                        .unwrap_or(false)
+                {
+                    state.fields.clear();
+                }
 
                 let mut body_state = state.clone();
                 for inv in invariants.iter() {
@@ -299,8 +430,10 @@ impl<'a> FnVerifier<'a> {
             }
             TStmt::Return { value, span, runtime_ensures } => {
                 let mut ret_state = state.clone();
+                let mut ret_sv: Option<SymVal> = None;
                 if let Some(val_expr) = value {
                     let sv = self.eval_expr(val_expr, &mut ret_state)?;
+                    ret_sv = Some(sv.clone());
                     if let Some(res_slot) = self.result_slot {
                         ret_state.env.insert(res_slot, sv);
                     }
@@ -322,6 +455,9 @@ impl<'a> FnVerifier<'a> {
                         c.runtime_check = true;
                         runtime_ensures.push(c);
                     }
+                }
+                if self.summary_mode {
+                    self.summary_exits.push((ret_state, ret_sv));
                 }
                 state.terminated = true;
             }

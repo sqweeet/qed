@@ -1,5 +1,6 @@
 mod expr;
 mod stmt;
+mod summary;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -8,8 +9,18 @@ use crate::prover::linear::{Form, LinExpr, LinIneq};
 use crate::prover::report::{ObligationStatus, ProofObligation, VerificationReport};
 use crate::prover::solver::{prove_implication, ProveOutcome};
 use crate::prover::VerifyMode;
-use crate::sema::ir::{TContract, TFuncRef, TFunction, TStmt};
+use crate::sema::ir::{StructLayout, TContract, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
+
+pub(crate) use summary::FnSymSummary;
+
+pub(crate) fn compute_summaries(
+    program: &crate::sema::ir::CheckedProgram,
+    registry: &HashMap<String, TFuncRef>,
+    layouts: &HashMap<String, StructLayout>,
+) -> HashMap<String, FnSymSummary> {
+    summary::compute_summaries(program, registry, layouts)
+}
 
 #[derive(Debug, Clone)]
 pub(super) enum SymVal {
@@ -24,6 +35,8 @@ pub(super) enum SymVal {
     Null,
     /// Statically known non-null pointer
     NonNull,
+    /// Pointer to a tracked struct object (stable identity shared by aliases)
+    Obj(usize),
     Opaque,
 }
 
@@ -35,6 +48,9 @@ pub(super) struct SymState {
     pub terminated: bool,
     pub known_null: HashSet<usize>,
     pub non_null: HashSet<usize>,
+    /// Symbolic field facts keyed by `(object_identity, field_offset)`.
+    /// All aliases of the same pointer carry the same object identity.
+    pub fields: HashMap<(usize, usize), SymVal>,
 }
 
 impl SymState {
@@ -46,6 +62,7 @@ impl SymState {
             terminated: false,
             known_null: HashSet::new(),
             non_null: HashSet::new(),
+            fields: HashMap::new(),
         }
     }
 
@@ -74,9 +91,11 @@ impl SymState {
     }
 }
 
-pub fn verify_function(
+pub(crate) fn verify_function(
     func: &mut TFunction,
     registry: &HashMap<String, TFuncRef>,
+    layouts: &HashMap<String, StructLayout>,
+    summaries: &HashMap<String, FnSymSummary>,
     mode: VerifyMode,
     report: &mut VerificationReport,
 ) -> Result<(), CompileError> {
@@ -89,11 +108,15 @@ pub fn verify_function(
         ensures: func.ensures.clone(),
         result_slot: func.result_slot,
         registry,
+        layouts,
+        summaries,
         mode,
         report,
         next_sym: 0,
         sym_names: HashMap::new(),
         loop_stack: Vec::new(),
+        summary_mode: false,
+        summary_exits: Vec::new(),
     };
 
     let mut state = SymState::new();
@@ -119,11 +142,15 @@ pub(super) struct FnVerifier<'a> {
     pub ensures: Vec<TContract>,
     pub result_slot: Option<usize>,
     pub registry: &'a HashMap<String, TFuncRef>,
+    pub layouts: &'a HashMap<String, StructLayout>,
+    pub summaries: &'a HashMap<String, FnSymSummary>,
     pub mode: VerifyMode,
     pub report: &'a mut VerificationReport,
     pub next_sym: usize,
     pub sym_names: HashMap<usize, String>,
     pub loop_stack: Vec<(Vec<TContract>, Option<TStmt>)>,
+    pub summary_mode: bool,
+    pub summary_exits: Vec<(SymState, Option<SymVal>)>,
 }
 
 impl<'a> FnVerifier<'a> {
@@ -177,8 +204,72 @@ impl<'a> FnVerifier<'a> {
                 }
                 SymVal::Slice(len)
             }
+            Type::Pointer(inner) if matches!(inner.as_ref(), Type::Struct(_, _)) => {
+                let obj = self.fresh_sym(format!("__obj_{}", name));
+                self.init_object_fields(obj, inner, state, 0);
+                SymVal::Obj(obj)
+            }
             Type::Bool => SymVal::Bool(Form::Opaque),
             _ => SymVal::Opaque,
+        }
+    }
+
+    pub(super) fn struct_layout_key(ty: &Type) -> Option<String> {
+        match ty {
+            Type::Struct(Some(m), name) => Some(format!("{}::{}", m, name)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn init_object_fields(
+        &mut self,
+        obj: usize,
+        ty: &Type,
+        state: &mut SymState,
+        depth: usize,
+    ) {
+        let Some(key) = Self::struct_layout_key(ty) else {
+            return;
+        };
+        let Some(layout) = self.layouts.get(&key).cloned() else {
+            return;
+        };
+        for (fname, fty, offset) in layout.fields {
+            let val = match &fty {
+                Type::Int | Type::Enum(_, _) | Type::U8 | Type::Slice(_) => {
+                    let sym_name = format!("__field_{}_{}", obj, fname);
+                    if matches!(fty, Type::Slice(_)) {
+                        self.fresh_sym_for_type(sym_name, &fty, state)
+                    } else if matches!(fty, Type::Int | Type::Enum(_, _)) {
+                        let s = self.fresh_sym(sym_name);
+                        let v = LinExpr::var(s);
+                        if let Some(lo) = LinExpr::constant(i64::MIN as i128).sub(&v) {
+                            state.assume(Form::Le(LinIneq { expr: lo }));
+                        }
+                        if let Some(hi) = v.sub(&LinExpr::constant(i64::MAX as i128)) {
+                            state.assume(Form::Le(LinIneq { expr: hi }));
+                        }
+                        SymVal::Lin(v)
+                    } else {
+                        let s = self.fresh_sym(sym_name);
+                        let v = LinExpr::var(s);
+                        if let Some(neg_v) = v.scale(-1) {
+                            state.assume(Form::Le(LinIneq { expr: neg_v }));
+                        }
+                        if let Some(ub) = v.sub(&LinExpr::constant(255)) {
+                            state.assume(Form::Le(LinIneq { expr: ub }));
+                        }
+                        SymVal::Lin(v)
+                    }
+                }
+                Type::Pointer(inner) if matches!(inner.as_ref(), Type::Struct(_, _)) && depth < 2 => {
+                    let child = self.fresh_sym(format!("__obj_field_{}_{}", obj, fname));
+                    self.init_object_fields(child, inner, state, depth + 1);
+                    SymVal::Obj(child)
+                }
+                _ => SymVal::Opaque,
+            };
+            state.fields.insert((obj, offset), val);
         }
     }
 
@@ -229,6 +320,7 @@ impl<'a> FnVerifier<'a> {
                         (Some(SymVal::Slice(a)), Some(SymVal::Slice(b))) => a != b,
                         (Some(SymVal::NonNull), Some(SymVal::NonNull)) => false,
                         (Some(SymVal::Null), Some(SymVal::Null)) => false,
+                        (Some(SymVal::Obj(a)), Some(SymVal::Obj(b))) => a != b,
                         (None, None) => false,
                         _ => true,
                     };
@@ -295,6 +387,18 @@ impl<'a> FnVerifier<'a> {
                     .intersection(&else_s.non_null)
                     .copied()
                     .collect();
+
+                // Merge object field facts: keep only values identical on both branches;
+                // incompatible or missing facts are invalidated.
+                let mut merged_fields = HashMap::new();
+                for (key, tval) in &then_s.fields {
+                    if let Some(eval) = else_s.fields.get(key) {
+                        if symval_structurally_eq(tval, eval) {
+                            merged_fields.insert(*key, tval.clone());
+                        }
+                    }
+                }
+                state.fields = merged_fields;
             }
         }
     }
@@ -351,6 +455,22 @@ impl<'a> FnVerifier<'a> {
                 Ok(())
             }
             ProveOutcome::Disproven(model) => {
+                // A precondition violation that depends on unconstrained struct
+                // fields of a borrowed object is not a concrete caller-side proof:
+                // Hybrid mode emits a real runtime check with a diagnostic instead.
+                if err_code == "E0402"
+                    && self.mode == VerifyMode::Hybrid
+                    && model.keys().any(|k| {
+                        self.sym_names
+                            .get(k)
+                            .map(|n| n.starts_with("__field_") || n.starts_with("__obj"))
+                            .unwrap_or(false)
+                    })
+                {
+                    *runtime_flag = true;
+                    self.record(kind, raw_text, span, ObligationStatus::RuntimeChecked, None);
+                    return Ok(());
+                }
                 let ce = self.format_model(&model);
                 self.record(
                     kind,
@@ -390,6 +510,19 @@ impl<'a> FnVerifier<'a> {
                 Ok(())
             }
         }
+    }
+}
+
+pub(super) fn symval_structurally_eq(a: &SymVal, b: &SymVal) -> bool {
+    match (a, b) {
+        (SymVal::Lin(x), SymVal::Lin(y)) => x == y,
+        (SymVal::Term(x), SymVal::Term(y)) => x == y,
+        (SymVal::Slice(x), SymVal::Slice(y)) => x == y,
+        (SymVal::Null, SymVal::Null) => true,
+        (SymVal::NonNull, SymVal::NonNull) => true,
+        (SymVal::Opaque, SymVal::Opaque) => true,
+        (SymVal::Obj(x), SymVal::Obj(y)) => x == y,
+        _ => false,
     }
 }
 

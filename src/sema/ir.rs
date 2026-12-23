@@ -10,6 +10,9 @@ pub struct StructLayout {
     pub fields: Vec<(String, Type, usize)>,
     pub owned_fields: Vec<(usize, Type)>,
     pub size_bytes: usize,
+    /// For the canonical `std/vec.qed` container: `(data_offset, len_offset, elem_type)`.
+    /// Its buffer fields own `len` live elements that must be destroyed explicitly.
+    pub live_elems: Option<(usize, usize, Type)>,
 }
 
 #[derive(Debug, Clone)]

@@ -29,7 +29,7 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 import std/fs;                          // fs.read_file(p)->str ("" on err), fs.write_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite
 import std.str as s;                    // s.len(s)->int, s.equals(a,b)->bool, s.byte_at(s,i)->u8, s.concat/slice/trim (owned), s.starts_with, s.contains, s.to_int, s.to_float
 import std/math { clamp_i, PI };        // selective direct imports (functions, consts, structs, enums, generics)
-import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), v.push(own x), v.get(i), v.set(i, own x), v.pop(), v.clear()
+import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), v.push(own x), v.get(i) [requires 0<=i<len], v.set(i, own x) [requires 0<=i<len], v.pop() [requires len>0], v.clear()
 import std/io;                          // io.read_line, io.write_byte
 import std/os;                          // os.exit, os.getenv_or, os.unix_time
 import mydep;                           // package from qed.toml [dependencies] (resolves src/lib.qed)
@@ -84,6 +84,8 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 - Models linear integer arithmetic with machine `int` semantics: `+`, `-`, `*`, unary `-` wrap modulo 2^64 (two's complement i64), and linear arithmetic is used only when the result range is proven on the current path. `int` contracts must account for i64 bounds (`MIN`/`MAX`); constant-divisor `/ k`, `% k`, `>> k` (for non-negative dividends), branch-correlated `if/else` joins, `arr.len >= 0` (with the allocation-element-size upper bound), and fresh symbolic vars for struct-field reads are supported.
 - Integer `/` and `%` automatically verify `divisor != 0` (`E0404`). Division truncates toward zero, `MIN / -1 == MIN`, and `MIN % -1 == 0` on every target.
 - Indexing a safe slice `arr[i]` automatically verifies `0 <= i && i < arr.len` (`E0405`); `make T[n]` / `new T[n]` automatically verify `n >= 0` (`E0405`); dereferencing a statically known `null` pointer fails with `E0409`.
+- Struct field facts are tracked per object identity/version across aliases: constructors establish field values (`new_vec` gives `len == 0`), verified body summaries propagate `Vec` `push` (`old_len+1`), `pop` (`old_len-1`), `clear` (`0`), and `set`/`get` (unchanged), while unknown calls, loop exits, and conflicting branch joins invalidate facts. Call arguments with runtime preconditions are evaluated once and checked against saved values.
+- `Vec<T>` owns exactly its live `0..len` elements: `get` borrows (mutating/clearing/moving while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, `clear`/drop destroy only live elements, and borrowed string literals inserted into owning positions are copied (`own data: *T` by itself only owns the buffer).
 - Hybrid mode (default): disproven obligations fail with a counterexample; unprovable ones get fast runtime checks. `--strict` requires 100% static proofs.
 
 ## 5. Optimizer & Release Hardening (`--safe`)

@@ -169,7 +169,13 @@ impl<'a> FnMemAnalyzer<'a> {
             // Invalidate any surviving aliases that borrowed from owners declared in this exited scope
             let popped_depth = depth;
             for i in 0..self.slot_states.len() {
-                if let SlotState::BorrowedFrom { owner } = self.slot_states[i] {
+                let owner_opt = match self.slot_states[i] {
+                    SlotState::BorrowedFrom { owner } | SlotState::BorrowedElem { owner } => {
+                        Some(owner)
+                    }
+                    _ => None,
+                };
+                if let Some(owner) = owner_opt {
                     if self.slot_decl_depth.get(owner).copied().flatten() == Some(popped_depth) {
                         self.slot_states[i] = SlotState::Freed {
                             span: Span::dummy(),
@@ -430,7 +436,7 @@ impl<'a> FnMemAnalyzer<'a> {
         }
 
         // Borrow escape check: cannot store a borrow of an inner-scope owned variable into an outer variable!
-        if let ExprOrigin::BorrowedFrom(owner) = origin {
+        if let ExprOrigin::BorrowedFrom(owner) | ExprOrigin::BorrowedElem(owner) = origin {
             let owner_depth = self.slot_decl_depth.get(owner).copied().flatten().unwrap_or(0);
             if target_decl_depth < owner_depth {
                 return Err(self
@@ -455,7 +461,13 @@ impl<'a> FnMemAnalyzer<'a> {
         let needs_old_drop = matches!(old_state, SlotState::Owned { .. } | SlotState::MaybeOwned { .. });
         if !is_first_decl && needs_old_drop {
             for i in 0..self.slot_states.len() {
-                if i != slot && self.slot_states[i] == (SlotState::BorrowedFrom { owner: slot }) {
+                if i != slot
+                    && matches!(
+                        self.slot_states[i],
+                        SlotState::BorrowedFrom { owner } | SlotState::BorrowedElem { owner }
+                            if owner == slot
+                    )
+                {
                     self.slot_states[i] = SlotState::Freed { span };
                 }
             }
@@ -491,6 +503,9 @@ impl<'a> FnMemAnalyzer<'a> {
             }
             ExprOrigin::BorrowedFrom(owner) => {
                 self.slot_states[slot] = SlotState::BorrowedFrom { owner };
+            }
+            ExprOrigin::BorrowedElem(owner) => {
+                self.slot_states[slot] = SlotState::BorrowedElem { owner };
             }
             ExprOrigin::Arena(scope_depth) => {
                 self.slot_states[slot] = SlotState::Arena { scope_depth };
@@ -596,7 +611,7 @@ impl<'a> FnMemAnalyzer<'a> {
                     moved_owner = Some(mslot);
                 }
             }
-            if let ExprOrigin::BorrowedFrom(owner) = origin {
+            if let ExprOrigin::BorrowedFrom(owner) | ExprOrigin::BorrowedElem(owner) = origin {
                 if moved_owner != Some(owner) {
                     return Err(self
                         .err(
@@ -671,6 +686,7 @@ impl<'a> FnMemAnalyzer<'a> {
                         ExprOrigin::BorrowedFrom(slot)
                     }
                     SlotState::BorrowedFrom { owner } => ExprOrigin::BorrowedFrom(*owner),
+                    SlotState::BorrowedElem { owner } => ExprOrigin::BorrowedElem(*owner),
                     _ => ExprOrigin::Unowned,
                 };
                 Ok((
@@ -734,7 +750,7 @@ impl<'a> FnMemAnalyzer<'a> {
                                 )
                                 .with_hint("arena allocations are freed automatically in bulk when the `arena` block exits"));
                         }
-                        SlotState::BorrowedFrom { owner } => {
+                        SlotState::BorrowedFrom { owner } | SlotState::BorrowedElem { owner } => {
                             let owner_name = self.slot_names[*owner].clone();
                             return Err(self
                                 .err(
@@ -1013,10 +1029,40 @@ impl<'a> FnMemAnalyzer<'a> {
                 ret_is_i32,
                 runtime_requires,
             } => {
-                let summary = self.summaries.get(&callee_key);
+                let summary = self.summaries.get(&callee_key).cloned();
+                let receiver_slot = args.first().and_then(|a| match &a.kind {
+                    TExprKind::LoadLocal(s) => Some(*s),
+                    _ => None,
+                });
+                if let (Some(s), Some(sm)) = (receiver_slot, summary.as_ref()) {
+                    if sm.mutates_struct {
+                        let root = self.root_owner_of(s);
+                        for (i, st) in self.slot_states.iter().enumerate() {
+                            if let SlotState::BorrowedElem { owner } = st {
+                                if self.root_owner_of(*owner) == root {
+                                    return Err(self
+                                        .err(
+                                            "E0406",
+                                            span,
+                                            format!(
+                                                "cannot mutate '{}' while '{}' borrows from it",
+                                                self.slot_names[root], self.slot_names[i]
+                                            ),
+                                        )
+                                        .with_hint(
+                                            "finish using the borrowed value before mutating, clearing, or moving the container",
+                                        ));
+                                }
+                            }
+                        }
+                    }
+                }
+                let need_save_args = !runtime_requires.is_empty();
                 let mut targs = Vec::with_capacity(args.len());
+                let mut saved_arg_exprs: Vec<TExpr> = Vec::new();
                 for (idx, a) in args.into_iter().enumerate() {
                     let consumes = summary
+                        .as_ref()
                         .and_then(|s| s.consumes_param.get(idx).copied())
                         .unwrap_or(false);
                     let arg_slot = extract_returned_local_slot(&a);
@@ -1031,6 +1077,33 @@ impl<'a> FnMemAnalyzer<'a> {
                                 )
                                 .with_hint("arena allocations are freed automatically when the `arena` block exits"));
                         }
+                        // Borrowed / static strings passed to a consuming `own str`
+                        // parameter are copied into an owned buffer, so literals and
+                        // caller-owned strings are never freed by the callee.
+                        if ta.ty == Type::Str {
+                            let moving_owned = arg_slot
+                                .map(|s| {
+                                    matches!(
+                                        self.slot_states[s],
+                                        SlotState::Owned { .. } | SlotState::MaybeOwned { .. }
+                                    )
+                                })
+                                .unwrap_or(false)
+                                || matches!(a_origin, ExprOrigin::Owned(_));
+                            let from_raw_element = matches!(ta.kind, TExprKind::IndexLoad { .. });
+                            if !moving_owned && !from_raw_element {
+                                let sp = ta.span;
+                                let inner = ta;
+                                ta = TExpr {
+                                    kind: TExprKind::StrBuild {
+                                        parts: vec![inner],
+                                        arena_slot: None,
+                                    },
+                                    ty: Type::Str,
+                                    span: sp,
+                                };
+                            }
+                        }
                         if let Some(s) = arg_slot {
                             if matches!(
                                 self.slot_states[s],
@@ -1041,16 +1114,46 @@ impl<'a> FnMemAnalyzer<'a> {
                             }
                         }
                     }
-                    targs.push(ta);
+                    if need_save_args {
+                        let ty_for_arg = ta.ty.clone();
+                        let saved_slot = self.alloc_temp_slot("__call_arg", ty_for_arg.clone());
+                        let saved_expr = TExpr {
+                            kind: TExprKind::LoadLocal(saved_slot),
+                            ty: ty_for_arg,
+                            span: ta.span,
+                        };
+                        pre.push(TStmt::StoreLocal {
+                            slot: saved_slot,
+                            value: ta,
+                            span: span,
+                        });
+                        targs.push(saved_expr.clone());
+                        saved_arg_exprs.push(saved_expr);
+                    } else {
+                        targs.push(ta);
+                    }
                 }
                 let mut treqs = Vec::with_capacity(runtime_requires.len());
                 for (r, msg) in runtime_requires {
+                    let r = if need_save_args {
+                        subst_expr_slots(&r, &saved_arg_exprs)
+                    } else {
+                        r
+                    };
                     let (tr, _) = self.lower_expr(r, pre)?;
                     treqs.push((tr, msg));
                 }
-                let origin = if summary.map(|s| s.returns_owned).unwrap_or(false) {
+                let origin = if summary.as_ref().map(|s| s.returns_owned).unwrap_or(false) {
                     DropKind::from_type(&ty, self.layouts)
                         .map(ExprOrigin::Owned)
+                        .unwrap_or(ExprOrigin::Unowned)
+                } else if summary
+                    .as_ref()
+                    .map(|s| s.returns_borrowed)
+                    .unwrap_or(false)
+                {
+                    receiver_slot
+                        .map(|s| ExprOrigin::BorrowedElem(self.root_owner_of(s)))
                         .unwrap_or(ExprOrigin::Unowned)
                 } else {
                     ExprOrigin::Unowned
@@ -1186,6 +1289,7 @@ impl<'a> FnMemAnalyzer<'a> {
                 let propagated = match origin {
                     ExprOrigin::Arena(d) => ExprOrigin::Arena(d),
                     ExprOrigin::BorrowedFrom(o) => ExprOrigin::BorrowedFrom(o),
+                    ExprOrigin::BorrowedElem(o) => ExprOrigin::BorrowedElem(o),
                     _ => ExprOrigin::Unowned,
                 };
                 Ok((
@@ -1284,6 +1388,7 @@ impl<'a> FnMemAnalyzer<'a> {
                 let propagated = match origin {
                     ExprOrigin::Arena(d) => ExprOrigin::Arena(d),
                     ExprOrigin::BorrowedFrom(o) => ExprOrigin::BorrowedFrom(o),
+                    ExprOrigin::BorrowedElem(o) => ExprOrigin::BorrowedElem(o),
                     _ => ExprOrigin::Unowned,
                 };
                 Ok((
@@ -1336,29 +1441,31 @@ impl<'a> FnMemAnalyzer<'a> {
                     ),
                 )
                 .with_hint("value ownership was moved; borrow it instead of moving if you still need it here")),
-            SlotState::BorrowedFrom { owner } => match &self.slot_states[*owner] {
-                SlotState::Freed { span: freed_at } => Err(self
-                    .err(
-                        "E0406",
-                        span,
-                        format!(
-                            "use of dangling reference '{}' (owner '{}' was freed at line {})",
-                            self.slot_names[slot], self.slot_names[*owner], freed_at.line
-                        ),
-                    )
-                    .with_hint("do not use a borrowed alias after its owner is freed or overwritten")),
-                SlotState::Moved { span: moved_at } => Err(self
-                    .err(
-                        "E0406",
-                        span,
-                        format!(
-                            "use of invalidated reference '{}' (owner '{}' was moved at line {})",
-                            self.slot_names[slot], self.slot_names[*owner], moved_at.line
-                        ),
-                    )
-                    .with_hint("do not use a borrowed alias after its owner's ownership was moved")),
-                _ => Ok(()),
-            },
+            SlotState::BorrowedFrom { owner } | SlotState::BorrowedElem { owner } => {
+                match &self.slot_states[*owner] {
+                    SlotState::Freed { span: freed_at } => Err(self
+                        .err(
+                            "E0406",
+                            span,
+                            format!(
+                                "use of dangling reference '{}' (owner '{}' was freed at line {})",
+                                self.slot_names[slot], self.slot_names[*owner], freed_at.line
+                            ),
+                        )
+                        .with_hint("do not use a borrowed alias after its owner is freed or overwritten")),
+                    SlotState::Moved { span: moved_at } => Err(self
+                        .err(
+                            "E0406",
+                            span,
+                            format!(
+                                "use of invalidated reference '{}' (owner '{}' was moved at line {})",
+                                self.slot_names[slot], self.slot_names[*owner], moved_at.line
+                            ),
+                        )
+                        .with_hint("do not use a borrowed alias after its owner's ownership was moved")),
+                    _ => Ok(()),
+                }
+            }
             _ => Ok(()),
         }
     }
@@ -1531,8 +1638,9 @@ impl<'a> FnMemAnalyzer<'a> {
         target_is_owned: bool,
         span: Span,
     ) -> Result<(), CompileError> {
-        let ExprOrigin::BorrowedFrom(owner) = val_origin else {
-            return Ok(());
+        let owner = match val_origin {
+            ExprOrigin::BorrowedFrom(owner) | ExprOrigin::BorrowedElem(owner) => owner,
+            _ => return Ok(()),
         };
         if target_is_owned {
             return Err(self
@@ -1563,7 +1671,8 @@ impl<'a> FnMemAnalyzer<'a> {
                 let b_depth = self.slot_decl_depth.get(b).copied().flatten().unwrap_or(0);
                 b_depth < owner_depth
             }
-            (_, ExprOrigin::BorrowedFrom(b_owner)) => {
+            (_, ExprOrigin::BorrowedFrom(b_owner))
+            | (_, ExprOrigin::BorrowedElem(b_owner)) => {
                 let b_depth = self
                     .slot_decl_depth
                     .get(*b_owner)
@@ -1590,6 +1699,17 @@ impl<'a> FnMemAnalyzer<'a> {
                 )));
         }
         Ok(())
+    }
+
+    fn root_owner_of(&self, mut slot: usize) -> usize {
+        for _ in 0..8 {
+            match self.slot_states.get(slot) {
+                Some(SlotState::BorrowedFrom { owner })
+                | Some(SlotState::BorrowedElem { owner }) => slot = *owner,
+                _ => break,
+            }
+        }
+        slot
     }
 
     fn consume_slot(
@@ -1731,13 +1851,14 @@ impl<'a> FnMemAnalyzer<'a> {
                 zeroize: self.cfg.zeroize,
             }],
             DropKind::Struct { key, size_bytes } => {
-                let owned_fields = self
+                let layout_info = self
                     .layouts
                     .get(key)
-                    .map(|l| l.owned_fields.clone())
-                    .unwrap_or_default();
+                    .map(|l| (l.owned_fields.clone(), l.live_elems.clone()));
+                let (owned_fields, live_elems) =
+                    layout_info.unwrap_or_else(|| (Vec::new(), None));
 
-                if owned_fields.is_empty() {
+                if owned_fields.is_empty() && live_elems.is_none() {
                     return vec![TStmt::DropPtr {
                         slot,
                         zero_bytes: if self.cfg.zeroize {
@@ -1750,6 +1871,172 @@ impl<'a> FnMemAnalyzer<'a> {
 
                 // Deep recursive drop: if slot != null { drop owned fields; free(slot); }
                 let mut body = Vec::new();
+
+                // Destroy only the live element range 0..len for canonical containers
+                // whose raw `own data: *T` field would otherwise free just the buffer.
+                if let Some((data_off, len_off, elem_ty)) = live_elems {
+                    if let Some(elem_drop) = DropKind::from_type(&elem_ty, self.layouts) {
+                        let ptr_ty = Type::Pointer(Box::new(elem_ty.clone()));
+                        let len_slot = self.alloc_temp_slot("__drop_len", Type::Int);
+                        let data_slot = self.alloc_temp_slot("__drop_data", ptr_ty.clone());
+                        let idx_slot = self.alloc_temp_slot("__drop_idx", Type::Int);
+                        let elem_slot = self.alloc_temp_slot("__drop_elem", elem_ty.clone());
+                        let slot_ty = self.slot_types[slot].clone();
+                        body.push(TStmt::StoreLocal {
+                            slot: len_slot,
+                            value: TExpr {
+                                kind: TExprKind::FieldLoad {
+                                    base: Box::new(TExpr {
+                                        kind: TExprKind::LoadLocal(slot),
+                                        ty: slot_ty.clone(),
+                                        span: Span::dummy(),
+                                    }),
+                                    offset: len_off,
+                                    field_ty: Type::Int,
+                                },
+                                ty: Type::Int,
+                                span: Span::dummy(),
+                            },
+                            span: Span::dummy(),
+                        });
+                        body.push(TStmt::StoreLocal {
+                            slot: data_slot,
+                            value: TExpr {
+                                kind: TExprKind::FieldLoad {
+                                    base: Box::new(TExpr {
+                                        kind: TExprKind::LoadLocal(slot),
+                                        ty: slot_ty,
+                                        span: Span::dummy(),
+                                    }),
+                                    offset: data_off,
+                                    field_ty: ptr_ty.clone(),
+                                },
+                                ty: ptr_ty.clone(),
+                                span: Span::dummy(),
+                            },
+                            span: Span::dummy(),
+                        });
+                        body.push(TStmt::StoreLocal {
+                            slot: idx_slot,
+                            value: TExpr {
+                                kind: TExprKind::IntLit(0),
+                                ty: Type::Int,
+                                span: Span::dummy(),
+                            },
+                            span: Span::dummy(),
+                        });
+                        let mut loop_body = Vec::new();
+                        loop_body.push(TStmt::StoreLocal {
+                            slot: elem_slot,
+                            value: TExpr {
+                                kind: TExprKind::IndexLoad {
+                                    base: Box::new(TExpr {
+                                        kind: TExprKind::LoadLocal(data_slot),
+                                        ty: ptr_ty.clone(),
+                                        span: Span::dummy(),
+                                    }),
+                                    index: Box::new(TExpr {
+                                        kind: TExprKind::LoadLocal(idx_slot),
+                                        ty: Type::Int,
+                                        span: Span::dummy(),
+                                    }),
+                                    elem_ty: elem_ty.clone(),
+                                    is_slice: false,
+                                    check_bounds: false,
+                                },
+                                ty: elem_ty.clone(),
+                                span: Span::dummy(),
+                            },
+                            span: Span::dummy(),
+                        });
+                        loop_body.extend(self.build_drop_for_kind(
+                            elem_slot,
+                            &elem_drop,
+                            depth + 1,
+                        ));
+                        loop_body.push(TStmt::StoreLocal {
+                            slot: idx_slot,
+                            value: TExpr {
+                                kind: TExprKind::Binary {
+                                    op: BinOp::Add,
+                                    lhs: Box::new(TExpr {
+                                        kind: TExprKind::LoadLocal(idx_slot),
+                                        ty: Type::Int,
+                                        span: Span::dummy(),
+                                    }),
+                                    rhs: Box::new(TExpr {
+                                        kind: TExprKind::IntLit(1),
+                                        ty: Type::Int,
+                                        span: Span::dummy(),
+                                    }),
+                                    check_div_zero: false,
+                                },
+                                ty: Type::Int,
+                                span: Span::dummy(),
+                            },
+                            span: Span::dummy(),
+                        });
+                        let cond = TExpr {
+                            kind: TExprKind::Binary {
+                                op: BinOp::Lt,
+                                lhs: Box::new(TExpr {
+                                    kind: TExprKind::LoadLocal(idx_slot),
+                                    ty: Type::Int,
+                                    span: Span::dummy(),
+                                }),
+                                rhs: Box::new(TExpr {
+                                    kind: TExprKind::LoadLocal(len_slot),
+                                    ty: Type::Int,
+                                    span: Span::dummy(),
+                                }),
+                                check_div_zero: false,
+                            },
+                            ty: Type::Bool,
+                            span: Span::dummy(),
+                        };
+                        body.push(TStmt::While {
+                            cond,
+                            invariants: Vec::new(),
+                            body: loop_body,
+                            span: Span::dummy(),
+                        });
+                    }
+                }
+
+                if owned_fields.is_empty() {
+                    body.push(TStmt::DropPtr {
+                        slot,
+                        zero_bytes: if self.cfg.zeroize {
+                            Some(*size_bytes)
+                        } else {
+                            None
+                        },
+                    });
+                    let not_null = TExpr {
+                        kind: TExprKind::Binary {
+                            op: BinOp::Neq,
+                            lhs: Box::new(TExpr {
+                                kind: TExprKind::LoadLocal(slot),
+                                ty: self.slot_types[slot].clone(),
+                                span: Span::dummy(),
+                            }),
+                            rhs: Box::new(TExpr {
+                                kind: TExprKind::NullLit,
+                                ty: self.slot_types[slot].clone(),
+                                span: Span::dummy(),
+                            }),
+                            check_div_zero: false,
+                        },
+                        ty: Type::Bool,
+                        span: Span::dummy(),
+                    };
+                    return vec![TStmt::If {
+                        cond: not_null,
+                        then_body: body,
+                        else_body: None,
+                        span: Span::dummy(),
+                    }];
+                }
                 for (offset, fty) in owned_fields {
                     if let Some(fdrop) = DropKind::from_type(&fty, self.layouts) {
                         let fslot = self.alloc_temp_slot("__drop_field", fty.clone());
@@ -1816,6 +2103,151 @@ fn extract_returned_local_slot(expr: &TExpr) -> Option<usize> {
         TExprKind::LoadLocal(s) | TExprKind::Move { slot: s } => Some(*s),
         TExprKind::Cast { expr: inner, .. } => extract_returned_local_slot(inner),
         _ => None,
+    }
+}
+
+fn subst_expr_slots(expr: &TExpr, args: &[TExpr]) -> TExpr {
+    let kind = match &expr.kind {
+        TExprKind::LoadLocal(slot) => {
+            if let Some(arg) = args.get(*slot) {
+                return arg.clone();
+            }
+            TExprKind::LoadLocal(*slot)
+        }
+        TExprKind::Unary { op, expr: inner } => TExprKind::Unary {
+            op: *op,
+            expr: Box::new(subst_expr_slots(inner, args)),
+        },
+        TExprKind::Binary {
+            op,
+            lhs,
+            rhs,
+            check_div_zero,
+        } => TExprKind::Binary {
+            op: *op,
+            lhs: Box::new(subst_expr_slots(lhs, args)),
+            rhs: Box::new(subst_expr_slots(rhs, args)),
+            check_div_zero: *check_div_zero,
+        },
+        TExprKind::Cast {
+            expr: inner,
+            from_ty,
+            to_ty,
+        } => TExprKind::Cast {
+            expr: Box::new(subst_expr_slots(inner, args)),
+            from_ty: from_ty.clone(),
+            to_ty: to_ty.clone(),
+        },
+        TExprKind::Call {
+            target_sym,
+            callee_key,
+            args: cargs,
+            ret_is_i32,
+            runtime_requires,
+        } => TExprKind::Call {
+            target_sym: target_sym.clone(),
+            callee_key: callee_key.clone(),
+            args: cargs.iter().map(|a| subst_expr_slots(a, args)).collect(),
+            ret_is_i32: *ret_is_i32,
+            runtime_requires: runtime_requires
+                .iter()
+                .map(|(r, m)| (subst_expr_slots(r, args), m.clone()))
+                .collect(),
+        },
+        TExprKind::BuiltinPrint { newline, args: pargs } => TExprKind::BuiltinPrint {
+            newline: *newline,
+            args: pargs.iter().map(|a| subst_expr_slots(a, args)).collect(),
+        },
+        TExprKind::BuiltinFree { ptr_expr, is_slice } => TExprKind::BuiltinFree {
+            ptr_expr: Box::new(subst_expr_slots(ptr_expr, args)),
+            is_slice: *is_slice,
+        },
+        TExprKind::IndexLoad {
+            base,
+            index,
+            elem_ty,
+            is_slice,
+            check_bounds,
+        } => TExprKind::IndexLoad {
+            base: Box::new(subst_expr_slots(base, args)),
+            index: Box::new(subst_expr_slots(index, args)),
+            elem_ty: elem_ty.clone(),
+            is_slice: *is_slice,
+            check_bounds: *check_bounds,
+        },
+        TExprKind::FieldLoad {
+            base,
+            offset,
+            field_ty,
+        } => TExprKind::FieldLoad {
+            base: Box::new(subst_expr_slots(base, args)),
+            offset: *offset,
+            field_ty: field_ty.clone(),
+        },
+        TExprKind::SliceLen { slice } => TExprKind::SliceLen {
+            slice: Box::new(subst_expr_slots(slice, args)),
+        },
+        TExprKind::SlicePtr { slice } => TExprKind::SlicePtr {
+            slice: Box::new(subst_expr_slots(slice, args)),
+        },
+        TExprKind::StrLen { expr: inner } => TExprKind::StrLen {
+            expr: Box::new(subst_expr_slots(inner, args)),
+        },
+        TExprKind::StrBuild { parts, arena_slot } => TExprKind::StrBuild {
+            parts: parts.iter().map(|p| subst_expr_slots(p, args)).collect(),
+            arena_slot: *arena_slot,
+        },
+        TExprKind::NewArray {
+            elem_ty,
+            len,
+            check_non_neg,
+            arena_slot,
+        } => TExprKind::NewArray {
+            elem_ty: elem_ty.clone(),
+            len: Box::new(subst_expr_slots(len, args)),
+            check_non_neg: *check_non_neg,
+            arena_slot: *arena_slot,
+        },
+        TExprKind::MakeSlice {
+            elem_ty,
+            len,
+            check_non_neg,
+            arena_slot,
+        } => TExprKind::MakeSlice {
+            elem_ty: elem_ty.clone(),
+            len: Box::new(subst_expr_slots(len, args)),
+            check_non_neg: *check_non_neg,
+            arena_slot: *arena_slot,
+        },
+        TExprKind::ArrayLit {
+            elem_ty,
+            elems,
+            arena_slot,
+        } => TExprKind::ArrayLit {
+            elem_ty: elem_ty.clone(),
+            elems: elems.iter().map(|e| subst_expr_slots(e, args)).collect(),
+            arena_slot: *arena_slot,
+        },
+        TExprKind::NewStruct {
+            struct_key,
+            size_bytes,
+            field_inits,
+            arena_slot,
+        } => TExprKind::NewStruct {
+            struct_key: struct_key.clone(),
+            size_bytes: *size_bytes,
+            field_inits: field_inits
+                .iter()
+                .map(|(off, ty, e)| (*off, ty.clone(), subst_expr_slots(e, args)))
+                .collect(),
+            arena_slot: *arena_slot,
+        },
+        other => other.clone(),
+    };
+    TExpr {
+        kind,
+        ty: expr.ty.clone(),
+        span: expr.span,
     }
 }
 

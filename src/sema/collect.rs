@@ -293,6 +293,29 @@ pub(crate) fn build_struct_layouts(
             }
             let key = canonical_struct_key(module.id, &sd.name);
             let size_bytes = (fields.len().max(1)) * 8;
+            // Canonical std/vec.qed container owns elements 0..len separately from
+            // the raw `own data: *T` buffer allocation.
+            let path_str = module.path.to_string_lossy().replace('\\', "/");
+            let is_std_vec_module = path_str.ends_with("/std/vec.qed") || path_str == "std/vec.qed";
+            let live_elems = if is_std_vec_module {
+                let data_off = fields
+                    .iter()
+                    .find(|(n, _, _)| n == "data")
+                    .and_then(|(_, ty, off)| match ty {
+                        Type::Pointer(elem) => Some((*off, (**elem).clone())),
+                        _ => None,
+                    });
+                let len_off = fields
+                    .iter()
+                    .find(|(n, _, _)| n == "len")
+                    .map(|(_, _, off)| *off);
+                match (data_off, len_off) {
+                    (Some((d, elem)), Some(l)) => Some((d, l, elem)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             layouts.insert(
                 key.clone(),
                 StructLayout {
@@ -301,6 +324,7 @@ pub(crate) fn build_struct_layouts(
                     fields,
                     owned_fields,
                     size_bytes,
+                    live_elems,
                 },
             );
         }

@@ -330,6 +330,13 @@ struct Holder {
   2. Automatically freed whenever overwritten (`h.raw = new_ptr;`, with an `old != new` self-assignment guard).
 - **Plain `field: *T` (without `own`)** is a **non-owning raw pointer** and is NOT freed when the struct drops.
 - Storing an owned local into a struct field (`h.raw = tmp;`) moves ownership out of `tmp`. Storing a borrowed alias into an external struct field or outer variable is rejected at compile time (`E0406`).
+- **Borrowed/static strings** passed to a consuming `own str` position are copied into an owned buffer before insertion (so string literals are never passed to `free`).
+
+### `Vec<T>` Bounds & Ownership
+
+- `new_vec<T>()` establishes `len == 0`; `get`/`set` require `0 <= idx < self.len`; `pop` requires `self.len > 0`.
+- Verified effect summaries make `push` prove `len == old_len+1`, `pop` prove `len == old_len-1`, `clear` prove `len == 0`, and `set`/`get` preserve `len` across aliases (facts are invalidated by unknown calls, loop exits, and conflicting joins).
+- `get` borrows an element (mutating/clearing/moving the container while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, and `clear`/drop destroy exactly the live `0..len` range. `own data: *T` by itself only frees the backing buffer; growth moves elements without freeing them.
 
 ### Static Memory Safety Errors
 

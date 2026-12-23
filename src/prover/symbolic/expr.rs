@@ -165,6 +165,14 @@ impl<'a> FnVerifier<'a> {
                 SymVal::Slice(len_expr) => SymVal::Lin(len_expr),
                 _ => SymVal::Opaque,
             },
+            TExprKind::FieldLoad { base, offset, .. } => match self.eval_expr_pure(base, state) {
+                SymVal::Obj(obj) => state
+                    .fields
+                    .get(&(obj, *offset))
+                    .cloned()
+                    .unwrap_or(SymVal::Opaque),
+                _ => SymVal::Opaque,
+            },
             TExprKind::Unary { op, expr: inner } => {
                 let v = self.eval_expr_pure(inner, state);
                 match op {
@@ -442,10 +450,25 @@ impl<'a> FnVerifier<'a> {
                 }
                 Ok(SymVal::Opaque)
             }
-            TExprKind::FieldLoad { base, .. } => {
+            TExprKind::FieldLoad {
+                base,
+                offset,
+                field_ty,
+            } => {
                 let bv = self.eval_expr(base, state)?;
                 self.check_not_known_null(&bv, span)?;
-                Ok(SymVal::Opaque)
+                if let SymVal::Obj(obj) = bv {
+                    if let Some(v) = state.fields.get(&(obj, *offset)) {
+                        return Ok(v.clone());
+                    }
+                    let name = format!("__field_{}_{}", obj, offset);
+                    let fty = field_ty.clone();
+                    let v = self.fresh_sym_for_type(name, &fty, state);
+                    state.fields.insert((obj, *offset), v.clone());
+                    Ok(v)
+                } else {
+                    Ok(SymVal::Opaque)
+                }
             }
             TExprKind::SliceLen { slice } => {
                 let sv = self.eval_expr(slice, state)?;
@@ -526,10 +549,12 @@ impl<'a> FnVerifier<'a> {
                 Ok(SymVal::Slice(LinExpr::constant(elems.len() as i128)))
             }
             TExprKind::NewStruct { field_inits, .. } => {
-                for (_, _, fexpr) in field_inits.iter_mut() {
-                    self.eval_expr(fexpr, state)?;
+                let obj = self.fresh_sym("__obj_new".to_string());
+                for (offset, _, fexpr) in field_inits.iter_mut() {
+                    let val = self.eval_expr(fexpr, state)?;
+                    state.fields.insert((obj, *offset), val);
                 }
-                Ok(SymVal::NonNull)
+                Ok(SymVal::Obj(obj))
             }
         }
     }
@@ -838,9 +863,22 @@ impl<'a> FnVerifier<'a> {
         for a in args.iter_mut() {
             arg_vals.push(self.eval_expr(a, state)?);
         }
+        let summary = self.summaries.get(callee_key).cloned();
         let Some(callee) = self.registry.get(callee_key).cloned() else {
+            for av in &arg_vals {
+                if let SymVal::Obj(obj) = av {
+                    state.fields.retain(|(o, _), _| o != obj);
+                }
+            }
             return Ok(SymVal::Opaque);
         };
+        if callee.is_extern || summary.is_none() {
+            for av in &arg_vals {
+                if let SymVal::Obj(obj) = av {
+                    state.fields.retain(|(o, _), _| o != obj);
+                }
+            }
+        }
 
         let mut call_env = HashMap::new();
         for (idx, av) in arg_vals.iter().enumerate() {
@@ -853,6 +891,7 @@ impl<'a> FnVerifier<'a> {
             terminated: false,
             known_null: HashSet::new(),
             non_null: HashSet::new(),
+            fields: state.fields.clone(),
         };
 
         for req in &callee.requires {
@@ -861,8 +900,10 @@ impl<'a> FnVerifier<'a> {
             let kind = format!("call requires {}", callee.display_name);
             self.check_obligation(&kind, &req.raw_text, span, state, &goal, &mut needs_rt, "E0402")?;
             if needs_rt {
+                // Keep the contract expression in callee parameter-slot form; the
+                // memory lowering pass substitutes the once-evaluated argument temps.
                 runtime_requires.push((
-                    subst_expr_args(&req.expr, args),
+                    req.expr.clone(),
                     format!(
                         "precondition '{}' of '{}' failed at {}:{}",
                         req.raw_text, callee.display_name, self.file, span.line
@@ -871,14 +912,33 @@ impl<'a> FnVerifier<'a> {
             }
         }
 
-        let ret_val = self.fresh_sym_for_type(
-            format!("__ret_{}", callee.display_name),
-            ret_ty,
-            state,
-        );
+        let ret_struct = matches!(ret_ty, Type::Pointer(inner) if matches!(inner.as_ref(), Type::Struct(_, _)));
+        let mut ret_obj: Option<usize> = None;
+        let ret_val = if ret_struct {
+            if let Some(s) = &summary {
+                if s.return_fields.is_some() {
+                    let obj = self.fresh_sym(format!("__obj_ret_{}", callee.display_name));
+                    super::summary::initialize_return_fields(s, state, &arg_vals, obj);
+                    ret_obj = Some(obj);
+                    SymVal::Obj(obj)
+                } else {
+                    SymVal::Opaque
+                }
+            } else {
+                SymVal::Opaque
+            }
+        } else {
+            self.fresh_sym_for_type(format!("__ret_{}", callee.display_name), ret_ty, state)
+        };
+
+        if let Some(s) = &summary {
+            super::summary::apply_call_effects(s, state, &arg_vals);
+        }
 
         if !callee.ensures.is_empty() {
             let mut post_state = call_state;
+            post_state.fields = state.fields.clone();
+            post_state.path_conds = state.path_conds.clone();
             if let Some(res_slot) = callee.result_slot {
                 post_state.env.insert(res_slot, ret_val.clone());
             }
@@ -888,6 +948,7 @@ impl<'a> FnVerifier<'a> {
             }
         }
 
+        let _ = ret_obj;
         Ok(ret_val)
     }
 
@@ -1006,37 +1067,5 @@ impl<'a> FnVerifier<'a> {
                 _ => SymVal::Bool(Form::Opaque),
             },
         }
-    }
-}
-
-fn subst_expr_args(expr: &TExpr, args: &[TExpr]) -> TExpr {
-    let kind = match &expr.kind {
-        TExprKind::LoadLocal(slot) => {
-            if let Some(arg) = args.get(*slot) {
-                return arg.clone();
-            }
-            TExprKind::LoadLocal(*slot)
-        }
-        TExprKind::Unary { op, expr: inner } => TExprKind::Unary {
-            op: *op,
-            expr: Box::new(subst_expr_args(inner, args)),
-        },
-        TExprKind::Binary { op, lhs, rhs, check_div_zero } => TExprKind::Binary {
-            op: *op,
-            lhs: Box::new(subst_expr_args(lhs, args)),
-            rhs: Box::new(subst_expr_args(rhs, args)),
-            check_div_zero: *check_div_zero,
-        },
-        TExprKind::Cast { expr: inner, from_ty, to_ty } => TExprKind::Cast {
-            expr: Box::new(subst_expr_args(inner, args)),
-            from_ty: from_ty.clone(),
-            to_ty: to_ty.clone(),
-        },
-        other => other.clone(),
-    };
-    TExpr {
-        kind,
-        ty: expr.ty.clone(),
-        span: expr.span,
     }
 }

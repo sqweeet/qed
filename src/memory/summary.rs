@@ -6,6 +6,10 @@ use crate::syntax::ast::Type;
 #[derive(Debug, Clone)]
 pub(super) struct FnMemSummary {
     pub returns_owned: bool,
+    /// True if a return path yields a borrowed heap element/reference (not ownership).
+    pub returns_borrowed: bool,
+    /// True if the body may mutate struct fields / owned buffer contents.
+    pub mutates_struct: bool,
     pub consumes_param: Vec<bool>,
 }
 
@@ -35,6 +39,8 @@ pub(super) fn compute_summaries(program: &CheckedProgram) -> HashMap<String, FnM
             func.key.clone(),
             FnMemSummary {
                 returns_owned: false,
+                returns_borrowed: false,
+                mutates_struct: stmts_mutate_struct(&func.body, &HashMap::new()),
                 consumes_param: consumes,
             },
         );
@@ -45,15 +51,27 @@ pub(super) fn compute_summaries(program: &CheckedProgram) -> HashMap<String, FnM
         let prev = map.clone();
         let mut changed = false;
         for func in &program.functions {
-            let can_return_owned = matches!(
+            let can_return_heap = matches!(
                 func.return_type,
                 Type::Slice(_) | Type::Pointer(_) | Type::Str
             );
-            if can_return_owned {
+            let new_mutates = stmts_mutate_struct(&func.body, &prev);
+            if let Some(entry) = map.get_mut(&func.key) {
+                if entry.mutates_struct != new_mutates {
+                    entry.mutates_struct = new_mutates;
+                    changed = true;
+                }
+            }
+            if can_return_heap {
                 let ret_owned = fn_returns_owned(func, &prev);
+                let ret_borrowed = !ret_owned && fn_returns_borrowed(func);
                 if let Some(entry) = map.get_mut(&func.key) {
                     if entry.returns_owned != ret_owned {
                         entry.returns_owned = ret_owned;
+                        changed = true;
+                    }
+                    if entry.returns_borrowed != ret_borrowed {
+                        entry.returns_borrowed = ret_borrowed;
                         changed = true;
                     }
                 }
@@ -79,6 +97,147 @@ pub(super) fn compute_summaries(program: &CheckedProgram) -> HashMap<String, FnM
     }
 
     map
+}
+
+fn stmts_mutate_struct(
+    stmts: &[TStmt],
+    summaries: &HashMap<String, FnMemSummary>,
+) -> bool {
+    stmts.iter().any(|s| stmt_mutates_struct(s, summaries))
+}
+
+fn stmt_mutates_struct(stmt: &TStmt, summaries: &HashMap<String, FnMemSummary>) -> bool {
+    match stmt {
+        TStmt::StoreField { .. } => true,
+        TStmt::StoreIndex { base, index, value, .. } => {
+            // Writing through a field-backed buffer (e.g., Vec.data[i]) mutates the container.
+            matches!(base.kind, TExprKind::FieldLoad { .. })
+                || expr_calls_mutator(base, summaries)
+                || expr_calls_mutator(index, summaries)
+                || expr_calls_mutator(value, summaries)
+                || matches!(base.ty, Type::Slice(_))
+        }
+        TStmt::StoreLocal { value, .. } | TStmt::Expr(value) => {
+            expr_calls_mutator(value, summaries)
+        }
+        TStmt::If { cond, then_body, else_body, .. } => {
+            expr_calls_mutator(cond, summaries)
+                || stmts_mutate_struct(then_body, summaries)
+                || else_body
+                    .as_deref()
+                    .map(|b| stmts_mutate_struct(b, summaries))
+                    .unwrap_or(false)
+        }
+        TStmt::While { cond, body, .. } => {
+            expr_calls_mutator(cond, summaries) || stmts_mutate_struct(body, summaries)
+        }
+        TStmt::For { init, cond, step, body, .. } => {
+            init.as_deref()
+                .map(|s| stmt_mutates_struct(s, summaries))
+                .unwrap_or(false)
+                || cond
+                    .as_ref()
+                    .map(|c| expr_calls_mutator(c, summaries))
+                    .unwrap_or(false)
+                || step
+                    .as_deref()
+                    .map(|s| stmt_mutates_struct(s, summaries))
+                    .unwrap_or(false)
+                || stmts_mutate_struct(body, summaries)
+        }
+        TStmt::Block(inner) | TStmt::Arena { body: inner, .. } => {
+            stmts_mutate_struct(inner, summaries)
+        }
+        TStmt::Defer { stmt: inner, .. } => stmt_mutates_struct(inner, summaries),
+        TStmt::Return { value: Some(v), .. } => expr_calls_mutator(v, summaries),
+        _ => false,
+    }
+}
+
+fn expr_calls_mutator(expr: &TExpr, summaries: &HashMap<String, FnMemSummary>) -> bool {
+    match &expr.kind {
+        TExprKind::Call { callee_key, args, .. } => {
+            summaries
+                .get(callee_key)
+                .map(|s| s.mutates_struct || s.consumes_param.iter().any(|c| *c))
+                .unwrap_or(false)
+                || args.iter().any(|a| expr_calls_mutator(a, summaries))
+        }
+        TExprKind::Unary { expr: inner, .. }
+        | TExprKind::Cast { expr: inner, .. }
+        | TExprKind::BuiltinFree { ptr_expr: inner, .. }
+        | TExprKind::SliceLen { slice: inner }
+        | TExprKind::SlicePtr { slice: inner }
+        | TExprKind::StrLen { expr: inner }
+        | TExprKind::NewArray { len: inner, .. }
+        | TExprKind::MakeSlice { len: inner, .. } => expr_calls_mutator(inner, summaries),
+        TExprKind::Binary { lhs, rhs, .. } => {
+            expr_calls_mutator(lhs, summaries) || expr_calls_mutator(rhs, summaries)
+        }
+        TExprKind::BuiltinPrint { args, .. } => {
+            args.iter().any(|a| expr_calls_mutator(a, summaries))
+        }
+        TExprKind::IndexLoad { base, index, .. } => {
+            expr_calls_mutator(base, summaries) || expr_calls_mutator(index, summaries)
+        }
+        TExprKind::FieldLoad { base, .. } => expr_calls_mutator(base, summaries),
+        TExprKind::StrBuild { parts, .. } => parts.iter().any(|p| expr_calls_mutator(p, summaries)),
+        TExprKind::ArrayLit { elems, .. } => {
+            elems.iter().any(|e| expr_calls_mutator(e, summaries))
+        }
+        TExprKind::NewStruct { field_inits, .. } => field_inits
+            .iter()
+            .any(|(_, _, e)| expr_calls_mutator(e, summaries)),
+        _ => false,
+    }
+}
+
+fn fn_returns_borrowed(func: &TFunction) -> bool {
+    let owned_param_slots: std::collections::HashSet<usize> = func
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| func.param_owned.get(*i).copied().unwrap_or(false))
+        .map(|(_, (_, slot, _))| *slot)
+        .collect();
+    fn is_borrow_expr(expr: &TExpr, _owned_params: &std::collections::HashSet<usize>) -> bool {
+        match &expr.kind {
+            TExprKind::IndexLoad { .. }
+            | TExprKind::FieldLoad { .. }
+            | TExprKind::SlicePtr { .. } => true,
+            TExprKind::Cast { expr: inner, .. } => is_borrow_expr(inner, _owned_params),
+            _ => false,
+        }
+    }
+    let mut found = false;
+    fn scan(
+        stmts: &[TStmt],
+        found: &mut bool,
+        owned_params: &std::collections::HashSet<usize>,
+    ) {
+        for s in stmts {
+            match s {
+                TStmt::Return { value: Some(v), .. } => {
+                    if is_borrow_expr(v, owned_params) {
+                        *found = true;
+                    }
+                }
+                TStmt::If { then_body, else_body, .. } => {
+                    scan(then_body, found, owned_params);
+                    if let Some(eb) = else_body {
+                        scan(eb, found, owned_params);
+                    }
+                }
+                TStmt::While { body, .. }
+                | TStmt::For { body, .. }
+                | TStmt::Block(body)
+                | TStmt::Arena { body, .. } => scan(body, found, owned_params),
+                _ => {}
+            }
+        }
+    }
+    scan(&func.body, &mut found, &owned_param_slots);
+    found
 }
 
 fn fn_returns_owned(func: &TFunction, summaries: &HashMap<String, FnMemSummary>) -> bool {

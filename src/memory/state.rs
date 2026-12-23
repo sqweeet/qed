@@ -49,6 +49,8 @@ pub(super) enum SlotState {
     Arena { scope_depth: usize },
     /// Borrowed alias of a local `Owned` variable (cannot be manually freed!)
     BorrowedFrom { owner: usize },
+    /// Element/handle borrowed from an owning container (invalidated on mutation/move)
+    BorrowedElem { owner: usize },
     /// Ownership was transferred via `move`, `return`, `own` call, or struct initialization
     Moved { span: Span },
     /// Explicitly released via `free(x)`
@@ -60,6 +62,7 @@ pub(super) enum ExprOrigin {
     Unowned,
     Owned(DropKind),
     BorrowedFrom(usize),
+    BorrowedElem(usize),
     Arena(usize),
 }
 
@@ -127,6 +130,12 @@ pub(super) fn merge_slot_states(a: &SlotState, b: &SlotState) -> SlotState {
         }
         (SlotState::BorrowedFrom { owner }, _) | (_, SlotState::BorrowedFrom { owner }) => {
             SlotState::BorrowedFrom { owner: *owner }
+        }
+        (SlotState::BorrowedElem { owner: o1 }, SlotState::BorrowedElem { owner: o2 }) if o1 == o2 => {
+            SlotState::BorrowedElem { owner: *o1 }
+        }
+        (SlotState::BorrowedElem { .. }, _) | (_, SlotState::BorrowedElem { .. }) => {
+            SlotState::Freed { span: Span::dummy() }
         }
         _ => SlotState::Unowned,
     }
