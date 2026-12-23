@@ -5268,3 +5268,35 @@ fn main() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_std_json_number_max_f64_rounding_boundaries() {
+    let dir = temp_test_dir("std_json_max_f64");
+    fs::write(
+        dir.join("main.qed"),
+        r#"import json;
+fn main() {
+    let a = json.parse("[1.7976931348623157e308,-1.7976931348623157e308,17.976931348623157e307,0.17976931348623157e309]");
+    let maxv = 1.7976931348623157e308;
+    let v0 = a.number("/0", -77.0);
+    let v1 = a.number("/1", -77.0);
+    let v2 = a.number("/2", -77.0);
+    let v3 = a.number("/3", -77.0);
+    println(v0 == maxv, v1 == -maxv, v2 == maxv, v3 == maxv);
+    free(a);
+    let b = json.parse("[1.7976931348623158e308,1.7976931348623159e308,-1.7976931348623159e308,1.8e308]");
+    let r0 = b.number("/0", -77.0);
+    let r1 = b.number("/1", -77.0);
+    let r2 = b.number("/2", -77.0);
+    let r3 = b.number("/3", -77.0);
+    println(r0 == maxv, r1 == -77.0, r2 == -77.0, r3 == -77.0);
+    free(b);
+}
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "true true true true\ntrue true true true\n");
+    let _ = fs::remove_dir_all(&dir);
+}

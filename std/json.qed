@@ -816,7 +816,7 @@ fn parse_float_token(doc: *Document, tok: int, fallback: float) -> float {
             if first_nonzero < 0 && d != 0 {
                 first_nonzero = digit_index;
             }
-            if first_nonzero >= 0 && sig_count < 17 {
+            if first_nonzero >= 0 && sig_count < 18 {
                 mant_int = mant_int * 10 + d;
                 sig_count += 1;
             }
@@ -887,30 +887,66 @@ fn parse_float_token(doc: *Document, tok: int, fallback: float) -> float {
         return 0.0;
     }
     if e > 0 {
-        let rem = e;
-        while rem >= 22 {
-            x = x * 1.0e22;
-            if x > 1.7976931348623157e308 {
-                return fallback;
-            }
-            rem -= 22;
+        let p = 1.0;
+        if (e & 1) != 0 {
+            p = p * 10.0;
         }
-        while rem > 0 {
-            x = x * 10.0;
-            if x > 1.7976931348623157e308 {
-                return fallback;
-            }
-            rem -= 1;
+        if (e & 2) != 0 {
+            p = p * 100.0;
+        }
+        if (e & 4) != 0 {
+            p = p * 1.0e4;
+        }
+        if (e & 8) != 0 {
+            p = p * 1.0e8;
+        }
+        if (e & 16) != 0 {
+            p = p * 1.0e16;
+        }
+        if (e & 32) != 0 {
+            p = p * 1.0e32;
+        }
+        if (e & 64) != 0 {
+            p = p * 1.0e64;
+        }
+        if (e & 128) != 0 {
+            p = p * 1.0e128;
+        }
+        if (e & 256) != 0 {
+            p = p * 1.0e256;
+        }
+        x = x * p;
+        if x > 1.7976931348623157e308 {
+            return fallback;
         }
     } else if e < 0 {
         let rem = -e;
-        while rem >= 22 {
-            x = x * 1.0e-22;
-            rem -= 22;
+        if (rem & 1) != 0 {
+            x = x * 1.0e-1;
         }
-        while rem > 0 {
-            x = x * 0.1;
-            rem -= 1;
+        if (rem & 2) != 0 {
+            x = x * 1.0e-2;
+        }
+        if (rem & 4) != 0 {
+            x = x * 1.0e-4;
+        }
+        if (rem & 8) != 0 {
+            x = x * 1.0e-8;
+        }
+        if (rem & 16) != 0 {
+            x = x * 1.0e-16;
+        }
+        if (rem & 32) != 0 {
+            x = x * 1.0e-32;
+        }
+        if (rem & 64) != 0 {
+            x = x * 1.0e-64;
+        }
+        if (rem & 128) != 0 {
+            x = x * 1.0e-128;
+        }
+        if (rem & 256) != 0 {
+            x = x * 1.0e-256;
         }
     }
     if neg {
