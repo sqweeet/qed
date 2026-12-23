@@ -5329,3 +5329,6 @@ mod net_bytes;
 
 #[path = "integration/path.rs"]
 mod path;
+
+#[path = "integration/fs.rs"]
+mod fs_tests;

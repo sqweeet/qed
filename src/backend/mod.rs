@@ -1,10 +1,9 @@
+mod adapters;
 pub mod arm64;
 pub mod x86_64;
 pub mod x86_64_win;
 
 use std::fs;
-use std::fs::OpenOptions;
-use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,8 +13,6 @@ use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFunction, TStmt};
 use std::collections::HashMap;
 
 static TMP_ASM_COUNTER: AtomicUsize = AtomicUsize::new(0);
-static TMP_NET_ADAPTER_COUNTER: AtomicUsize = AtomicUsize::new(0);
-const NET_ADAPTER_SRC: &str = include_str!("net_adapter.c");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -256,7 +253,7 @@ pub fn link_binary(
     link_flags: &[String],
     keep_asm_path: Option<&Path>,
     strip: bool,
-    uses_std_net: bool,
+    native: crate::syntax::loader::NativeModules,
 ) -> Result<(), CompileError> {
     let asm_path = match keep_asm_path {
         Some(p) => p.to_path_buf(),
@@ -279,51 +276,12 @@ pub fn link_binary(
         )
     })?;
 
-    let adapter_path = if uses_std_net {
-        let pid = std::process::id();
-        let mut created = None;
-        for _ in 0..1024 {
-            let seq = TMP_NET_ADAPTER_COUNTER.fetch_add(1, Ordering::SeqCst);
-            let cand = std::env::temp_dir().join(format!("qed_net_adapter_{}_{}.c", pid, seq));
-            match OpenOptions::new().write(true).create_new(true).open(&cand) {
-                Ok(mut f) => {
-                    if let Err(e) = f.write_all(NET_ADAPTER_SRC.as_bytes()) {
-                        let _ = fs::remove_file(&cand);
-                        let _ = fs::remove_file(&asm_path);
-                        return Err(CompileError::new(
-                            "E0500",
-                            cand.display().to_string(),
-                            format!("failed to write net adapter source: {}", e),
-                        ));
-                    }
-                    created = Some(cand);
-                    break;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => {
-                    let _ = fs::remove_file(&asm_path);
-                    return Err(CompileError::new(
-                        "E0500",
-                        cand.display().to_string(),
-                        format!("failed to create net adapter source: {}", e),
-                    ));
-                }
-            }
+    let adapters = adapters::sources(native).map_err(|err| {
+        if keep_asm_path.is_none() {
+            let _ = fs::remove_file(&asm_path);
         }
-        match created {
-            Some(p) => Some(p),
-            None => {
-                let _ = fs::remove_file(&asm_path);
-                return Err(CompileError::new(
-                    "E0500",
-                    "net adapter",
-                    "failed to allocate a unique temporary net adapter source path",
-                ));
-            }
-        }
-    } else {
-        None
-    };
+        err
+    })?;
 
     let mut cmd = match target {
         Target::Arm64Macos => {
@@ -353,9 +311,7 @@ pub fn link_binary(
     };
 
     cmd.arg(&asm_path);
-    if let Some(ref adapter) = adapter_path {
-        cmd.arg(adapter);
-    }
+    cmd.args(&adapters);
     for cfile in extra_c_files {
         cmd.arg(cfile);
     }
@@ -368,14 +324,11 @@ pub fn link_binary(
         }
         cmd.arg(flag);
     }
-    if uses_std_net && !has_curl_flag {
+    if native.net && !has_curl_flag {
         cmd.arg("-lcurl");
     }
 
     let output = cmd.output().map_err(|e| {
-        if let Some(ref p) = adapter_path {
-            let _ = fs::remove_file(p);
-        }
         if keep_asm_path.is_none() {
             let _ = fs::remove_file(&asm_path);
         }
@@ -389,9 +342,6 @@ pub fn link_binary(
     if keep_asm_path.is_none() {
         let _ = fs::remove_file(&asm_path);
     }
-    if let Some(ref p) = adapter_path {
-        let _ = fs::remove_file(p);
-    }
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -400,7 +350,7 @@ pub fn link_binary(
             "linker",
             format!("linker failed for target {}:\n{}", target.name(), stderr),
         );
-        if uses_std_net {
+        if native.net {
             let hint = match target {
                 Target::Arm64Macos => "std/net needs libcurl development headers and library from the macOS SDK/Xcode Command Line Tools (curl.h + libcurl); install them and retry",
                 Target::X86_64Linux => "std/net needs libcurl development headers and library; install libcurl4-openssl-dev (Debian/Ubuntu) or libcurl-devel (Fedora) and retry",

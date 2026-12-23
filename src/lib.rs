@@ -133,9 +133,9 @@ fn compile_to_asm_with_project_meta(
     test_mode: bool,
     opt_cfg: &OptConfig,
     protect_cfg: &ProtectConfig,
-) -> Result<(String, VerificationReport, bool), CompileError> {
+) -> Result<(String, VerificationReport, syntax::loader::NativeModules), CompileError> {
     let program = syntax::loader::load_program_with_project(entry_path, project)?;
-    let uses_std_net = program.uses_std_net;
+    let native = program.native;
     let mut checked = sema::check_program(&program, !test_mode)?;
     let report = prover::verify_program(&mut checked, mode)?;
     memory::analyze_and_lower(
@@ -151,7 +151,7 @@ fn compile_to_asm_with_project_meta(
     if backend_opt {
         asm = opt::peephole::peephole_asm(asm, target);
     }
-    Ok((asm, report, uses_std_net))
+    Ok((asm, report, native))
 }
 
 pub fn compile_to_binary(
@@ -162,7 +162,7 @@ pub fn compile_to_binary(
     let project = load_project_for_entry(entry_path)?;
     let target = opts.target.unwrap_or_else(Target::host);
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
-    let (asm, report, uses_std_net) = compile_to_asm_with_project_meta(
+    let (asm, report, native) = compile_to_asm_with_project_meta(
         entry_path,
         &project,
         target,
@@ -190,7 +190,7 @@ pub fn compile_to_binary(
         &all_link_flags,
         opts.keep_asm_path.as_deref(),
         opts.protect.enabled,
-        uses_std_net,
+        native,
     )?;
     Ok(report)
 }

@@ -21,6 +21,22 @@ pub struct LoadedModule {
     pub imported_symbols: HashMap<String, (usize, Span)>,
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NativeModules {
+    pub net: bool,
+    pub fs: bool,
+}
+
+impl NativeModules {
+    fn include(&mut self, target: &str) {
+        match target.strip_prefix("std/").unwrap_or(target) {
+            "net" => self.net = true,
+            "fs" => self.fs = true,
+            _ => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Program {
     pub modules: Vec<LoadedModule>,
@@ -28,6 +44,7 @@ pub struct Program {
     /// resolved `net` from the canonical standard library rather than a local
     /// or project module.
     pub uses_std_net: bool,
+    pub native: NativeModules,
 }
 
 pub fn load_program(entry_path: &Path) -> Result<Program, CompileError> {
@@ -43,12 +60,13 @@ pub fn load_program_with_project(
         modules: Vec::new(),
         path_to_id: HashMap::new(),
         project,
-        uses_std_net: false,
+        native: NativeModules::default(),
     };
     loader.load_module(entry_path, None)?;
     Ok(Program {
         modules: loader.modules,
-        uses_std_net: loader.uses_std_net,
+        uses_std_net: loader.native.net,
+        native: loader.native,
     })
 }
 
@@ -56,7 +74,7 @@ struct Loader<'a> {
     modules: Vec<LoadedModule>,
     path_to_id: HashMap<PathBuf, usize>,
     project: &'a ResolvedProject,
-    uses_std_net: bool,
+    native: NativeModules,
 }
 
 impl<'a> Loader<'a> {
@@ -137,9 +155,9 @@ impl<'a> Loader<'a> {
                     .with_hint("use `import path as unique_name;` to rename one of the imports"));
                 }
             }
-            let (target_path, is_std_net) = resolve_import_path(base_dir, imp, self.project);
-            if is_std_net {
-                self.uses_std_net = true;
+            let (target_path, is_standard) = resolve_import_path(base_dir, imp, self.project);
+            if is_standard {
+                self.native.include(&imp.target);
             }
             let target_id =
                 self.load_module(&target_path, Some((&display_name, &source, imp.span)))?;
@@ -177,7 +195,7 @@ fn resolve_import_path(
         if imp.target.starts_with("std/") {
             let rel = format!("{}.qed", imp.target);
             if let Some(found) = find_std_file(&rel) {
-                return (found, imp.target == "std/net");
+                return (found, true);
             }
         }
 
@@ -225,7 +243,7 @@ fn resolve_import_path(
         // single-segment name and only after project/local candidates missed.
         if !imp.target.contains('/') {
             if let Some(found) = find_std_file(&format!("std/{}.qed", imp.target)) {
-                return (found, imp.target == "net");
+                return (found, true);
             }
         }
 

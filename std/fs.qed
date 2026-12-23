@@ -1,6 +1,7 @@
 // QED Standard Library: Filesystem
 
 import std.result { Result };
+import std.vec { Vec, new_vec };
 
 enum IoError { NotFound, ReadError }
 
@@ -82,4 +83,76 @@ fn try_read_file(path: str) -> Result<str, IoError> {
     buf[n] = 0 as u8;
     fclose(f);
     return Result.Ok(buf as str);
+}
+
+extern "qed_fs_is_file" fn c_fs_is_file(path: str) -> i32;
+extern "qed_fs_is_dir" fn c_fs_is_dir(path: str) -> i32;
+extern "qed_fs_mkdir" fn c_fs_mkdir(path: str) -> i32;
+extern "qed_fs_remove_file" fn c_fs_remove_file(path: str) -> i32;
+extern "qed_fs_remove_dir" fn c_fs_remove_dir(path: str) -> i32;
+extern "qed_fs_copy_file" fn c_fs_copy_file(src: str, dst: str) -> i32;
+extern "qed_fs_dir_open" fn c_fs_dir_open(path: str) -> ptr;
+extern "qed_fs_dir_next" fn c_fs_dir_next(ctx: ptr) -> ptr;
+extern "qed_fs_dir_status" fn c_fs_dir_status(ctx: ptr) -> i32;
+extern "qed_fs_dir_free" fn c_fs_dir_free(ctx: ptr);
+
+fn is_file(path: str) -> bool {
+    return c_fs_is_file(path) != 0;
+}
+
+fn is_dir(path: str) -> bool {
+    return c_fs_is_dir(path) != 0;
+}
+
+fn mkdir(path: str) -> bool {
+    return c_fs_mkdir(path) != 0;
+}
+
+fn remove_file(path: str) -> bool {
+    return c_fs_remove_file(path) != 0;
+}
+
+fn remove_dir(path: str) -> bool {
+    return c_fs_remove_dir(path) != 0;
+}
+
+fn copy_file(src: str, dst: str) -> bool {
+    return c_fs_copy_file(src, dst) != 0;
+}
+
+fn list_dir(path: str) -> Result<*Vec<str>, IoError> {
+    let ctx = c_fs_dir_open(path);
+    if ctx == null {
+        return Result.Err(IoError.ReadError);
+    }
+    defer c_fs_dir_free(ctx);
+    let status = c_fs_dir_status(ctx);
+    if status == 1 {
+        return Result.Err(IoError.NotFound);
+    }
+    if status != 0 {
+        return Result.Err(IoError.ReadError);
+    }
+    let items = new_vec<str>();
+    while true {
+        let name = c_fs_dir_next(ctx);
+        if name == null {
+            break;
+        }
+        let n = strlen(name as str);
+        if n < 0 || n >= 9223372036854775807 {
+            return Result.Err(IoError.ReadError);
+        }
+        let buf = new u8[n + 1];
+        let src = name as *u8;
+        for i in 0..n {
+            buf[i] = src[i];
+        }
+        buf[n] = 0 as u8;
+        items.push(buf as str);
+    }
+    if c_fs_dir_status(ctx) != 0 {
+        return Result.Err(IoError.ReadError);
+    }
+    return Result.Ok(items);
 }
