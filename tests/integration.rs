@@ -5394,3 +5394,6 @@ fn check() -> bool {
 
 #[path = "integration/optimizer.rs"]
 mod optimizer;
+
+#[path = "integration/proof_paths.rs"]
+mod proof_paths;

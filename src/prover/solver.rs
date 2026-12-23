@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::linear::{to_dnf, Form, LinExpr, LinIneq, Rat};
 
+pub(super) const MAX_CLAUSES: usize = 64;
+
 #[derive(Debug)]
 pub enum ProveOutcome {
     Proven,
@@ -26,7 +28,22 @@ pub fn prove_implication(
         conj = Form::And(Box::new(a.clone()), Box::new(conj));
     }
 
-    let Some((clauses, dropped_opaque)) = to_dnf(&conj, 64) else {
+    let Some((clauses, dropped_opaque)) = to_dnf(&conj, MAX_CLAUSES) else {
+        // Negating a range turns its two bounds into alternatives. If
+        // multiplying those by the incoming paths would exceed the budget,
+        // prove each required bound separately under the same assumptions.
+        if let Form::And(a, b) = goal {
+            let left = prove_implication(assumptions, has_opaque_assumption, a);
+            if let ProveOutcome::Disproven(_) = left {
+                return left;
+            }
+            let right = prove_implication(assumptions, has_opaque_assumption, b);
+            return match (left, right) {
+                (ProveOutcome::Proven, ProveOutcome::Proven) => ProveOutcome::Proven,
+                (_, disproof @ ProveOutcome::Disproven(_)) => disproof,
+                _ => ProveOutcome::Unknown,
+            };
+        }
         return ProveOutcome::Unknown;
     };
 
@@ -67,7 +84,7 @@ pub fn is_path_unsat(assumptions: &[Form]) -> bool {
     for a in assumptions {
         conj = Form::And(Box::new(conj), Box::new(a.clone()));
     }
-    let Some((clauses, _)) = to_dnf(&conj, 64) else {
+    let Some((clauses, _)) = to_dnf(&conj, MAX_CLAUSES) else {
         return false;
     };
     clauses

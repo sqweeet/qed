@@ -1,3 +1,4 @@
+mod difference;
 mod expr;
 mod induction;
 mod stmt;
@@ -8,11 +9,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::diagnostics::{CompileError, Span};
 use crate::prover::linear::{Form, LinExpr, LinIneq};
 use crate::prover::report::{ObligationStatus, ProofObligation, VerificationReport};
-use crate::prover::solver::{prove_implication, ProveOutcome};
+use crate::prover::solver::{prove_implication, ProveOutcome, MAX_CLAUSES};
 use crate::prover::VerifyMode;
 use crate::sema::ir::{StructLayout, TContract, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
+use difference::MachineInt;
 pub(crate) use summary::FnSymSummary;
 
 pub(crate) fn compute_summaries(
@@ -26,6 +28,8 @@ pub(crate) fn compute_summaries(
 #[derive(Debug, Clone)]
 pub(super) enum SymVal {
     Lin(LinExpr),
+    /// Mathematical difference before wrapping to the operand type.
+    Diff(LinExpr, MachineInt),
     Bool(Form),
     /// Exact structural identity of a wrapping `int` term whose intermediate
     /// result may overflow i64. Equal keys denote the same pure expression.
@@ -229,6 +233,13 @@ pub(crate) fn verify_function(
     verifier.verify_stmts(&mut func.body, &mut state)
 }
 
+#[derive(Clone)]
+struct LoopFrame {
+    invariants: Vec<TContract>,
+    step: Option<TStmt>,
+    has_break: bool,
+}
+
 pub(super) struct FnVerifier<'a> {
     pub fn_name: String,
     pub file: String,
@@ -244,7 +255,7 @@ pub(super) struct FnVerifier<'a> {
     pub report: &'a mut VerificationReport,
     pub next_sym: usize,
     pub sym_names: HashMap<usize, String>,
-    pub loop_stack: Vec<(Vec<TContract>, Option<TStmt>)>,
+    loop_stack: Vec<LoopFrame>,
     pub summary_mode: bool,
     pub summary_exits: Vec<(SymState, Option<SymVal>)>,
 }
@@ -394,6 +405,9 @@ impl<'a> FnVerifier<'a> {
             (true, false) => *state = else_s,
             (false, true) => *state = then_s,
             (false, false) => {
+                // Both branches were cloned at this point. Fresh symbols
+                // allocated below add their own bounds to the parent.
+                let common = state.path_conds.len();
                 let mut all_slots: Vec<usize> = then_s
                     .env
                     .keys()
@@ -414,6 +428,7 @@ impl<'a> FnVerifier<'a> {
                     let eval = else_s.env.get(&slot);
                     let changed = match (tval, eval) {
                         (Some(SymVal::Lin(a)), Some(SymVal::Lin(b))) => a != b,
+                        (Some(SymVal::Diff(a, ta)), Some(SymVal::Diff(b, tb))) => a != b || ta != tb,
                         (Some(SymVal::Term(a)), Some(SymVal::Term(b))) => a != b,
                         (Some(SymVal::Slice(a)), Some(SymVal::Slice(b))) => a != b,
                         (Some(SymVal::NonNull), Some(SymVal::NonNull)) => false,
@@ -464,28 +479,34 @@ impl<'a> FnVerifier<'a> {
                             obj_merges.push((*new_obj, a, b, fresh));
                         }
                         state.env.insert(slot, fresh_val);
+                    } else if let Some(value) = tval {
+                        // Both arms can write the same *new* value. Keeping
+                        // the pre-branch slot in this case is unsound.
+                        state.env.insert(slot, value.clone());
                     }
                 }
 
-                // Preserve branch-correlated linear equalities when small (avoids DNF blowup)
-                let existing_ors = state
-                    .path_conds
-                    .iter()
-                    .filter(|f| matches!(f, Form::Or(_, _)))
-                    .count();
-                if changed_lin_count > 0
-                    && changed_lin_count <= 4
-                    && existing_ors < 6
-                    && !then_eqs.is_empty()
-                    && !else_eqs.is_empty()
-                {
-                    let mut t_conj = conjoin_forms(then_eqs);
-                    let mut e_conj = conjoin_forms(else_eqs);
-                    if !cond_form.has_opaque() && !matches!(cond_form, Form::True | Form::False) {
-                        t_conj = Form::And(Box::new(cond_form.clone()), Box::new(t_conj));
-                        e_conj = Form::And(Box::new(cond_form.negate()), Box::new(e_conj));
+                // Each arm already includes its own guard. Keep its nested
+                // joins and facts from early returns inside that same arm,
+                // including when neither arm assigns any surviving local.
+                let t_path = &then_s.path_conds[common..];
+                let e_path = &else_s.path_conds[common..];
+                let t_guard = usize::from(!matches!(cond_form, Form::True | Form::Opaque));
+                let e_guard = usize::from(!matches!(cond_form, Form::False | Form::Opaque));
+                if changed_lin_count != 0 || t_path.len() > t_guard || e_path.len() > e_guard {
+                    let paths = clause_count(&state.path_conds);
+                    let alternatives = clause_count(t_path).saturating_add(clause_count(e_path));
+                    if changed_lin_count <= 4 && paths.saturating_mul(alternatives) <= MAX_CLAUSES {
+                        then_eqs.extend_from_slice(t_path);
+                        else_eqs.extend_from_slice(e_path);
+                        state.assume(Form::Or(
+                            Box::new(conjoin_forms(then_eqs)),
+                            Box::new(conjoin_forms(else_eqs)),
+                        ));
+                    } else {
+                        // Loss of precision must not produce a spurious model.
+                        state.has_opaque_assumption = true;
                     }
-                    state.assume(Form::Or(Box::new(t_conj), Box::new(e_conj)));
                 }
 
                 state.known_null = then_s
@@ -690,6 +711,7 @@ impl<'a> FnVerifier<'a> {
 pub(super) fn symval_structurally_eq(a: &SymVal, b: &SymVal) -> bool {
     match (a, b) {
         (SymVal::Lin(x), SymVal::Lin(y)) => x == y,
+        (SymVal::Diff(x, tx), SymVal::Diff(y, ty)) => x == y && tx == ty,
         (SymVal::Term(x), SymVal::Term(y)) => x == y,
         (SymVal::Slice(x), SymVal::Slice(y)) => x == y,
         (SymVal::Null, SymVal::Null) => true,
@@ -698,6 +720,19 @@ pub(super) fn symval_structurally_eq(a: &SymVal, b: &SymVal) -> bool {
         (SymVal::Obj(x), SymVal::Obj(y)) => x == y,
         _ => false,
     }
+}
+
+// Estimate the solver's DNF size without materializing any clauses. A
+// nested disjunction contributes a sum, independent joins a product.
+fn clause_count(forms: &[Form]) -> usize {
+    fn count(f: &Form) -> usize {
+        match f {
+            Form::And(a, b) => count(a).saturating_mul(count(b)),
+            Form::Or(a, b) => count(a).saturating_add(count(b)),
+            _ => 1,
+        }
+    }
+    forms.iter().map(count).fold(1, usize::saturating_mul)
 }
 
 fn conjoin_forms(forms: Vec<Form>) -> Form {

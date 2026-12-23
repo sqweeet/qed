@@ -8,22 +8,27 @@ use crate::prover::VerifyMode;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
 
-use super::{FnVerifier, SymState, SymVal};
+use super::{FnVerifier, MachineInt, SymState, SymVal};
 
-const I64_MIN: i128 = i64::MIN as i128;
 const I64_MAX: i128 = i64::MAX as i128;
-
-fn wrap_i64(v: i128) -> i128 {
-    (v as i64) as i128
-}
 
 fn lin_key(l: &LinExpr) -> String {
     format!("{:?}", l)
 }
 
+fn cast_byte(v: SymVal) -> SymVal {
+    if let SymVal::Lin(l) = v {
+        if let Some(c) = l.as_const() {
+            return SymVal::Lin(LinExpr::constant(MachineInt::U8.wrap(c)));
+        }
+    }
+    SymVal::Opaque
+}
+
 fn val_key(v: &SymVal) -> Option<String> {
     match v {
         SymVal::Lin(l) => Some(format!("L{}", lin_key(l))),
+        SymVal::Diff(d, width) => Some(format!("D{width:?}{}", lin_key(d))),
         SymVal::Term(k) => Some(k.clone()),
         _ => None,
     }
@@ -57,11 +62,12 @@ impl<'a> FnVerifier<'a> {
         )
     }
 
-    fn in_i64_range(&self, e: &LinExpr, state: &SymState) -> bool {
-        let Some(hi) = e.sub(&LinExpr::constant(I64_MAX)) else {
+    fn in_range(&self, e: &LinExpr, state: &SymState, width: MachineInt) -> bool {
+        let (min, max) = width.bounds();
+        let Some(hi) = e.sub(&LinExpr::constant(max)) else {
             return false;
         };
-        let Some(lo) = LinExpr::constant(I64_MIN).sub(e) else {
+        let Some(lo) = LinExpr::constant(min).sub(e) else {
             return false;
         };
         self.proven_in(state, &Form::Le(LinIneq { expr: hi }))
@@ -73,22 +79,31 @@ impl<'a> FnVerifier<'a> {
             SymVal::Lin(l) => {
                 let key = val_key(&SymVal::Lin(l.clone()));
                 if let Some(c) = l.as_const() {
-                    return SymVal::Lin(LinExpr::constant(wrap_i64(-c)));
+                    return SymVal::Lin(LinExpr::constant(MachineInt::I64.wrap(-c)));
                 }
                 if let Some(neg) = l.scale(-1) {
-                    if self.in_i64_range(&neg, state) {
+                    if self.in_range(&neg, state, MachineInt::I64) {
                         return SymVal::Lin(neg);
                     }
                 }
                 key.map(|k| SymVal::Term(format!("(neg{})", k)))
                     .unwrap_or(SymVal::Opaque)
             }
+            SymVal::Diff(d, width) => SymVal::Term(format!("(negD{width:?}{})", lin_key(&d))),
             SymVal::Term(k) => SymVal::Term(format!("(neg{})", k)),
             _ => SymVal::Opaque,
         }
     }
 
-    fn int_arith(&self, op: BinOp, lv: SymVal, rv: SymVal, state: &SymState) -> SymVal {
+    fn int_arith(
+        &self,
+        ty: &Type,
+        op: BinOp,
+        lv: SymVal,
+        rv: SymVal,
+        state: &SymState,
+    ) -> SymVal {
+        let width = if *ty == Type::U8 { MachineInt::U8 } else { MachineInt::I64 };
         match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul => {
                 if let (SymVal::Lin(a), SymVal::Lin(b)) = (&lv, &rv) {
@@ -99,7 +114,7 @@ impl<'a> FnVerifier<'a> {
                             BinOp::Mul => ca.wrapping_mul(cb),
                             _ => unreachable!(),
                         };
-                        return SymVal::Lin(LinExpr::constant(wrap_i64(c)));
+                        return SymVal::Lin(LinExpr::constant(width.wrap(c)));
                     }
                     let cand = match op {
                         BinOp::Add => a.add(b),
@@ -116,8 +131,11 @@ impl<'a> FnVerifier<'a> {
                         _ => None,
                     };
                     if let Some(e) = cand {
-                        if self.in_i64_range(&e, state) {
+                        if self.in_range(&e, state, width) {
                             return SymVal::Lin(e);
+                        }
+                        if op == BinOp::Sub {
+                            return SymVal::Diff(e, width);
                         }
                     }
                 }
@@ -127,7 +145,7 @@ impl<'a> FnVerifier<'a> {
                     } else {
                         (ka, kb)
                     };
-                    return SymVal::Term(format!("({}{}{})", ka, op_key(op), kb));
+                    return SymVal::Term(format!("({width:?}:{}{}{})", ka, op_key(op), kb));
                 }
                 SymVal::Opaque
             }
@@ -140,12 +158,12 @@ impl<'a> FnVerifier<'a> {
                             } else {
                                 ca % cb
                             };
-                            return SymVal::Lin(LinExpr::constant(wrap_i64(c)));
+                            return SymVal::Lin(LinExpr::constant(width.wrap(c)));
                         }
                     }
                 }
                 if let (Some(ka), Some(kb)) = (val_key(&lv), val_key(&rv)) {
-                    return SymVal::Term(format!("({}{}{})", ka, op_key(op), kb));
+                    return SymVal::Term(format!("({width:?}:{}{}{})", ka, op_key(op), kb));
                 }
                 SymVal::Opaque
             }
@@ -196,6 +214,9 @@ impl<'a> FnVerifier<'a> {
                     _ => SymVal::Opaque,
                 }
             }
+            TExprKind::Cast { expr: inner, from_ty, .. } if expr.ty == Type::U8 && from_ty.is_integer() => {
+                cast_byte(self.eval_expr_pure(inner, state))
+            }
             TExprKind::FuncRef { .. } => SymVal::Opaque,
             TExprKind::CallIndirect { args, .. } => {
                 for a in args {
@@ -213,10 +234,10 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
                 let rv = self.eval_expr_pure(rhs, state);
-                if expr.ty == Type::Int
+                if expr.ty.is_integer()
                     && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod)
                 {
-                    self.int_arith(*op, lv, rv, state)
+                    self.int_arith(&expr.ty, *op, lv, rv, state)
                 } else {
                     self.combine_binary(*op, lv, rv)
                 }
@@ -353,7 +374,7 @@ impl<'a> FnVerifier<'a> {
             } => {
                 let lv = self.eval_expr(lhs, state)?;
                 let rv = self.eval_expr(rhs, state)?;
-                if ty == Type::Int && matches!(*op, BinOp::Div | BinOp::Mod) {
+                if ty.is_integer() && matches!(*op, BinOp::Div | BinOp::Mod) {
                     self.verify_division_safety(&rv, state, span, check_div_zero)?;
                 }
                 // Model constant-divisor Euclidean division, modulo, and right-shift as exact linear bounds!
@@ -410,18 +431,22 @@ impl<'a> FnVerifier<'a> {
                         }
                     }
                 }
-                let result = if ty == Type::Int
+                let result = if ty.is_integer()
                     && matches!(*op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod)
                 {
-                    self.int_arith(*op, lv, rv, &state)
+                    self.int_arith(&ty, *op, lv, rv, state)
                 } else {
                     self.combine_binary(*op, lv, rv)
                 };
                 Ok(result)
             }
-            TExprKind::Cast { expr: inner, .. } => {
-                self.eval_expr(inner, state)?;
-                Ok(SymVal::Opaque)
+            TExprKind::Cast { expr: inner, from_ty, .. } => {
+                let v = self.eval_expr(inner, state)?;
+                Ok(if ty == Type::U8 && from_ty.is_integer() {
+                    cast_byte(v)
+                } else {
+                    SymVal::Opaque
+                })
             }
             TExprKind::Call {
                 callee_key,
@@ -795,7 +820,7 @@ impl<'a> FnVerifier<'a> {
         check_div_zero: &mut bool,
     ) -> Result<(), CompileError> {
         let goal = match rv {
-            SymVal::Lin(r) => lin_neq_zero(r),
+            SymVal::Lin(r) | SymVal::Diff(r, _) => lin_neq_zero(r),
             _ => Form::Opaque,
         };
         match prove_implication(&state.path_conds, state.has_opaque_assumption, &goal) {
@@ -812,7 +837,7 @@ impl<'a> FnVerifier<'a> {
             ProveOutcome::Disproven(model) => {
                 let ce = self.format_model(&model);
                 let is_definitely_zero = match rv {
-                    SymVal::Lin(r) => matches!(
+                    SymVal::Lin(r) | SymVal::Diff(r, _) => matches!(
                         prove_implication(
                             &state.path_conds,
                             state.has_opaque_assumption,
@@ -1039,7 +1064,25 @@ impl<'a> FnVerifier<'a> {
         Ok(ret_val)
     }
 
-    fn combine_binary(&self, op: BinOp, lv: SymVal, rv: SymVal) -> SymVal {
+    pub(super) fn combine_binary(&self, op: BinOp, lv: SymVal, rv: SymVal) -> SymVal {
+        if matches!(op, BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte) {
+            match (&lv, &rv) {
+                (SymVal::Diff(d, width), SymVal::Lin(b)) => {
+                    return self.compare_difference(op, d, *width, b, false);
+                }
+                (SymVal::Lin(a), SymVal::Diff(d, width)) => {
+                    return self.compare_difference(op, d, *width, a, true);
+                }
+                (SymVal::Diff(a, ta), SymVal::Diff(b, tb)) if a == b && ta == tb => {
+                    return SymVal::Bool(if matches!(op, BinOp::Eq | BinOp::Lte | BinOp::Gte) {
+                        Form::True
+                    } else {
+                        Form::False
+                    });
+                }
+                _ => {}
+            }
+        }
         match op {
             BinOp::Add => match (lv, rv) {
                 (SymVal::Lin(a), SymVal::Lin(b)) => a.add(&b).map(SymVal::Lin).unwrap_or(SymVal::Opaque),

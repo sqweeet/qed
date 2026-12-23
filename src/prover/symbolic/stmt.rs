@@ -5,10 +5,10 @@ use crate::prover::linear::Form;
 use crate::prover::report::ObligationStatus;
 use crate::prover::solver::{is_path_unsat, prove_implication, ProveOutcome};
 use crate::prover::VerifyMode;
-use crate::sema::ir::TStmt;
+use crate::sema::ir::{TContract, TExpr, TStmt};
 use crate::syntax::ast::Type;
 
-use super::{FnVerifier, SymState, SymVal};
+use super::{FnVerifier, LoopFrame, SymState, SymVal};
 
 impl<'a> FnVerifier<'a> {
     fn stmts_may_mutate_fields(&self, stmts: &[TStmt]) -> bool {
@@ -65,6 +65,7 @@ impl<'a> FnVerifier<'a> {
     fn expr_may_mutate_fields(&self, expr: &crate::sema::ir::TExpr) -> bool {
         use crate::sema::ir::TExprKind;
         match &expr.kind {
+            TExprKind::CallIndirect { .. } => true,
             TExprKind::Call { callee_key, args, .. } => {
                 if args.iter().any(|a| a.ty.is_data_enum_with(self.layouts) || self.expr_may_mutate_fields(a)) {
                     return true;
@@ -326,48 +327,7 @@ impl<'a> FnVerifier<'a> {
                     counter
                 });
                 self.havoc_slots(state, &modified);
-                // Loop bodies may mutate struct fields through calls/aliases.
-                if self.stmts_may_mutate_fields(body) {
-                    state.invalidate_all_fields();
-                }
-
-                let mut body_state = state.clone();
-                if let Some(slot) = counter {
-                    super::induction::assume_nonnegative(slot, &mut body_state);
-                }
-                for inv in invariants.iter() {
-                    let f = self.eval_bool_pure(&inv.expr, &body_state);
-                    body_state.assume(f);
-                }
-                if let SymVal::Bool(cf) = self.eval_expr(cond, &mut body_state)? {
-                    body_state.assume(cf);
-                }
-
-                self.loop_stack.push((invariants.clone(), None));
-                let body_res = self.verify_stmts(body, &mut body_state);
-                self.loop_stack.pop();
-                body_res?;
-                if !body_state.terminated {
-                    for inv in invariants.iter_mut() {
-                        let goal = self.eval_bool_pure(&inv.expr, &body_state);
-                        self.check_obligation(
-                            "invariant (preserved)",
-                            &inv.raw_text,
-                            inv.span,
-                            &body_state,
-                            &goal,
-                            &mut inv.runtime_check,
-                            "E0403",
-                        )?;
-                    }
-                }
-
-                for inv in invariants.iter() {
-                    let f = self.eval_bool_pure(&inv.expr, state);
-                    state.assume(f);
-                }
-                let exit_cond = self.eval_bool_pure(cond, state);
-                state.assume(exit_cond.negate());
+                self.verify_loop_body(state, Some(cond), invariants, body, None, counter)?;
             }
             TStmt::For { init, cond, step, invariants, body, .. } => {
                 if let Some(init_stmt) = init {
@@ -392,57 +352,9 @@ impl<'a> FnVerifier<'a> {
                     collect_modified_slots_stmt(step_stmt, &mut modified);
                 }
                 self.havoc_slots(state, &modified);
-                if self.stmts_may_mutate_fields(body)
-                    || step
-                        .as_deref()
-                        .map(|s| self.stmt_may_mutate_fields(s))
-                        .unwrap_or(false)
-                {
-                    state.invalidate_all_fields();
-                }
-
-                let mut body_state = state.clone();
-                for inv in invariants.iter() {
-                    let f = self.eval_bool_pure(&inv.expr, &body_state);
-                    body_state.assume(f);
-                }
-                if let Some(c) = cond {
-                    if let SymVal::Bool(cf) = self.eval_expr(c, &mut body_state)? {
-                        body_state.assume(cf);
-                    }
-                }
-
-                self.loop_stack
-                    .push((invariants.clone(), step.as_deref().cloned()));
-                let body_res = self.verify_stmts(body, &mut body_state);
-                self.loop_stack.pop();
-                body_res?;
-                if !body_state.terminated {
-                    if let Some(step_stmt) = step {
-                        self.verify_stmt(step_stmt, &mut body_state, None)?;
-                    }
-                    for inv in invariants.iter_mut() {
-                        let goal = self.eval_bool_pure(&inv.expr, &body_state);
-                        self.check_obligation(
-                            "invariant (preserved)",
-                            &inv.raw_text,
-                            inv.span,
-                            &body_state,
-                            &goal,
-                            &mut inv.runtime_check,
-                            "E0403",
-                        )?;
-                    }
-                }
-
-                for inv in invariants.iter() {
-                    let f = self.eval_bool_pure(&inv.expr, state);
-                    state.assume(f);
-                }
-                if let Some(c) = cond {
-                    let exit_cond = self.eval_bool_pure(c, state);
-                    state.assume(exit_cond.negate());
-                }
+                self.verify_loop_body(
+                    state, cond.as_mut(), invariants, body, step.as_deref_mut(), None,
+                )?;
             }
             TStmt::Return { value, span, runtime_ensures } => {
                 let mut ret_state = state.clone();
@@ -479,12 +391,12 @@ impl<'a> FnVerifier<'a> {
             }
             TStmt::Continue => {
                 // Soundness: verify loop invariant preservation on `continue;` back-edges!
-                if let Some((invs, step_opt)) = self.loop_stack.last().cloned() {
+                if let Some(frame) = self.loop_stack.last().cloned() {
                     let mut cont_state = state.clone();
-                    if let Some(mut step_stmt) = step_opt {
+                    if let Some(mut step_stmt) = frame.step {
                         self.verify_stmt(&mut step_stmt, &mut cont_state, None)?;
                     }
-                    for inv in invs {
+                    for inv in frame.invariants {
                         let goal = self.eval_bool_pure(&inv.expr, &cont_state);
                         let mut dummy_rt = false;
                         self.check_obligation(
@@ -500,13 +412,94 @@ impl<'a> FnVerifier<'a> {
                 }
                 state.terminated = true;
             }
-            TStmt::Break | TStmt::StateMachine { .. } => state.terminated = true,
+            TStmt::Break => {
+                if let Some(frame) = self.loop_stack.last_mut() {
+                    frame.has_break = true;
+                }
+                state.terminated = true;
+            }
+            TStmt::StateMachine { .. } => state.terminated = true,
             TStmt::Arena { body, .. } | TStmt::Block(body) => self.verify_stmts(body, state)?,
             TStmt::Defer { stmt: inner, .. } => {
                 let mut defer_state = state.clone();
                 self.verify_stmt(inner, &mut defer_state, None)?;
             }
             TStmt::ArenaDestroy { .. } | TStmt::DropPtr { .. } | TStmt::DropSlice { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// The caller has already forgotten modified locals. The condition
+    /// itself can mutate fields, even if the loop executes zero times.
+    fn verify_loop_body(
+        &mut self,
+        state: &mut SymState,
+        cond: Option<&mut TExpr>,
+        invariants: &mut [TContract],
+        body: &mut [TStmt],
+        step: Option<&mut TStmt>,
+        counter: Option<usize>,
+    ) -> Result<(), CompileError> {
+        if cond.as_deref().is_some_and(|c| self.expr_may_mutate_fields(c))
+            || self.stmts_may_mutate_fields(body)
+            || step.as_deref().is_some_and(|s| self.stmt_may_mutate_fields(s))
+        {
+            state.invalidate_all_fields();
+        }
+
+        let mut exit = state.clone();
+        if let Some(slot) = counter {
+            super::induction::assume_nonnegative(slot, &mut exit);
+        }
+        for inv in invariants.iter() {
+            let f = self.eval_bool_pure(&inv.expr, &exit);
+            exit.assume(f);
+        }
+        // Evaluate the condition once, then split its post-state. Replaying
+        // it as a pure expression on exit would lose the last call's writes.
+        let guard = match cond {
+            Some(c) => match self.eval_expr(c, &mut exit)? {
+                SymVal::Bool(f) => f,
+                _ => Form::Opaque,
+            },
+            None => Form::True,
+        };
+        let mut iteration = exit.clone();
+        iteration.assume(guard.clone());
+        exit.assume(guard.negate());
+
+        self.loop_stack.push(LoopFrame {
+            invariants: invariants.to_vec(),
+            step: step.as_deref().cloned(),
+            has_break: false,
+        });
+        let body_res = self.verify_stmts(body, &mut iteration);
+        let frame = self.loop_stack.pop().unwrap();
+        body_res?;
+        if !iteration.terminated {
+            if let Some(step) = step {
+                self.verify_stmt(step, &mut iteration, None)?;
+            }
+            for inv in invariants {
+                let goal = self.eval_bool_pure(&inv.expr, &iteration);
+                self.check_obligation(
+                    "invariant (preserved)",
+                    &inv.raw_text,
+                    inv.span,
+                    &iteration,
+                    &goal,
+                    &mut inv.runtime_check,
+                    "E0403",
+                )?;
+            }
+        }
+
+        if frame.has_break {
+            // A break bypasses both the back-edge and the false guard.
+            // Only facts that survived havoc hold on every exit.
+            state.has_opaque_assumption = true;
+        } else {
+            *state = exit;
         }
         Ok(())
     }
