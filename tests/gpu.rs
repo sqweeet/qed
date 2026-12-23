@@ -21,10 +21,32 @@ fn gpu_examples_and_tests_verify_in_strict_mode() {
 
 #[test]
 fn evolution_model_runs_without_metal() {
-    let tests = Command::new(env!("CARGO_BIN_EXE_qedc"))
-        .args(["test", "tests/evolution.qed", "-lm", "--strict"])
-        .output()
-        .expect("could not run qedc");
+    // The debug compiler exhausts the Windows CLI's main-thread stack on
+    // this model. Give compilation its own stack and run the native tests
+    // with the ordinary host defaults.
+    let tests = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let bin = std::env::temp_dir().join(format!(
+                "qed_evolution_{}{}",
+                std::process::id(),
+                std::env::consts::EXE_SUFFIX
+            ));
+            let opts = qed::BuildOptions {
+                verify_mode: Some(VerifyMode::Strict),
+                test_mode: true,
+                link_flags: vec!["-lm".to_string()],
+                ..Default::default()
+            };
+            qed::compile_to_binary(Path::new("tests/evolution.qed"), &bin, &opts)
+                .unwrap_or_else(|e| panic!("model test compilation failed: {e}"));
+            let result = Command::new(&bin).output();
+            let _ = std::fs::remove_file(&bin);
+            result.expect("could not run compiled model tests")
+        })
+        .expect("could not start compiler thread")
+        .join()
+        .unwrap();
     assert!(
         tests.status.success(),
         "{}\n{}",
