@@ -1,0 +1,94 @@
+// QED Standard Library: strict UTF-8 validation shared by url/net/json.
+
+fn is_cont(b: int) -> bool {
+    return b >= 0x80 && b <= 0xBF;
+}
+
+fn is_valid(p: *u8, n: int) -> bool
+    requires n >= 0
+{
+    let i = 0;
+    while i < n {
+        let b = p[i] as int;
+        if b < 0x80 {
+            i += 1;
+            continue;
+        }
+        if b >= 0xC2 && b <= 0xDF {
+            if n - i < 2 {
+                return false;
+            }
+            if !is_cont(p[i + 1] as int) {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        if b == 0xE0 {
+            if n - i < 3 {
+                return false;
+            }
+            let b1 = p[i + 1] as int;
+            if b1 < 0xA0 || b1 > 0xBF || !is_cont(p[i + 2] as int) {
+                return false;
+            }
+            i += 3;
+            continue;
+        }
+        if (b >= 0xE1 && b <= 0xEC) || (b >= 0xEE && b <= 0xEF) {
+            if n - i < 3 {
+                return false;
+            }
+            if !is_cont(p[i + 1] as int) || !is_cont(p[i + 2] as int) {
+                return false;
+            }
+            i += 3;
+            continue;
+        }
+        if b == 0xED {
+            if n - i < 3 {
+                return false;
+            }
+            let b1 = p[i + 1] as int;
+            if b1 < 0x80 || b1 > 0x9F || !is_cont(p[i + 2] as int) {
+                return false;
+            }
+            i += 3;
+            continue;
+        }
+        if b == 0xF0 {
+            if n - i < 4 {
+                return false;
+            }
+            let b1 = p[i + 1] as int;
+            if b1 < 0x90 || b1 > 0xBF || !is_cont(p[i + 2] as int) || !is_cont(p[i + 3] as int) {
+                return false;
+            }
+            i += 4;
+            continue;
+        }
+        if b >= 0xF1 && b <= 0xF3 {
+            if n - i < 4 {
+                return false;
+            }
+            if !is_cont(p[i + 1] as int) || !is_cont(p[i + 2] as int) || !is_cont(p[i + 3] as int) {
+                return false;
+            }
+            i += 4;
+            continue;
+        }
+        if b == 0xF4 {
+            if n - i < 4 {
+                return false;
+            }
+            let b1 = p[i + 1] as int;
+            if b1 < 0x80 || b1 > 0x8F || !is_cont(p[i + 2] as int) || !is_cont(p[i + 3] as int) {
+                return false;
+            }
+            i += 4;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}

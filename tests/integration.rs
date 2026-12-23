@@ -4541,3 +4541,43 @@ fn main() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_std_url_encode_decode_param() {
+    let dir = temp_test_dir("std_url");
+    fs::write(
+        dir.join("main.qed"),
+        r#"import url;
+import result { Result };
+fn show(r: Result<str, url.DecodeError>) {
+    match r {
+        Result.Ok(x) => { println(x); }
+        Result.Err(e) => { println("bad"); }
+    }
+}
+fn main() {
+    println(url.encode("AZaz~_.-09 a b+c/%?#=&"));
+    println(url.encode("Москва/שָׁלוֹם 🌍"));
+    println(url.encode(""));
+    show(url.decode("a%20b+c"));
+    show(url.decode("%d0%af"));
+    show(url.decode("%00"));
+    show(url.decode("%"));
+    show(url.decode("%C0%80"));
+    show(url.decode("%FF"));
+    println(url.param("https://x/p", "q k", "a&b"));
+    println(url.param("https://x/?n=1#t", "q k", "a&b"));
+    println(url.param("https://x/?#t", "q k", "a&b"));
+    println(url.param("https://x/?a=1&", "q k", "a&b"));
+}
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "AZaz~_.-09%20a%20b%2Bc%2F%25%3F%23%3D%26\n%D0%9C%D0%BE%D1%81%D0%BA%D0%B2%D0%B0%2F%D7%A9%D6%B8%D7%81%D7%9C%D7%95%D6%B9%D7%9D%20%F0%9F%8C%8D\n\na b+c\nЯ\nbad\nbad\nbad\nbad\nhttps://x/p?q%20k=a%26b\nhttps://x/?n=1&q%20k=a%26b#t\nhttps://x/?q%20k=a%26b#t\nhttps://x/?a=1&q%20k=a%26b\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

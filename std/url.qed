@@ -1,0 +1,219 @@
+// QED Standard Library: URL component encoding, decoding and query parameters.
+
+import std.result { Result };
+import std.utf8;
+
+enum DecodeError { Invalid, Nul, InvalidUtf8 }
+
+fn slen(s: str) -> int {
+    if s == null {
+        return 0;
+    }
+    let n = s.len;
+    if n < 0 {
+        return 0;
+    }
+    return n;
+}
+
+fn empty_string() -> str {
+    let buf = new u8[1];
+    buf[0] = 0 as u8;
+    return buf as str;
+}
+
+fn is_unreserved(b: int) -> bool {
+    if b >= 'A' && b <= 'Z' {
+        return true;
+    }
+    if b >= 'a' && b <= 'z' {
+        return true;
+    }
+    if b >= '0' && b <= '9' {
+        return true;
+    }
+    return b == '-' || b == '.' || b == '_' || b == '~';
+}
+
+fn hex_char(d: int) -> u8 {
+    if d < 10 {
+        return (48 + d) as u8;
+    }
+    return (55 + d) as u8;
+}
+
+fn hex_val(c: int) -> int {
+    if c >= '0' && c <= '9' {
+        return c - '0';
+    }
+    if c >= 'a' && c <= 'f' {
+        return c - 'a' + 10;
+    }
+    if c >= 'A' && c <= 'F' {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+fn encode(s: str) -> str {
+    let n = slen(s);
+    if n > 3074457345618258602 {
+        return empty_string();
+    }
+    let cap = n * 3 + 1;
+    let buf = new u8[cap];
+    let src = s as *u8;
+    let pos = 0;
+    let i = 0;
+    while i < n {
+        let b = src[i] as int;
+        if is_unreserved(b) {
+            buf[pos] = b as u8;
+            pos += 1;
+        } else {
+            buf[pos] = '%' as u8;
+            buf[pos + 1] = hex_char(b / 16);
+            buf[pos + 2] = hex_char(b % 16);
+            pos += 3;
+        }
+        i += 1;
+    }
+    buf[pos] = 0 as u8;
+    return buf as str;
+}
+
+fn decode(s: str) -> Result<str, DecodeError> {
+    let n = slen(s);
+    if n < 0 || n >= 9223372036854775807 {
+        return Result.Err(DecodeError.Invalid);
+    }
+    let buf = new u8[n + 1];
+    let src = s as *u8;
+    let i = 0;
+    let o = 0;
+    while i < n
+        invariant i >= 0 && i <= n
+        invariant o >= 0 && o <= n
+    {
+        let c = src[i] as int;
+        if c == '%' {
+            if n - i < 3 {
+                return Result.Err(DecodeError.Invalid);
+            }
+            let hi = hex_val(src[i + 1] as int);
+            let lo = hex_val(src[i + 2] as int);
+            if hi < 0 || lo < 0 {
+                return Result.Err(DecodeError.Invalid);
+            }
+            let v = hi * 16 + lo;
+            if v == 0 {
+                return Result.Err(DecodeError.Nul);
+            }
+            buf[o] = v as u8;
+            o += 1;
+            i += 3;
+        } else {
+            buf[o] = c as u8;
+            o += 1;
+            i += 1;
+        }
+    }
+    buf[o] = 0 as u8;
+    if !utf8.is_valid(buf, o) {
+        return Result.Err(DecodeError.InvalidUtf8);
+    }
+    return Result.Ok(buf as str);
+}
+
+fn add_ok(a: int, b: int) -> bool {
+    return a >= 0 && b >= 0 && a <= 9223372036854775807 - b;
+}
+
+fn copy_bytes(dst: *u8, dpos: int, src: str, spos: int, count: int) {
+    let sp = src as *u8;
+    let i = 0;
+    while i < count {
+        dst[dpos + i] = sp[spos + i];
+        i += 1;
+    }
+}
+
+fn write_bytes(dst: *u8, dpos: int, src: str, count: int) {
+    copy_bytes(dst, dpos, src, 0, count);
+}
+
+fn param(base: str, name: str, value: str) -> str {
+    let bn = slen(base);
+    let base_bytes = base as *u8;
+    let hash_pos = -1;
+    let i = 0;
+    while i < bn {
+        if base_bytes[i] as int == '#' {
+            hash_pos = i;
+            break;
+        }
+        i += 1;
+    }
+    let prefix_len = bn;
+    if hash_pos >= 0 {
+        prefix_len = hash_pos;
+    }
+    let suffix_len = bn - prefix_len;
+
+    let separator = '?';
+    let sep_len = 1;
+    if hash_pos != 0 && prefix_len > 0 {
+        let scan = 0;
+        let last = prefix_len - 1;
+        while scan < prefix_len {
+            if base_bytes[scan] as int == '?' {
+                if base_bytes[last] as int == '?' || base_bytes[last] as int == '&' {
+                    sep_len = 0;
+                } else {
+                    separator = '&';
+                }
+                scan = prefix_len;
+            } else {
+                scan += 1;
+            }
+        }
+    }
+
+    let en = encode(name);
+    let ev = encode(value);
+    let en_len = slen(en);
+    let ev_len = slen(ev);
+    let total = prefix_len;
+    if !add_ok(total, sep_len) { return empty_string(); }
+    total += sep_len;
+    if !add_ok(total, en_len) { return empty_string(); }
+    total += en_len;
+    if !add_ok(total, 1) { return empty_string(); }
+    total += 1;
+    if !add_ok(total, ev_len) { return empty_string(); }
+    total += ev_len;
+    if !add_ok(total, suffix_len) { return empty_string(); }
+    total += suffix_len;
+    if !add_ok(total, 1) { return empty_string(); }
+    total += 1;
+
+    let buf = new u8[total];
+    write_bytes(buf, 0, base, prefix_len);
+    let pos = prefix_len;
+    if sep_len == 1 {
+        buf[pos] = separator as u8;
+        pos += 1;
+    }
+    write_bytes(buf, pos, en, en_len);
+    pos += en_len;
+    buf[pos] = '=' as u8;
+    pos += 1;
+    write_bytes(buf, pos, ev, ev_len);
+    pos += ev_len;
+    if suffix_len > 0 {
+        copy_bytes(buf, pos, base, prefix_len, suffix_len);
+    }
+    pos += suffix_len;
+    buf[pos] = 0 as u8;
+    return buf as str;
+}

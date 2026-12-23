@@ -37,6 +37,7 @@ import std/map { Map, new_map };        // generic open-addressing Map<K,V>: new
 import std/set { Set, new_set };        // generic Set<T> (Map<T,bool>): new_set<T>(), len, insert(own k)->bool, contains(k), remove(k)->bool, clear()
 import std/math { clamp_i, PI };        // selective direct imports (functions, consts, structs, enums, generics)
 import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), v.push(own x), v.get(i) [requires 0<=i<len], v.set(i, own x) [requires 0<=i<len], v.pop() [requires len>0], v.clear()
+import url;                             // encode(s)->str (%HH UTF-8 component), decode(s)->Result<str,DecodeError>, param(base,name,value)->str
 import std/io;                          // io.read_line, io.write_byte
 import std/os;                          // os.exit, os.getenv_or, os.unix_time
 import mydep;                           // package from qed.toml [dependencies] (resolves src/lib.qed)
