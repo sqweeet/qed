@@ -5165,3 +5165,39 @@ fn main() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_std_json_number_long_mantissa_normalization_and_subnormal() {
+    let dir = temp_test_dir("std_json_number");
+    let long_frac = format!("0.{}", "1".repeat(340));
+    let long_int_exp = format!("1{}e-320", "0".repeat(320));
+    let src = format!(
+        r#"import json;
+fn main() {{
+    let a = json.parse("{long_frac}");
+    let av = a.number("", -77.0);
+    println(av > 0.111 && av < 0.112);
+    let b = json.parse("[1.79e308,-1.79e308,0.1e309,1e309,-2e308]");
+    let b0 = b.number("/0", -77.0);
+    let b1 = b.number("/1", -77.0);
+    let b2 = b.number("/2", -77.0);
+    let b3 = b.number("/3", -77.0);
+    let b4 = b.number("/4", -77.0);
+    println(b0 > 1.78e308 && b0 < 1.80e308, b1 < -1.78e308, b2 > 9.9e307 && b2 < 1.01e308, b3 == -77.0, b4 == -77.0);
+    let c = json.parse("{long_int_exp}");
+    let cv = c.number("", -77.0);
+    println(cv > 0.999 && cv < 1.001);
+    let d = json.parse("[1e-320,5e-324,1e-400]");
+    let d0 = d.number("/0", -77.0);
+    let d1 = d.number("/1", -77.0);
+    let d2 = d.number("/2", -77.0);
+    println(d0 > 0.0, d1 > 0.0, d2 == 0.0);
+}}
+"#
+    );
+    fs::write(dir.join("main.qed"), src).unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "true\ntrue true true true true\ntrue\ntrue true true\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
