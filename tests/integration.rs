@@ -4671,3 +4671,46 @@ fn main() {{
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_std_net_tls_failure_and_bad_ca_report_tls() {
+    let dir = temp_test_dir("std_net_tls_fail");
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Some(Ok(mut s)) = listener.incoming().next() {
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        }
+    });
+    fs::write(
+        dir.join("tls_fail.qed"),
+        format!(
+            "import net;\nfn main() {{ let r = net.get(\"https://127.0.0.1:{}/hello\"); println(r.ok(), r.status, r.body.len, r.error); }}\n",
+            port
+        ),
+    )
+    .unwrap();
+    let bin = bin_path(&dir, "tls_fail_bin");
+    qed::compile_to_binary(
+        &dir.join("tls_fail.qed"),
+        &bin,
+        &BuildOptions::default(),
+    )
+    .unwrap();
+    let output = Command::new(&bin)
+        .env_remove("http_proxy")
+        .env_remove("https_proxy")
+        .env_remove("ALL_PROXY")
+        .env("NO_PROXY", "*")
+        .env("QED_NET_CA_FILE", "/nonexistent/qed-ca-file.pem")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    let out = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    assert_eq!(out, "false 0 0 tls\n");
+    let _ = fs::remove_dir_all(&dir);
+}
