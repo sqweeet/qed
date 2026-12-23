@@ -142,6 +142,12 @@ fn encrypt_expr(expr: &mut TExpr, rng: &mut Prng) {
                 encrypt_expr(r, rng);
             }
         }
+        TExprKind::CallIndirect { callee, args } => {
+            encrypt_expr(callee, rng);
+            for a in args {
+                encrypt_expr(a, rng);
+            }
+        }
         TExprKind::BuiltinPrint { args, .. } => {
             for a in args {
                 encrypt_expr(a, rng);
@@ -180,6 +186,7 @@ fn encrypt_expr(expr: &mut TExpr, rng: &mut Prng) {
         | TExprKind::EncryptedStr { .. }
         | TExprKind::NullLit
         | TExprKind::LoadLocal(_)
+        | TExprKind::FuncRef { .. }
         | TExprKind::Move { .. } => {}
     }
 }

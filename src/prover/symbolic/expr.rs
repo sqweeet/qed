@@ -196,6 +196,13 @@ impl<'a> FnVerifier<'a> {
                     _ => SymVal::Opaque,
                 }
             }
+            TExprKind::FuncRef { .. } => SymVal::Opaque,
+            TExprKind::CallIndirect { args, .. } => {
+                for a in args {
+                    let _ = self.eval_expr_pure(a, state);
+                }
+                SymVal::Opaque
+            }
             TExprKind::Binary { op, lhs, rhs, .. } => {
                 let lv = self.eval_expr_pure(lhs, state);
                 if let SymVal::Bool(f) = &lv {
@@ -547,6 +554,15 @@ impl<'a> FnVerifier<'a> {
                     self.eval_expr(e, state)?;
                 }
                 Ok(SymVal::Slice(LinExpr::constant(elems.len() as i128)))
+            }
+            TExprKind::FuncRef { .. } => Ok(SymVal::Opaque),
+            TExprKind::CallIndirect { callee, args } => {
+                self.eval_expr(callee, state)?;
+                for a in args.iter_mut() {
+                    self.eval_expr(a, state)?;
+                }
+                state.fields.clear();
+                Ok(SymVal::Opaque)
             }
             TExprKind::NewStruct { field_inits, .. } => {
                 let obj = self.fresh_sym("__obj_new".to_string());

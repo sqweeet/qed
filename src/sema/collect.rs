@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::syntax::ast::{BinOp, ContractClause, Expr, ExprKind, Type, UnaryOp};
+use crate::syntax::ast::{BinOp, ContractClause, Expr, ExprKind, Stmt, Type, UnaryOp};
 use crate::syntax::loader::{LoadedModule, Program};
 
 use super::checker::FnChecker;
@@ -612,6 +612,82 @@ pub(crate) fn build_struct_layouts(
     Ok(layouts)
 }
 
+fn ast_block_frees_var(block: &crate::syntax::ast::Block, pname: &str) -> bool {
+    fn expr_frees_var(e: &Expr, pname: &str) -> bool {
+        match &e.kind {
+            ExprKind::Call { module: None, name, args, .. } => {
+                (name == "free"
+                    && args.len() == 1
+                    && matches!(&args[0].kind, ExprKind::Var(v) if v == pname))
+                    || args.iter().any(|a| expr_frees_var(a, pname))
+            }
+            ExprKind::MethodCall { base, args, .. } => {
+                expr_frees_var(base, pname) || args.iter().any(|a| expr_frees_var(a, pname))
+            }
+            ExprKind::Unary { expr: i, .. } | ExprKind::Cast { expr: i, .. } | ExprKind::Move(i) => {
+                expr_frees_var(i, pname)
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                expr_frees_var(lhs, pname) || expr_frees_var(rhs, pname)
+            }
+            ExprKind::Index { base, index } => {
+                expr_frees_var(base, pname) || expr_frees_var(index, pname)
+            }
+            ExprKind::ArrayLit { elems } => elems.iter().any(|e| expr_frees_var(e, pname)),
+            ExprKind::NewStruct { fields, .. } => fields.iter().any(|(_, e, _)| expr_frees_var(e, pname)),
+            ExprKind::FormatStr { parts } => parts.iter().any(|p| match p {
+                crate::syntax::ast::FmtPart::Expr(e) => expr_frees_var(e, pname),
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+    fn stmt_frees_var(s: &Stmt, pname: &str) -> bool {
+        match s {
+            Stmt::Let { init, .. } => expr_frees_var(init, pname),
+            Stmt::Assign { value, .. } => expr_frees_var(value, pname),
+            Stmt::Expr { expr, .. } => expr_frees_var(expr, pname),
+            Stmt::Return { value: Some(v), .. } => expr_frees_var(v, pname),
+            Stmt::If { cond, then_block, else_branch, .. } => {
+                expr_frees_var(cond, pname)
+                    || ast_block_frees_var(then_block, pname)
+                    || match else_branch {
+                        Some(crate::syntax::ast::ElseBranch::Else(b)) => ast_block_frees_var(b, pname),
+                        Some(crate::syntax::ast::ElseBranch::ElseIf(st)) => stmt_frees_var(st, pname),
+                        None => false,
+                    }
+            }
+            Stmt::While { cond, body, .. } => {
+                expr_frees_var(cond, pname) || ast_block_frees_var(body, pname)
+            }
+            Stmt::For { init, cond, step, body, .. } => {
+                init.as_deref().map(|s| stmt_frees_var(s, pname)).unwrap_or(false)
+                    || cond.as_ref().map(|c| expr_frees_var(c, pname)).unwrap_or(false)
+                    || step.as_deref().map(|s| stmt_frees_var(s, pname)).unwrap_or(false)
+                    || ast_block_frees_var(body, pname)
+            }
+            Stmt::ForRange { start, end, body, .. } => {
+                expr_frees_var(start, pname)
+                    || expr_frees_var(end, pname)
+                    || ast_block_frees_var(body, pname)
+            }
+            Stmt::ForIn { iter, body, .. } => {
+                expr_frees_var(iter, pname) || ast_block_frees_var(body, pname)
+            }
+            Stmt::Block(b) => ast_block_frees_var(b, pname),
+            Stmt::Arena { body, .. } => ast_block_frees_var(body, pname),
+            Stmt::Defer { stmt: inner, .. } => stmt_frees_var(inner, pname),
+            Stmt::Match { scrutinee, arms, .. } => {
+                expr_frees_var(scrutinee, pname)
+                    || arms.iter().any(|a| ast_block_frees_var(&a.body, pname))
+            }
+            Stmt::Prove { cond, .. } => expr_frees_var(cond, pname),
+            _ => false,
+        }
+    }
+    block.stmts.iter().any(|s| stmt_frees_var(s, pname))
+}
+
 pub(crate) fn collect_function_sigs(
     program: &Program,
     struct_exists: &HashMap<(usize, String), Span>,
@@ -651,6 +727,7 @@ pub(crate) fn collect_function_sigs(
                 (ret_raw, false)
             };
             let raw_sym = ext.link_name.as_deref().unwrap_or(&ext.name);
+            let inferred_consumed = vec![false; ext.params.len()];
             mod_sigs.insert(
                 ext.name.clone(),
                 FuncSig {
@@ -661,6 +738,8 @@ pub(crate) fn collect_function_sigs(
                     param_owned,
                     return_type,
                     ret_is_i32,
+                    has_contracts: !ext.requires.is_empty() || !ext.ensures.is_empty(),
+                    param_inferred_consumed: inferred_consumed,
                 },
             );
         }
@@ -741,6 +820,11 @@ pub(crate) fn collect_function_sigs(
                     pretty_fn
                 )
             };
+            let inferred_consumed: Vec<bool> = func
+                .params
+                .iter()
+                .map(|p| ast_block_frees_var(&func.body, &p.name))
+                .collect();
             mod_sigs.insert(
                 func.name.clone(),
                 FuncSig {
@@ -751,6 +835,8 @@ pub(crate) fn collect_function_sigs(
                     param_owned,
                     return_type,
                     ret_is_i32: false,
+                    has_contracts: !func.requires.is_empty() || !func.ensures.is_empty(),
+                    param_inferred_consumed: inferred_consumed,
                 },
             );
         }

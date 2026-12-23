@@ -54,7 +54,8 @@ pub fn is_pure_expr(expr: &TExpr) -> bool {
         | TExprKind::BoolLit(_)
         | TExprKind::StrLit(_)
         | TExprKind::NullLit
-        | TExprKind::LoadLocal(_) => true,
+        | TExprKind::LoadLocal(_)
+        | TExprKind::FuncRef { .. } => true,
         TExprKind::Unary { expr: inner, .. } | TExprKind::Cast { expr: inner, .. } => {
             is_pure_expr(inner)
         }
@@ -90,6 +91,7 @@ pub fn is_pure_expr(expr: &TExpr) -> bool {
         | TExprKind::MakeSlice { .. }
         | TExprKind::ArrayLit { .. }
         | TExprKind::NewStruct { .. }
+        | TExprKind::CallIndirect { .. }
         | TExprKind::Move { .. } => false,
     }
 }
@@ -554,6 +556,12 @@ pub fn fold_expr(expr: &mut TExpr) {
                 fold_expr(e);
             }
         }
+        TExprKind::CallIndirect { callee, args } => {
+            fold_expr(callee);
+            for a in args {
+                fold_expr(a);
+            }
+        }
         TExprKind::IntLit(_)
         | TExprKind::EncodedInt(_)
         | TExprKind::FloatLit(_)
@@ -562,6 +570,7 @@ pub fn fold_expr(expr: &mut TExpr) {
         | TExprKind::EncryptedStr { .. }
         | TExprKind::NullLit
         | TExprKind::LoadLocal(_)
+        | TExprKind::FuncRef { .. }
         | TExprKind::Move { .. } => {}
     }
 }
@@ -822,6 +831,13 @@ pub fn remap_expr(expr: &mut TExpr, map: &HashMap<usize, usize>) {
                 remap_expr(r, map);
             }
         }
+        TExprKind::CallIndirect { callee, args } => {
+            remap_expr(callee, map);
+            for a in args {
+                remap_expr(a, map);
+            }
+        }
+        TExprKind::FuncRef { .. } => {}
         TExprKind::BuiltinPrint { args, .. } => {
             for a in args {
                 remap_expr(a, map);

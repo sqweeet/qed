@@ -59,6 +59,7 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
   - `arr.len` → `int` (always `>= 0`)
   - `arr.ptr` → `*T` (direct pointer for C FFI)
   - `arr[i]` is bounds-checked (`0 <= i < arr.len`), proven statically when possible.
+- **Function values (`fn(T1, T2) -> R`):** pointers to named QED functions usable in locals, parameters, returns, struct fields, and calls (`let p = even; p(7)`, `pick(true)(9)`). Functions with `own` parameters or `requires`/`ensures` contracts cannot be coerced into plain function values (`E0301`/`E0402`); wrong arity is `E0318`; `null` is rejected (`E0301`). Calls through function values are real indirect calls and conservatively invalidate memory facts in the prover.
 - **Structs:** `new Struct { ... }` creates a heap pointer `*Struct` (alias on assignment); `Struct { ... }` / `mod.Struct { ... }` / `Generic<T> { ... }` creates an inline copyable value stored directly in locals, frames, arrays, and call arguments (copies are independent; nested value fields occupy their full size; recursive value fields are rejected). Value structs with owning fields are rejected with a dedicated diagnostic; keep those behind `*Struct`.
 - **Enums:** strongly typed named integer variants (`enum Color { Red, Green = 5, Blue }`).
 

@@ -27,6 +27,14 @@ impl<'a> FnChecker<'a> {
                     if let Some(cv) = self.consts.get(&(target_mod, name.clone())) {
                         return Ok(self.const_val_to_expr(cv, span));
                     }
+                    if let Some(te) = self.make_fn_ref(target_mod, name, span)? {
+                        return Ok(te);
+                    }
+                }
+                if self.sigs[self.module.id].contains_key(name) {
+                    if let Some(te) = self.make_fn_ref(self.module.id, name, span)? {
+                        return Ok(te);
+                    }
                 }
                 Err(self.err("E0309", span, format!("undefined variable or constant '{}'", name)))
             }
@@ -275,6 +283,20 @@ impl<'a> FnChecker<'a> {
                     self.check_new_struct(mod_alias, name, fields, span)
                 } else {
                     self.check_value_struct(mod_alias, name, fields, span)
+                }
+            }
+            ExprKind::CallValue { callee, args } => {
+                let tcallee = self.check_expr(callee)?;
+                match tcallee.ty.clone() {
+                    Type::Fn { params, ret } => {
+                        self.check_indirect_call(tcallee, &params, &ret, args, span)
+                    }
+                    other => Err(self.err(
+                        "E0301",
+                        callee.span,
+                        format!("expression of type '{}' is not callable", other),
+                    )
+                    .with_hint("only function values `fn(...) -> ...` can be called indirectly")),
                 }
             }
             ExprKind::Move(inner) => {
@@ -636,6 +658,131 @@ impl<'a> FnChecker<'a> {
         }
     }
 
+    fn make_fn_ref(
+        &self,
+        target_mod: usize,
+        name: &str,
+        span: Span,
+    ) -> Result<Option<TExpr>, CompileError> {
+        let Some(sig) = self.sigs.get(target_mod).and_then(|m| m.get(name)) else {
+            return Ok(None);
+        };
+        if sig.param_owned.iter().any(|b| *b)
+            || sig.param_inferred_consumed.iter().any(|b| *b)
+        {
+            return Err(self
+                .err(
+                    "E0301",
+                    span,
+                    format!(
+                        "function '{}' has a consuming `own` parameter and cannot be used as a plain function value",
+                        sig.display_name
+                    ),
+                )
+                .with_hint("wrap it in a small non-owning function or call it directly"));
+        }
+        if sig.has_contracts {
+            return Err(self
+                .err(
+                    "E0402",
+                    span,
+                    format!(
+                        "function '{}' has requires/ensures contracts that a plain function value cannot express",
+                        sig.display_name
+                    ),
+                )
+                .with_hint("call the function directly or wrap it without contracts"));
+        }
+        let mut params = Vec::with_capacity(sig.params.len());
+        for (_, pty) in &sig.params {
+            let p = if *pty == Type::CInt32 { Type::Int } else { pty.clone() };
+            if matches!(p, Type::Void | Type::Null)
+                || p.is_value_aggregate(self.struct_layouts)
+            {
+                return Err(self.err(
+                    "E0301",
+                    span,
+                    format!(
+                        "function '{}' cannot be used as a function value: unsupported parameter ABI '{}'",
+                        sig.display_name, p
+                    ),
+                ));
+            }
+            params.push(p);
+        }
+        let ret = sig.return_type.clone();
+        if ret != Type::Void && ret.is_value_aggregate(self.struct_layouts) {
+            return Err(self.err(
+                "E0301",
+                span,
+                format!(
+                    "function '{}' cannot be used as a function value: unsupported aggregate return '{}'",
+                    sig.display_name, ret
+                ),
+            ));
+        }
+        let ty = Type::Fn {
+            params,
+            ret: Box::new(ret),
+        };
+        Ok(Some(TExpr {
+            kind: TExprKind::FuncRef {
+                target_sym: sig.sym_name.clone(),
+            },
+            ty,
+            span,
+        }))
+    }
+
+    fn check_indirect_call(
+        &mut self,
+        callee: TExpr,
+        params: &[Type],
+        ret: &Type,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        if args.len() != params.len() {
+            return Err(self.err(
+                "E0318",
+                span,
+                format!(
+                    "function value expects {} argument(s), got {}",
+                    params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let mut targs = Vec::with_capacity(args.len());
+        for (i, (a, expected)) in args.iter().zip(params.iter()).enumerate() {
+            let mut ta = self.check_expr_expected(a, Some(expected))?;
+            if !self.types_compatible(expected, &ta.ty) {
+                return Err(self.err(
+                    "E0301",
+                    a.span,
+                    format!(
+                        "argument {} of function value expects '{}', found '{}'",
+                        i + 1,
+                        expected,
+                        ta.ty
+                    ),
+                ));
+            }
+            if ta.ty == Type::Null {
+                ta.ty = expected.clone();
+            }
+            targs.push(ta);
+        }
+        Ok(TExpr {
+            kind: TExprKind::CallIndirect {
+                callee: Box::new(callee),
+                args: targs,
+            },
+            ty: ret.clone(),
+            span,
+        })
+    }
+
     fn check_field_or_const_or_enum(
         &mut self,
         base: &Expr,
@@ -653,10 +800,13 @@ impl<'a> FnChecker<'a> {
                         return self.resolve_enum_variant(edef, field, span);
                     }
                 }
-                // 2. Imported module constant: `mod.CONST_NAME`
+                // 2. Imported module constant or function reference: `mod.CONST_NAME` / `mod.fn`
                 if let Some(&target_mod) = self.module.imports.get(ident) {
                     if let Some(cv) = self.consts.get(&(target_mod, field.to_string())) {
                         return Ok(self.const_val_to_expr(cv, span));
+                    }
+                    if let Some(te) = self.make_fn_ref(target_mod, field, span)? {
+                        return Ok(te);
                     }
                     return Err(self.err(
                         "E0309",
@@ -1029,6 +1179,26 @@ impl<'a> FnChecker<'a> {
         args: &[Expr],
         span: Span,
     ) -> Result<TExpr, CompileError> {
+        if module.is_none() {
+            if let Some((slot, vty)) = self.lookup_var(name) {
+                if let Type::Fn { params, ret } = vty {
+                    let callee = TExpr {
+                        kind: TExprKind::LoadLocal(slot),
+                        ty: Type::Fn {
+                            params: params.clone(),
+                            ret: ret.clone(),
+                        },
+                        span,
+                    };
+                    return self.check_indirect_call(callee, &params, &ret, args, span);
+                }
+                return Err(self.err(
+                    "E0301",
+                    span,
+                    format!("value '{}' of type '{}' is not callable", name, vty),
+                ));
+            }
+        }
         if module.is_none()
             && matches!(name, "__qed_hash" | "__qed_eq" | "__qed_clone")
         {
@@ -1222,6 +1392,13 @@ impl<'a> FnChecker<'a> {
                     ));
                 }
             },
+            Type::Struct(Some(m_str), sname) => {
+                let mid = m_str
+                    .strip_prefix('m')
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(self.module.id);
+                (mid, sname.clone())
+            }
             other => {
                 return Err(self.err(
                     "E0317",
@@ -1233,6 +1410,24 @@ impl<'a> FnChecker<'a> {
 
         let impl_fn_name = format!("__impl_{}__{}", struct_name, name);
         let Some(sig) = self.sigs[target_mod_id].get(&impl_fn_name) else {
+            // Fallback: calling a function-typed struct field, e.g. `h.f(2)`.
+            let key = format!("m{}::{}", target_mod_id, struct_name);
+            if let Some(layout) = self.struct_layouts.get(&key) {
+                if let Some((_, fty, offset)) = layout.fields.iter().find(|(n, _, _)| n == name) {
+                    if let Type::Fn { params, ret } = fty.clone() {
+                        let callee = TExpr {
+                            kind: TExprKind::FieldLoad {
+                                base: Box::new(tbase),
+                                offset: *offset,
+                                field_ty: fty.clone(),
+                            },
+                            ty: fty.clone(),
+                            span,
+                        };
+                        return self.check_indirect_call(callee, &params, &ret, args, span);
+                    }
+                }
+            }
             return Err(self.err(
                 "E0317",
                 span,

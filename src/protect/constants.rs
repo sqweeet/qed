@@ -136,6 +136,12 @@ fn obfuscate_expr(expr: &mut TExpr, rng: &mut Prng) {
                 obfuscate_expr(req, rng);
             }
         }
+        TExprKind::CallIndirect { callee, args } => {
+            obfuscate_expr(callee, rng);
+            for a in args {
+                obfuscate_expr(a, rng);
+            }
+        }
         TExprKind::BuiltinPrint { args, .. } => {
             for a in args {
                 obfuscate_expr(a, rng);
@@ -174,6 +180,7 @@ fn obfuscate_expr(expr: &mut TExpr, rng: &mut Prng) {
         | TExprKind::EncryptedStr { .. }
         | TExprKind::NullLit
         | TExprKind::LoadLocal(_)
+        | TExprKind::FuncRef { .. }
         | TExprKind::Move { .. } => {}
     }
 }

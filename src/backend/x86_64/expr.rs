@@ -75,6 +75,13 @@ impl Codegen {
             } => {
                 self.emit_binary(*op, lhs, rhs, *check_div_zero, slot_types);
             }
+            TExprKind::FuncRef { target_sym } => {
+                let clean = elf_sym(target_sym);
+                self.ins(&format!("lea rax, [rip + {}]", clean));
+            }
+            TExprKind::CallIndirect { callee, args } => {
+                self.emit_call_indirect(callee, args, slot_types);
+            }
             TExprKind::Call {
                 target_sym,
                 args,
@@ -562,6 +569,78 @@ impl Codegen {
         }
     }
 
+    fn emit_call_indirect(&mut self, callee: &TExpr, args: &[TExpr], slot_types: &[Type]) {
+        enum ArgLoc {
+            IntReg(usize),
+            FltReg(usize),
+            StackArg(usize),
+        }
+        self.emit_expr(callee, slot_types);
+        self.ins("sub rsp, 16");
+        self.ins("mov qword ptr [rsp], rax");
+        let mut plan = Vec::with_capacity(args.len());
+        let (mut int_idx, mut flt_idx, mut stack_idx) = (0usize, 0usize, 0usize);
+        for arg in args {
+            self.emit_expr(arg, slot_types);
+            self.ins("sub rsp, 16");
+            if arg.ty == Type::Float {
+                self.ins("movsd qword ptr [rsp], xmm0");
+                plan.push(ArgLoc::FltReg(flt_idx));
+                flt_idx += 1;
+            } else {
+                self.ins("mov qword ptr [rsp], rax");
+                if int_idx < 6 {
+                    plan.push(ArgLoc::IntReg(int_idx));
+                    int_idx += 1;
+                } else {
+                    plan.push(ArgLoc::StackArg(stack_idx));
+                    stack_idx += 1;
+                }
+            }
+        }
+        let overflow_bytes = if stack_idx > 0 {
+            ((stack_idx * 8 + 15) / 16) * 16
+        } else {
+            0
+        };
+        let mut spilled_slots: [bool; 2] = [false, false];
+        for loc in plan.iter().rev() {
+            match *loc {
+                ArgLoc::FltReg(i) => {
+                    self.ins(&format!("movsd xmm{}, qword ptr [rsp]", i));
+                    self.ins("add rsp, 16");
+                }
+                ArgLoc::IntReg(i) => {
+                    self.ins(&format!("mov {}, qword ptr [rsp]", SYSV_INT_REGS[i]));
+                    self.ins("add rsp, 16");
+                }
+                ArgLoc::StackArg(s_idx) => {
+                    let reg = if s_idx == 0 { "r10" } else { "r11" };
+                    self.ins(&format!("mov {}, qword ptr [rsp]", reg));
+                    self.ins("add rsp, 16");
+                    if s_idx < 2 {
+                        spilled_slots[s_idx] = true;
+                    }
+                }
+            }
+        }
+        self.ins("mov rax, qword ptr [rsp]");
+        self.ins("add rsp, 16");
+        if overflow_bytes > 0 {
+            self.ins(&format!("sub rsp, {}", overflow_bytes));
+            if spilled_slots[0] {
+                self.ins("mov qword ptr [rsp], r10");
+            }
+            if spilled_slots[1] {
+                self.ins("mov qword ptr [rsp + 8], r11");
+            }
+        }
+        self.ins("call rax");
+        if overflow_bytes > 0 {
+            self.ins(&format!("add rsp, {}", overflow_bytes));
+        }
+    }
+
     fn emit_float_op_xmm0(&mut self, op: BinOp, rhs_xmm: &str) {
         match op {
             BinOp::Add => self.ins(&format!("addsd xmm0, {}", rhs_xmm)),
@@ -882,7 +961,7 @@ impl Codegen {
                     self.ins("xor eax, eax");
                     self.ins("call printf@PLT");
                 }
-                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Null => {
+                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. } | Type::Null => {
                     self.uses_fmt_ptr = true;
                     self.ins("mov rsi, rax");
                     self.ins("lea rdi, [rip + .Lqed_fmt_ptr]");

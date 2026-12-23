@@ -387,7 +387,8 @@ pub fn expr_is_leaf(expr: &TExpr) -> bool {
         | TExprKind::BoolLit(_)
         | TExprKind::StrLit(_)
         | TExprKind::NullLit
-        | TExprKind::LoadLocal(_) => true,
+        | TExprKind::LoadLocal(_)
+        | TExprKind::FuncRef { .. } => true,
         TExprKind::Unary { expr: i, .. }
         | TExprKind::Cast { expr: i, .. }
         | TExprKind::FieldLoad { base: i, .. }
@@ -429,6 +430,7 @@ pub fn expr_is_leaf(expr: &TExpr) -> bool {
         | TExprKind::MakeSlice { .. }
         | TExprKind::ArrayLit { .. }
         | TExprKind::NewStruct { .. }
+        | TExprKind::CallIndirect { .. }
         | TExprKind::Move { .. } => false,
     }
 }
@@ -601,6 +603,13 @@ fn weight_expr(expr: &TExpr, depth: u32, weights: &mut [u64]) {
                 weight_expr(r, depth, weights);
             }
         }
+        TExprKind::CallIndirect { callee, args } => {
+            weight_expr(callee, depth, weights);
+            for a in args {
+                weight_expr(a, depth, weights);
+            }
+        }
+        TExprKind::FuncRef { .. } => {}
         TExprKind::BuiltinPrint { args, .. }
         | TExprKind::ArrayLit { elems: args, .. }
         | TExprKind::StrBuild { parts: args, .. } => {

@@ -267,7 +267,7 @@ impl Codegen {
                     self.ins("movsxd rax, eax");
                     self.ins(&format!("mov qword ptr [rsp + {}], rax", len_off));
                 }
-                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Null => {
+                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. } | Type::Null => {
                     self.uses_fmt_ptr = true;
                     let boff = bufs_base + buf_idx * 32;
                     buf_idx += 1;

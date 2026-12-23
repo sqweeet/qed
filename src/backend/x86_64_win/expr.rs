@@ -74,6 +74,13 @@ impl Codegen {
             } => {
                 self.emit_binary(*op, lhs, rhs, *check_div_zero, slot_types);
             }
+            TExprKind::FuncRef { target_sym } => {
+                let clean = coff_sym(target_sym);
+                self.ins(&format!("lea rax, [rip + {}]", clean));
+            }
+            TExprKind::CallIndirect { callee, args } => {
+                self.emit_call_indirect(callee, args, slot_types);
+            }
             TExprKind::Call {
                 target_sym,
                 args,
@@ -539,6 +546,48 @@ impl Codegen {
         }
     }
 
+    fn emit_call_indirect(&mut self, callee: &TExpr, args: &[TExpr], slot_types: &[Type]) {
+        self.emit_expr(callee, slot_types);
+        self.ins("sub rsp, 16");
+        self.ins("mov qword ptr [rsp], rax");
+        let n = args.len();
+        for arg in args {
+            self.emit_expr(arg, slot_types);
+            self.ins("sub rsp, 16");
+            if arg.ty == Type::Float {
+                self.ins("movsd qword ptr [rsp], xmm0");
+            } else {
+                self.ins("mov qword ptr [rsp], rax");
+            }
+        }
+        let n_stack = n.saturating_sub(WIN_INT_REGS.len());
+        let overflow_bytes = ((n_stack * 8 + 15) / 16) * 16;
+        let reserve = 32 + overflow_bytes;
+        self.ins(&format!("sub rsp, {}", reserve));
+        for j in 0..n {
+            let src_off = reserve + 16 * (n - 1 - j);
+            if j < WIN_INT_REGS.len() {
+                if args[j].ty == Type::Float {
+                    self.ins(&format!("movsd xmm{}, qword ptr [rsp + {}]", j, src_off));
+                    self.ins(&format!("movq {}, xmm{}", WIN_INT_REGS[j], j));
+                } else {
+                    self.ins(&format!(
+                        "mov {}, qword ptr [rsp + {}]",
+                        WIN_INT_REGS[j], src_off
+                    ));
+                }
+            } else {
+                let dst_off = 32 + (j - WIN_INT_REGS.len()) * 8;
+                self.ins(&format!("mov r10, qword ptr [rsp + {}]", src_off));
+                self.ins(&format!("mov qword ptr [rsp + {}], r10", dst_off));
+            }
+        }
+        let target_off = reserve + 16 * n;
+        self.ins(&format!("mov rax, qword ptr [rsp + {}]", target_off));
+        self.ins("call rax");
+        self.ins(&format!("add rsp, {}", reserve + 16 * n));
+    }
+
     fn emit_float_op_xmm0(&mut self, op: BinOp, rhs_xmm: &str) {
         match op {
             BinOp::Add => self.ins(&format!("addsd xmm0, {}", rhs_xmm)),
@@ -860,7 +909,7 @@ impl Codegen {
                     self.ins("lea rcx, [rip + .Lqed_fmt_str]");
                     self.emit_shadowed_call("printf");
                 }
-                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Null => {
+                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. } | Type::Null => {
                     self.uses_fmt_ptr = true;
                     self.ins("mov rdx, rax");
                     self.ins("lea rcx, [rip + .Lqed_fmt_ptr]");

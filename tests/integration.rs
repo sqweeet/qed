@@ -3429,3 +3429,237 @@ fn main() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_function_values_modules_callbacks_and_indirect_asm() {
+    let dir = temp_test_dir("fn_values");
+    fs::write(
+        dir.join("helper.qed"),
+        r#"
+fn inc(x: int) -> int { return x + 1; }
+fn dec(x: int) -> int { return x - 1; }
+fn even(x: int) -> bool { return x % 2 == 0; }
+fn bump(p: *int, d: int) -> int { p[0] += d; return p[0]; }
+fn fsum(a: int, b: float, c: int, d: float, e: int, f: float, g: int) -> float {
+    return (a + c + e + g) as float + b + d + f;
+}
+fn fx(x: float) -> float { return x * 2.0; }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+import helper;
+import helper { inc, dec };
+fn pick(b: bool) -> fn(int) -> int {
+    if b { return inc; }
+    return dec;
+}
+fn apply(p: fn(int) -> int, x: int) -> int { return p(x); }
+fn count(a: int[], p: fn(int) -> bool) -> int {
+    let n = 0;
+    for i in a { if p(i) { n += 1; } }
+    return n;
+}
+struct Handler { f: fn(int) -> bool; }
+fn main() {
+    let pred = helper.even;
+    println(pred(10), pred(7), apply(helper.dec, 8));
+    println(count([1, 2, 3, 4, 5], helper.even));
+    let f1 = helper.inc;
+    let f2 = dec;
+    println(f1(9), f2(9));
+    let p = pick(true);
+    let q = pick(false);
+    println(p(4), q(4), pick(true)(11), pick(false)(11));
+    let side = new int[1];
+    let eff: fn(*int, int) -> int = helper.bump;
+    println(eff(side, 3), side[0]);
+    let mixed: fn(int, float, int, float, int, float, int) -> float = helper.fsum;
+    println(mixed(1, 2.5, 3, 4.25, 5, 0.25, 7));
+    let rf: fn(float) -> float = helper.fx;
+    println(rf(1.5));
+    let h = new Handler { f: helper.even };
+    println(h.f(2), h.f(3));
+    let f = helper.inc;
+    f = helper.dec;
+    println(f(20));
+    let even = helper.dec;
+    println(even(20), helper.even(20));
+}
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "true false 7\n2\n10 8\n5 3 12 10\n3 3\n23\n3\ntrue false\n19\n19 true\n"
+    );
+
+    // Indirect call in generated assembly when the target is not statically known.
+    fs::write(
+        dir.join("ind.qed"),
+        r#"
+fn up(x: int) -> int { return x + 1; }
+fn down(x: int) -> int { return x - 1; }
+fn pick(b: bool) -> fn(int) -> int { if b { return up; } return down; }
+fn main() { let p = pick(true); println(p(41)); }
+"#,
+    )
+    .unwrap();
+    let (asm, _) = qed::compile_to_asm_with_opt(
+        &dir.join("ind.qed"),
+        Target::host(),
+        VerifyMode::Hybrid,
+        false,
+        &OptConfig { enabled: false, ..Default::default() },
+        &ProtectConfig::default(),
+    )
+    .unwrap();
+    assert!(
+        asm.contains("blr") || asm.contains("call rax"),
+        "expected a real indirect call instruction in asm:\n{}",
+        asm
+    );
+
+    // Negative cases: arity, signature, null, contracts, inferred consuming params.
+    for (name, src, code) in [
+        (
+            "arity.qed",
+            "fn even(x: int) -> bool { return x % 2 == 0; }\nfn main() { let p = even; println(p(2,3)); }\n",
+            "E0318",
+        ),
+        (
+            "sig.qed",
+            "fn even(x: int) -> bool { return x % 2 == 0; }\nfn main() { let p: fn(int) -> int = even; }\n",
+            "E0301",
+        ),
+        (
+            "null.qed",
+            "fn main() { let p: fn(int) -> bool = null; }\n",
+            "E0301",
+        ),
+        (
+            "contract.qed",
+            "fn pos(n: int) -> int requires n > 0 { return n; }\nfn main() { let f: fn(int) -> int = pos; }\n",
+            "E0402",
+        ),
+        (
+            "own.qed",
+            "fn take(own a: int[]) -> int { return a.len; }\nfn main() { let f: fn(int[]) -> int = take; }\n",
+            "E0301",
+        ),
+        (
+            "effect_consume.qed",
+            "fn eat(a: int[]) { free(a); }\nfn main() { let f: fn(int[]) -> void = eat; }\n",
+            "E0301",
+        ),
+    ] {
+        fs::write(dir.join(name), src).unwrap();
+        let err = qed::verify_file(&dir.join(name), VerifyMode::Hybrid, true)
+            .expect_err(name);
+        assert_eq!(err.code, code, "case {}", name);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_end_to_end_stats_utility_with_maps_sets_functions_and_files() {
+    let dir = temp_test_dir("e2e_stats");
+    fs::write(
+        dir.join("main.qed"),
+        r#"
+import std.result { Result };
+import std.fs;
+import std.str as s;
+import std.vec { Vec, new_vec };
+import std.map { Map, new_map };
+import std.set { Set, new_set };
+import std.option { Option };
+
+struct Stats {
+    numbers: int;
+    errors: int;
+    evens: int;
+    distinct: int;
+    two_count: int;
+}
+
+fn is_even(x: int) -> bool { return x % 2 == 0; }
+
+fn count_matching(xs: *Vec<int>, pred: fn(int) -> bool) -> int {
+    let n = 0;
+    for x in xs { if pred(x) { n += 1; } }
+    return n;
+}
+
+fn analyze(path: str) -> Stats {
+    let nums = new_vec<int>();
+    let errors = 0;
+    let content = fs.try_read_file(path);
+    match content {
+        Result.Ok(text) => {
+            let bytes = text as *u8;
+            let n = s.len(text);
+            let start = 0;
+            for i in 0..n {
+                if bytes[i] == ('\n' as u8) || i + 1 == n {
+                    let end = i;
+                    if end > start {
+                        let line = s.slice(text, start, end);
+                        let parsed = s.parse_int(line);
+                        match parsed {
+                            Result.Ok(v) => { nums.push(v); }
+                            Result.Err(e) => { errors += 1; }
+                        }
+                    }
+                    start = i + 1;
+                }
+            }
+        }
+        Result.Err(e) => { return Stats { numbers: -1, errors: -1, evens: 0, distinct: 0, two_count: 0 }; }
+    }
+    let counts = new_map<int, int>();
+    let seen = new_set<int>();
+    let evens = 0;
+    for x in nums {
+        let o = counts.get(x);
+        match o {
+            Option.Some(c) => { counts.insert(x, c + 1); }
+            Option.None => { counts.insert(x, 1); }
+        }
+        seen.insert(x);
+    }
+    evens = count_matching(nums, is_even);
+    let two = 0;
+    let q = counts.get(2);
+    match q { Option.Some(c) => { two = c; } Option.None => { two = 0; } }
+    return Stats {
+        numbers: nums.len,
+        errors: errors,
+        evens: evens,
+        distinct: seen.len,
+        two_count: two
+    };
+}
+
+fn main() {
+    let st = analyze("@@DIR@@/numbers.txt");
+    println(st.numbers, st.errors, st.evens, st.distinct, st.two_count);
+    let empty = analyze("@@DIR@@/empty.txt");
+    println(empty.numbers, empty.errors);
+    let missing = analyze("@@DIR@@/missing.txt");
+    println(missing.numbers);
+}
+"#.replace("@@DIR@@", &dir.to_string_lossy()),
+    )
+    .unwrap();
+    fs::write(dir.join("numbers.txt"), "2\n3\n2\nbad\n4\n").unwrap();
+    fs::write(dir.join("empty.txt"), "").unwrap();
+    let (code, out) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "4 1 3 3 2\n0 0\n-1\n");
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -26,6 +26,8 @@ pub(crate) struct FuncSig {
     pub param_owned: Vec<bool>,
     pub return_type: Type,
     pub ret_is_i32: bool,
+    pub has_contracts: bool,
+    pub param_inferred_consumed: Vec<bool>,
 }
 
 pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedProgram, CompileError> {

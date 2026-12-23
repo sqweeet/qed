@@ -518,6 +518,12 @@ impl Monomorphizer {
             Type::Pointer(inner) | Type::Slice(inner) => {
                 self.rewrite_type(cur_mod, inner, span, new_structs, new_impls)
             }
+            Type::Fn { params, ret } => {
+                for p in params {
+                    self.rewrite_type(cur_mod, p, span, new_structs, new_impls)?;
+                }
+                self.rewrite_type(cur_mod, ret, span, new_structs, new_impls)
+            }
             Type::Generic(mod_alias, name, args) => {
                 let mod_clone = mod_alias.clone();
                 let name_clone = name.clone();
@@ -772,6 +778,13 @@ impl Monomorphizer {
             ExprKind::Unary { expr: i, .. } | ExprKind::Move(i) => {
                 self.rewrite_expr(cur_mod, i, new_structs, new_impls, new_fns)
             }
+            ExprKind::CallValue { callee, args } => {
+                self.rewrite_expr(cur_mod, callee, new_structs, new_impls, new_fns)?;
+                for a in args {
+                    self.rewrite_expr(cur_mod, a, new_structs, new_impls, new_fns)?;
+                }
+                Ok(())
+            }
             ExprKind::Binary { lhs, rhs, .. } | ExprKind::Index { base: lhs, index: rhs } => {
                 self.rewrite_expr(cur_mod, lhs, new_structs, new_impls, new_fns)?;
                 self.rewrite_expr(cur_mod, rhs, new_structs, new_impls, new_fns)
@@ -935,6 +948,16 @@ fn mangle_type(ty: &Type) -> String {
         Type::Struct(Some(m), n) => format!("{}_{}", m, n),
         Type::Struct(None, n) => n.clone(),
         Type::Enum(_, n) => n.clone(),
+        Type::Fn { params, ret } => {
+            let mut out = "fn".to_string();
+            for p in params {
+                out.push('_');
+                out.push_str(&mangle_type(p));
+            }
+            out.push_str("_ret_");
+            out.push_str(&mangle_type(ret));
+            out
+        }
         Type::Generic(_, n, args) => mangle_name(n, args),
     }
 }
@@ -944,6 +967,10 @@ fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
         Type::Struct(None, name) => map.get(name).cloned().unwrap_or_else(|| ty.clone()),
         Type::Pointer(inner) => Type::Pointer(Box::new(subst_type(inner, map))),
         Type::Slice(inner) => Type::Slice(Box::new(subst_type(inner, map))),
+        Type::Fn { params, ret } => Type::Fn {
+            params: params.iter().map(|p| subst_type(p, map)).collect(),
+            ret: Box::new(subst_type(ret, map)),
+        },
         Type::Generic(m, name, args) => Type::Generic(
             m.clone(),
             name.clone(),
@@ -1100,6 +1127,12 @@ fn subst_stmt(stmt: &mut Stmt, map: &HashMap<String, Type>) {
 fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
     match &mut expr.kind {
         ExprKind::Unary { expr: i, .. } | ExprKind::Move(i) => subst_expr(i, map),
+        ExprKind::CallValue { callee, args } => {
+            subst_expr(callee, map);
+            for a in args {
+                subst_expr(a, map);
+            }
+        }
         ExprKind::Binary { lhs, rhs, .. } | ExprKind::Index { base: lhs, index: rhs } => {
             subst_expr(lhs, map);
             subst_expr(rhs, map);

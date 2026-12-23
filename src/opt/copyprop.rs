@@ -253,6 +253,13 @@ fn prop_expr(expr: &mut TExpr, env: &HashMap<usize, PropVal>) {
                 prop_expr(r, env);
             }
         }
+        TExprKind::CallIndirect { callee, args } => {
+            prop_expr(callee, env);
+            for a in args {
+                prop_expr(a, env);
+            }
+        }
+        TExprKind::FuncRef { .. } => {}
         TExprKind::BuiltinPrint { args, .. } => {
             for a in args {
                 prop_expr(a, env);
@@ -452,6 +459,13 @@ fn collect_read_in_expr(expr: &TExpr, reads: &mut HashSet<usize>) {
                 collect_read_in_expr(r, reads);
             }
         }
+        TExprKind::CallIndirect { callee, args } => {
+            collect_read_in_expr(callee, reads);
+            for a in args {
+                collect_read_in_expr(a, reads);
+            }
+        }
+        TExprKind::FuncRef { .. } => {}
         TExprKind::BuiltinPrint { args, .. } => {
             for a in args {
                 collect_read_in_expr(a, reads);
@@ -773,6 +787,13 @@ fn count_reads_in_expr(expr: &TExpr, counts: &mut HashMap<usize, usize>) {
                 count_reads_in_expr(r, counts);
             }
         }
+        TExprKind::CallIndirect { callee, args } => {
+            count_reads_in_expr(callee, counts);
+            for a in args {
+                count_reads_in_expr(a, counts);
+            }
+        }
+        TExprKind::FuncRef { .. } => {}
         TExprKind::BuiltinPrint { args, .. } => {
             for a in args {
                 count_reads_in_expr(a, counts);

@@ -369,4 +369,13 @@ pub enum TExprKind {
     Move {
         slot: usize,
     },
+    /// Address of a named QED function used as a first-class value.
+    FuncRef {
+        target_sym: String,
+    },
+    /// Indirect call through a function value expression.
+    CallIndirect {
+        callee: Box<TExpr>,
+        args: Vec<TExpr>,
+    },
 }

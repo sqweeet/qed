@@ -426,6 +426,10 @@ impl<'a> InlineCtx<'a> {
                 self.emit_inlined_call(callee, call_args, Some(ret_slot), expr.span, prefix);
                 expr.kind = TExprKind::LoadLocal(ret_slot);
             }
+            TExprKind::CallIndirect { callee, args } => {
+                self.inline_in_expr(callee, prefix);
+                self.inline_in_expr_list(args, prefix);
+            }
             TExprKind::IntLit(_)
             | TExprKind::EncodedInt(_)
             | TExprKind::FloatLit(_)
@@ -434,6 +438,7 @@ impl<'a> InlineCtx<'a> {
             | TExprKind::EncryptedStr { .. }
             | TExprKind::NullLit
             | TExprKind::LoadLocal(_)
+            | TExprKind::FuncRef { .. }
             | TExprKind::Move { .. } => {}
         }
     }
@@ -601,6 +606,12 @@ fn collect_calls_in_expr(
         TExprKind::NewStruct { field_inits, .. } => {
             for (_, _, e) in field_inits {
                 collect_calls_in_expr(e, callees, counts);
+            }
+        }
+        TExprKind::CallIndirect { callee, args } => {
+            collect_calls_in_expr(callee, callees, counts);
+            for a in args {
+                collect_calls_in_expr(a, callees, counts);
             }
         }
         _ => {}
@@ -848,6 +859,10 @@ fn expr_cost(expr: &TExpr) -> usize {
             1 + expr_cost(lhs) + expr_cost(rhs)
         }
         TExprKind::Call { args, .. } => 3 + args.iter().map(expr_cost).sum::<usize>(),
+        TExprKind::CallIndirect { callee, args } => {
+            3 + expr_cost(callee) + args.iter().map(expr_cost).sum::<usize>()
+        }
+        TExprKind::FuncRef { .. } => 1,
         TExprKind::BuiltinPrint { args, .. }
         | TExprKind::ArrayLit { elems: args, .. }
         | TExprKind::StrBuild { parts: args, .. } => {

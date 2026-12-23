@@ -1371,6 +1371,42 @@ impl<'a> FnMemAnalyzer<'a> {
                     origin,
                 ))
             }
+            TExprKind::FuncRef { target_sym } => Ok((
+                TExpr {
+                    kind: TExprKind::FuncRef { target_sym },
+                    ty,
+                    span,
+                },
+                ExprOrigin::Unowned,
+            )),
+            TExprKind::CallIndirect { callee, args } => {
+                let (tc, _) = self.lower_expr(*callee, pre)?;
+                let mut targs = Vec::with_capacity(args.len());
+                for a in args {
+                    let (mut ta, a_origin) = self.lower_expr(a, pre)?;
+                    if let ExprOrigin::Owned(drop) = &a_origin {
+                        let ty_tmp = ta.ty.clone();
+                        let tmp = self.alloc_temp_slot("__arg_temp", ty_tmp.clone());
+                        let sp = ta.span;
+                        pre.push(TStmt::StoreLocal { slot: tmp, value: ta, span: sp });
+                        self.slot_states[tmp] = SlotState::Owned { drop: drop.clone() };
+                        self.register_drop_in_decl_scope(tmp);
+                        ta = TExpr { kind: TExprKind::LoadLocal(tmp), ty: ty_tmp, span: sp };
+                    }
+                    targs.push(ta);
+                }
+                Ok((
+                    TExpr {
+                        kind: TExprKind::CallIndirect {
+                            callee: Box::new(tc),
+                            args: targs,
+                        },
+                        ty,
+                        span,
+                    },
+                    ExprOrigin::Unowned,
+                ))
+            }
             TExprKind::Unary { op, expr: inner } => {
                 let (ti, _) = self.lower_expr(*inner, pre)?;
                 Ok((
@@ -2701,6 +2737,10 @@ fn subst_expr_slots(expr: &TExpr, args: &[TExpr]) -> TExpr {
                 .map(|(off, ty, e)| (*off, ty.clone(), subst_expr_slots(e, args)))
                 .collect(),
             arena_slot: *arena_slot,
+        },
+        TExprKind::CallIndirect { callee, args } => TExprKind::CallIndirect {
+            callee: Box::new(subst_expr_slots(callee, args)),
+            args: args.iter().map(|a| subst_expr_slots(a, args)).collect(),
         },
         other => other.clone(),
     };

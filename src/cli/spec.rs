@@ -19,6 +19,7 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 - Primitives: `int` (i64), `u8` / `byte` (0..255), `float` (f64), `bool`, `str` (C `const char*`), `ptr` (C `void*`), `void`.
 - `i32` — valid ONLY in `extern fn` signatures for C `int` (auto-converts to/from `int`).
 - Raw C pointers: `*int`, `*float`, `*u8` (1-byte stride!), `*str`, `*MyStruct`.
+- Function values: `fn(T1, T2) -> R` first-class pointers to named QED functions (`let p = even; p(7)`, parameters/returns/struct fields, `pick(true)(9)`); functions with `own` parameters, `requires`/`ensures`, or unsupported aggregate ABI are rejected as plain function values (`E0301`/`E0402`), arity is `E0318`, and `null` is rejected (`E0301`).
 - Safe length-tracked slices: `int[]`, `float[]`, `u8[]` with `.len`, `.ptr`, and SMT-proven bounds!
 - User types: `struct Name { field: Type; }` (`new Name { ... }` yields heap pointer `*Name`; `Name { ... }` yields an inline copy-by-value struct for copyable fields, including nested value fields and generics; by-value owning structs and extern aggregate args are rejected), and `enum Name { A, B = 5, C }`.
 - Explicit casts: `x as float`, `f as int`, `n as u8`, `b as int`, `s as *u8`, `buf as str`, `p as ptr`.
@@ -84,6 +85,14 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 - **Strings out-of-the-box:** `s.len`, `"a" + "b"` concatenation, and `f"x={x}, name={name}"` format strings (auto-freed via RAII or allocated in active `arena`).
 - **Methods (`impl`):** `impl Vec2 { fn len_sq(self) -> float { return self.x * self.x + self.y * self.y; } }` called as `v.len_sq()` (supports `own self`, contracts, and chaining `v.add(u).len_sq()`).
 - **Compile-time Generics (monomorphized):** `struct Box<T> { val: T; }`, `impl<T> Box<T> { ... }`, `fn id<T>(x: T) -> T { return x; }`, instantiated via `new Box<int> { val: 1 }`, `id<int>(42)`, `vec.new_vec<float>()`.
+
+### Function Values & Indirect Calls
+```
+fn even(x: int) -> bool { return x % 2 == 0; }
+fn apply(p: fn(int) -> bool, x: int) -> bool { return p(x); }
+fn pick(b: bool) -> fn(int) -> int { if b { return up; } return down; }
+```
+Function names resolve with local shadowing, imports (`mod.fn` or selective), struct methods/fields, and monomorphization. Direct calls stay direct; calls through values compile to real indirect calls (`blr`, `call`); unknown callback calls are treated as effectful/impure by the verifier and invalidate object field facts.
 
 ### Entry Points, Structs, C FFI & Tests
 - `fn main()` / `fn main() -> int` / `fn main(argc: int, argv: *str) -> int`

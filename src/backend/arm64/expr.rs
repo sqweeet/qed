@@ -91,6 +91,13 @@ impl Codegen {
             } => {
                 self.emit_binary(*op, lhs, rhs, *check_div_zero, slot_types);
             }
+            TExprKind::FuncRef { target_sym } => {
+                self.ins(&format!("adrp x0, {}@PAGE", target_sym));
+                self.ins(&format!("add x0, x0, {}@PAGEOFF", target_sym));
+            }
+            TExprKind::CallIndirect { callee, args } => {
+                self.emit_call_indirect(callee, args, slot_types);
+            }
             TExprKind::Call {
                 target_sym,
                 args,
@@ -668,6 +675,35 @@ impl Codegen {
         }
     }
 
+    fn emit_call_indirect(&mut self, callee: &TExpr, args: &[TExpr], slot_types: &[Type]) {
+        // Evaluate callee once and keep its address beneath the staged arguments.
+        self.emit_expr(callee, slot_types);
+        self.ins("str x0, [sp, #-16]!");
+        let mut reg_plan = Vec::with_capacity(args.len());
+        let (mut int_idx, mut flt_idx) = (0usize, 0usize);
+        for arg in args {
+            self.emit_expr(arg, slot_types);
+            if arg.ty == Type::Float {
+                self.ins("str d0, [sp, #-16]!");
+                reg_plan.push((true, flt_idx));
+                flt_idx += 1;
+            } else {
+                self.ins("str x0, [sp, #-16]!");
+                reg_plan.push((false, int_idx));
+                int_idx += 1;
+            }
+        }
+        for &(is_flt, idx) in reg_plan.iter().rev() {
+            self.ins(&format!(
+                "ldr {}{}, [sp], #16",
+                if is_flt { "d" } else { "x" },
+                idx
+            ));
+        }
+        self.ins("ldr x16, [sp], #16");
+        self.ins("blr x16");
+    }
+
     fn emit_float_op(&mut self, op: BinOp, lreg: &str, rreg: &str) {
         match op {
             BinOp::Add => self.ins(&format!("fadd d0, {}, {}", lreg, rreg)),
@@ -1054,7 +1090,7 @@ impl Codegen {
                     self.ins("bl _printf");
                     self.ins("add sp, sp, #16");
                 }
-                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Null => {
+                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. } | Type::Null => {
                     self.uses_fmt_ptr = true;
                     self.ins("sub sp, sp, #16");
                     self.ins("str x0, [sp]");

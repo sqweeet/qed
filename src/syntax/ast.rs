@@ -21,6 +21,8 @@ pub enum Type {
     Generic(Option<String>, String, Vec<Type>),
     /// Resolved enum type
     Enum(String, String),
+    /// First-class function pointer type: `fn(T1, T2) -> R`
+    Fn { params: Vec<Type>, ret: Box<Type> },
     Null,
 }
 
@@ -73,6 +75,20 @@ impl fmt::Display for Type {
             }
             Type::Enum(_, name) => write!(f, "{}", name),
             Type::Null => write!(f, "null"),
+            Type::Fn { params, ret } => {
+                write!(f, "fn(")?;
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", p)?;
+                }
+                if *ret.as_ref() == Type::Void {
+                    write!(f, ") -> void")
+                } else {
+                    write!(f, ") -> {}", ret)
+                }
+            }
         }
     }
 }
@@ -394,6 +410,10 @@ pub enum ExprKind {
         is_heap: bool,
     },
     Move(Box<Expr>),
+    CallValue {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
 }
 
 #[derive(Debug, Clone)]

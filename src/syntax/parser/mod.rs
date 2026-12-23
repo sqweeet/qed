@@ -465,6 +465,21 @@ impl<'a> Parser<'a> {
         let mut ty = if self.eat(&TokenKind::Star) {
             let inner = self.parse_type()?;
             return Ok(Type::Pointer(Box::new(inner)));
+        } else if self.eat(&TokenKind::Fn) {
+            self.expect_kind(&TokenKind::LParen, "E0207", "expected '(' after 'fn' in function type")?;
+            let mut params = Vec::new();
+            if !self.check(&TokenKind::RParen) {
+                loop {
+                    params.push(self.parse_type()?);
+                    if !self.eat(&TokenKind::Comma) || self.check(&TokenKind::RParen) {
+                        break;
+                    }
+                }
+            }
+            self.expect_kind(&TokenKind::RParen, "E0207", "expected ')' in function type")?;
+            self.expect_kind(&TokenKind::Arrow, "E0207", "expected '->' in function type")?;
+            let ret = self.parse_type()?;
+            return Ok(Type::Fn { params, ret: Box::new(ret) });
         } else {
             let name = self.expect_ident(
                 "E0207",

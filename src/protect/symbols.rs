@@ -159,6 +159,17 @@ fn rewrite_expr(expr: &mut TExpr, map: &HashMap<String, String>) {
                 rewrite_expr(r, map);
             }
         }
+        TExprKind::FuncRef { target_sym } => {
+            if let Some(new_sym) = map.get(target_sym) {
+                *target_sym = new_sym.clone();
+            }
+        }
+        TExprKind::CallIndirect { callee, args } => {
+            rewrite_expr(callee, map);
+            for a in args {
+                rewrite_expr(a, map);
+            }
+        }
         TExprKind::Unary { expr: inner, .. } | TExprKind::Cast { expr: inner, .. } => {
             rewrite_expr(inner, map);
         }

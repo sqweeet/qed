@@ -343,6 +343,16 @@ impl<'a> Parser<'a> {
                         span,
                     };
                 }
+            } else if self.check(&TokenKind::LParen) {
+                let args = self.parse_call_args()?;
+                let span = expr.span;
+                expr = Expr {
+                    kind: ExprKind::CallValue {
+                        callee: Box::new(expr),
+                        args,
+                    },
+                    span,
+                };
             } else {
                 break;
             }
