@@ -362,3 +362,44 @@ fn main() -> int {
         )
     );
 }
+
+#[test]
+fn binary_response_ownership_survives_nested_wrappers() {
+    let dir = TestDir(temp_test_dir("net_bytes_lifetime"));
+    let server = NbServer::start(|req, stream| nb_send(stream, "200 OK", &[], &req.body));
+    let entry = dir.0.join("main.qed");
+    let src = r#"import net;
+import bytes;
+
+fn post(url: str, data: u8[]) -> *net.ByteResponse {
+    return net.post_bytes(url, data, "application/octet-stream");
+}
+fn relay(url: str, data: u8[]) -> *net.ByteResponse { return post(url, data); }
+fn main() {
+    let data = [0 as u8, 255 as u8];
+    for i in 0..5 {
+        let ok = relay("http://127.0.0.1:__PORT__/echo", data);
+        let err = relay("invalid", data);
+        assert(ok.ok() && bytes.equals(ok.body, data), "echo");
+        assert(err.error == "invalid_url" && err.body.len == 0, "error response");
+    }
+}
+"#;
+    fs::write(&entry, nb_render(src, server.port, &[])).unwrap();
+    let opts = BuildOptions {
+        verify_mode: Some(VerifyMode::Strict),
+        ..Default::default()
+    };
+    let (code, _) = compile_and_run(&dir.0, "main.qed", opts);
+    assert_eq!(code, 0);
+    assert_eq!(server.requests().len(), 5);
+    #[cfg(target_os = "macos")]
+    if Path::new("/usr/bin/leaks").is_file() {
+        let out = Command::new("/usr/bin/leaks")
+            .args(["-atExit", "--"])
+            .arg(bin_path(&dir.0, "app_bin"))
+            .output().unwrap();
+        let report = String::from_utf8_lossy(&out.stdout);
+        assert!(report.contains("0 leaks for 0 total leaked bytes"), "{}", report);
+    }
+}

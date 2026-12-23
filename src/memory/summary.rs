@@ -47,8 +47,10 @@ pub(super) fn compute_summaries(program: &CheckedProgram) -> HashMap<String, FnM
         );
     }
 
-    // Fixed-point propagation (4 iterations suffices for any typical call chain)
-    for _ in 0..4 {
+    // A caller may be any number of wrappers away from the allocation.
+    // Ownership, consumption and mutation only grow. Borrowed returns are
+    // derived from ownership and the fixed function body.
+    loop {
         let prev = map.clone();
         let mut changed = false;
         for func in &program.functions {
