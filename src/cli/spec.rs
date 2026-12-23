@@ -29,6 +29,12 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 ```
 import std/fs;                          // fs.read_file(p)->str ("" on err), fs.try_read_file(p)->Result<str,IoError>, fs.write_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite
 import fs;                              // bare single-segment std fallback (local/project files win)
+import bytes;                           // binary u8[] buffers (also import std.bytes;)
+// bytes.from_str(s)->u8[], to_str(data)->Result<str,BytesError> (rejects NUL and invalid UTF-8)
+// bytes.to_hex(data)->str (lowercase), from_hex(s)->Result<u8[],BytesError> (hex pairs only)
+// bytes.slice(data,start,end)->u8[] (copy, 0 <= start <= end <= data.len), concat(a,b)->u8[], equals(a,b)->bool
+// bytes.read_file(path)->Result<u8[],BytesError>, write_file(path,data)->bool (binary, overwrite)
+// BytesError = Nul | InvalidUtf8 | InvalidHex | OpenFailed | ReadFailed
 import net; import url; import json;    // short std modules -> std/net.qed, std/url.qed, std/json.qed
 import std.str as s;                    // s.len(s)->int, s.equals(a,b)->bool, s.byte_at(s,i)->u8, s.concat/slice/trim (owned), s.starts_with, s.contains, s.to_int, s.to_float, s.parse_int(str)->Result<int,ParseError>
 import std/option { Option };           // enum Option<T> { None, Some(T) }

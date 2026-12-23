@@ -1,0 +1,28 @@
+// A two-byte binary header followed by a UTF-8 message.
+import bytes;
+import result { Result };
+
+fn main() -> int {
+    let header = [0 as u8, 255 as u8];
+    let payload = bytes.from_str("QED");
+    let packet = bytes.concat(header, payload);
+    let hex = bytes.to_hex(packet);
+    println("packet", hex);
+
+    match bytes.from_hex(hex) {
+        Result.Err(e) => { return 1; }
+        Result.Ok(data) => {
+            if data.len < 2 { return 2; }
+            let prefix = bytes.slice(data, 0, 2);
+            if !bytes.equals(prefix, header) { return 3; }
+
+            // Only the payload is text. The header contains a zero byte.
+            let body = bytes.slice(data, 2, data.len);
+            match bytes.to_str(body) {
+                Result.Err(e) => { return 4; }
+                Result.Ok(text) => { println("message", text); }
+            }
+        }
+    }
+    return 0;
+}

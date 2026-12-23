@@ -5300,3 +5300,6 @@ fn main() {
     assert_eq!(out, "true true true true\ntrue true true true\n");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[path = "integration/bytes.rs"]
+mod bytes;

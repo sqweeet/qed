@@ -516,6 +516,7 @@ extern "exit" fn c_exit(code: i32);
 | **`std/math`** | `PI: float`, `E: float`, `sqrt(x: float) -> float`, `sin`, `cos`, `exp`, `log`, `pow(x, y)`, `fabs`, `floor`, `ceil`, `abs_i(x: int) -> int`, `min_i(a: int, b: int) -> int`, `max_i(a: int, b: int) -> int`, `clamp_i(x: int, lo: int, hi: int) -> int` |
 | **`std/option`** | `enum Option<T> { None, Some(T) }` |
 | **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` |
+| **`std/bytes`** | [Binary data](#binary-data) on `u8[]` with `from_str`, `to_str`, `from_hex`, `to_hex`, `slice`, `concat`, `equals`, `read_file` and `write_file`. |
 | **`std/map`** | `Map<K, V>`, `new_map<K, V>() -> *Map<K,V>` with `len`, `insert(own k, own v) -> bool`, `get(k) -> Option<V>`, `contains(k) -> bool`, `remove(k) -> bool`, `clear()`. Open addressing (power-of-two capacity, empty/live/deleted states, 70–75% growth rehashing only live entries); keys supported: `int`, `u8`, `bool`, ordinary enum, `str` (content-hashed/compared, copied on insert, independent copies returned for string values); float and data-enum keys are rejected (`E0301`). |
 | **`std/set`** | `Set<T>`, `new_set<T>() -> *Set<T>` backed by `Map<T, bool>` with `len`, `insert(own k) -> bool`, `contains(k) -> bool`, `remove(k) -> bool`, `clear()`. |
 | **`std/str`** | `len(s: str) -> int`, `equals(a: str, b: str) -> bool`, `byte_at(s: str, i: int) -> u8`, `concat(a: str, b: str) -> str` *(owned)*, `slice(s: str, start: int, end: int) -> str` *(owned)*, `trim(s: str) -> str` *(owned)*, `starts_with(s: str, prefix: str) -> bool`, `contains(s: str, needle: str) -> bool`, `to_int(s: str) -> int`, `to_float(s: str) -> float`, `parse_int(s: str) -> Result<int, ParseError>` *(Empty/Invalid/Overflow, strict-checked bounds before multiplication)* |
@@ -531,6 +532,43 @@ extern "exit" fn c_exit(code: i32);
 Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqrt`, `sin`, etc.), pass `-lm` or add `libs = ["m"]` in `qed.toml`.
 
 **libcurl dependency for `std/net`:** linking a program that resolves the standard `std/net` module requires system libcurl development headers (`curl/curl.h`) and library (`-lcurl`): supplied by the macOS SDK/Xcode Command Line Tools on macOS, `libcurl4-openssl-dev` / `libcurl-devel` on Linux, and the matching MinGW-w64 libcurl package on Windows. `qedc verify`/`qedc asm` and programs that do not use `std/net` never require libcurl. Missing headers/library produce `E0502` with a platform hint. DNS resolution and TLS trust use the platform libcurl backend; certificate and hostname verification are always enabled (no insecure/downgrade switch, no localhost exception). `QED_NET_CA_FILE` may point at an explicit CA file via `CURLOPT_CAINFO`; an explicitly set but unreadable file reports `tls`. The system trust store is never modified. DNS behavior/timeouts follow the linked libcurl build and system resolver.
+
+### Binary data
+
+`import bytes;` and `import std.bytes;` expose the same functions on ordinary `u8[]` buffers. All functions borrow their inputs. Each returned buffer or string owns its storage. Use `match` to inspect a result or `match move` to take ownership of its contents.
+
+```qed
+import bytes;
+import result { Result };
+
+fn main() -> int {
+    let input = bytes.read_file("input.bin");
+    match input {
+        Result.Ok(data) => {
+            let hex = bytes.to_hex(data);
+            println(data.len, hex);
+            if !bytes.write_file("copy.bin", data) { return 2; }
+        }
+        Result.Err(e) => { return 1; }
+    }
+    return 0;
+}
+```
+
+| Call | Result |
+| --- | --- |
+| `bytes.from_str(s)` | A copy of the UTF-8 bytes in `s`, excluding the terminating zero. |
+| `bytes.to_str(data)` | `Result<str, BytesError>`. A zero anywhere gives `Nul`. Otherwise malformed UTF-8 gives `InvalidUtf8`. |
+| `bytes.to_hex(data)` | A lowercase string with two hex digits per byte, including leading zeros. |
+| `bytes.from_hex(s)` | `Result<u8[], BytesError>`. Accepts pairs of hex digits in either case. An odd digit count, whitespace, a `0x` prefix or a non-hex digit gives `InvalidHex`. |
+| `bytes.slice(data, start, end)` | A copy of the bytes from `start` up to but excluding `end`. Requires `0 <= start <= end <= data.len`. |
+| `bytes.concat(a, b)` | A new buffer containing all bytes of `a` followed by all bytes of `b`. |
+| `bytes.equals(a, b)` | `true` if the lengths and all bytes match. |
+| `bytes.read_file(path)` | `Result<u8[], BytesError>`. Reads a seekable file into memory in binary mode. Errors are `OpenFailed` or `ReadFailed`. |
+| `bytes.write_file(path, data)` | Creates or truncates the file in binary mode and returns `true` on success. A failed write can leave a partial file. |
+
+Empty buffers, empty strings and empty files are valid. Use `data.len` for the byte count, including any zeros.
+The verifier tracks `end - start` as the length of a slice and `a.len + b.len` as the length of a concatenation.
 
 ---
 

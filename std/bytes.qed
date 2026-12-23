@@ -1,0 +1,212 @@
+// QED Standard Library: safe byte slices (u8[]) and binary helpers.
+
+import std.result { Result };
+import std.utf8;
+import std.fs { fopen, fclose, fseek, ftell, fread, fwrite, SEEK_SET, SEEK_END };
+
+enum BytesError { Nul, InvalidUtf8, InvalidHex, OpenFailed, ReadFailed }
+
+extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
+extern fn memcmp(a: ptr, b: ptr, n: int) -> i32;
+extern fn memchr(buf: ptr, c: i32, n: int) -> ptr;
+extern fn ferror(file: ptr) -> i32;
+extern fn fgetc(file: ptr) -> i32;
+
+const MAX_LEN: int = 9223372036854775807;
+
+fn hex_val(c: int) -> int {
+    if c >= '0' && c <= '9' {
+        return c - '0';
+    }
+    if c >= 'a' && c <= 'f' {
+        return c - 'a' + 10;
+    }
+    if c >= 'A' && c <= 'F' {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+fn hex_char(d: int) -> u8 {
+    if d < 10 {
+        return ('0' + d) as u8;
+    }
+    return ('a' + d - 10) as u8;
+}
+
+fn from_str(s: str) -> u8[] {
+    if s == null {
+        return make u8[0];
+    }
+    let n = s.len;
+    let buf = make u8[n];
+    if n > 0 {
+        memcpy(buf.ptr, s as ptr, n);
+    }
+    return buf;
+}
+
+fn to_str(data: u8[]) -> Result<str, BytesError> {
+    let n = data.len;
+    // QED strings end at the first zero. Reject truncation before decoding.
+    if n > 0 && memchr(data.ptr, 0, n) != null {
+        return Result.Err(BytesError.Nul);
+    }
+    if !utf8.is_valid(data.ptr, n) {
+        return Result.Err(BytesError.InvalidUtf8);
+    }
+    assert(n < MAX_LEN, "bytes.to_str length overflow");
+    let buf = new u8[n + 1];
+    if n > 0 {
+        memcpy(buf as ptr, data.ptr, n);
+    }
+    buf[n] = 0 as u8;
+    return Result.Ok(buf as str);
+}
+
+fn to_hex(data: u8[]) -> str {
+    let n = data.len;
+    assert(n <= 4611686018427387903, "bytes.to_hex length overflow");
+    let total = n * 2 + 1;
+    let buf = new u8[total];
+    let i = 0;
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        let b = data[i] as int;
+        buf[i * 2] = hex_char(b / 16);
+        buf[i * 2 + 1] = hex_char(b % 16);
+        i += 1;
+    }
+    buf[n * 2] = 0 as u8;
+    return buf as str;
+}
+
+fn from_hex(s: str) -> Result<u8[], BytesError> {
+    if s == null {
+        return Result.Ok(make u8[0]);
+    }
+    let n = s.len;
+    if n % 2 != 0 {
+        return Result.Err(BytesError.InvalidHex);
+    }
+    let out_len = n / 2;
+    if out_len < 0 {
+        return Result.Err(BytesError.InvalidHex);
+    }
+    let buf = make u8[out_len];
+    let dst = buf.ptr;
+    let src = s as *u8;
+    let o = 0;
+    while o < out_len
+        invariant o >= 0 && o <= out_len
+    {
+        let hi = hex_val(src[o * 2] as int);
+        let lo = hex_val(src[o * 2 + 1] as int);
+        if hi < 0 || lo < 0 {
+            return Result.Err(BytesError.InvalidHex);
+        }
+        dst[o] = (hi * 16 + lo) as u8;
+        o += 1;
+    }
+    return Result.Ok(buf);
+}
+
+fn slice(data: u8[], start: int, end: int) -> u8[]
+    requires start >= 0 && start <= end && end <= data.len
+    ensures result.len == end - start
+{
+    let count = end - start;
+    let buf = make u8[count];
+    let dst = buf.ptr;
+    let i = 0;
+    while i < count
+        invariant i >= 0 && i <= count
+    {
+        dst[i] = data[start + i];
+        i += 1;
+    }
+    return buf;
+}
+
+fn concat(a: u8[], b: u8[]) -> u8[]
+    ensures result.len == a.len + b.len
+{
+    let la = a.len;
+    let lb = b.len;
+    assert(la <= MAX_LEN - lb, "bytes.concat length overflow");
+    let total = la + lb;
+    let buf = make u8[total];
+    let dst = buf.ptr;
+    if la > 0 {
+        memcpy(dst, a.ptr, la);
+    }
+    let j = 0;
+    while j < lb
+        invariant j >= 0 && j <= lb
+    {
+        dst[la + j] = b[j];
+        j += 1;
+    }
+    return buf;
+}
+
+fn equals(a: u8[], b: u8[]) -> bool {
+    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);
+}
+
+fn read_file(path: str) -> Result<u8[], BytesError> {
+    if path == null {
+        return Result.Err(BytesError.OpenFailed);
+    }
+    let f = fopen(path, "rb");
+    if f == null {
+        return Result.Err(BytesError.OpenFailed);
+    }
+    if fseek(f, 0, SEEK_END) != 0 {
+        fclose(f);
+        return Result.Err(BytesError.ReadFailed);
+    }
+    let size = ftell(f);
+    if size < 0 || fseek(f, 0, SEEK_SET) != 0 {
+        fclose(f);
+        return Result.Err(BytesError.ReadFailed);
+    }
+    let buf = make u8[size];
+    if size > 0 && buf.ptr == null {
+        fclose(f);
+        return Result.Err(BytesError.ReadFailed);
+    }
+    let n = 0;
+    if size > 0 {
+        n = fread(buf.ptr, 1, size, f);
+    }
+    // Check EOF even for an empty file. An unreadable directory or a file
+    // that grew after ftell must not be reported as a successful short read.
+    let extra = fgetc(f);
+    let read_err = ferror(f);
+    let closed = fclose(f);
+    if n != size || extra >= 0 || read_err != 0 || closed != 0 {
+        return Result.Err(BytesError.ReadFailed);
+    }
+    return Result.Ok(buf);
+}
+
+fn write_file(path: str, data: u8[]) -> bool {
+    if path == null {
+        return false;
+    }
+    let f = fopen(path, "wb");
+    if f == null {
+        return false;
+    }
+    let n = data.len;
+    let written = 0;
+    if n > 0 {
+        written = fwrite(data.ptr, 1, n, f);
+    }
+    let write_err = ferror(f);
+    // fclose flushes buffered output, so check its result even on a full write.
+    let closed = fclose(f);
+    return written == n && write_err == 0 && closed == 0;
+}

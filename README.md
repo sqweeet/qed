@@ -86,6 +86,22 @@ import std.math as explicit_std; // explicit standard module
 import utils;
 ```
 
+## Binary data
+
+Use `import bytes;` for binary files, hex and UTF-8 conversions. A buffer is a regular `u8[]`, so a zero byte counts toward its length.
+
+```qed
+import bytes;
+
+fn main() {
+    let data = [0 as u8, 255 as u8, 65 as u8];
+    let hex = bytes.to_hex(data);
+    println(data.len, hex);  // 3 00ff41
+}
+```
+
+Run [the bytes example](examples/bytes/main.qed) with `qedc run examples/bytes/main.qed --strict`. See the [binary data guide](GUIDE.md#binary-data) for file I/O and error handling.
+
 ## HTTP, URL and JSON
 
 Synchronous textual HTTP(S) is in `std/net` (backed by the system libcurl through a small built-in C adapter); `url` and `json` work without libcurl:
@@ -158,7 +174,7 @@ Targets (`--target`): `arm64-macos`, `x86_64-linux`, `x86_64-windows` (`win64`).
 - **Zero-GC Memory** — lexical RAII auto-drop, `own` fields/params, `move`, `defer`, O(1) `arena` bump allocator, static UAF/double-free/escape checks.
 - **Direct C FFI** — `extern fn`, direct `.c` file linking, `-l<lib>` / `-framework <Name>`.
 - **Release Hardening (`--safe`)** — control-flow flattening, opaque predicates, MBA constants, encrypted strings, symbol stripping, stack/heap zeroing.
-- **Standard Library** — `std/math`, `std/str`, `std/fs`, `std/os`, `std/io`, `std/vec` (`Vec<T>`), `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
+- **Standard Library** — `std/math`, `std/str`, `std/bytes`, `std/fs`, `std/os`, `std/io`, `std/vec` (`Vec<T>`), `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
 - **LLM Tooling** — `qedc spec` and structured `--json` diagnostics (`code`, `file`, `line`, `col`, `hint`, `counterexample`).
 
 ## Documentation
