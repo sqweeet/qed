@@ -1,0 +1,27 @@
+// Short POST example: json.quote safely embeds an untrusted string.
+import net;
+import json;
+
+fn main(argc: int, argv: *str) -> int {
+    if argc < 2 {
+        println("Usage: web_client_post <url> [name]");
+        return 2;
+    }
+    let name = "guest";
+    if argc >= 3 && argv[2] != null {
+        name = argv[2];
+    }
+    let quoted = json.quote(name);
+    let payload = "{\"name\":" + quoted + "}";
+    let r = net.post_json(argv[1], payload);
+    if !r.ok() {
+        if r.status >= 300 {
+            println("HTTP error:", r.status, r.body);
+        } else {
+            println("transport error:", r.error);
+        }
+        return 1;
+    }
+    println(r.body);
+    return 0;
+}

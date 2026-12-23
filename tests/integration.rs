@@ -4827,3 +4827,260 @@ fn main() {{
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_std_net_sequential_100_requests_nolen_and_post_no_retry() {
+    let dir = temp_test_dir("std_net_load");
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let mut count = 0usize;
+        for stream in listener.incoming().take(101) {
+            let mut s = stream.unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            loop {
+                let n = s.read(&mut tmp).unwrap_or(0);
+                if n == 0 { break; }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") { break; }
+            }
+            let req = String::from_utf8_lossy(&buf);
+            let path = req.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
+            let resp = if path == "/nolen" {
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nrawbody".to_string()
+            } else if path == "/ok" {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    .to_string()
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing"
+                    .to_string()
+            };
+            let _ = s.write_all(resp.as_bytes());
+            count += 1;
+        }
+        let _ = tx.send(count);
+    });
+    fs::write(
+        dir.join("load.qed"),
+        format!(
+            r#"import net;
+fn main() {{
+    let base = "http://127.0.0.1:{port}";
+    let n = net.get(base + "/nolen");
+    println(n.ok(), n.status, n.body);
+    let okurl = base + "/ok";
+    let badurl = base + "/missing";
+    let oks = 0;
+    let bads = 0;
+    for i in 0..50 {{
+        let a = net.get(okurl);
+        if a.status == 200 && a.body == "ok" && a.error.len == 0 {{
+            oks += 1;
+        }}
+        let b = net.get(badurl);
+        if b.status == 404 && b.body == "missing" && b.error.len == 0 {{
+            bads += 1;
+        }}
+    }}
+    println(oks, bads);
+}}
+"#,
+            port = port
+        ),
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "load.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "true 200 rawbody\n50 50\n");
+    let seen = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    server.join().unwrap();
+    assert_eq!(seen, 101, "expected exactly 101 sequential GETs");
+
+    // A truncated POST response must not be retried automatically.
+    let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port2 = listener2.local_addr().unwrap().port();
+    let (tx2, rx2) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut requests = 0usize;
+        if let Some(Ok(mut s)) = listener2.incoming().next() {
+            requests += 1;
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            loop {
+                let n = s.read(&mut tmp).unwrap_or(0);
+                if n == 0 { break; }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") { break; }
+            }
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort",
+            );
+        }
+        let _ = listener2.set_nonblocking(true);
+        let mut retried = false;
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(400) {
+            match listener2.accept() {
+                Ok((_s, _)) => {
+                    retried = true;
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = tx2.send((requests, retried));
+    });
+    fs::write(
+        dir.join("post_short.qed"),
+        format!(
+            "import net;\nfn main() {{ let r = net.post_json(\"http://127.0.0.1:{}/echo\", \"{{\\\"a\\\":1}}\"); println(r.ok(), r.status, r.error); }}\n",
+            port2
+        ),
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "post_short.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "false 0 network\n");
+    let (requests, retried) = rx2.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(requests, 1, "POST must be sent exactly once");
+    assert!(!retried, "POST must not be retried after failure");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_stdlib_net_json_url_leak_balance() {
+    let dir = temp_test_dir("std_net_json_leaks");
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(6) {
+            let mut s = stream.unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            loop {
+                let n = s.read(&mut tmp).unwrap_or(0);
+                if n == 0 { break; }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    let need = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                    while buf.len() < head_end + need {
+                        let m = s.read(&mut tmp).unwrap_or(0);
+                        if m == 0 { break; }
+                        buf.extend_from_slice(&tmp[..m]);
+                    }
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&buf);
+            let path = req.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
+            let (status, body): (&str, &str) = if path == "/profile" {
+                ("200 OK", "{\"users\":[{\"name\":\"Аня\"}]}")
+            } else if path == "/echo" {
+                ("200 OK", "{\"ok\":true}")
+            } else {
+                ("404 Not Found", "missing")
+            };
+            let resp = format!(
+                "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                status,
+                body.as_bytes().len(),
+                body
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    fs::write(
+        dir.join("leaks.qed"),
+        format!(
+            r#"import net;
+import url;
+import json;
+import std.result {{ Result }};
+fn main() {{
+    let base = "http://127.0.0.1:{port}";
+    let enc = url.encode("Москва/мир +&");
+    let dec = url.decode("%D0%AF");
+    match move dec {{
+        Result.Ok(x) => {{ let n = x.len; }}
+        Result.Err(e) => {{ }}
+    }}
+    let baddec = url.decode("%FF");
+    match move baddec {{
+        Result.Ok(x) => {{ let n = x.len; }}
+        Result.Err(e) => {{ }}
+    }}
+    let ep = url.param(base + "/profile", "q", "я +&");
+    let r = net.get(base + "/profile");
+    let d = json.parse(r.body);
+    let s = d.text("/users/0/name", "?");
+    let miss = d.text("/nope", "fallback");
+    let bad = json.parse("{{\"a\":1,\"a\":2}}");
+    let bt = bad.text("", "x");
+    let r2 = net.get(base + "/missing");
+    let r3 = net.post_json(base + "/echo", "{{\"a\":1}}");
+    let r4 = net.get("ftp://bad/");
+    println(s, miss, bt, r.ok(), r2.status, r3.status, r4.error, enc.len);
+}}
+"#,
+            port = port
+        ),
+    )
+    .unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/usr/bin/leaks").is_file() {
+            for (name, opts) in [
+                ("default", BuildOptions::default()),
+                (
+                    "safe",
+                    BuildOptions {
+                        protect: ProtectConfig {
+                            enabled: true,
+                            seed: Some(7),
+                        },
+                        ..Default::default()
+                    },
+                ),
+            ] {
+                let bin = bin_path(&dir, &format!("leak_{}", name));
+                qed::compile_to_binary(&dir.join("leaks.qed"), &bin, &opts)
+                    .unwrap_or_else(|e| panic!("compile {} leaks binary: {}", name, e));
+                let out = Command::new("/usr/bin/leaks")
+                    .arg("-atExit")
+                    .arg("--")
+                    .arg(&bin)
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    text.contains("0 leaks for 0 total leaked bytes"),
+                    "leak report ({}):\n{}",
+                    name,
+                    text
+                );
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

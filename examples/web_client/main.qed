@@ -1,0 +1,33 @@
+// Small synchronous HTTP GET + JSON Pointer example using short std imports.
+import net;
+import url;
+import json;
+
+fn main(argc: int, argv: *str) -> int {
+    if argc < 2 {
+        println("Usage: web_client <url>");
+        return 2;
+    }
+    let endpoint = url.param(argv[1], "q", "qed");
+    let r = net.get(endpoint);
+    if !r.ok() {
+        if r.status >= 300 {
+            println("HTTP error:", r.status, r.body);
+        } else {
+            println("transport error:", r.error);
+        }
+        return 1;
+    }
+    let doc = json.parse(r.body);
+    if !doc.ok() {
+        println("JSON error:", doc.error);
+        return 1;
+    }
+    if !doc.has("/users/0/name") {
+        println("missing field: /users/0/name");
+        return 1;
+    }
+    let name = doc.text("/users/0/name", "");
+    println(name);
+    return 0;
+}

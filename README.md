@@ -39,7 +39,7 @@ qedc build
 Example (`src/main.qed`):
 
 ```qed
-import std.math { clamp_i };
+import math { clamp_i }; // bare single-segment std import (local files win)
 
 fn sum(arr: int[]) -> int {
     let total = 0;
@@ -76,13 +76,66 @@ utils = { path = "../utils" }
 # lib = { git = "https://github.com/user/repo.git", rev = "main" }
 ```
 
-Imports support `/` or `.`, aliases, selective symbol imports, `src/`-root paths, and `[dependencies]`:
+Imports support `/` or `.`, aliases, selective symbol imports, `src/`-root paths, and `[dependencies]`. Standard-library modules can be imported with the explicit `std.`/`std/` form or with a short single-segment name; local/project modules take precedence and explicit `std.*` always selects the standard module:
 
 ```qed
-import std/vec { Vec, new_vec };
-import std.math as m;
+import math; import math { clamp_i }; import math as m;
+import vec { Vec, new_vec };
+import net; import url; import json;
+import std.math as explicit_std; // explicit standard module
 import utils;
 ```
+
+## HTTP, URL and JSON
+
+Synchronous textual HTTP(S) is in `std/net` (backed by the system libcurl through a small built-in C adapter); `url` and `json` work without libcurl:
+
+```qed
+import net;
+import url;
+import json;
+
+fn main(argc: int, argv: *str) -> int {
+    if argc < 2 { return 2; }
+    let endpoint = url.param(argv[1], "q", "чай с мятой");
+    let r = net.get(endpoint);
+    if !r.ok() {
+        println(r.status, r.error);
+        return 1;
+    }
+    let doc = json.parse(r.body);
+    if !doc.ok() {
+        println(doc.error);
+        return 1;
+    }
+    let name = doc.text("/users/0/name", "no results");
+    println(name);
+    return 0;
+}
+```
+
+POST with a safely quoted untrusted string:
+
+```qed
+import net;
+import json;
+
+fn post_name(endpoint: str, untrusted: str) -> int {
+    let quoted = json.quote(untrusted);
+    let payload = "{\"name\":" + quoted + "}";
+    let r = net.post_json(endpoint, payload);
+    if !r.ok() {
+        println(r.status, r.error);
+        return 1;
+    }
+    println(r.body);
+    return 0;
+}
+```
+
+- `url.encode`, `url.decode`, `url.param`; `json.parse`, `Document` JSON Pointer getters (`has`, `is_null`, `length`, `text`, `integer`, `number`, `boolean`), `json.quote`.
+- Programs resolving the canonical `std/net` automatically link the built-in adapter and `-lcurl`; no manual C file or linker flag is required. `qedc verify`/`asm` and programs without `std/net` do not need libcurl. TLS verification is always on; `QED_NET_CA_FILE` may select an explicit CA file. Missing libcurl headers/library gives `E0502` with a platform hint.
+- See [`examples/web_client/main.qed`](examples/web_client/main.qed) and [`examples/web_client/post.qed`](examples/web_client/post.qed).
 
 ## CLI
 
@@ -105,7 +158,7 @@ Targets (`--target`): `arm64-macos`, `x86_64-linux`, `x86_64-windows` (`win64`).
 - **Zero-GC Memory** — lexical RAII auto-drop, `own` fields/params, `move`, `defer`, O(1) `arena` bump allocator, static UAF/double-free/escape checks.
 - **Direct C FFI** — `extern fn`, direct `.c` file linking, `-l<lib>` / `-framework <Name>`.
 - **Release Hardening (`--safe`)** — control-flow flattening, opaque predicates, MBA constants, encrypted strings, symbol stripping, stack/heap zeroing.
-- **Standard Library** — `std/math`, `std/str`, `std/fs`, `std/os`, `std/io`, `std/vec` (`Vec<T>`).
+- **Standard Library** — `std/math`, `std/str`, `std/fs`, `std/os`, `std/io`, `std/vec` (`Vec<T>`), `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
 - **LLM Tooling** — `qedc spec` and structured `--json` diagnostics (`code`, `file`, `line`, `col`, `hint`, `counterexample`).
 
 ## Documentation
