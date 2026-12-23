@@ -3745,3 +3745,117 @@ fn main() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_short_circuit_reachable_unknown_rhs_stays_unknown() {
+    let dir = temp_test_dir("recheck_a");
+    let programs = [
+        (
+            "and_false.qed",
+            r#"
+fn main() {
+    let a = [false];
+    prove(true && a[0]);
+    println(true && a[0]);
+}
+"#,
+        ),
+        (
+            "or_not_false.qed",
+            r#"
+fn main() {
+    let a = [true];
+    prove(!(false || a[0]));
+    println(!(false || a[0]));
+}
+"#,
+        ),
+    ];
+    for (name, src) in programs {
+        fs::write(dir.join(name), src).unwrap();
+        let err = qed::verify_file(&dir.join(name), VerifyMode::Strict, true)
+            .expect_err("unknown reachable RHS must not be treated as neutral");
+        assert_eq!(err.code, "E0400", "case {}: {:?}", name, err);
+        assert_eq_span_line(&err, 4);
+        // Hybrid must emit a real runtime check, not a proof.
+        let rep = qed::verify_file(&dir.join(name), VerifyMode::Hybrid, true).unwrap();
+        assert!(rep.runtime_count() >= 1, "case {}: {:?}", name, rep.obligations);
+        assert_eq!(rep.disproven_count(), 0);
+        let (code, out) = compile_and_run(&dir, name, BuildOptions::default());
+        assert_ne!(code, 0, "case {} should trap before printing", name);
+        assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "case {} output: {:?}", name, out);
+        assert!(!out.contains("\nfalse\n"), "case {} printed after failed prove: {:?}", name, out);
+    }
+
+    // True array element is still unknown to the prover in strict mode, but the
+    // Hybrid runtime check passes and the real value is printed.
+    fs::write(
+        dir.join("and_true.qed"),
+        "fn main() { let a = [true]; prove(true && a[0]); println(true && a[0]); }\n",
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("and_true.qed"), VerifyMode::Strict, true)
+        .expect_err("array element remains abstract in strict mode");
+    assert_eq!(err.code, "E0400");
+    let (code, out) = compile_and_run(&dir, "and_true.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "true\n");
+
+    // Nested negation and runtime calls in the reachable RHS.
+    fs::write(
+        dir.join("call_rhs.qed"),
+        r#"
+fn side(p: *int) -> bool {
+    p[0] += 1;
+    return false;
+}
+fn main() {
+    let p = new int[1];
+    prove(true && side(p));
+    println(p[0]);
+}
+"#,
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("call_rhs.qed"), VerifyMode::Strict, true)
+        .expect_err("call in reachable RHS is unknown");
+    assert_eq!(err.code, "E0400");
+    let rep = qed::verify_file(&dir.join("call_rhs.qed"), VerifyMode::Hybrid, true).unwrap();
+    assert!(rep.runtime_count() >= 1);
+    let (code, out) = compile_and_run(&dir, "call_rhs.qed", BuildOptions::default());
+    assert_ne!(code, 0);
+    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "trap output: {:?}", out);
+    assert!(!out.contains("\n1\n"), "println must not execute after failed runtime prove: {:?}", out);
+
+    fs::write(
+        dir.join("nested_true.qed"),
+        r#"
+fn main() {
+    let a = [true];
+    println(!(false || a[0]), false || a[0]);
+}
+"#,
+    )
+    .unwrap();
+    let (code, out) = compile_and_run(&dir, "nested_true.qed", BuildOptions::default());
+    assert_eq!(code, 0);
+    assert_eq!(out, "false true\n");
+
+    // Pure contract expressions must also keep reachable RHS uncertainty.
+    fs::write(
+        dir.join("pure_contract.qed"),
+        r#"
+fn f(a: int[]) -> int requires true && a[0] > 0 { return 0; }
+fn main() { let a = [1]; println(f(a)); }
+"#,
+    )
+    .unwrap();
+    let err = qed::verify_file(&dir.join("pure_contract.qed"), VerifyMode::Strict, true)
+        .expect_err("unknown pure contract condition must fail strict");
+    assert_eq!(err.code, "E0402");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn assert_eq_span_line(err: &qed::diagnostics::CompileError, line: usize) {
+    assert_eq!(err.span.map(|s| s.line), Some(line), "span: {:?}", err.span);
+}

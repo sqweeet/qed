@@ -312,13 +312,10 @@ impl<'a> FnVerifier<'a> {
                     let rv = self.eval_expr(rhs, &mut rhs_state)?;
                     match rv {
                         SymVal::Bool(f) => f,
-                        _ => {
-                            if is_and {
-                                Form::True
-                            } else {
-                                Form::False
-                            }
-                        }
+                        // Reachable RHS with an unknown/non-boolean value keeps
+                        // uncertainty; neutral elements are only valid when the
+                        // RHS is provably skipped (unreachable).
+                        _ => Form::Opaque,
                     }
                 } else if is_and {
                     Form::True
