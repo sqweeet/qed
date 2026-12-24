@@ -3,6 +3,7 @@ pub const QED_LLM_SPEC: &str = r#"# QED Language Specification v0.2 (LLM Referen
 QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems language compiling natively to **ARM64 macOS**, **x86_64 Linux**, and **x86_64 Windows** (`--target arm64-macos | x86_64-linux | x86_64-windows`, aliases `win64` / `windows` / `x64-windows`, auto-detected by default) with built-in **formal verification** (`requires`, `ensures`, `invariant`, `prove`, slice bounds proofs), **direct C FFI** (`extern fn`), a **standard library (`std/`)**, and **release hardening (`--safe`)**.
 
 ## 1. CLI Commands & Projects (`qed.toml`)
+- `qedc --version` / `qedc -V` — Print the compiler version.
 - `qedc new <name> [--lib]` / `qedc init [--lib]` — Scaffold a new QED application or library with `qed.toml` and `src/main.qed` (or `src/lib.qed`).
 - `qedc verify [file.qed] [--strict] [--json]` — Type-check & formally verify contracts/proofs/bounds.
 - `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--json]`

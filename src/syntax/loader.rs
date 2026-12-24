@@ -310,8 +310,10 @@ fn find_std_file(rel_with_std_prefix: &str) -> Option<PathBuf> {
         return Some(cwd_cand);
     }
 
-    // 3. Walk up from `current_exe()` (finds repo `std/` when running `target/release/qedc` or `cargo test`)
+    // 3. Walk up from the installed executable. On macOS current_exe()
+    // can return the launcher symlink instead of the binary next to std/.
     if let Ok(exe) = std::env::current_exe() {
+        let exe = exe.canonicalize().unwrap_or(exe);
         let mut cur = exe.parent();
         while let Some(dir) = cur {
             let cand = dir.join(rel_with_std_prefix);

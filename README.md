@@ -6,21 +6,41 @@ A statically typed, C-compatible systems programming language with built-in form
 
 ## Install
 
-Requires Rust (`rustc >= 1.75`) and a system C linker (`clang` on macOS, `cc`/`gcc` on Linux, MinGW-w64 `gcc` on Windows).
+### Apple Silicon macOS and x86_64 Linux (glibc)
 
-```bash
+```sh
+curl -fsSL https://github.com/sqweeet/qed/releases/latest/download/install.sh | sh
+```
+
+Open a new terminal or run `export PATH="$HOME/.qed/bin:$PATH"` in the current one. Check the installation with `qedc --version`.
+
+The [installer](scripts/install.sh) downloads a prebuilt compiler and its matching `std/`, checks the archive against the SHA-256 digest embedded in the release script, then verifies a small QED program before switching `~/.qed/bin/qedc`. It runs without Rust or sudo. Re-run the command to update. To review a specific installer first and leave your shell profile alone, run the following commands one at a time.
+
+```sh
+curl -fsSL https://github.com/sqweeet/qed/releases/download/v0.2.0/install.sh -o install.sh
+less install.sh
+sh install.sh --no-modify-path
+```
+
+The default setup adds a PATH line to your Zsh, Bash or sh profile when needed. For Fish, run `fish_add_path "$HOME/.qed/bin"`. To uninstall, remove the QED profile entry, the `~/.qed/bin/qedc` symlink and the corresponding directories in `~/.qed/versions/`.
+
+### Windows x86_64
+
+Extract [qed-x86_64-windows.zip](https://github.com/sqweeet/qed/releases/latest/download/qed-x86_64-windows.zip) and add the extracted directory to PATH. Keep `std` beside `qedc.exe`. [GitHub Releases](https://github.com/sqweeet/qed/releases/latest) also provides the macOS and Linux archives and `SHA256SUMS`.
+
+### Native tools and building from source
+
+To link and run QED programs, install Xcode Command Line Tools on macOS, `cc` on Linux (e.g. `build-essential` on Ubuntu), or MinGW-w64 GCC on Windows (MSYS2 UCRT64). The compiler can verify programs without a linker.
+
+For a source build, install stable Rust and run
+
+```sh
 git clone https://github.com/sqweeet/qed.git
 cd qed
 cargo build --release
 ```
 
 The compiler binary is built at `./target/release/qedc` (or `target\release\qedc.exe` on Windows).
-
-Optional global install (macOS / Linux):
-
-```bash
-ln -sf "$(pwd)/target/release/qedc" /usr/local/bin/qedc
-```
 
 The integration tests need libcurl headers and libraries. Use `libcurl4-openssl-dev` on Ubuntu or `mingw-w64-ucrt-x86_64-curl` with MSYS2 UCRT64 on Windows. The macOS SDK includes libcurl.
 

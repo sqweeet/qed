@@ -71,6 +71,7 @@ pub fn run() {
     }
 
     match args[0].as_str() {
+        "--version" | "-V" => stdout(concat!("qedc ", env!("CARGO_PKG_VERSION"), "\n")),
         "spec" => stdout(spec::QED_LLM_SPEC),
         "new" => cmd_new(&args[1..]),
         "init" => cmd_init(&args[1..]),
@@ -92,6 +93,7 @@ fn print_usage() {
     eprintln!("qedc - QED programming language compiler & formal verifier (ARM64 macOS / x86_64 Linux / x86_64 Windows)");
     eprintln!();
     eprintln!("Usage:");
+    eprintln!("  qedc --version | -V  (prints compiler version)");
     eprintln!("  qedc new    <name> [--lib]");
     eprintln!("  qedc init   [--lib]");
     eprintln!("  qedc verify [file.qed] [--strict] [--json]");

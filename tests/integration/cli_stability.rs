@@ -16,6 +16,18 @@ fn expect_json_error(result: std::process::Output, code: &str) {
 }
 
 #[test]
+fn version_flags_print_only_the_package_version() {
+    let dir = TestDir(temp_test_dir("cli_version"));
+    let expected = format!("qedc {}\n", env!("CARGO_PKG_VERSION"));
+    for flag in ["--version", "-V"] {
+        let output = cli(&dir).arg(flag).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes(), "{flag}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}
+
+#[test]
 fn command_line_errors_obey_json_and_never_panic() {
     let dir = TestDir(temp_test_dir("bad_cli"));
     for args in [
@@ -133,4 +145,32 @@ fn failed_rebuild_preserves_previous_executable_and_cleans_temporary_files() {
     for e in fs::read_dir(&dir.0).unwrap() {
         assert!(!e.unwrap().file_name().to_string_lossy().starts_with(".qed_"));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_compiler_finds_std_next_to_its_real_executable() {
+    let dir = TestDir(temp_test_dir("installed_std"));
+    let release = dir.0.join("releases/qed test");
+    let bin = dir.0.join("bin");
+    fs::create_dir_all(release.join("std")).unwrap();
+    fs::create_dir(&bin).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_qedc"), release.join("qedc")).unwrap();
+    std::os::unix::fs::symlink("../releases/qed test/qedc", bin.join("qedc")).unwrap();
+
+    // A module absent from the source tree keeps the build-time fallback
+    // from masking a broken installation.
+    fs::write(release.join("std/installed_probe.qed"), "fn answer() -> int { return 42; }").unwrap();
+    fs::write(
+        dir.0.join("main.qed"),
+        "import std.installed_probe as probe; fn main() { println(probe.answer()); }",
+    ).unwrap();
+    let output = Command::new(bin.join("qedc"))
+        .current_dir(&dir.0)
+        .env_remove("QED_STD_PATH")
+        .args(["run", "main.qed", "--strict"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"42\n");
 }
