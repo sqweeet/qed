@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2025]
+        os: [ubuntu-24.04, macos-15, windows-2025]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,7 +59,20 @@ jobs:
         run: cargo test --no-fail-fast
 
       - name: Build release compiler
+        if: runner.os != 'Linux'
         run: cargo build --release
+
+      - name: Build portable Linux compiler for all subsequent checks and packaging
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --target x86_64-unknown-linux-musl
+          install -Dm755 target/x86_64-unknown-linux-musl/release/qedc target/release/qedc
+          readelf -l -d target/release/qedc > "$RUNNER_TEMP/qedc-elf.txt"
+          if grep -E 'INTERP|NEEDED' "$RUNNER_TEMP/qedc-elf.txt"; then
+            echo 'Expected a static Linux compiler'
+            exit 1
+          fi
 
       - name: Check compiler diagnostics, arithmetic, JSON and runtime errors
         if: runner.os == 'Linux'

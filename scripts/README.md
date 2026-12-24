@@ -2,6 +2,8 @@
 
 Use the archives from one successful CI run on `main`. CI builds the native tools, packages the compiler with its standard library and tests the installation. The workflow has read-only repository access. Publishing is a separate maintainer action.
 
+Linux CI runs the native test suite with the host toolchain and builds the release compiler with static musl. This keeps `qedc` independent of the build machine's glibc version. Compiled QED programs still use the host C toolchain.
+
 From a clean checkout of the tested commit, set `RUN_ID` to its workflow run number shown in the Actions URL, then run
 
 ```sh

@@ -6,7 +6,7 @@ A statically typed, C-compatible systems programming language with built-in form
 
 ## Install
 
-### Apple Silicon macOS and x86_64 Linux (glibc)
+### Apple Silicon macOS and x86_64 Linux
 
 ```sh
 curl -fsSL https://github.com/sqweeet/qed/releases/latest/download/install.sh | sh
