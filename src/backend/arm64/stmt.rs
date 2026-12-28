@@ -133,7 +133,6 @@ impl Codegen {
         self.ins(&format!("{} x0, {}", op_str, target_lbl));
     }
 
-    /// Fast conditional branch if false.
     fn emit_ensures(&mut self, ensures: &[TContract], slot_types: &[Type]) {
         for ens in ensures {
             let ok_lbl = self.next_label("ens_ok");
@@ -143,6 +142,7 @@ impl Codegen {
         }
     }
 
+    /// Fast conditional branch if false.
     pub(super) fn emit_branch_if_false(
         &mut self,
         cond: &TExpr,
