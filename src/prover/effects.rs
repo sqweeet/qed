@@ -6,6 +6,7 @@ use std::collections::HashMap as Table;
 use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
+use super::enums::Enums;
 use super::hash::{HashMap, HashSet};
 use super::walk::{each_expr, each_stmt, own_exprs};
 
@@ -74,6 +75,7 @@ pub(super) struct World<'a> {
     pub registry: &'a Table<String, TFuncRef>,
     pub layouts: &'a Table<String, StructLayout>,
     pub structs: Vec<StructInfo>,
+    pub enums: Enums<'a>,
     ids: Table<String, StructId>,
     /// Element types whose pointers are also used with another type.
     punned_elems: HashSet<Type>,
@@ -100,6 +102,7 @@ impl<'a> World<'a> {
     pub(super) fn new(
         registry: &'a Table<String, TFuncRef>,
         layouts: &'a Table<String, StructLayout>,
+        enum_tags: &'a Table<String, Vec<i64>>,
         functions: &[TFunction],
         tests: &[TFunction],
     ) -> Self {
@@ -119,6 +122,7 @@ impl<'a> World<'a> {
             registry,
             layouts,
             structs,
+            enums: Enums::new(layouts, enum_tags),
             ids: keys.into_iter().cloned().zip(0..).collect(),
             punned_elems: HashSet::default(),
             effects: HashMap::default(),
@@ -126,6 +130,10 @@ impl<'a> World<'a> {
             indirect: Effects::default(),
         };
         world.find_puns(functions, tests);
+        for info in world.structs.iter().filter(|info| info.punned) {
+            info.fields.iter().for_each(|(_, ty, _)| world.enums.open_storage(ty));
+        }
+        world.punned_elems.iter().for_each(|ty| world.enums.open_storage(ty));
         world.find_effects(functions, tests);
         world
     }

@@ -53,6 +53,13 @@ impl<'a> FnVerifier<'a> {
             }
             TExprKind::Cast { expr: inner, from_ty, to_ty } => {
                 let val = self.eval(inner, state)?;
+                if *from_ty == Type::Int && !self.in_contract {
+                    let number = self.settle(&val);
+                    if let Some(goal) = self.world.enums.is_variant(to_ty, number.as_ref()) {
+                        let site = (span, Check::Variant);
+                        self.oblige(state, goal, Claim::Cast { ty: to_ty }, span, site)?;
+                    }
+                }
                 self.cast(state, val, from_ty, to_ty)
             }
             TExprKind::Call { callee_key, args, .. } => {

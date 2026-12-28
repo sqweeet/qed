@@ -5,6 +5,7 @@ use crate::prover::linear::Form;
 use crate::prover::report::{ObligationStatus, ProofObligation};
 use crate::prover::solver::{Counterexample, ProveOutcome};
 use crate::prover::VerifyMode;
+use crate::syntax::ast::Type;
 
 use super::{FnVerifier, SymState, SymVal};
 
@@ -14,6 +15,9 @@ pub(super) enum Claim<'t> {
     Bounds,
     Length,
     Divisor,
+    /// A cast to an enum, or a match that relies on its variants.
+    Cast { ty: &'t Type },
+    Match { ty: &'t Type },
 }
 
 impl Claim<'_> {
@@ -23,6 +27,8 @@ impl Claim<'_> {
             Claim::Contract { code, .. } => code,
             Claim::Bounds | Claim::Length => "E0405",
             Claim::Divisor => "E0404",
+            Claim::Cast { .. } => "E0314",
+            Claim::Match { .. } => "E0319",
         }
     }
 
@@ -34,6 +40,8 @@ impl Claim<'_> {
             Claim::Bounds => ("array bounds", "0 <= idx && idx < len"),
             Claim::Length => ("allocation size", "len >= 0"),
             Claim::Divisor => ("division safety", "divisor != 0"),
+            Claim::Cast { .. } => ("enum cast", "value is a variant"),
+            Claim::Match { .. } => ("exhaustive match", "value is a variant"),
         }
     }
 
@@ -63,6 +71,7 @@ impl Claim<'_> {
                 "possible division by zero".into(),
                 "add `requires divisor != 0` or guard with `if divisor != 0`",
             ),
+            Claim::Cast { .. } | Claim::Match { .. } => self.unproven(),
         }
     }
 
@@ -89,13 +98,21 @@ impl Claim<'_> {
                 "cannot statically prove divisor != 0 in strict mode".into(),
                 "guard with `if divisor != 0` or add a `requires` clause",
             ),
+            Claim::Cast { ty } => (
+                format!("the number may not be a variant of '{ty}'"),
+                "compare it with the numbers of the variants first, or use `match` on the `int`",
+            ),
+            Claim::Match { ty } => (
+                format!("match on '{ty}' may get a value that is not one of its variants"),
+                "add a `_ => { ... }` arm: zeroed storage, C code and pointer casts can hold any number",
+            ),
         }
     }
 }
 
 impl FnVerifier<'_> {
     /// Proves a goal or leaves its check in the program. Either way the goal
-    /// holds afterwards.
+    /// holds afterwards, except for a cast: the checks are in every `match`.
     pub(super) fn oblige(
         &mut self,
         state: &mut SymState,
@@ -133,7 +150,9 @@ impl FnVerifier<'_> {
             }
             _ => self.record(&claim, span, ObligationStatus::RuntimeChecked, None),
         }
-        state.assume(goal);
+        if !matches!(claim, Claim::Cast { .. }) {
+            state.assume(goal);
+        }
         Ok(())
     }
 
@@ -169,7 +188,7 @@ impl FnVerifier<'_> {
             // The caller cannot be blamed for a field of a borrowed object.
             Claim::Contract { code: "E0402", .. } => !model.uses_fields,
             Claim::Prove { .. } | Claim::Contract { .. } => true,
-            Claim::Bounds | Claim::Length | Claim::Divisor => self.proven(state, &goal.negate()),
+            Claim::Bounds | Claim::Length | Claim::Divisor | Claim::Cast { .. } | Claim::Match { .. } => self.proven(state, &goal.negate()),
         }
     }
 

@@ -16,6 +16,8 @@ pub(super) enum Check {
     Load,
     Store,
     Prove,
+    /// Never needed: the checks of a cast to an enum are in every `match`.
+    Variant,
     /// Index in the list of contracts of the loop, callee or function.
     Invariant(usize),
     Requires(usize),
@@ -48,8 +50,12 @@ impl Checks {
                 TStmt::StoreIndex { is_slice, check_bounds, span, .. } => {
                     *check_bounds = *is_slice && self.needed(*span, Check::Store);
                 }
-                TStmt::Prove { emit_runtime_check, span, .. } => {
+                TStmt::Prove { emit_runtime_check, runtime_failure, span, .. } => {
                     *emit_runtime_check = self.needed(*span, Check::Prove);
+                    if !*emit_runtime_check {
+                        // The inliner takes a message for a check it has to keep.
+                        *runtime_failure = None;
+                    }
                 }
                 TStmt::While { invariants, span, .. } | TStmt::For { invariants, span, .. } => {
                     for (i, inv) in invariants.iter_mut().enumerate() {

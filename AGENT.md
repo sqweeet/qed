@@ -68,6 +68,7 @@ src/
 │   ├── mod.rs                 # Точка входа verify_program, VerifyMode (Hybrid / Strict)
 │   ├── prepare.rs             # Правки IR до проверки: входные значения для ensures, порядок записи
 │   ├── effects.rs             # Что может записать функция: поля, байты строк, указатели с двумя типами
+│   ├── enums.rs               # Какие enum могут хранить число, которое не является вариантом
 │   ├── checks.rs              # Какие проверки остаются в программе; ставит флаги в IR после проверки
 │   ├── walk.rs                # Обход IR по всем видам выражений и инструкций
 │   ├── report.rs              # ProofObligation, VerificationReport (текст + JSON)

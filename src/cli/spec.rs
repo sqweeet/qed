@@ -78,6 +78,7 @@ match mode {
     Mode.Fast => { println("fast"); }
     Mode.Safe => { println("safe"); }
 } // compiler enforces exhaustiveness on enums (or `_ => { ... }`)
+// `n as Mode` must be a variant: proven, or checked by the matches on Mode (E0314 / E0319 under --strict)
 
 let o: Option<int> = Option.Some(0);
 match o {

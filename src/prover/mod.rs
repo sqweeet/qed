@@ -1,5 +1,6 @@
 mod checks;
 mod effects;
+mod enums;
 mod hash;
 pub mod linear;
 mod prepare;
@@ -26,9 +27,10 @@ pub fn verify_program(
     program: &mut CheckedProgram,
     mode: VerifyMode,
 ) -> Result<VerificationReport, CompileError> {
-    let CheckedProgram { functions, tests, struct_layouts, func_registry, .. } = program;
+    let CheckedProgram { functions, tests, struct_layouts, func_registry, enum_tags, .. } = program;
     functions.iter_mut().for_each(|func| prepare::keep_entry_values(func, struct_layouts));
-    let world = World::new(func_registry, struct_layouts, functions, tests);
+    let mut world = World::new(func_registry, struct_layouts, enum_tags, functions, tests);
+    world.enums.find_sources(func_registry, functions, tests, mode == VerifyMode::Hybrid);
     for func in functions.iter_mut().chain(tests.iter_mut()) {
         prepare::order_stores(func, &world);
     }

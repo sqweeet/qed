@@ -627,3 +627,50 @@ fn main() { let s = 0; for i in 0..10 { s += i; i = i + 100; } println(s); }
 fn main() { for i in 0..10 { defer i = i + 100; if i == 2 { continue; } } }
 "#);
 }
+
+#[test]
+fn an_exhaustive_match_never_takes_an_arm_of_another_variant() {
+    let op = r#"
+enum Op { Add = 1, Sub, Mul = 9 }
+fn name(o: Op) -> str {
+    match o { Op.Add => { return "add"; } Op.Sub => { return "sub"; } Op.Mul => { return "mul"; } }
+}
+"#;
+    let source = |rest: &str| format!("{op}{rest}");
+    // A number that is certainly wrong is an error in both modes.
+    let constant = source("fn main() { println(name(77 as Op)); }");
+    refuses("enum_constant", "E0314", &constant);
+    assert_eq!(verify(&constant, VerifyMode::Hybrid).expect_err("77").code, "E0314");
+
+    // Other sources of numbers that are not variants: a cast that is not
+    // proven, zeroed storage, C code, a pointer with another type.
+    for (name, code, rest) in [
+        ("enum_cast", "E0314", "fn main(argc: int, argv: *str) -> int { println(name((argc + 6) as Op)); return 0; }"),
+        ("enum_zeroed", "E0319", "fn main() { let a = make Op[2]; println(name(a[0])); }"),
+        ("enum_from_c", "E0319", "extern fn abs(n: i32) -> Op;\nfn main() { println(name(abs(-5))); }"),
+        ("enum_punned", "E0319", r#"
+struct S { o: Op; }
+fn main() { let s = new S { o: Op.Add }; let p = s as *int; p[0] = 4; println(name(s.o)); }
+"#),
+    ] {
+        refuses(name, code, &source(rest));
+        traps(name, &source(rest), "");
+    }
+
+    let checked = source(r#"
+struct S { o: Op; }
+fn parse(n: int) -> str {
+    if n == 1 || n == 2 || n == 9 { return name(n as Op); }
+    return "?";
+}
+fn main() {
+    let s = new S { o: 2 as Op };
+    let all = [Op.Mul, s.o];
+    for o in all { println(name(o)); }
+    println(parse(9), parse(3));
+}
+"#);
+    proves("enum_proven", &checked, "mul\nsub\nmul ?\n");
+    let report = verify(&checked, VerifyMode::Strict).unwrap();
+    assert!(report.obligations.iter().any(|o| o.kind == "enum cast"), "{}", report.format_text("main.qed"));
+}

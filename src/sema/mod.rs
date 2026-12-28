@@ -67,11 +67,21 @@ pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedPro
         &func_registry,
     )?;
 
+    let enum_tags = enums
+        .values()
+        .filter(|def| !def.is_data)
+        .map(|def| {
+            let mut tags: Vec<i64> = def.variants.iter().map(|(_, tag)| *tag).collect();
+            tags.sort_unstable();
+            (def.canonical_key.clone(), tags)
+        })
+        .collect();
     Ok(CheckedProgram {
         functions,
         tests,
         struct_layouts,
         func_registry,
+        enum_tags,
         uses_std_net: program.uses_std_net,
     })
 }

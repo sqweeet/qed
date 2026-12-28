@@ -111,6 +111,8 @@ pub struct CheckedProgram {
     pub tests: Vec<TFunction>,
     pub struct_layouts: HashMap<String, StructLayout>,
     pub func_registry: HashMap<String, TFuncRef>,
+    /// The sorted numbers of every enum without payloads, by canonical key.
+    pub enum_tags: HashMap<String, Vec<i64>>,
     /// True when the program resolved the canonical std/net module anywhere.
     pub uses_std_net: bool,
 }
@@ -179,6 +181,8 @@ pub enum TStmt {
         message: Option<String>,
         /// A precondition moved out of an inlined call retains its original
         /// diagnostic. Ordinary prove statements use the source expression.
+        /// The message of a check the compiler added itself. Before the
+        /// verification this is only the last arm of an exhaustive `match`.
         runtime_failure: Option<String>,
         span: Span,
         emit_runtime_check: bool,

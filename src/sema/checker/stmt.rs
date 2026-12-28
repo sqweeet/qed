@@ -286,11 +286,8 @@ impl<'a> FnChecker<'a> {
                 None => {
                     chain = Some(body);
                 }
-                Some(_) if is_exhaustive_enum && chain.is_none() => {
-                    // All other enum variants are handled above, so the last arm is unconditional `else`
-                    chain = Some(body);
-                }
                 Some(pexpr) => {
+                    let last = is_exhaustive_enum && chain.is_none();
                     let cond = TExpr {
                         kind: TExprKind::Binary {
                             op: BinOp::Eq,
@@ -305,6 +302,21 @@ impl<'a> FnChecker<'a> {
                         ty: Type::Bool,
                         span: arm_span,
                     };
+                    if last {
+                        // The arms above handle all other variants. The prover drops
+                        // the check unless the value may be none of them.
+                        let message = format!("match on '{sty}' got a value that is not one of its variants");
+                        let guard = TStmt::Prove {
+                            cond,
+                            raw_text: String::new(),
+                            message: None,
+                            runtime_failure: Some(message),
+                            span: arm_span,
+                            emit_runtime_check: false,
+                        };
+                        chain = Some(std::iter::once(guard).chain(body).collect());
+                        continue;
+                    }
                     chain = Some(vec![TStmt::If {
                         cond,
                         then_body: body,
