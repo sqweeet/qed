@@ -520,8 +520,8 @@ extern "exit" fn c_exit(code: i32);
 | **`std/map`** | [Hash maps](#hash-maps) `Map<K, V>` in insertion order: `new_map<K, V>()`, `map_with_capacity<K, V>(n)`, `insert`, `get`, `get_or`, `at`, `contains`, `remove`, `remove_at`, `find`, `entry`, `first`, `next`, `key_at`, `value_at`, `set_at`, `len`, `is_empty`, `clear`, and `add<K>`, `keys<K, V>`, `values<K, V>`. |
 | **`std/set`** | `Set<T>` in insertion order, backed by `Map<T, bool>`: `new_set<T>()`, `set_with_capacity<T>(n)`, `insert(own k) -> bool`, `contains(k)`, `remove(k) -> bool`, `len`, `is_empty()`, `clear()`, `first()`, `next(i)`, `item_at(i)`, `remove_at(i)` *(borrowed)*, `items<T>(s) -> *Vec<T>` *(copies)*. |
 | **`std/str`** | [Text functions](#text) on UTF-8 bytes: `len`, `is_empty`, `equals`, `compare`, `byte_at`, `starts_with`, `ends_with`, `contains`, `count`, `find`, `find_from`, `rfind`, `slice`, `concat`, `repeat`, `replace`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `split`, `lines`, `words`, `join`, `join_slice`, `to_int`, `to_float`, `parse_int`, `parse_float` |
-| **`std/strbuf`** | `StrBuf`, `new_strbuf()`, `strbuf_with_capacity(bytes)` build text in linear time: `append(s)`, `append_byte(b)`, `append_int(n)`, `append_float(x)` *(shortest exact text)*, `append_bytes(u8[])`, `append_slice(s, start, end)`, `len`, `is_empty()`, `reserve(extra)`, `truncate(n)`, `clear()`, `to_str()` *(copy)*, `finish() -> str` *(takes the builder, copies nothing)*. Prefer it to `s = s + piece` in a loop. |
-| **`std/sort`** | `sort<T>(items: T[])` for `int`, `float` and `u8` *(linear time, `NaN` last)*, `sort_by<T>(items, compare: fn(T, T) -> int)` *(stable, O(n log n) at worst)*, `reverse<T>`, `is_sorted<T>`, `min<T>`, `max<T>`, `lower_bound<T>(sorted, x)`, `binary_search<T>(sorted, x)` *(first match or `-1`)*. For a `Vec`: `sort_vec<T>`, `sort_vec_by<T>`, `sort_strings(*Vec<str>)`, `lower_bound_vec<T>`, `binary_search_vec<T>`, `min_vec<T>`, `max_vec<T>`. The comparator returns a negative, zero or positive `int`. Value structs do not fit function values, so sort `*T` elements. Sorting allocates a buffer of the same length. |
+| **`std/strbuf`** | `StrBuf`, `new_strbuf()`, `strbuf_with_capacity(bytes)` build text in linear time: `append(s)`, `append_byte(b)`, `append_int(n)`, `append_float(x)` *(shortest exact text)*, `append_bytes(u8[])`, `append_slice(s, start, end)` *(clamped like `str.slice`)*, `len`, `is_empty()`, `reserve(extra)`, `truncate(n)`, `clear()`, `to_str()` *(copy)*, `finish() -> str` *(takes the builder, copies nothing)*. Prefer it to `s = s + piece` in a loop. |
+| **`std/sort`** | `sort<T>(items: T[])` for `int`, `float` and `u8` *(linear time, `NaN` last)*, `sort_by<T>(items, compare: fn(T, T) -> int)` *(stable, O(n log n) at worst)*, `reverse<T>`, `is_sorted<T>`, `min<T>`, `max<T>` *(skip `NaN`)*, `lower_bound<T>(sorted, x)`, `binary_search<T>(sorted, x)` *(first match or `-1`)*. For a `Vec`: `sort_vec<T>`, `sort_vec_by<T>`, `sort_strings(*Vec<str>)`, `lower_bound_vec<T>`, `binary_search_vec<T>`, `min_vec<T>`, `max_vec<T>`. The comparator returns a negative, zero or positive `int`. Value structs do not fit function values, so sort `*T` elements. Sorting allocates a buffer of the same length. |
 | **`std/fmt`** | `number(x: float)` *(shortest text that reads back to the same value: `0.1`, `1e+300`)*, `fixed(x, decimals)` *(correctly rounded)*, `hex(n)`, `binary(n)` *(64-bit pattern)*, `thousands(n)`, `zero_pad(n, width)`, `pad_left(s, width, fill)`, `pad_right(s, width, fill)`. Widths count characters, `fill` is a byte such as `' '`. All return owned strings. |
 | **`std/path`** | `join(base, child)`, `basename(p)`, `dirname(p)`, `ext(p)` return owned strings. `is_absolute(p)` returns a boolean. |
 | **`std/time`** | `unix()`, `unix_ms()`, `monotonic_ms()`, `sleep_ms(ms)`, `iso_utc(seconds)`. |
@@ -544,7 +544,7 @@ Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqr
 `std/str` works on byte offsets. Case and whitespace rules cover ASCII and leave other UTF-8 bytes unchanged. Every returned string is an owned copy.
 
 - `find`, `find_from(s, needle, from)` and `rfind` return an offset or `-1`. `compare(a, b)` returns `-1`, `0` or `1` in byte order.
-- `slice(s, start, end)` clamps its offsets and reads only the bytes near the slice, so cutting a large text piece by piece is linear. A `start` past the end gives `""` when it overshoots by at most 1024 bytes. A larger overshoot is a caller bug.
+- `slice(s, start, end)` clamps its offsets, and a `start` past the end gives `""`. It remembers how far the last texts are known to go, so cutting a large text piece by piece is linear. So is a loop over `find_from`.
 - `split(s, sep)` keeps empty pieces, and an empty `sep` gives the whole text. `lines(s)` drops `\n` and `\r\n` and adds no empty line after a final line break. `words(s)` splits at runs of whitespace. All three return `*Vec<str>`.
 - `join(parts, sep)` takes a `*Vec<str>`, `join_slice(parts, sep)` takes a `str[]`.
 - `parse_int` and `parse_float` accept a whole decimal number or return `ParseError.Empty`, `Invalid` or `Overflow`. `to_int` and `to_float` stop at the first unexpected byte, like C.
@@ -566,9 +566,9 @@ for (let i = counts.first(); i >= 0; i = counts.next(i)) {
 ```
 
 - `insert(own k, own v)` returns `true` for a new key. `entry(k, own v)` returns the position of `k` and adds `v` first when the key is missing.
-- `get(k) -> Option<V>` and `get_or(k, fallback)` copy the value. A `*T` or `T[]` value has one owner and cannot be copied, so `get` on such a map is `E0406`.
+- `get(k) -> Option<V>` and `get_or(k, fallback)` copy the value. A `*T` or `T[]` value and an enum that holds one or a `str` have one owner and cannot be copied, so both calls are `E0406` on such a map.
 - `at(k)`, `key_at(i)` and `value_at(i)` borrow from the map. `at` stops the program when the key is missing. `set_at(i, own v)` replaces a value.
-- `find(k)`, `first()` and `next(i)` return a position or `-1`. Iteration follows insertion order. `remove_at(i)` removes the entry at a position, also inside the loop. An insert may move entries, so take new positions after it.
+- `find(k)`, `first()` and `next(i)` return a position or `-1`. Iteration follows insertion order. `remove_at(i)` removes the entry at a position, also inside the loop, and `m.remove_at(m.first())` drops the oldest entry in constant time. An insert may move entries, so take new positions after it.
 - Lookups, inserts and removals take constant time on average. Removed entries are reclaimed without growing the table. The hash has no secret seed, so do not index untrusted input that can be chosen to collide.
 
 ### JSON
@@ -594,7 +594,7 @@ w.end_object();
 println(w.to_str());
 ```
 
-- Path getters: `has(path)`, `is_null(path)`, `length(path) -> int` (`-1` for scalars), `text`, `integer`, `number` and `boolean` with `(path, fallback)`. Paths follow RFC 6901: `""` is the root, `~1` is `/` and `~0` is `~`. A loop over `f"/{i}/name"` with growing `i` takes one step per item.
+- Path getters: `has(path)`, `is_null(path)`, `length(path) -> int` (`-1` for scalars), `text`, `integer`, `number` and `boolean` with `(path, fallback)`. Paths follow RFC 6901: `""` is the root, `~1` is `/` and `~0` is `~`. A loop over `f"/{i}/name"` with growing `i` takes one step per item, also as an inner loop such as `f"/{y}/{x}"`.
 - A node is an `int` that names one value of the document. `-1` means missing, and every method accepts it. `root`, `find(path)`, `member(node, name)`, `item(node, index)`, `first(node)` and `next(node)` return nodes. `count(node)` is the number of children or `-1`.
 - Node getters: `text_at`, `integer_at`, `number_at` and `boolean_at` with `(node, fallback)`, `is_null_at(node)`, `key(node)`, `is_object`, `is_array`, `is_text`, `is_number` and `is_boolean`. `key_is(node, name)` and `text_is(node, text)` compare without building a string.
 - `text`, `text_at` and `key` return owned strings. `integer` accepts whole numbers that fit in `int`. `number` returns the nearest `float`, and the fallback when the value is too large. `\u0000` is refused, because `str` cannot hold it.
@@ -709,7 +709,7 @@ fn main() -> int {
 | `bytes.slice(data, start, end)` | A copy of the bytes from `start` up to but excluding `end`. Requires `0 <= start <= end <= data.len`. |
 | `bytes.concat(a, b)` | A new buffer containing all bytes of `a` followed by all bytes of `b`. |
 | `bytes.equals(a, b)` | `true` if the lengths and all bytes match. |
-| `bytes.read_file(path)` | `Result<u8[], BytesError>`. Reads a seekable file into memory in binary mode. Errors are `OpenFailed` or `ReadFailed`. |
+| `bytes.read_file(path)` | `Result<u8[], BytesError>`. Reads a file, pipe or device to its end in binary mode. Errors are `OpenFailed` or `ReadFailed`. |
 | `bytes.write_file(path, data)` | Creates or truncates the file in binary mode and returns `true` on success. A failed write can leave a partial file. |
 
 Empty buffers, empty strings and empty files are valid. Use `data.len` for the byte count, including any zeros.

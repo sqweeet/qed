@@ -51,7 +51,7 @@ import std.str as s;                    // all returned text is owned; offsets a
 // s.slice(s,start,end) (clamps), concat, repeat(s,n), replace(s,old,new), trim, trim_start, trim_end, upper, lower
 // s.split(s,sep)->*Vec<str> (keeps empty pieces), lines(s) (drops \n and \r\n), words(s), join(*Vec<str>,sep), join_slice(str[],sep)
 // s.to_int, s.to_float (lenient), s.parse_int(s)->Result<int,ParseError>, s.parse_float(s)->Result<float,ParseError>
-import std.strbuf { StrBuf, new_strbuf }; // linear text building: strbuf_with_capacity(n), b.append(str), append_byte(u8), append_int, append_float (shortest), append_bytes(u8[]), append_slice(s,start,end), len, clear(), truncate(n), to_str() copy, b.finish()->str (takes b, no copy)
+import std.strbuf { StrBuf, new_strbuf }; // linear text building: strbuf_with_capacity(n), b.append(str), append_byte(u8), append_int, append_float (shortest), append_bytes(u8[]), append_slice(s,start,end) (clamps), len, clear(), truncate(n), to_str() copy, b.finish()->str (takes b, no copy)
 import std.sort as sort;                // sort<T>(T[]) for int/float/u8 (radix; NaN last), sort_by<T>(items, fn(a:T,b:T)->int) stable, reverse<T>, is_sorted<T>, min<T>/max<T> [require len>0]
 // sort.lower_bound<T>(sorted,x)->int, binary_search<T>(sorted,x)->int (-1 if absent); for a Vec: sort_vec<T>, sort_vec_by<T>, sort_strings(*Vec<str>), lower_bound_vec<T>, binary_search_vec<T>, min_vec<T>, max_vec<T>. Struct elements need *T: value structs do not fit function values
 import std.fmt as fmt;                  // number(float)->str (shortest text that reads back), fixed(x,decimals), hex(n), binary(n), thousands(n), zero_pad(n,width), pad_left(s,width,fill_byte), pad_right (width in characters)
@@ -59,7 +59,7 @@ import std/option { Option };           // enum Option<T> { None, Some(T) }
 import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }
 import std/map { Map, new_map };        // hash map in insertion order, keys int/u8/bool/str/plain enum: new_map<K,V>(), map_with_capacity<K,V>(n), len, insert(own k, own v)->bool (true if new), get(k)->Option<V> (copy), get_or(k, fallback) (copy), at(k) (borrowed, k must exist), contains(k), remove(k)->bool, is_empty(), clear()
 // for (let i = m.first(); i >= 0; i = m.next(i)) { m.key_at(i); m.value_at(i); m.set_at(i, own v); }  m.find(k)->int position or -1, m.entry(k, own v)->int position, added if missing, m.remove_at(i)
-// map.add<K>(m, k, delta) counts into Map<K,int>; map.keys<K,V>(m), map.values<K,V>(m) -> *Vec of copies. Values *T and T[] have one owner: use at/value_at, get is E0406
+// map.add<K>(m, k, delta) counts into Map<K,int>; map.keys<K,V>(m), map.values<K,V>(m) -> *Vec of copies. Values *T, T[] and enums holding them or str have one owner: use at/value_at, get and get_or are E0406
 import std/set { Set, new_set };        // hash set in insertion order: new_set<T>(), set_with_capacity<T>(n), len, insert(own k)->bool, contains(k), remove(k)->bool, is_empty(), clear(), first()/next(i)/item_at(i)/remove_at(i) as in Map, set.items<T>(s)->*Vec<T>
 import std/math { clamp_i, PI };        // selective direct imports (functions, consts, structs, enums, generics)
 // std/math: libm sqrt cbrt hypot pow exp log log2 log10 sin cos tan asin acos atan atan2 sinh cosh tanh floor ceil trunc round fmod fabs; min_f max_f clamp_f sign_f lerp is_nan is_inf is_finite radians degrees;
