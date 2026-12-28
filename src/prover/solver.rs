@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::linear::{to_dnf, Form, LinExpr, LinIneq, Rat};
 
@@ -112,6 +112,21 @@ impl RatIneq {
         }
     }
 
+    /// Add or remove this row's signs from the per-variable counts.
+    fn tally(&self, signs: &mut HashMap<usize, (usize, usize)>, add: bool) {
+        for (&v, coef) in &self.terms {
+            let (p, n) = signs.entry(v).or_default();
+            let count = if coef.is_pos() {
+                p
+            } else if coef.is_neg() {
+                n
+            } else {
+                continue;
+            };
+            *count = if add { *count + 1 } else { *count - 1 };
+        }
+    }
+
     fn scale_pos(&self, f: Rat) -> Option<Self> {
         let c = self.c.mul(f)?;
         let mut terms = BTreeMap::new();
@@ -178,24 +193,26 @@ fn check_conj_sat(ineqs: &[LinIneq], depth: usize) -> SatResult {
     let mut elim_stack: Vec<(usize, Vec<RatIneq>, Vec<RatIneq>)> = Vec::new();
     let mut current = rats;
 
+    // Positive and negative occurrences of each variable, kept up to date as
+    // rows come and go. Recounting them dominated verification of large
+    // functions.
+    let mut signs: HashMap<usize, (usize, usize)> = HashMap::new();
+    for r in &current {
+        r.tally(&mut signs, true);
+    }
+
     while !remaining_vars.is_empty() {
         let mut best_idx = 0;
         let mut best_cost = usize::MAX;
-        for (i, &v) in remaining_vars.iter().enumerate() {
-            let (mut p, mut n) = (0usize, 0usize);
-            for r in &current {
-                if let Some(&coef) = r.terms.get(&v) {
-                    if coef.is_pos() {
-                        p += 1;
-                    } else if coef.is_neg() {
-                        n += 1;
-                    }
-                }
-            }
+        for (i, v) in remaining_vars.iter().enumerate() {
+            let (p, n) = signs.get(v).copied().unwrap_or_default();
             let cost = p.saturating_mul(n);
             if cost < best_cost {
                 best_cost = cost;
                 best_idx = i;
+            }
+            if cost == 0 {
+                break;
             }
         }
 
@@ -212,6 +229,10 @@ fn check_conj_sat(ineqs: &[LinIneq], depth: usize) -> SatResult {
 
         if zero.len() + pos.len().saturating_mul(neg.len()) > 450 {
             return SatResult::Unknown;
+        }
+
+        for r in pos.iter().chain(&neg) {
+            r.tally(&mut signs, false);
         }
 
         let mut next = zero;
@@ -240,6 +261,7 @@ fn check_conj_sat(ineqs: &[LinIneq], depth: usize) -> SatResult {
                         return SatResult::Unsat;
                     }
                 } else {
+                    comb.tally(&mut signs, true);
                     next.push(comb);
                 }
             }

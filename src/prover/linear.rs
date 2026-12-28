@@ -236,17 +236,40 @@ pub fn lin_eq_zero(e: &LinExpr) -> Form {
     }
 }
 
+/// The number of clauses `to_dnf` would produce, or `None` past the limit.
+/// Counting first avoids expanding most of a formula only to give up on it.
+fn count_clauses(form: &Form, max_clauses: usize) -> Option<usize> {
+    match form {
+        Form::True | Form::Opaque | Form::Le(_) => Some(1),
+        Form::False => Some(0),
+        Form::And(a, b) => {
+            let n = count_clauses(a, max_clauses)?
+                .saturating_mul(count_clauses(b, max_clauses)?);
+            (n <= max_clauses).then_some(n)
+        }
+        Form::Or(a, b) => {
+            let n = count_clauses(a, max_clauses)? + count_clauses(b, max_clauses)?;
+            (n <= max_clauses).then_some(n)
+        }
+    }
+}
+
 /// Convert a formula into DNF: list of conjunctions of `LinIneq`.
 /// Returns `(clauses, dropped_opaque)`.
 pub fn to_dnf(form: &Form, max_clauses: usize) -> Option<(Vec<Vec<LinIneq>>, bool)> {
+    count_clauses(form, max_clauses)?;
+    expand_dnf(form, max_clauses)
+}
+
+fn expand_dnf(form: &Form, max_clauses: usize) -> Option<(Vec<Vec<LinIneq>>, bool)> {
     match form {
         Form::True => Some((vec![vec![]], false)),
         Form::False => Some((vec![], false)),
         Form::Opaque => Some((vec![vec![]], true)),
         Form::Le(ineq) => Some((vec![vec![ineq.clone()]], false)),
         Form::And(a, b) => {
-            let (ca, oa) = to_dnf(a, max_clauses)?;
-            let (cb, ob) = to_dnf(b, max_clauses)?;
+            let (ca, oa) = expand_dnf(a, max_clauses)?;
+            let (cb, ob) = expand_dnf(b, max_clauses)?;
             if ca.is_empty() || cb.is_empty() {
                 return Some((vec![], oa || ob));
             }
@@ -254,18 +277,23 @@ pub fn to_dnf(form: &Form, max_clauses: usize) -> Option<(Vec<Vec<LinIneq>>, boo
                 return None;
             }
             let mut out = Vec::with_capacity(ca.len() * cb.len());
-            for x in &ca {
-                for y in &cb {
+            // Path conditions are long chains of single clauses. Reusing the
+            // left side keeps those linear instead of copying every prefix.
+            let (last, rest) = cb.split_last().expect("checked above");
+            for mut x in ca {
+                for y in rest {
                     let mut combined = x.clone();
                     combined.extend(y.iter().cloned());
                     out.push(combined);
                 }
+                x.extend(last.iter().cloned());
+                out.push(x);
             }
             Some((out, oa || ob))
         }
         Form::Or(a, b) => {
-            let (mut ca, oa) = to_dnf(a, max_clauses)?;
-            let (cb, ob) = to_dnf(b, max_clauses)?;
+            let (mut ca, oa) = expand_dnf(a, max_clauses)?;
+            let (cb, ob) = expand_dnf(b, max_clauses)?;
             if ca.len() + cb.len() > max_clauses {
                 return None;
             }

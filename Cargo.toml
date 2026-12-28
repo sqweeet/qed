@@ -14,3 +14,8 @@ name = "qedc"
 path = "src/main.rs"
 
 [dependencies]
+
+# The test suite verifies and compiles large QED programs with this profile.
+# Overflow checks and debug assertions stay on.
+[profile.dev]
+opt-level = 1
