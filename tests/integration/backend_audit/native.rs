@@ -91,10 +91,30 @@ fn files_that_cannot_be_tracked_are_not_cached() {
         ("value.c", "#if __has_include(\"extra.h\")\n#include \"extra.h\"\n#else\n#define V 1\n#endif\nint value(void) { return V; }"),
     ]);
     assert_eq!(p.run(&["main.qed", "value.c"]), "1");
+    let runtime = p.objects();
     p.write("extra.h", "#define V 2");
     assert_eq!(p.run(&["main.qed", "value.c"]), "2");
     fs::remove_file(p.dir.0.join("extra.h")).unwrap();
     assert_eq!(p.run(&["main.qed", "value.c"]), "1");
+    // Data that the assembler reads is not in the list of the compiler, and
+    // the time of a build is new in every build.
+    p.write("value.bin", "\u{5}");
+    p.write("value.c", "\
+#ifdef __APPLE__
+#define NAME \"_value_data\"
+#else
+#define NAME \"value_data\"
+#endif
+__asm__(\".data\\n.globl \" NAME \"\\n\" NAME \": .incbin \\\"value.bin\\\"\\n.text\\n\");
+extern const unsigned char value_data[];
+int value(void) { return value_data[0]; }");
+    assert_eq!(p.run(&["main.qed", "value.c"]), "5");
+    p.write("value.bin", "\u{6}");
+    assert_eq!(p.run(&["main.qed", "value.c"]), "6");
+    p.write("value.c", "#include \"stamp.h\"\nint value(void) { return sizeof STAMP; }");
+    p.write("stamp.h", "#define STAMP __DATE__ __TIME__");
+    assert_eq!(p.run(&["main.qed", "value.c"]), "20");
+    assert_eq!(p.objects(), runtime);
 }
 
 #[test]

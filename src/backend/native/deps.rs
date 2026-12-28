@@ -33,17 +33,28 @@ pub(super) fn parse_rule(rule: &str) -> Option<Vec<PathBuf>> {
     (!paths.is_empty()).then_some(paths)
 }
 
+/// Text whose object depends on more than the files that `-MD` lists: a test
+/// for a header, data pulled in by the assembler, the time of the build.
+const UNTRACKED: &[&str] =
+    &["__has_include", "__has_embed", ".incbin", ".include", "__DATE__", "__TIME__", "__TIMESTAMP__"];
+
 /// Files that must stay absent: a new header next to `file` would be found
-/// before the one the compiler used. None if the text includes files in a way
+/// before the one the compiler used. None if the text depends on something
 /// that cannot be followed.
 pub(super) fn quoted_includes(file: &Path, text: &str) -> Option<Vec<PathBuf>> {
     let dir = file.parent().unwrap_or(Path::new("."));
-    if text.contains("__has_include") || text.contains("__has_embed") {
+    if UNTRACKED.iter().any(|word| text.contains(word)) {
         return None;
     }
     let mut missing = Vec::new();
     for line in text.lines() {
-        let Some(rest) = line.trim_start().strip_prefix('#') else { continue };
+        let Some(rest) = line.trim_start().strip_prefix('#') else {
+            // A directive may follow a comment on the same line.
+            if line.contains('#') && line.contains("include") {
+                return None;
+            }
+            continue;
+        };
         let rest = rest.trim_start();
         let name = match rest.strip_prefix("include_next").or(rest.strip_prefix("embed")) {
             Some(_) => return None,
@@ -62,10 +73,15 @@ pub(super) fn quoted_includes(file: &Path, text: &str) -> Option<Vec<PathBuf>> {
     Some(missing)
 }
 
-/// A header that belongs to the compiler or the system. Package managers
-/// replace those as files, so size and time identify them.
+/// Where compilers, systems and package managers keep headers. They replace
+/// them as files, so size and time identify one. Projects live elsewhere.
+const SYSTEM: &[&str] = &[
+    "/usr/include", "/usr/lib", "/usr/local/include", "/Library/Developer", "/Applications/Xcode.app",
+    "/opt/homebrew", "/opt/local", "/nix/store", "/snap",
+];
+
 pub(super) fn is_system(path: &Path) -> bool {
-    ["/usr", "/Library/Developer", "/Applications", "/opt", "/nix", "/snap"].iter().any(|dir| path.starts_with(dir))
+    SYSTEM.iter().any(|dir| path.starts_with(dir))
 }
 
 /// /usr/local/include comes before the system headers in the search path.
@@ -77,4 +93,28 @@ pub(super) fn local_override(path: &Path) -> Option<PathBuf> {
     let (_, name) = text.rsplit_once("/include/")?;
     let candidate = Path::new("/usr/local/include").join(name);
     (!candidate.exists()).then_some(candidate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_installed_headers_count_as_system() {
+        for path in ["/usr/include/stdio.h", "/usr/lib/gcc/x86_64-linux-gnu/14/include/stddef.h", "/opt/homebrew/include/z.h"] {
+            assert!(is_system(Path::new(path)), "{path}");
+        }
+        for path in ["/opt/work/app/config.h", "/usr/local/src/app/config.h", "/usr/src/app/config.h", "src/config.h"] {
+            assert!(!is_system(Path::new(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn text_that_cannot_be_followed_is_refused() {
+        let includes = |text| quoted_includes(Path::new("none/a.c"), text);
+        assert_eq!(includes("#include <stdio.h>\n# include \"b.h\"\nint x;"), Some(vec![PathBuf::from("none/b.h")]));
+        for text in ["#include NAME", "/* c */ #include \"b.h\"", "const char *t = __TIME__;", "__asm__(\".incbin \\\"a\\\"\");"] {
+            assert_eq!(includes(text), None, "{text}");
+        }
+    }
 }
