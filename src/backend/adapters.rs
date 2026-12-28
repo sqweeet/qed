@@ -54,6 +54,7 @@ pub(super) fn sources(modules: NativeModules) -> Result<Vec<Adapter>, CompileErr
         (modules.time, "time", include_str!("time_adapter.c")),
         (modules.random, "random", include_str!("random_adapter.c")),
         (modules.fmt, "fmt", include_str!("fmt_adapter.c")),
+        (modules.os, "os", include_str!("os_adapter.c")),
     ] {
         if enabled {
             files.push(Adapter::create(name, source).map_err(|err| {

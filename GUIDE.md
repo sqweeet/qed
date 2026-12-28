@@ -527,7 +527,7 @@ extern "exit" fn c_exit(code: i32);
 | **`std/time`** | `unix()`, `unix_ms()`, `monotonic_ms()`, `sleep_ms(ms)`, `iso_utc(seconds)`. |
 | **`std/random`** | `range(start, end)`, `unit()`, `choice<T>(items)`. |
 | **`std/fs`** | [Directory operations and copying](#files-paths-time-and-random-selection), `exists(path: str) -> bool`, `read_file(path: str) -> str` *(owned, `""` on error)*, `try_read_file(path: str) -> Result<str, IoError>`, `write_file(path: str, content: str) -> bool`, `append_file(path: str, content: str) -> bool`, `try_write_file` and `try_append_file` `-> Result<int, WriteError>` *(bytes written, or `NotFound`, `Denied`, `NoSpace`, `Failed`)*, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int`. The read functions accept pipes and devices such as `/dev/stdin`. |
-| **`std/os`** | `exit(code: int)`, `getenv_or(name: str, fallback: str) -> str`, `unix_time() -> int` |
+| **`std/os`** | [Programs and environment](#programs-and-environment): `args() -> *Vec<str>`, `env(name: str) -> Option<str>`, `getenv_or(name: str, fallback: str) -> str` *(borrowed)*, `set_env(name: str, value: str) -> bool`, `unset_env(name: str) -> bool`, `cwd() -> str`, `set_cwd(path: str) -> bool`, `run(command: str[]) -> Result<*Output, RunError>`, `run_vec(command: *Vec<str>, input: str) -> Result<*Output, RunError>`, `exit(code: int)`, `unix_time() -> int` |
 | **`std/io`** | [Streams](#streams): `next_line() -> Option<str>`, `read_all() -> str`, `read_all_bytes() -> u8[]`, `read_line(max_len: int) -> str`, `write(s)`, `write_byte(b: u8)`, `flush() -> bool`, `eprint(s)`, `eprintln(s)`, `Reader` from `open(path)`, `Writer` from `stdout()`, `create(path)` and `append(path)`. |
 | **`std/url`** | `encode(s: str) -> str` (component encoding, uppercase `%HH` over UTF-8 bytes, unreserved `A-Za-z0-9-._~`), `decode(s: str) -> Result<str, DecodeError>` (strict percent/UTF-8/NUL/NUL-free checks, `+` stays plus), `param(base: str, name: str, value: str) -> str` (appends `name=value` before `#`, respecting existing `?`/`&`) |
 | **`std/utf8`** | internal shared validator: `is_valid(p: *u8, n: int) -> bool` (strict RFC 3629 UTF-8 validation) |
@@ -661,6 +661,22 @@ fn upload(endpoint: str, filename: str) -> bool {
 - `path` works on strings, accepts both slash styles and preserves roots including `C:/`. Trailing separators are ignored when extracting a component. An absolute child replaces the base in `path.join`, which inserts `/` when needed. No filesystem access or resolution of `..` occurs. `path.dirname("name")` is empty. `path.ext("a.tar.gz")` is `".gz"`. Both `.env` and `file.` have empty extensions.
 - `time.unix()` and `time.unix_ms()` give seconds and milliseconds since the Unix epoch. Use differences of `time.monotonic_ms()` for durations. `time.sleep_ms(ms)` returns `false` on failure or outside 0–86,400,000 ms. `time.iso_utc(seconds)` produces an owned UTC string such as `1970-01-01T00:00:00Z`, or an empty string outside 1970–9999.
 - `random.range(start, end)` requires `start < end` and excludes `end`. `random.unit()` returns a float in `[0, 1)`. For a nonempty slice, call `random.choice<int>(numbers)` or `random.choice<str>(names)`. Keep the owner alive when borrowing a string or pointer. These helpers are for simulation and selection.
+
+### Programs and environment
+
+```qed
+import std.os;
+import std.result { Result };
+
+match os.run(["git", "status", "--short"]) {
+    Result.Ok(done) => { println(done.status, done.out); }
+    Result.Err(e) => { println("git cannot be started"); }
+}
+```
+
+- `os.run(command)` starts the program named by the first string with the others as its arguments, waits for it and returns an `Output` with `status`, `out`, `err` and `ok()`. There is no shell, so spaces and quotes in arguments need no care. Use `["sh", "-c", text]` when you want one. `os.run_vec(command, input)` takes a `*Vec<str>` and passes `input` to the program's stdin, which is empty otherwise.
+- `status` is the exit code, or 128 plus the signal number when a signal ended the program. `ok()` means 0. A failed start gives `NotFound`, `Denied` or `Failed`. `out` and `err` end at the first NUL byte. On Windows `.bat` and `.cmd` files give `Denied`, because `cmd.exe` would read the arguments as commands.
+- `os.args()` returns the arguments without the program name. `os.env(name)` copies a variable. `os.getenv_or(name, fallback)` borrows it, so do not keep the result after `set_env`.
 
 ### Binary data
 

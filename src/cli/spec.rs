@@ -79,7 +79,8 @@ import json;                            // json.parse(text)->*Document (own copy
 import std/io;                          // next_line()->Option<str> (None at end of input, any length), read_all()->str, read_all_bytes()->u8[], read_line(max)->str, write(s), write_byte(b), flush()->bool, eprint(s)/eprintln(s) to stderr
 // io.open(p)->Result<*Reader,IoError>: r.next_line(), r.close(). Fast output: io.stdout()->*Writer, io.create(p)/io.append(p)->Result<*Writer,WriteError>:
 // w.write(s), write_line, write_byte, write_int, write_float, write_bytes, flush()->bool, close()->bool (call one at the end). Take w out with `let r = io.create(p); match move r { ... }`
-import std/os;                          // os.exit, os.getenv_or, os.unix_time
+import std/os;                          // os.args()->*Vec<str> (without program name), os.env(name)->Option<str>, getenv_or(name, fallback), set_env/unset_env, cwd()/set_cwd(p), exit(code), unix_time()
+// os.run(["git","status"])->Result<*Output,RunError>: o.status, o.out, o.err, o.ok(). No shell. os.run_vec(*Vec<str>, stdin_text). RunError = NotFound | Denied | Failed
 import mydep;                           // package from qed.toml [dependencies] (resolves src/lib.qed)
 import mydep/submod { helper };         // submodule from dependency package
 import utils/log;                       // resolves relative to current file OR <project_root>/src/
