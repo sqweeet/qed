@@ -115,7 +115,8 @@ fn main() {
     for args in [&["run", "main.qed", "-g"][..], &["run", "main.qed", "-g", "--no-opt"]] {
         let out = cli(&dir, args);
         assert!(out.status.success(), "{out:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "1 2\n3 4\n1 2 3 4 5 6 seven 8\n9 10  11 12 13 14 15 16\n");
+        let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert_eq!(text, "1 2\n3 4\n1 2 3 4 5 6 seven 8\n9 10  11 12 13 14 15 16\n");
     }
 }
 
