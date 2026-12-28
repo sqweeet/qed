@@ -170,9 +170,15 @@ fn later() { let v = "a"; defer println(v); v = pick(f"s{3}", f"longer-{2}"); le
 fn replaced() { let v = pick(f"one-{1}", f"x{2}"); defer v = pick(f"zz{1}", f"y{2}"); defer println(v); println(v.len); }
 fn exits(n: int) -> str { let v = "a"; { defer v = f"d{n}"; if n > 1 { return v; } let u = f"u{n}"; defer println(u); } return v; }
 fn loops() { for i in 0..3 { let s = f"i{i}"; defer println(s); if i == 1 { continue; } let t = s + "!"; defer s = pick(t, f"q{i}"); if i == 2 { break; } } }
-fn main() { later(); replaced(); println(exits(1), exits(2)); loops(); }
+fn inner(n: int) -> int {
+    let v = "a";
+    defer println(v);
+    for i in 0..2 { let w = f"inner-{n}"; v = w; if n > 1 { return 7; } v = "z"; }
+    return 1;
+}
+fn main() { later(); replaced(); println(exits(1), exits(2)); loops(); println(inner(1)); println(inner(2)); }
 "#),
-        "w1\nlonger-2\n5\none-1\nu1\nd1 a\ni0!\ni1\ni2!\n",
+        "w1\nlonger-2\n5\none-1\nu1\nd1 a\ni0!\ni1\ni2!\nz\n1\ninner-2\n7\n",
     );
     rejected(
         "defer_keeps_a_temporary",

@@ -265,9 +265,10 @@ class Program:
             '*Map<int, str>': [f'{name}.insert({i}, {text()});', f'{name}.remove({i});', f'println({name}.contains({i}));', f'{name}.clear();',
                                f'match {name}.get({i}) {{ Option.Some(m) => {{ println(m); }} Option.None => {{ println("no"); }} }}'],
         }.get(ty, [f'{name} = {self.value(ty, scope, 1)};'])
-        if rng.random() < 0.06 and ty in ('str', '*Vec<str>'):
+        if rng.random() < 0.12:
             # No calls with `requires` here: this test is not about the prover.
-            return 'defer ' + rng.choice(options[:4] if ty == 'str' else options[:2] + [f'{name}.clear();', f'println({name}.len);'])
+            plain = [o for o in options if not re.search(r'defer|get|set|pop|swap|first|total|\[', o)]
+            return f'defer {rng.choice(plain)}' if plain else options[0]
         if rng.random() < 0.12 and ty != 'int':
             return f'if {self.condition(scope)} {{ {name} = {self.value(ty, scope, 1)}; }}'
         return rng.choice(options)

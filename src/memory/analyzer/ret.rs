@@ -34,10 +34,9 @@ impl<'a> Analyzer<'a> {
         };
         let params = self.func.params.len();
         let mut cleanup = Vec::new();
-        self.run_exits(1, &mut cleanup)?;
-        self.run_scope_exits(0, params.., &mut cleanup)?;
+        self.run_exits(0, params, &mut cleanup)?;
         let mut params_cleanup = Vec::new();
-        self.run_scope_exits(0, ..params, &mut params_cleanup)?;
+        self.free_params(&mut params_cleanup);
 
         let mut checks = Vec::new();
         if !ensures.is_empty() {

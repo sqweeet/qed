@@ -2,7 +2,6 @@
 //! a statement.
 
 use std::rc::Rc;
-use std::slice::SliceIndex;
 
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TStmt};
@@ -49,26 +48,18 @@ impl<'a> Analyzer<'a> {
         Ok(out)
     }
 
-    /// Emits the cleanups of all scopes from the innermost down to `depth`.
-    pub(super) fn run_exits(&mut self, depth: usize, out: &mut Vec<TStmt>) -> Result<(), CompileError> {
-        for level in (depth..self.scopes.len()).rev() {
-            self.run_scope_exits(level, .., out)?;
-        }
-        Ok(())
-    }
-
-    /// Emits some cleanups of one scope. Deferred statements run before
-    /// anything is freed, because they may use values of later variables.
-    pub(super) fn run_scope_exits(
-        &mut self,
-        level: usize,
-        range: impl SliceIndex<[Exit<'a>], Output = [Exit<'a>]>,
-        out: &mut Vec<TStmt>,
-    ) -> Result<(), CompileError> {
-        let exits = self.scopes[level].exits[range].to_vec();
+    /// Emits the cleanups of all scopes from the innermost down to `depth`,
+    /// except the first `kept` of the last one. Deferred statements run before
+    /// anything is freed: they may use values of later variables and of inner
+    /// blocks.
+    pub(super) fn run_exits(&mut self, depth: usize, kept: usize, out: &mut Vec<TStmt>) -> Result<(), CompileError> {
         let innermost = self.scopes.len() - 1;
         let mark = self.scopes[innermost].exits.len();
-        for exit in exits.iter().rev() {
+        let levels: Vec<Vec<Exit>> = (depth..=innermost)
+            .rev()
+            .map(|level| self.scopes[level].exits[if level == depth { kept } else { 0 }..].to_vec())
+            .collect();
+        for exit in levels.iter().flat_map(|exits| exits.iter().rev()) {
             if let Exit::Run(deferred) = exit {
                 self.statement(deferred, out)?;
             }
@@ -76,9 +67,15 @@ impl<'a> Analyzer<'a> {
         // Temporaries of the deferred statements that are still in use.
         let temps = self.scopes[innermost].exits.split_off(mark);
         self.free_exits(&temps, out);
-        self.free_exits(&exits, out);
+        levels.iter().for_each(|exits| self.free_exits(exits, out));
         self.forget_exits(&temps);
         Ok(())
+    }
+
+    /// Frees the owned parameters.
+    pub(super) fn free_params(&mut self, out: &mut Vec<TStmt>) {
+        let params = self.scopes[0].exits[..self.func.params.len()].to_vec();
+        self.free_exits(&params, out);
     }
 
     fn free_exits(&mut self, exits: &[Exit<'a>], out: &mut Vec<TStmt>) {
@@ -118,7 +115,7 @@ impl<'a> Analyzer<'a> {
         if self.scopes[depth..].iter().all(|s| s.exits.is_empty()) {
             return Ok(());
         }
-        self.run_exits(depth, out)?;
+        self.run_exits(depth, 0, out)?;
         for level in depth..self.scopes.len() {
             self.forget_exits(&self.scopes[level].exits.clone());
         }
