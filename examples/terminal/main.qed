@@ -1,0 +1,85 @@
+// Lemma, a small GPU terminal for macOS.
+import gpu;
+import app;
+import view;
+import vt;
+import native as os;
+import term as tm;
+import unicode as uni;
+import config as settings;
+import cell { size, set_byte };
+import std.bytes;
+import std.time;
+
+fn run(command: str) -> int {
+    let d = gpu.device();
+    defer d.close();
+    if !d.ok() { println(d.error()); return 1; }
+    let a = app.create(d);
+    let v = view.view(d, a.links);
+    if !d.ok() { println(d.error()); return 1; }
+    a.attach(v);
+    os.start(a as ptr);
+    a.load_font(os.scale());
+    a.open(null, false, command);
+    while !a.quit && d.ok() {
+        app.step(a, 0);
+        if !a.quit { os.pump(a.wait); }
+    }
+    while a.first != null { a.drop(a.first); }
+    if !d.wait() { println(d.error()); return 1; }
+    return 0;
+}
+
+// Run a command to completion and save the final screen as a PPM image. This
+// uses the ordinary renderer without opening a window.
+fn shot(file: str, command: str) -> int {
+    let d = gpu.device();
+    defer d.close();
+    let links = uni.clusters();
+    let c = settings.defaults();
+    let v = view.view(d, links);
+    v.load_font(c.family, c.size, 2.0, c.spacing, c.padding);
+    let t = tm.term(c.cols, c.rows, c.history, c.colors, links);
+    defer tm.close(t);
+    let p = os.pty_open(c.cols, c.rows, command, "");
+    let chunk = make u8[65536];
+    let start = time.monotonic_ms();
+    while time.monotonic_ms() - start < 10000 {
+        let n = os.pty_read(p, chunk.ptr, chunk.len, 1);
+        if n < 0 { break; }
+        vt.feed(t, chunk.ptr, n);
+        let o = t.out;
+        let reply = o.data;
+        if o.len > 0 { os.pty_write(p, reply.ptr, o.len); o.len = 0; }
+    }
+    let w = c.cols * v.w + v.left() * 2;
+    let h = c.rows * v.h + v.left() * 2;
+    let surface = d.offscreen(w, h);
+    if w <= 0 || h <= 0 || w > 16384 || h > 16384 { return 1; }
+    if !v.draw(t, surface, w as float, h as float, 1.0, 1, 0.0, "") { println(d.error()); return 1; }
+    let pixels = make u8[size(w * h * 4)];
+    if !d.read_pixels(surface, pixels) { println(d.error()); return 1; }
+    if !save(file, w, h, pixels) { println("could not write the image"); return 1; }
+    return 0;
+}
+
+fn save(file: str, w: int, h: int, pixels: u8[]) -> bool {
+    let out = make u8[size(w * h * 3)];
+    let k = 0;
+    for i in 0..pixels.len {
+        if i % 4 != 3 { set_byte(out, k, pixels[i] as int); k += 1; }
+    }
+    let header = f"P6 {w} {h} 255\n";
+    let head = bytes.from_str(header);
+    let image = bytes.concat(head, out);
+    return bytes.write_file(file, image);
+}
+
+fn main(argc: int, argv: *str) -> int {
+    if argc == 1 { return run(""); }
+    if argc == 3 && argv[1] == "-e" { return run(argv[2]); }
+    if argc == 4 && argv[1] == "--shot" { return shot(argv[2], argv[3]); }
+    println("Usage: lemma [-e COMMAND | --shot FILE.ppm COMMAND]");
+    return 2;
+}

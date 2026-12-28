@@ -1,0 +1,199 @@
+// Operating system commands: titles, palette changes and clipboard writes.
+import term as tm { Term };
+import buf { Buf, buf };
+import cell { div };
+
+fn run(t: *Term) {
+    let s = t.osc;
+    let i = 0;
+    let code = 0;
+    while i < s.len && s.at(i) >= '0' && s.at(i) <= '9' && code < 10000 {
+        code = code * 10 + s.at(i) - '0';
+        i += 1;
+    }
+    if i < s.len && s.at(i) == ';' { i += 1; }
+    if code == 0 || code == 2 { t.title = s.string(i); }
+    else if code == 7 { t.cwd = directory(s, i); }
+    else if code == 4 { palette(t, i); }
+    else if code >= 10 && code <= 12 { special(t, code, i); }
+    else if code == 52 { clipboard(t, i); }
+    else if code == 104 {
+        if i >= s.len { restore(t); }
+        while i < s.len {
+            t.recolor(number(s, i), -1);
+            i = after(s, i);
+        }
+    }
+    else if code >= 110 && code <= 112 { t.recolor(tm.FG + code - 110, -1); }
+}
+
+fn restore(t: *Term) { for k in 0..256 { t.recolor(k, -1); } }
+
+// The index following the next semicolon.
+fn after(s: *Buf, from: int) -> int {
+    let i = from;
+    while i < s.len && s.at(i) != ';' { i += 1; }
+    return i + 1;
+}
+
+fn number(s: *Buf, from: int) -> int {
+    let i = from;
+    let n = 0;
+    while i < s.len && s.at(i) >= '0' && s.at(i) <= '9' && n < 1000 { n = n * 10 + s.at(i) - '0'; i += 1; }
+    if i == from || n > 255 { return -1; }
+    return n;
+}
+
+fn hex(c: int) -> int {
+    if c >= '0' && c <= '9' { return c - '0'; }
+    if c >= 'a' && c <= 'f' { return c - 87; }
+    if c >= 'A' && c <= 'F' { return c - 55; }
+    return -1;
+}
+
+// Accept #RGB, #RRGGBB and rgb:R/G/B with one to four digits per channel.
+fn color(s: *Buf, from: int) -> int {
+    let i = from;
+    if s.at(i) == '#' {
+        i += 1;
+        let n = 0;
+        let v = 0;
+        while i < s.len && hex(s.at(i)) >= 0 && n < 7 { v = v * 16 + hex(s.at(i)); i += 1; n += 1; }
+        if n == 6 { return v; }
+        if n == 3 { return ((v >> 8) * 17 << 16) | (((v >> 4) & 15) * 17 << 8) | (v & 15) * 17; }
+        return -1;
+    }
+    if s.at(i) != 'r' || s.at(i + 1) != 'g' || s.at(i + 2) != 'b' || s.at(i + 3) != ':' { return -1; }
+    i += 4;
+    let r = component(s, i);
+    while i < s.len && s.at(i) != '/' { i += 1; }
+    let g = component(s, i + 1);
+    i += 1;
+    while i < s.len && s.at(i) != '/' { i += 1; }
+    let b = component(s, i + 1);
+    if r < 0 || g < 0 || b < 0 { return -1; }
+    return (r << 16) | (g << 8) | b;
+}
+
+// One to four hex digits scaled to 0..255.
+fn component(s: *Buf, from: int) -> int {
+    let i = from;
+    let v = 0;
+    let top = 0;
+    while i < s.len && hex(s.at(i)) >= 0 && top < 65535 {
+        v = v * 16 + hex(s.at(i));
+        top = top * 16 + 15;
+        i += 1;
+    }
+    if top == 0 { return -1; }
+    return div(v * 255 + (top >> 1), top);
+}
+
+fn channel(t: *Term, v: int) {
+    let digits = "0123456789abcdef" as *u8;
+    let hi = (v >> 4) & 15;
+    let lo = v & 15;
+    for k in 0..2 {
+        t.out.push(digits[hi] as int);
+        t.out.push(digits[lo] as int);
+    }
+}
+
+fn report(t: *Term, rgb: int) {
+    t.out.text(";rgb:");
+    channel(t, rgb >> 16);
+    t.out.text("/");
+    channel(t, rgb >> 8);
+    t.out.text("/");
+    channel(t, rgb);
+    t.out.esc("\\");
+}
+
+fn palette(t: *Term, from: int) {
+    let s = t.osc;
+    let i = from;
+    while i < s.len {
+        let n = number(s, i);
+        i = after(s, i);
+        if n >= 0 && i < s.len {
+            if s.at(i) == '?' {
+                t.out.esc("]4;");
+                t.out.num(n);
+                report(t, t.color(n));
+            } else {
+                let rgb = color(s, i);
+                if rgb >= 0 { t.recolor(n, rgb); }
+            }
+        }
+        i = after(s, i);
+    }
+}
+
+fn special(t: *Term, first: int, from: int) {
+    let s = t.osc;
+    let i = from;
+    let code = first;
+    while i < s.len && code <= 12 {
+        if s.at(i) == '?' {
+            t.out.esc("]");
+            t.out.num(code);
+            report(t, t.color(tm.FG + code - 10));
+        } else {
+            let rgb = color(s, i);
+            if rgb >= 0 { t.recolor(tm.FG + code - 10, rgb); }
+        }
+        i = after(s, i);
+        code += 1;
+    }
+}
+
+// file://host/path with percent escapes.
+fn directory(s: *Buf, from: int) -> str {
+    let i = from;
+    if s.at(i) == 'f' && s.at(i + 4) == ':' {
+        i += 7;
+        while i < s.len && s.at(i) != '/' { i += 1; }
+    }
+    let out = buf();
+    while i < s.len {
+        let c = s.at(i);
+        if c == '%' && hex(s.at(i + 1)) >= 0 && hex(s.at(i + 2)) >= 0 {
+            c = hex(s.at(i + 1)) * 16 + hex(s.at(i + 2));
+            i += 2;
+        }
+        out.push(c);
+        i += 1;
+    }
+    return out.string(0);
+}
+
+fn sextet(c: int) -> int {
+    if c >= 'A' && c <= 'Z' { return c - 'A'; }
+    if c >= 'a' && c <= 'z' { return c - 71; }
+    if c >= '0' && c <= '9' { return c + 4; }
+    if c == '+' { return 62; }
+    if c == '/' { return 63; }
+    return -1;
+}
+
+// Programs may set the clipboard. Requests to read it get no answer.
+fn clipboard(t: *Term, from: int) {
+    let s = t.osc;
+    let i = after(s, from);
+    if i >= s.len || s.at(i) == '?' { return; }
+    t.clip.len = 0;
+    let bits = 0;
+    let n = 0;
+    while i < s.len {
+        let v = sextet(s.at(i));
+        i += 1;
+        if v < 0 { continue; }
+        bits = ((bits << 6) | v) & 0xFFFFFF;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            t.clip.push((bits >> n) & 255);
+        }
+    }
+    t.copied = true;
+}

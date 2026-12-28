@@ -1,0 +1,139 @@
+// ~/.config/lemma/config holds `key = value` lines. Unknown keys and invalid
+// values keep the defaults.
+import std.fs;
+import std.os;
+import std.str as text;
+import theme;
+import term { FG, BG, CURSOR };
+import cell { set, clamp };
+import osc { hex };
+
+struct Config {
+    colors: int[];
+    own family: str; own command: str;
+    size: float; spacing: float; opacity: float; padding: float;
+    shape: int; blink: bool; option_alt: bool; copy_select: bool;
+    history: int; cols: int; rows: int;
+}
+
+fn path() -> str {
+    let home = os.getenv_or("HOME", "/");
+    return f"{home}/.config/lemma/config";
+}
+
+fn defaults() -> *Config {
+    let colors = theme.palette("lemma");
+    let family = f"";
+    let command = f"";
+    return new Config {
+        colors: colors, family: family, command: command,
+        size: 14.0, spacing: 1.1, opacity: 1.0, padding: 14.0,
+        shape: 1, blink: true, option_alt: true, copy_select: false,
+        history: 10000, cols: 100, rows: 30
+    };
+}
+
+fn rgb(s: str) -> int {
+    let p = s as *u8;
+    let i = 0;
+    if s.len == 7 && p[0] as int == '#' { i = 1; }
+    if s.len - i != 6 { return -1; }
+    let v = 0;
+    while i < s.len {
+        let d = hex(p[i] as int);
+        if d < 0 { return -1; }
+        v = v * 16 + d;
+        i += 1;
+    }
+    return v;
+}
+
+fn real(s: str, lo: float, hi: float, fallback: float) -> float {
+    let v = text.to_float(s);
+    if s.len == 0 || v < lo || v > hi { return fallback; }
+    return v;
+}
+
+impl Config {
+    fn tint(self, slot: int, value: str) {
+        let v = rgb(value);
+        if v >= 0 { set(self.colors, slot, v); }
+    }
+
+    fn apply(self, key: str, value: str) {
+        let on = value == "true";
+        if key == "background" { self.tint(BG, value); }
+        if key == "foreground" { self.tint(FG, value); }
+        if key == "cursor-color" { self.tint(CURSOR, value); }
+        if key == "font-family" { self.family = f"{value}"; }
+        if key == "command" { self.command = f"{value}"; }
+        if key == "font-size" { self.size = real(value, 6.0, 72.0, self.size); }
+        if key == "line-height" { self.spacing = real(value, 0.8, 2.0, self.spacing); }
+        if key == "opacity" { self.opacity = real(value, 0.1, 1.0, self.opacity); }
+        if key == "padding" { self.padding = real(value, 0.0, 100.0, self.padding); }
+        if key == "cursor-blink" { self.blink = on; }
+        if key == "option-as-alt" { self.option_alt = on; }
+        if key == "copy-on-select" { self.copy_select = on; }
+        if key == "scrollback" { self.history = clamp(text.to_int(value), 0, 1000000); }
+        if key == "columns" { self.cols = clamp(text.to_int(value), 20, 500); }
+        if key == "rows" { self.rows = clamp(text.to_int(value), 5, 200); }
+        if key == "cursor-style" {
+            if value == "block" { self.shape = 1; }
+            if value == "bar" { self.shape = 2; }
+            if value == "underline" { self.shape = 3; }
+        }
+    }
+
+    // The theme goes first so single colors can override it in any order.
+    fn read(self, source: str, themes: bool) {
+        let p = source as *u8;
+        let n = source.len;
+        let i = 0;
+        while i < n {
+            let end = i;
+            let eq = -1;
+            while end < n && p[end] as int != '\n' {
+                if eq < 0 && p[end] as int == '=' { eq = end; }
+                end += 1;
+            }
+            if eq > i && p[i] as int != '#' {
+                let left = text.slice(source, i, eq);
+                let right = text.slice(source, eq + 1, end);
+                let key = text.trim(left);
+                let value = text.trim(right);
+                if themes { if key == "theme" { self.colors = theme.palette(value); } }
+                else { self.apply(key, value); }
+            }
+            i = end + 1;
+        }
+    }
+}
+
+fn load() -> *Config {
+    let c = defaults();
+    let file = path();
+    if fs.exists(file) {
+        let source = fs.read_file(file);
+        c.read(source, true);
+        c.read(source, false);
+    }
+    return c;
+}
+
+// Create a commented starter file the first time the user asks for settings.
+fn ensure() {
+    let file = path();
+    if fs.exists(file) { return; }
+    let home = os.getenv_or("HOME", "/");
+    let base = f"{home}/.config";
+    if !fs.exists(base) { fs.mkdir(base); }
+    let dir = f"{base}/lemma";
+    if !fs.exists(dir) { fs.mkdir(dir); }
+    let sample = "# Lemma settings. Press Cmd-Shift-, to reload.\n"
+        + "# theme = lemma          (ghostty, catppuccin, tokyo-night, paper)\n"
+        + "# font-family = JetBrains Mono\n# font-size = 14\n# line-height = 1.1\n"
+        + "# padding = 14\n# opacity = 1.0\n# cursor-style = block   (bar, underline)\n"
+        + "# cursor-blink = true\n# option-as-alt = true\n# copy-on-select = false\n"
+        + "# scrollback = 10000\n";
+    fs.write_file(file, sample);
+}

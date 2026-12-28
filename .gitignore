@@ -11,3 +11,4 @@
 editors/tree-sitter-qed/node_modules/
 editors/tree-sitter-qed/build/
 editors/zed/grammars/
+/examples/terminal/build/

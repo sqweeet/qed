@@ -1,0 +1,325 @@
+// Turns a terminal into one GPU draw: a cell buffer, a few uniforms and a
+// glyph atlas that fills up as characters appear.
+import gpu;
+import native as os;
+import term as tm { Term };
+import cell { get, set, size, min, max, div, CP, BOLD, DIM, ITALIC, UNDER, UNDER_SHIFT, INVERSE, HIDDEN,
+              STRIKE, OVER, WIDE, TAIL, COLOR, BG_SHIFT, TINT_SHIFT, INDEXED, RGB };
+import unicode as uni;
+import sprite { Sprite, sprite };
+import select;
+import keys { decode };
+
+const ATLAS = 4194304;  // pixels, four bytes each
+const TABLE = 65536;
+const STRIDE = 5;
+const COLORED = 0x1000000;
+
+struct View {
+    device: *gpu.Device;
+    pipeline: gpu.RenderPipeline;
+    buffers: gpu.Buffer[];
+    data: float[]; frame: float[];
+    font: ptr;
+    metrics: float[];
+    w: int; h: int; pad: float; scale: float;
+    own shapes: *Sprite;
+    keys: int[]; vals: int[]; used: int; slots: int; full: bool;
+    scratch: int[]; links: *uni.Clusters;
+    ink: int; paper: int; plain: bool; // colors of the cell being built
+}
+
+fn view(d: *gpu.Device, links: *uni.Clusters) -> *View {
+    let lib = d.shader(os.shader());
+    let pipeline = d.render(lib, "cover", "screen");
+    let data = make float[1];
+    let frame = make float[24];
+    let buffers = [d.zeros(1), d.zeros(frame.len), d.zeros(ATLAS)];
+    let metrics = make float[5];
+    let shapes = sprite(8, 16, 1);
+    let a = make int[TABLE];
+    let b = make int[TABLE];
+    let scratch = make int[32];
+    return new View {
+        device: d, pipeline: pipeline, buffers: buffers, data: data, frame: frame,
+        font: null, metrics: metrics, w: 8, h: 16, pad: 0.0, scale: 1.0, shapes: shapes,
+        keys: a, vals: b, used: 0, slots: 1, full: false, scratch: scratch, links: links,
+        ink: 0, paper: 0, plain: true
+    };
+}
+
+fn putf(p: float[], i: int, v: float) { if i >= 0 && i < p.len { p[i] = v; } }
+fn getf(p: float[], i: int) -> float { if i < 0 || i >= p.len { return 0.0; } return p[i]; }
+
+// Halfway between two colors, for dim text.
+fn blend(a: int, b: int) -> int { return ((a & 0xFEFEFE) >> 1) + ((b & 0xFEFEFE) >> 1); }
+
+impl View {
+    fn load_font(self, family: str, points: float, scale: float, spacing: float, pad: float) {
+        self.device.wait();
+        if self.font != null { os.font_close(self.font); }
+        let m = self.metrics;
+        self.font = os.font_open(family, points, scale, spacing, m.ptr);
+        self.w = max(2, getf(m, 0) as int);
+        self.h = max(4, getf(m, 1) as int);
+        self.scale = scale;
+        self.pad = pad * scale;
+        let s = sprite(self.w, self.h, getf(m, 3) as int);
+        self.shapes = s;
+        self.slots = div(ATLAS, self.w * self.h);
+        self.forget();
+    }
+
+    fn forget(self) {
+        self.device.wait();
+        let k = self.keys;
+        for i in 0..k.len { k[i] = 0; }
+        self.used = 0;
+        self.full = false;
+    }
+
+    fn columns(self, pixels: float) -> int { return div((pixels - self.pad * 2.0) as int, self.w); }
+    fn lines(self, pixels: float) -> int { return div((pixels - self.pad * 2.0) as int, self.h); }
+    fn left(self) -> int { return self.pad as int; }
+
+    fn atlas(self) -> *u8 {
+        let b = self.buffers;
+        if b.len < 3 { return null; }
+        return os.atlas(self.device.lookup(b[2].key, gpu.Kind.Buffer));
+    }
+
+    // The atlas slot (plus one) for a glyph, drawing it on first use. `half` is
+    // 1 for the right side of a wide character. COLORED marks emoji.
+    fn glyph(self, id: int, attr: int, wide: bool, half: int) -> int {
+        if id <= 32 { return 0; }
+        let style = 0;
+        if (attr & BOLD) != 0 { style = 1; }
+        if (attr & ITALIC) != 0 { style += 2; }
+        let key = 1 + (id | (style << 21) | (half << 23) | ((wide as int) << 24));
+        let k = self.keys;
+        let v = self.vals;
+        let i = (key * 2654435761 >> 12) & (TABLE - 1);
+        while get(k, i) != 0 {
+            if get(k, i) == key { return get(v, i); }
+            i = (i + 1) & (TABLE - 1);
+        }
+        let need = 1 + wide as int;
+        if self.used + need > self.slots || self.used > TABLE / 4 { self.full = true; return 0; }
+        let slot = self.used;
+        self.used += need;
+        let kind = self.rasterize(id, style, need, slot);
+        let packed = 0;
+        if kind > 0 { packed = slot + 1; }
+        if kind == 2 { packed |= COLORED; }
+        if !wide {
+            set(k, i, key);
+            set(v, i, packed);
+            return packed;
+        }
+        // Both halves are ready, store them under their own keys.
+        let base = key - (half << 23);
+        self.remember(base, packed);
+        if kind > 0 { packed += 1; }
+        self.remember(base + (1 << 23), packed);
+        if half == 0 && kind > 0 { return packed - 1; }
+        return packed;
+    }
+
+    fn remember(self, key: int, value: int) {
+        let i = (key * 2654435761 >> 12) & (TABLE - 1);
+        while get(self.keys, i) != 0 && get(self.keys, i) != key { i = (i + 1) & (TABLE - 1); }
+        set(self.keys, i, key);
+        set(self.vals, i, value);
+    }
+
+    fn rasterize(self, id: int, style: int, span: int, slot: int) -> int {
+        let atlas = self.atlas();
+        if atlas == null || self.font == null { return 0; }
+        let area = self.w * self.h;
+        let s = self.shapes;
+        if id < uni.FIRST && s.draw(id) {
+            let p = atlas;
+            let q = s.px;
+            let i = 0;
+            while i < area && i < q.len {
+                if i >= 0 { shade(p, (slot * area + i) * 4, q[i]); }
+                i += 1;
+            }
+            return 1;
+        }
+        let list = self.scratch;
+        let n = self.links.expand(id, list);
+        return os.font_draw(self.font, list.ptr, n, style, span, atlas as ptr, slot * area, (slot + 1) * area);
+    }
+
+    fn resolve(self, t: *Term, c: int, fallback: int) -> int {
+        if (c & RGB) != 0 { return c & 0xFFFFFF; }
+        if (c & INDEXED) != 0 { return t.color(c & 255); }
+        return t.color(fallback);
+    }
+
+    // Leave this cell's colors in ink, paper and plain.
+    fn shade_cell(self, t: *Term, a: int, b: int, picked: bool) {
+        let fg = self.resolve(t, b & COLOR, tm.FG);
+        let bg = self.resolve(t, (b >> BG_SHIFT) & COLOR, tm.BG);
+        self.plain = ((b >> BG_SHIFT) & COLOR) == 0;
+        if (a & INVERSE) != 0 {
+            let x = fg;
+            fg = bg;
+            bg = x;
+            self.plain = false;
+        }
+        if (a & DIM) != 0 { fg = blend(fg, bg); }
+        if picked { bg = t.color(tm.SELECT); self.plain = false; }
+        self.ink = fg;
+        self.paper = bg;
+    }
+
+    fn write(self, i: int, glyph: int, marks: int, tint: int) {
+        let p = self.data;
+        let k = i * STRIDE;
+        let bits = marks;
+        if (glyph & COLORED) != 0 { bits |= 32; }
+        putf(p, k, (glyph & 0xFFFFFF) as float);
+        putf(p, k + 1, self.ink as float);
+        let paper = self.paper as float;
+        if self.plain { paper = -1.0; }
+        putf(p, k + 2, paper);
+        putf(p, k + 3, bits as float);
+        putf(p, k + 4, tint as float);
+    }
+
+    fn row(self, t: *Term, r: int) {
+        let g = t.g;
+        let line = r - t.view;
+        let number = g.base + line;
+        let lo = t.cols;
+        let hi = -1;
+        if t.picked && number >= select.first(t) && number <= select.last(t) {
+            lo = select.from(t, number);
+            hi = select.to(t, number);
+        }
+        let head = 0;
+        let c = 0;
+        while c < t.cols {
+            let a = g.a(line, c);
+            let b = g.b(line, c);
+            self.shade_cell(t, a, b, c >= lo && c <= hi);
+            let id = a & CP;
+            let half = 0;
+            let wide = (a & WIDE) != 0;
+            if wide { head = id; }
+            if (a & TAIL) != 0 { id = head; half = 1; wide = true; }
+            let glyph = 0;
+            if id > 32 && (a & HIDDEN) == 0 { glyph = self.glyph(id, a, wide, half); }
+            let marks = (a & UNDER) >> UNDER_SHIFT;
+            if (a & STRIKE) != 0 { marks |= 8; }
+            if (a & OVER) != 0 { marks |= 16; }
+            let tint = self.ink;
+            let custom = (a >> TINT_SHIFT) & COLOR;
+            if custom != 0 { tint = self.resolve(t, custom, tm.FG); }
+            self.write(r * t.cols + c, glyph, marks, tint);
+            c += 1;
+        }
+    }
+
+    // Uncommitted input method text, drawn over the cells at the cursor.
+    fn compose(self, t: *Term, text: str) -> int {
+        let i = 0;
+        let c = t.cx;
+        let p = text as *u8;
+        while i < text.len && c < t.cols {
+            let id = decode(p, i, text.len);
+            let n = 1;
+            while i + n < text.len && (p[i + n] as int & 0xC0) == 0x80 { n += 1; }
+            i += n;
+            let w = uni.width(id);
+            if w == 0 || c + w > t.cols { continue; }
+            self.ink = t.color(tm.FG);
+            self.paper = t.color(tm.BG);
+            self.plain = true;
+            for half in 0..2 {
+                if half < w { self.write(t.cy * t.cols + c + half, self.glyph(id, 0, w == 2, half), 1, self.ink); }
+            }
+            c += w;
+        }
+        return min(c, t.cols - 1);
+    }
+
+    fn cells(self, t: *Term) {
+        let r = 0;
+        while r < t.rows { self.row(t, r); r += 1; }
+    }
+
+    // `shape`: 0 hidden, 1 block, 2 bar, 3 underline, 4 outline.
+    fn draw(self, t: *Term, surface: gpu.Surface, width: float, height: float,
+            alpha: float, shape: int, bar: float, typing: str) -> bool {
+        let d = self.device;
+        let need = size(t.cols * t.rows * STRIDE);
+        let b = self.buffers;
+        if b.len < 3 { return false; }
+        if self.data.len < need {
+            // Grow in large steps: the device keeps old buffers until it closes.
+            let room = size(need * 2);
+            let data = make float[room];
+            self.data = data;
+            b[0] = d.zeros(room);
+        }
+        self.cells(t);
+        if self.full {
+            self.forget();
+            self.cells(t);
+        }
+        let g = t.g;
+        let cursor = t.cx;
+        if typing.len > 0 && t.view == 0 { cursor = self.compose(t, typing); }
+        let a = g.a(t.cy, t.cx);
+        let b2 = g.b(t.cy, t.cx);
+        self.shade_cell(t, a, b2, false);
+        let x = cursor;
+        if (a & TAIL) != 0 && x > 0 { x -= 1; }
+        let span = 1.0;
+        if (a & (WIDE | TAIL)) != 0 { span = 2.0; }
+        let style = shape;
+        if t.view > 0 { style = 0; }
+        let f = self.frame;
+        let m = self.metrics;
+        putf(f, 0, width);
+        putf(f, 1, height);
+        putf(f, 2, self.w as float);
+        putf(f, 3, self.h as float);
+        putf(f, 4, t.cols as float);
+        putf(f, 5, t.rows as float);
+        putf(f, 6, self.left() as float);
+        putf(f, 7, self.left() as float);
+        putf(f, 8, t.color(tm.BG) as float);
+        putf(f, 9, alpha);
+        putf(f, 10, x as float);
+        putf(f, 11, t.cy as float);
+        putf(f, 12, style as float);
+        putf(f, 13, t.color(tm.CURSOR) as float);
+        putf(f, 14, t.color(tm.BG) as float);
+        putf(f, 15, getf(m, 2));
+        putf(f, 16, getf(m, 3));
+        putf(f, 17, getf(m, 4));
+        let total = (g.hist + t.rows) as float;
+        let track = height - 8.0 * self.scale;
+        let length = track * t.rows as float / total;
+        if length < 24.0 * self.scale { length = 24.0 * self.scale; }
+        let top = 4.0 * self.scale;
+        if g.hist > 0 { top += (track - length) * (g.hist - t.view) as float / g.hist as float; }
+        putf(f, 18, top);
+        putf(f, 19, length);
+        if g.hist == 0 { putf(f, 20, 0.0); } else { putf(f, 20, bar); }
+        putf(f, 21, self.scale);
+        putf(f, 22, span);
+        return d.write(b[0], self.data) && d.write(b[1], f) && d.draw(surface, self.pipeline, b, 3);
+    }
+}
+
+fn shade(p: *u8, i: int, v: u8) {
+    p[i] = v;
+    p[i + 1] = v;
+    p[i + 2] = v;
+    p[i + 3] = v;
+}

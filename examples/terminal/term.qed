@@ -1,0 +1,418 @@
+// Terminal state and the operations escape sequences act on. No I/O happens
+// here: replies collect in `out` and the application writes them to the shell.
+import grid { Grid, grid, reflow, crop, release };
+import cell { min, max, clamp, get, set, CP, WIDE, TAIL, BG_SHIFT, COLOR };
+import unicode as uni;
+import buf { Buf, buf };
+
+const APP_CURSOR = 1;
+const WRAP = 2;
+const ORIGIN = 4;
+const SHOW = 8;
+const INSERT = 16;
+const NEWLINE = 32;
+const CLICK = 64;
+const DRAG = 128;
+const MOTION = 256;
+const SGR_MOUSE = 512;
+const FOCUS = 1024;
+const PASTE = 2048;
+const SYNC = 4096;
+const ALT_SCROLL = 8192;
+const MOUSE = 448; // CLICK | DRAG | MOTION
+
+const FG = 256;
+const BG = 257;
+const CURSOR = 258;
+const SELECT = 259;
+const COLORS = 260;
+const SAVED = 16;
+
+struct Term {
+    cols: int; rows: int; history: int;
+    primary: *Grid; second: *Grid;
+    g: *Grid;                     // whichever of them is showing
+    alt: bool;
+    cx: int; cy: int; wait: bool; // wait: the next character wraps first
+    top: int; bot: int;
+    attr: int; ink: int;          // pen, in the layout of the two cell ints
+    modes: int;
+    charset: int; g0: int; g1: int;
+    saved: int[]; tabs: int[];
+    colors: int[]; theme: int[];
+    links: *uni.Clusters;         // shared by every tab
+    shape: int; blink: bool;      // 0 = configured, then DECSCUSR numbers
+    keys: int[]; depth: int;      // keyboard protocol flags, one stack per screen
+    last: int;
+    view: int;                    // rows scrolled back
+    own title: str; own cwd: str;
+    own out: *Buf; own clip: *Buf; copied: bool; bell: bool;
+    dirty: bool;
+    // Parser
+    state: int; cp: int; need: int; low: int;
+    params: int[]; joined: int[]; count: int; mark: int; inter: int;
+    own osc: *Buf;
+    // Selection in absolute lines. `unit` is 0 characters, 1 words, 2 lines.
+    picked: bool; unit: int; al: int; ac: int; hl: int; hc: int;
+}
+
+fn close(own t: *Term) {
+    let a = t.primary;
+    let b = t.second;
+    release(a);
+    release(b);
+}
+
+fn term(cols: int, rows: int, history: int, colors: int[], links: *uni.Clusters) -> *Term {
+    let c = clamp(cols, 2, 2000);
+    let r = clamp(rows, 1, 1000);
+    let primary = grid(c, r, history);
+    let second = grid(c, r, 0);
+    let saved = make int[SAVED];
+    let tabs = make int[2000];
+    let own_colors = make int[COLORS];
+    let theme = make int[COLORS];
+    let keys = make int[16];
+    let params = make int[32];
+    let joined = make int[32];
+    let title = f"";
+    let cwd = f"";
+    let out = buf();
+    let clip = buf();
+    let osc = buf();
+    let t = new Term {
+        cols: c, rows: r, history: history, primary: primary, second: second, g: null, alt: false,
+        cx: 0, cy: 0, wait: false, top: 0, bot: r - 1, attr: 0, ink: 0,
+        modes: WRAP | SHOW | ALT_SCROLL, charset: 0, g0: 0, g1: 0,
+        saved: saved, tabs: tabs, colors: own_colors, theme: theme, links: links,
+        shape: 0, blink: true, keys: keys, depth: 0, last: 0, view: 0,
+        title: title, cwd: cwd, out: out, clip: clip, copied: false, bell: false, dirty: true,
+        state: 0, cp: 0, need: 0, low: 0,
+        params: params, joined: joined, count: 0, mark: 0, inter: 0, osc: osc,
+        picked: false, unit: 0, al: 0, ac: 0, hl: 0, hc: 0
+    };
+    t.g = t.primary;
+    t.repaint(colors);
+    t.stops();
+    return t;
+}
+
+impl Term {
+    fn has(self, mode: int) -> bool { return (self.modes & mode) != 0; }
+    fn paper(self) -> int { return self.ink & (COLOR << BG_SHIFT); } // erase color
+
+    fn mode(self, bit: int, on: bool) {
+        if on { self.modes |= bit; } else { self.modes &= ~bit; }
+    }
+
+    fn repaint(self, colors: int[]) {
+        let p = self.colors;
+        let q = self.theme;
+        for i in 0..colors.len {
+            set(p, i, colors[i]);
+            set(q, i, colors[i]);
+        }
+        self.dirty = true;
+    }
+
+    fn color(self, i: int) -> int {
+        return get(self.colors, i);
+    }
+
+    // rgb < 0 restores the theme's color.
+    fn recolor(self, i: int, rgb: int) {
+        let v = rgb;
+        if v < 0 { v = get(self.theme, i); }
+        set(self.colors, i, v);
+    }
+
+    fn stops(self) {
+        let p = self.tabs;
+        for i in 0..p.len { p[i] = (i % 8 == 0) as int; }
+    }
+
+    fn stop(self, c: int, on: int) {
+        set(self.tabs, c, on);
+    }
+
+    fn tab(self, count: int) {
+        let p = self.tabs;
+        let left = min(count, self.cols);
+        while left > 0 && self.cx < self.cols - 1 {
+            self.cx += 1;
+            if get(p, self.cx) != 0 { left -= 1; }
+        }
+        self.wait = false;
+    }
+
+    fn untab(self, count: int) {
+        let p = self.tabs;
+        let left = min(count, self.cols);
+        while left > 0 && self.cx > 0 {
+            self.cx -= 1;
+            if get(p, self.cx) != 0 { left -= 1; }
+        }
+        self.wait = false;
+    }
+
+    fn scroll_up(self, top: int, count: int) {
+        let g = self.g;
+        let before = g.base;
+        g.up(top, self.bot, count, self.paper());
+        // Keep the same text in view while output arrives below it.
+        if self.view > 0 { self.view = min(g.hist, self.view + g.base - before); }
+    }
+
+    fn linefeed(self) {
+        self.wait = false;
+        if self.cy == self.bot { self.scroll_up(self.top, 1); }
+        else if self.cy < self.rows - 1 { self.cy += 1; }
+    }
+
+    fn reverse(self) {
+        self.wait = false;
+        if self.cy == self.top { self.g.down(self.top, self.bot, 1, self.paper()); }
+        else if self.cy > 0 { self.cy -= 1; }
+    }
+
+    fn move_to(self, row: int, col: int) {
+        let lo = 0;
+        let hi = self.rows - 1;
+        let r = row;
+        if self.has(ORIGIN) { lo = self.top; hi = self.bot; r = row + lo; }
+        self.cy = clamp(r, lo, hi);
+        self.cx = clamp(col, 0, self.cols - 1);
+        self.wait = false;
+    }
+
+    // Relative motion stops at the scroll margins when it starts inside them.
+    fn step(self, dy: int, dx: int) {
+        let lo = 0;
+        let hi = self.rows - 1;
+        if self.cy >= self.top { lo = self.top; }
+        if self.cy <= self.bot { hi = self.bot; }
+        if dy != 0 { self.cy = clamp(self.cy + dy, lo, hi); }
+        self.cx = clamp(self.cx + dx, 0, self.cols - 1);
+        self.wait = false;
+    }
+
+    fn put(self, c: int) {
+        let w = 1;
+        if c >= 0x80 {
+            if self.attach(c) { return; }
+            w = uni.width(c);
+            if w == 0 { return; }
+        }
+        let g = self.g;
+        if self.wait && self.has(WRAP) {
+            g.mark(self.cy, 1);
+            self.linefeed();
+            self.cx = 0;
+        }
+        self.wait = false;
+        if w == 2 && self.cx >= self.cols - 1 {
+            if self.has(WRAP) {
+                g.put(self.cy, self.cx, 0, self.paper());
+                g.mark(self.cy, 1);
+                self.linefeed();
+                self.cx = 0;
+            } else { self.cx = self.cols - 2; }
+        }
+        if self.has(INSERT) { g.shift(self.cy, self.cx, w, self.paper()); }
+        if w == 2 {
+            g.put(self.cy, self.cx + 1, self.attr | TAIL, self.ink);
+            g.put(self.cy, self.cx, c | self.attr | WIDE, self.ink);
+        } else {
+            g.put(self.cy, self.cx, c | self.attr, self.ink);
+        }
+        self.last = c;
+        self.cx += w;
+        if self.cx >= self.cols { self.cx = self.cols - 1; self.wait = true; }
+    }
+
+    // Add marks, joined emoji and flag halves to the preceding cell.
+    fn attach(self, c: int) -> bool {
+        let zero = uni.combining(c);
+        if !zero && c < 0x2190 { return false; }
+        let g = self.g;
+        let x = self.cx - 1;
+        if self.wait { x = self.cx; }
+        if x > 0 && (g.a(self.cy, x) & TAIL) != 0 { x -= 1; }
+        if x < 0 { return zero; }
+        let a = g.a(self.cy, x);
+        let base = a & CP;
+        if base == 0 { return zero; }
+        if !zero {
+            let flag = uni.within(c, 0x1F1E6, 0x1F1FF) && uni.within(base, 0x1F1E6, 0x1F1FF);
+            if !flag && self.links.tail(base) != 0x200D { return false; }
+        }
+        let id = self.links.join(base, c);
+        g.store(g.index(self.cy, x), (a & ~CP) | id, g.b(self.cy, x));
+        // A variation selector asks for the two-column emoji form.
+        if c == 0xFE0F && (a & WIDE) == 0 && base >= 0xA9 && x < self.cols - 1 && !self.wait {
+            let ink = g.b(self.cy, x);
+            g.put(self.cy, x + 1, (a & ~CP) | TAIL, ink);
+            g.store(g.index(self.cy, x), (a & ~CP) | id | WIDE, ink);
+            self.cx = x + 2;
+            if self.cx >= self.cols { self.cx = self.cols - 1; self.wait = true; }
+        }
+        return true;
+    }
+
+    fn slot(self, i: int) -> int {
+        if self.alt { return get(self.saved, i + 8); }
+        return get(self.saved, i);
+    }
+
+    fn keep(self, i: int, v: int) {
+        let k = i;
+        if self.alt { k = i + 8; }
+        set(self.saved, k, v);
+    }
+
+    fn save(self) {
+        self.keep(0, self.cx);
+        self.keep(1, self.cy);
+        self.keep(2, self.attr);
+        self.keep(3, self.ink);
+        self.keep(4, self.charset | (self.g0 << 1) | (self.g1 << 2));
+        self.keep(5, self.modes & ORIGIN);
+        self.keep(6, self.wait as int);
+    }
+
+    fn restore(self) {
+        self.cx = clamp(self.slot(0), 0, self.cols - 1);
+        self.cy = clamp(self.slot(1), 0, self.rows - 1);
+        self.attr = self.slot(2);
+        self.ink = self.slot(3);
+        let sets = self.slot(4);
+        self.charset = sets & 1;
+        self.g0 = (sets >> 1) & 1;
+        self.g1 = (sets >> 2) & 1;
+        self.mode(ORIGIN, self.slot(5) != 0);
+        self.wait = self.slot(6) != 0;
+    }
+
+    fn screen(self, alt: bool, wipe: bool) {
+        if alt == self.alt { return; }
+        self.alt = alt;
+        self.g = self.primary;
+        if alt { self.g = self.second; }
+        self.view = 0;
+        self.picked = false;
+        if alt && wipe { self.wipe(0, self.rows); }
+    }
+
+    fn wipe(self, from: int, to: int) {
+        let g = self.g;
+        for r in from..to { g.clear(r, 0, self.cols, self.paper()); }
+    }
+
+    fn reset(self) {
+        self.screen(false, false);
+        self.second.up(0, self.rows - 1, self.rows, 0);
+        self.attr = 0;
+        self.ink = 0;
+        self.modes = WRAP | SHOW | ALT_SCROLL;
+        self.charset = 0;
+        self.g0 = 0;
+        self.g1 = 0;
+        self.top = 0;
+        self.bot = self.rows - 1;
+        self.cx = 0;
+        self.cy = 0;
+        self.wait = false;
+        self.shape = 0;
+        self.blink = true;
+        self.depth = 0;
+        self.picked = false;
+        self.stops();
+        for i in 0..COLORS { self.recolor(i, -1); }
+        let k = self.keys;
+        for i in 0..k.len { k[i] = 0; }
+        let s = self.saved;
+        for i in 0..s.len { s[i] = 0; }
+        self.wipe(0, self.rows);
+    }
+
+    // Forget the scrollback and lift the prompt line to the top.
+    fn clean(self) {
+        if self.alt { return; }
+        let g = self.g;
+        let y = self.cy;
+        if y > 0 { g.up(0, self.rows - 1, y, 0); }
+        g.drop_history();
+        self.cy = 0;
+        self.view = 0;
+        self.picked = false;
+        self.dirty = true;
+    }
+
+    fn resize(self, cols: int, rows: int) {
+        let c = clamp(cols, 2, 2000);
+        let r = clamp(rows, 1, 1000);
+        if c == self.cols && r == self.rows { return; }
+        let x = self.cx;
+        let y = self.cy;
+        if self.alt { x = clamp(get(self.saved, 0), 0, self.cols - 1); y = clamp(get(self.saved, 1), 0, self.rows - 1); }
+        let p = reflow(self.primary, c, r, self.history, x, y);
+        let nx = clamp(p.cx, 0, c - 1);
+        let ny = clamp(p.cy, 0, r - 1);
+        let s = crop(self.second, c, r);
+        let old = self.primary;
+        let older = self.second;
+        self.primary = p;
+        self.second = s;
+        self.g = self.primary;
+        if self.alt { self.g = self.second; }
+        release(old);
+        release(older);
+        self.cols = c;
+        self.rows = r;
+        if self.alt {
+            let k = self.saved;
+            set(k, 0, nx);
+            set(k, 1, ny);
+            self.cx = min(self.cx, c - 1);
+            self.cy = min(self.cy, r - 1);
+        } else {
+            self.cx = nx;
+            self.cy = ny;
+        }
+        self.top = 0;
+        self.bot = r - 1;
+        self.wait = false;
+        self.picked = false;
+        self.view = 0;
+        self.dirty = true;
+    }
+
+    fn scroll(self, delta: int) {
+        let g = self.g;
+        self.view = clamp(self.view + delta, 0, g.hist);
+        self.dirty = true;
+    }
+
+    // The keyboard protocol flags on top of the current screen's stack.
+    fn key_flags(self) -> int {
+        let p = self.keys;
+        let i = self.depth;
+        if self.alt { i = (self.depth >> 4) + 8; } else { i = i & 7; }
+        return get(p, i);
+    }
+
+    fn key_push(self, move_by: int, flags: int, replace: bool) {
+        let p = self.keys;
+        let lo = self.depth & 15;
+        let hi = (self.depth >> 4) & 15;
+        let level = lo;
+        if self.alt { level = hi; }
+        level = clamp(level + move_by, 0, 7);
+        if self.alt { hi = level; } else { lo = level; }
+        self.depth = lo | (hi << 4);
+        let i = level;
+        if self.alt { i = level + 8; }
+        if replace { set(p, i, flags); }
+        if move_by < 0 && level == 0 { set(p, i, 0); }
+    }
+}

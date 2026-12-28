@@ -1,0 +1,64 @@
+// The macOS side: windows, fonts and processes. Structs passed here use
+// 8-byte fields, matching the declarations in native/.
+struct Event { kind: int; win: ptr; key: int; mods: int; clicks: int; x: float; y: float; }
+
+const TEXT = 1;
+const KEY = 2;
+const DOWN = 3;
+const UP = 4;
+const MOVE = 5;
+const WHEEL = 6;
+const RESIZE = 7;
+const FOCUS = 8;
+const CLOSE = 9;
+const COMMAND = 10;
+const PREEDIT = 11;
+const PASTE = 12;
+const QUIT = 13;
+
+const NEW_TAB = 1;
+const NEW_WINDOW = 2;
+const CLOSE_TAB = 3;
+const COPY = 4;
+const PASTE_CLIP = 5;
+const SELECT_ALL = 6;
+const BIGGER = 7;
+const SMALLER = 8;
+const ACTUAL = 9;
+const CLEAR = 10;
+const SETTINGS = 11;
+const RELOAD = 12;
+
+// The first field of the app must be its frame callback: AppKit runs its own
+// loop during a window resize or an open menu and calls back for each frame.
+extern "term_start" fn start(app: ptr);
+extern "term_pump" fn pump(timeout_ms: int);
+extern "term_event" fn event(out: *Event) -> int;
+extern "term_event_text" fn text() -> str;
+
+extern "term_window" fn window(parent: ptr, tab: int, width: float, height: float) -> ptr;
+extern "term_window_style" fn style(win: ptr, bg: int, alpha: float, option_alt: int);
+extern "term_window_info" fn info(win: ptr, out: *float);
+extern "term_window_title" fn title(win: ptr, text: str);
+extern "term_window_caret" fn caret(win: ptr, x: float, y: float, h: float);
+extern "term_window_close" fn close(win: ptr);
+extern "term_scale" fn scale() -> float;
+extern "term_confirm" fn confirm(win: ptr) -> int;
+extern "term_copy" fn copy(text: str);
+extern "term_clipboard" fn clipboard() -> str;
+extern "term_open" fn open(target: str);
+extern "term_attention" fn attention();
+
+extern "font_open" fn font_open(family: str, size: float, scale: float, spacing: float, out: *float) -> ptr;
+extern "font_close" fn font_close(font: ptr);
+extern "font_draw" fn font_draw(font: ptr, cps: *int, n: int, style: int, span: int, atlas: ptr, left: int, right: int) -> int;
+extern "font_atlas" fn atlas(buffer: ptr) -> *u8;
+extern "term_shader" fn shader() -> str;
+
+extern "pty_open" fn pty_open(cols: int, rows: int, command: str, cwd: str) -> ptr;
+extern "pty_read" fn pty_read(p: ptr, dst: *u8, n: int, wait_ms: int) -> int;
+extern "pty_write" fn pty_write(p: ptr, src: *u8, n: int);
+extern "pty_resize" fn pty_resize(p: ptr, cols: int, rows: int);
+extern "pty_busy" fn pty_busy(p: ptr) -> int;
+extern "pty_cwd" fn pty_cwd(p: ptr) -> str;
+extern "pty_close" fn pty_close(p: ptr);

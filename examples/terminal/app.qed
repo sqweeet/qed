@@ -1,0 +1,461 @@
+// Tabs and windows. Each step drains input, reads the shells and draws what
+// changed, then reports how long the loop may sleep.
+import gpu;
+import native as os;
+import term as tm { Term, term };
+import vt;
+import view { View, view };
+import config { Config };
+import config as settings;
+import unicode as uni;
+import keys;
+import select;
+import cell { min, max, clamp, size };
+import std.time;
+
+const BLINK_MS = 530;
+
+struct Tab {
+    term: *Term; win: ptr; pty: ptr; surface: gpu.Surface; next: *Tab;
+    width: float; height: float; focus: bool; visible: bool;
+    held: int;      // mouse button reported to the program, or -1
+    picking: bool; col: int; row: int; wheel: float;
+    phase: bool; bar_until: int; sync_at: int; drawn: int; gap: int; // time and minimum spacing of frames, in ms
+}
+
+struct App {
+    frame: fn(*App, int) -> int; // read by native/window.m, keep it first
+    device: *gpu.Device; view: *View;
+    own config: *Config; own links: *uni.Clusters;
+    own event: *os.Event; own info: *float; bytes: u8[];
+    first: *Tab; busy: bool; quit: bool;
+    points: float; typed: int; wait: int;
+    own typing: str;
+}
+
+fn free_tab(own t: *Tab) { }
+
+fn create(d: *gpu.Device) -> *App {
+    let links = uni.clusters();
+    let conf = settings.load();
+    let event = new os.Event { kind: 0, win: null, key: 0, mods: 0, clicks: 0, x: 0.0, y: 0.0 };
+    let info = new float[5];
+    let bytes = make u8[65536];
+    let typing = f"";
+    let points = conf.size;
+    return new App {
+        frame: step, device: d, view: null, config: conf, links: links, event: event, info: info,
+        bytes: bytes, first: null, busy: false, quit: false, points: points, typed: 0, wait: 0,
+        typing: typing
+    };
+}
+
+fn step(a: *App, nested: int) -> int {
+    if a.busy { return 0; }
+    a.busy = true;
+    a.wait = -1;
+    while os.event(a.event) != 0 { a.handle(); }
+    let t = a.first;
+    while t != null {
+        let next = t.next;
+        if a.read(t) { a.draw(t); } else { a.drop(t); }
+        t = next;
+    }
+    a.busy = false;
+    return 0;
+}
+
+impl App {
+    fn attach(self, v: *View) { self.view = v; }
+
+    fn sleep(self, ms: int) {
+        if self.wait < 0 || ms < self.wait { self.wait = max(0, ms); }
+    }
+
+    fn load_font(self, scale: float) {
+        let c = self.config;
+        self.view.load_font(c.family, self.points, scale, c.spacing, c.padding);
+    }
+
+    fn open(self, parent: *Tab, as_tab: bool, command: str) {
+        let v = self.view;
+        let c = self.config;
+        let cwd = "";
+        let owner: ptr = null;
+        if parent != null { cwd = os.pty_cwd(parent.pty); owner = parent.win; }
+        let w = (c.cols * v.w) as float + v.pad * 2.0;
+        let h = (c.rows * v.h) as float + v.pad * 2.0;
+        let win = os.window(owner, as_tab as int, w, h);
+        os.style(win, tint(c), c.opacity, c.option_alt as int);
+        let pty = os.pty_open(c.cols, c.rows, command, cwd);
+        let surface = self.device.adopt(win);
+        let t = new Tab {
+            term: term(c.cols, c.rows, c.history, c.colors, self.links),
+            win: win, pty: pty, surface: surface, next: null,
+            width: 0.0, height: 0.0, focus: true, visible: true, held: -1,
+            picking: false, col: 0, row: 0, wheel: 0.0,
+            phase: true, bar_until: 0, sync_at: 0, drawn: 0, gap: 9
+        };
+        t.next = self.first;
+        self.first = t;
+        self.measure(self.first);
+    }
+
+    fn drop(self, tab: *Tab) {
+        let prev: *Tab = null;
+        let t = self.first;
+        while t != null {
+            let next = t.next;
+            if t.win == tab.win {
+                if prev == null { self.first = next; } else { prev.next = next; }
+                os.pty_close(t.pty);
+                os.close(t.win);
+                self.device.discard(t.surface);
+                let state = t.term;
+                tm.close(state);
+                free_tab(t);
+                if self.first == null { self.quit = true; }
+                return;
+            }
+            prev = t;
+            t = next;
+        }
+    }
+
+    fn find(self, win: ptr) -> *Tab {
+        let t = self.first;
+        while t != null && t.win != win { t = t.next; }
+        return t;
+    }
+
+    fn measure(self, t: *Tab) {
+        let i = self.info;
+        os.info(t.win, i);
+        t.width = i[0];
+        t.height = i[1];
+        t.visible = i[3] != 0.0;
+        t.gap = i[4] as int;
+        if i[2] != self.view.scale && t.visible { self.load_font(i[2]); }
+        let cols = max(2, self.view.columns(t.width));
+        let rows = max(1, self.view.lines(t.height));
+        if cols != t.term.cols || rows != t.term.rows {
+            t.term.resize(cols, rows);
+            os.pty_resize(t.pty, t.term.cols, t.term.rows);
+        }
+        t.term.dirty = true;
+    }
+
+    fn measure_all(self) {
+        let t = self.first;
+        while t != null { self.measure(t); t = t.next; }
+    }
+
+    // Parse for a few milliseconds at most so a flood of output cannot stall
+    // input or drawing. Returns false once the shell is gone.
+    fn read(self, t: *Tab) -> bool {
+        let start = time.monotonic_ms();
+        let s = t.term;
+        let p = self.bytes;
+        let total = 0;
+        let more = true;
+        while more && time.monotonic_ms() - start < 6 {
+            // The kernel hands over a few KB at a time. During a flood it is
+            // cheaper to wait here for the next piece than to sleep and wake.
+            let n = os.pty_read(t.pty, p.ptr, p.len, (total > 4096) as int);
+            if n < 0 { return false; }
+            if n > 0 { vt.feed(s, p.ptr, n); total += n; } else { more = false; }
+        }
+        if more { self.sleep(0); }
+        flush(t);
+        if s.copied {
+            s.copied = false;
+            let text = s.clip.string(0);
+            os.copy(text);
+        }
+        if s.bell { s.bell = false; os.attention(); }
+        return true;
+    }
+
+    fn draw(self, t: *Tab) {
+        let s = t.term;
+        if !t.visible || self.view == null { return; }
+        let now = time.monotonic_ms();
+        // A program may ask to hold drawing until its whole update arrived.
+        if s.has(tm.SYNC) {
+            if t.sync_at == 0 { t.sync_at = now; }
+            if now - t.sync_at < 150 { self.sleep(16); return; }
+        }
+        t.sync_at = 0;
+        let on = true;
+        if t.focus && s.blink && self.config.blink {
+            let age = max(0, now - self.typed);
+            on = blink_phase(age);
+            self.sleep(blink_rest(age));
+        }
+        if on != t.phase { t.phase = on; s.dirty = true; }
+        let bar = 0.0;
+        if s.view > 0 { bar = 0.5; }
+        else if now < t.bar_until {
+            bar = min(300, t.bar_until - now) as float / 600.0;
+            self.sleep(16);
+            s.dirty = true;
+        }
+        if !s.dirty { return; }
+        // Asking for frames faster than the display shows them would block here
+        // instead of reading output. A lone keystroke is drawn at once.
+        let rest = t.gap - (now - t.drawn);
+        if rest > 0 { self.sleep(rest); return; }
+        t.drawn = now;
+        s.dirty = false;
+        let shape = cursor_shape(s.shape, self.config.shape);
+        if !s.has(tm.SHOW) || !on { shape = 0; } else if !t.focus { shape = 4; }
+        let typing = "";
+        if t.focus { typing = self.typing; }
+        self.view.draw(s, t.surface, t.width, t.height, self.config.opacity, shape, bar, typing);
+        let v = self.view;
+        os.caret(t.win, (v.left() + s.cx * v.w) as float, (v.left() + s.cy * v.h) as float, v.h as float);
+        if s.title.len > 0 { os.title(t.win, s.title); } else { os.title(t.win, "Lemma"); }
+    }
+
+    fn handle(self) {
+        let e = self.event;
+        if e.kind == os.QUIT { self.leave(); return; }
+        let t = self.find(e.win);
+        if t == null { return; }
+        let s = t.term;
+        match e.kind {
+            os.TEXT => { self.touch(t); s.out.text(os.text()); flush(t); }
+            os.KEY => {
+                if (e.mods & keys.SHIFT) != 0 && self.page(t, e.key) { return; }
+                self.touch(t);
+                keys.press(s, e.key, e.mods, os.text());
+                flush(t);
+            }
+            os.PASTE => { self.touch(t); keys.paste(s, os.text()); flush(t); }
+            os.PREEDIT => { let text = os.text(); self.typing = f"{text}"; s.dirty = true; }
+            os.DOWN => { self.down(t); }
+            os.UP => { self.up(t); }
+            os.MOVE => { self.move_mouse(t); }
+            os.WHEEL => { self.scroll(t); }
+            os.RESIZE => { self.measure(t); }
+            os.FOCUS => {
+                t.focus = e.key != 0;
+                self.typed = time.monotonic_ms();
+                s.dirty = true;
+                if s.has(tm.FOCUS) { if t.focus { s.out.esc("[I"); } else { s.out.esc("[O"); } flush(t); }
+            }
+            os.CLOSE => { self.close(t); }
+            os.COMMAND => { self.command(t, e.key); }
+            _ => { }
+        }
+    }
+
+    // Typing returns to the live screen with a solid cursor.
+    fn touch(self, t: *Tab) {
+        t.term.view = 0;
+        t.term.picked = false;
+        t.term.dirty = true;
+        self.typed = time.monotonic_ms();
+    }
+
+    // Shift with Page Up, Page Down, Home or End moves through the scrollback.
+    fn page(self, t: *Tab, code: int) -> bool {
+        let s = t.term;
+        if s.alt { return false; }
+        if code == 116 { s.scroll(s.rows - 1); }
+        else if code == 121 { s.scroll(1 - s.rows); }
+        else if code == 115 { s.scroll(10000000); }
+        else if code == 119 { s.scroll(-10000000); }
+        else { return false; }
+        t.bar_until = time.monotonic_ms() + 900;
+        return true;
+    }
+
+    fn close(self, t: *Tab) {
+        if os.pty_busy(t.pty) != 0 && os.confirm(t.win) == 0 { return; }
+        self.drop(t);
+    }
+
+    fn leave(self) {
+        let t = self.first;
+        while t != null {
+            if os.pty_busy(t.pty) != 0 {
+                if os.confirm(t.win) != 0 { self.quit = true; }
+                return;
+            }
+            t = t.next;
+        }
+        self.quit = true;
+    }
+
+    // Remember the cell under the pointer. True if it changed.
+    fn point(self, t: *Tab) -> bool {
+        let v = self.view;
+        let e = self.event;
+        let col = clamp(v.columns(e.x + v.pad), 0, t.term.cols - 1);
+        let row = clamp(v.lines(e.y + v.pad), 0, t.term.rows - 1);
+        let changed = col != t.col || row != t.row;
+        t.col = col;
+        t.row = row;
+        return changed;
+    }
+
+    fn down(self, t: *Tab) {
+        let e = self.event;
+        let s = t.term;
+        self.point(t);
+        let line = s.g.base + t.row - s.view;
+        if e.key == 0 && (e.mods & keys.CMD) != 0 {
+            let url = select.link(s, line, t.col);
+            if url.len > 0 { os.open(url); }
+            return;
+        }
+        let shift = (e.mods & keys.SHIFT) != 0;
+        if s.has(tm.MOUSE) && !shift {
+            t.held = e.key;
+            keys.mouse(s, e.key, true, false, e.mods, t.col, t.row);
+            flush(t);
+            return;
+        }
+        if e.key != 0 { return; }
+        t.picking = true;
+        if shift && s.picked { select.extend(s, line, t.col); return; }
+        select.begin(s, line, t.col, unit(e.clicks));
+    }
+
+    fn move_mouse(self, t: *Tab) {
+        let e = self.event;
+        let s = t.term;
+        let changed = self.point(t);
+        if t.picking {
+            if e.y < 0.0 { s.scroll(1); }
+            if e.y > t.height { s.scroll(-1); }
+            select.extend(s, s.g.base + t.row - s.view, t.col);
+            return;
+        }
+        if !changed { return; }
+        if t.held >= 0 && s.has(tm.DRAG | tm.MOTION) {
+            keys.mouse(s, t.held, true, true, e.mods, t.col, t.row);
+            flush(t);
+        } else if t.held < 0 && s.has(tm.MOTION) {
+            keys.mouse(s, 3, true, true, e.mods, t.col, t.row);
+            flush(t);
+        }
+    }
+
+    fn up(self, t: *Tab) {
+        let e = self.event;
+        self.point(t);
+        if t.held >= 0 {
+            if t.term.has(tm.MOUSE) { keys.mouse(t.term, t.held, false, false, e.mods, t.col, t.row); }
+            t.held = -1;
+            flush(t);
+            return;
+        }
+        if t.picking && e.key == 0 {
+            t.picking = false;
+            if self.config.copy_select { self.copy(t); }
+        }
+    }
+
+    fn scroll(self, t: *Tab) {
+        let e = self.event;
+        let s = t.term;
+        self.point(t);
+        let delta = e.key as float / 1000.0;
+        if e.clicks != 0 { t.wheel += delta * self.view.scale / self.view.h as float; }
+        else { t.wheel += delta * 3.0; }
+        let lines = t.wheel as int;
+        if lines == 0 { return; }
+        t.wheel -= lines as float;
+        let count = clamp(max(lines, -lines), 1, 50);
+        let shift = (e.mods & keys.SHIFT) != 0;
+        if s.has(tm.MOUSE) && !shift {
+            let button = 64;
+            if lines < 0 { button = 65; }
+            while count > 0 { keys.mouse(s, button, true, false, e.mods, t.col, t.row); count -= 1; }
+            flush(t);
+        } else if s.alt {
+            let final = 'A';
+            if lines < 0 { final = 'B'; }
+            while s.has(tm.ALT_SCROLL) && count > 0 { keys.letter(s, final, 1); count -= 1; }
+            flush(t);
+        } else {
+            s.scroll(lines);
+            t.bar_until = time.monotonic_ms() + 900;
+        }
+    }
+
+    fn copy(self, t: *Tab) {
+        let picked = select.text(t.term);
+        if picked.len == 0 { return; }
+        let text = picked.string(0);
+        os.copy(text);
+    }
+
+    fn zoom(self, points: float) {
+        if points < 6.0 || points > 72.0 { return; }
+        self.points = points;
+        self.load_font(self.view.scale);
+        self.measure_all();
+    }
+
+    fn reload(self) {
+        let c = settings.load();
+        self.points = c.size;
+        self.config = c;
+        let t = self.first;
+        while t != null {
+            t.term.repaint(self.config.colors);
+            os.style(t.win, tint(self.config), self.config.opacity, self.config.option_alt as int);
+            t = t.next;
+        }
+        self.load_font(self.view.scale);
+        self.measure_all();
+    }
+
+    fn command(self, t: *Tab, id: int) {
+        match id {
+            os.NEW_TAB => { self.open(t, true, self.config.command); }
+            os.NEW_WINDOW => { self.open(t, false, self.config.command); }
+            os.CLOSE_TAB => { self.close(t); }
+            os.COPY => { self.copy(t); }
+            os.PASTE_CLIP => { self.touch(t); keys.paste(t.term, os.clipboard()); flush(t); }
+            os.SELECT_ALL => { select.all(t.term); }
+            os.BIGGER => { self.zoom(self.points + 1.0); }
+            os.SMALLER => { self.zoom(self.points - 1.0); }
+            os.ACTUAL => { self.zoom(self.config.size); }
+            os.CLEAR => { t.term.clean(); }
+            os.SETTINGS => { settings.ensure(); let file = settings.path(); os.open(file); }
+            os.RELOAD => { self.reload(); }
+            _ => { }
+        }
+    }
+}
+
+// DECSCUSR numbers pair up as blinking and steady block, underline and bar.
+fn cursor_shape(asked: int, fallback: int) -> int {
+    if asked == 1 || asked == 2 { return 1; }
+    if asked == 3 || asked == 4 { return 3; }
+    if asked == 5 || asked == 6 { return 2; }
+    return fallback;
+}
+
+fn blink_phase(age: int) -> bool { return age / BLINK_MS % 2 == 0; }
+fn blink_rest(age: int) -> int { return BLINK_MS - age % BLINK_MS; }
+
+fn tint(c: *Config) -> int {
+    let p = c.colors;
+    if p.len <= tm.BG { return 0; }
+    return p[tm.BG];
+}
+
+// One click selects characters, two words and three whole lines.
+fn unit(clicks: int) -> int { if clicks < 1 { return 0; } return (clicks - 1) % 3; }
+
+fn flush(t: *Tab) {
+    let o = t.term.out;
+    let p = o.data;
+    if o.len > 0 && o.len <= p.len { os.pty_write(t.pty, p.ptr, o.len); }
+    o.len = 0;
+}

@@ -1,0 +1,110 @@
+// Text selection in absolute line numbers, so it survives scrolling.
+import term { Term };
+import cell { get, CP, TAIL, min, max };
+import buf { Buf, buf };
+
+fn blank(cp: int) -> bool { return cp == 0 || cp == 32; }
+
+// Double-click takes paths and URLs whole.
+fn wordy(cp: int) -> bool {
+    if blank(cp) { return false; }
+    for c in "\"'`()[]{}<>|,;" { if cp == c as int { return false; } }
+    return cp < 0x2500 || cp > 0x259F;
+}
+
+fn at(t: *Term, line: int, col: int) -> int {
+    let g = t.g;
+    return g.a(line - g.base, col) & CP;
+}
+
+fn begin(t: *Term, line: int, col: int, unit: int) {
+    t.unit = unit;
+    t.picked = unit > 0;
+    t.al = line;
+    t.ac = col;
+    t.hl = line;
+    t.hc = col;
+    t.dirty = true;
+}
+
+fn extend(t: *Term, line: int, col: int) {
+    if line != t.hl || col != t.hc { t.picked = true; }
+    t.hl = line;
+    t.hc = col;
+    t.dirty = true;
+}
+
+fn all(t: *Term) {
+    let g = t.g;
+    begin(t, g.base - g.hist, 0, 2);
+    t.hl = g.base + t.rows - 1;
+}
+
+fn reversed(t: *Term) -> bool { return t.hl < t.al || (t.hl == t.al && t.hc < t.ac); }
+fn first(t: *Term) -> int { return min(t.al, t.hl); }
+fn last(t: *Term) -> int { return max(t.al, t.hl); }
+
+// First selected column on a line. A selection covers from..to inclusive.
+fn from(t: *Term, line: int) -> int {
+    if t.unit == 2 || line > first(t) { return 0; }
+    let c = t.ac;
+    if reversed(t) { c = t.hc; }
+    if t.unit == 1 && wordy(at(t, line, c)) {
+        while c > 0 && wordy(at(t, line, c - 1)) { c -= 1; }
+    }
+    return c;
+}
+
+fn to(t: *Term, line: int) -> int {
+    if t.unit == 2 || line < last(t) { return t.cols - 1; }
+    let c = t.hc;
+    if reversed(t) { c = t.ac; }
+    if t.unit == 1 && wordy(at(t, line, c)) {
+        while c < t.cols - 1 && wordy(at(t, line, c + 1)) { c += 1; }
+    }
+    return c;
+}
+
+fn copy_cell(t: *Term, out: *Buf, line: int, c: int, scratch: int[]) {
+    let g = t.g;
+    let a = g.a(line - g.base, c);
+    if (a & TAIL) != 0 { return; }
+    if (a & CP) == 0 { out.push(32); return; }
+    let n = t.links.expand(a & CP, scratch);
+    for i in 0..n { out.utf8(get(scratch, i)); }
+}
+
+fn text(t: *Term) -> *Buf {
+    let out = buf();
+    let scratch = make int[32];
+    if !t.picked { return out; }
+    let g = t.g;
+    let line = max(first(t), g.base - g.hist);
+    let end = min(last(t), g.base + t.rows - 1);
+    while line <= end {
+        let a = from(t, line);
+        let soft = g.wrapped(line - g.base);
+        let b = to(t, line);
+        if !soft { while b >= a && blank(at(t, line, b)) { b -= 1; } }
+        while a <= b { copy_cell(t, out, line, a, scratch); a += 1; }
+        if !soft && line < end { out.push(10); }
+        line += 1;
+    }
+    return out;
+}
+
+// The http(s) address under the pointer, or an empty string.
+fn link(t: *Term, line: int, col: int) -> str {
+    let out = buf();
+    let scratch = make int[32];
+    let c = col;
+    while c > 0 && wordy(at(t, line, c - 1)) { c -= 1; }
+    while c < t.cols && at(t, line, c) != 'h' { c += 1; }
+    while c < t.cols && wordy(at(t, line, c)) { copy_cell(t, out, line, c, scratch); c += 1; }
+    while out.len > 0 && (out.at(out.len - 1) == '.' || out.at(out.len - 1) == ':') { out.len -= 1; }
+    let web = out.at(0) == 'h' && out.at(1) == 't' && out.at(2) == 't' && out.at(3) == 'p';
+    let k = 4;
+    if out.at(k) == 's' { k = 5; }
+    if !web || out.at(k) != ':' || out.at(k + 1) != '/' || out.at(k + 2) != '/' || c <= col { out.len = 0; }
+    return out.string(0);
+}

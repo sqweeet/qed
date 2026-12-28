@@ -1,0 +1,77 @@
+// A growable byte buffer for terminal replies, clipboard text and OSC strings.
+import cell { set_byte };
+
+struct Buf { data: u8[]; len: int; }
+
+fn buf() -> *Buf {
+    let data = make u8[256];
+    return new Buf { data: data, len: 0 };
+}
+
+impl Buf {
+    fn push(self, byte: int) {
+        let p = self.data;
+        let n = self.len;
+        if n >= 0 && n < p.len {
+            p[n] = byte as u8;
+            self.len = n + 1;
+            return;
+        }
+        if n < 0 || n > 0x10000000 { return; }
+        let q = make u8[n * 2 + 256];
+        if n <= p.len {
+            for i in 0..n {
+                set_byte(q, i, p[i] as int);
+            }
+        }
+        set_byte(q, n, byte);
+        self.data = q;
+        self.len = n + 1;
+    }
+
+    fn at(self, i: int) -> int {
+        let p = self.data;
+        if i < 0 || i >= self.len || i >= p.len { return 0; }
+        return p[i] as int;
+    }
+
+    fn text(self, s: str) {
+        for b in s { self.push(b as int); }
+    }
+
+    // ESC followed by the text.
+    fn esc(self, s: str) {
+        self.push(27);
+        self.text(s);
+    }
+
+    fn num(self, n: int) {
+        let s = f"{n}";
+        self.text(s);
+    }
+
+    fn utf8(self, cp: int) {
+        if cp < 0x80 { self.push(cp); return; }
+        if cp < 0x800 {
+            self.push(0xC0 | (cp >> 6));
+        } else {
+            if cp < 0x10000 {
+                self.push(0xE0 | (cp >> 12));
+            } else {
+                self.push(0xF0 | (cp >> 18));
+                self.push(0x80 | ((cp >> 12) & 63));
+            }
+            self.push(0x80 | ((cp >> 6) & 63));
+        }
+        self.push(0x80 | (cp & 63));
+    }
+
+    // An owned copy of bytes start..len. NUL ends a QED string early.
+    fn string(self, start: int) -> str {
+        let n = 0;
+        if start >= 0 && self.len > start && self.len < 0x40000000 { n = self.len - start; }
+        let s = new u8[n + 1];
+        for i in 0..n { s[i] = self.at(start + i) as u8; }
+        return s as str;
+    }
+}

@@ -1,0 +1,137 @@
+// Column widths and grapheme clusters.
+import cell { get, set };
+
+fn within(x: int, lo: int, hi: int) -> bool { return x >= lo && x <= hi; }
+
+fn combining(c: int) -> bool {
+    if c < 0x300 { return c == 0xAD; }
+    if c < 0x1100 {
+        return c <= 0x36F || within(c, 0x483, 0x489) || within(c, 0x591, 0x5BD) || c == 0x5BF
+            || within(c, 0x5C1, 0x5C7) && c != 0x5C3 && c != 0x5C6
+            || within(c, 0x610, 0x61A) || within(c, 0x64B, 0x65F) || c == 0x670
+            || within(c, 0x6D6, 0x6DC) || within(c, 0x6DF, 0x6E4) || within(c, 0x6E7, 0x6ED) && c != 0x6E9
+            || c == 0x711 || within(c, 0x730, 0x74A) || within(c, 0x900, 0x902) || c == 0x93A || c == 0x93C
+            || within(c, 0x941, 0x948) || c == 0x94D || within(c, 0x951, 0x957)
+            || c == 0xE31 || within(c, 0xE34, 0xE3A) || within(c, 0xE47, 0xE4E);
+    }
+    return within(c, 0x1160, 0x11FF) || within(c, 0x1AB0, 0x1AFF) || within(c, 0x1DC0, 0x1DFF)
+        || within(c, 0x200B, 0x200F) || within(c, 0x202A, 0x202E) || within(c, 0x2060, 0x2064)
+        || within(c, 0x20D0, 0x20F0) || within(c, 0x302A, 0x302D) || c == 0x3099 || c == 0x309A
+        || within(c, 0xFE00, 0xFE0F) || within(c, 0xFE20, 0xFE2F) || c == 0xFEFF
+        || within(c, 0x1F3FB, 0x1F3FF) || within(c, 0xE0000, 0xE01EF);
+}
+
+// Emoji that are two columns wide without a variation selector.
+fn emoji_wide(c: int) -> bool {
+    if c < 0x2600 {
+        return c == 0x231A || c == 0x231B || c == 0x2329 || c == 0x232A || within(c, 0x23E9, 0x23EC)
+            || c == 0x23F0 || c == 0x23F3 || c == 0x25FD || c == 0x25FE;
+    }
+    if c < 0x2700 {
+        return c == 0x2614 || c == 0x2615 || within(c, 0x2648, 0x2653) || c == 0x267F || c == 0x2693
+            || c == 0x26A1 || c == 0x26AA || c == 0x26AB || c == 0x26BD || c == 0x26BE || c == 0x26C4
+            || c == 0x26C5 || c == 0x26CE || c == 0x26D4 || c == 0x26EA || c == 0x26F2 || c == 0x26F3
+            || c == 0x26F5 || c == 0x26FA || c == 0x26FD;
+    }
+    return c == 0x2705 || c == 0x270A || c == 0x270B || c == 0x2728 || c == 0x274C || c == 0x274E
+        || within(c, 0x2753, 0x2755) || c == 0x2757 || within(c, 0x2795, 0x2797) || c == 0x27B0
+        || c == 0x27BF || c == 0x2B1B || c == 0x2B1C || c == 0x2B50 || c == 0x2B55;
+}
+
+fn width(c: int) -> int {
+    if c < 0x300 {
+        if c == 0xAD { return 0; }
+        return 1;
+    }
+    if combining(c) { return 0; }
+    if c < 0x1100 { return 1; }
+    if c < 0x2E80 {
+        if c <= 0x115F || (c >= 0x231A && emoji_wide(c)) { return 2; }
+        return 1;
+    }
+    if c <= 0xA4CF { if c == 0x303F { return 1; } return 2; }
+    if within(c, 0xA960, 0xA97C) || within(c, 0xAC00, 0xD7A3) || within(c, 0xF900, 0xFAFF)
+        || within(c, 0xFE10, 0xFE19) || within(c, 0xFE30, 0xFE6F) || within(c, 0xFF00, 0xFF60)
+        || within(c, 0xFFE0, 0xFFE6) { return 2; }
+    if c < 0x16FE0 { return 1; }
+    if within(c, 0x16FE0, 0x18DFF) || within(c, 0x1AFF0, 0x1B2FF) || within(c, 0x20000, 0x3FFFD) { return 2; }
+    if within(c, 0x1F1E6, 0x1F1FF) || c == 0x1F004 || c == 0x1F0CF || c == 0x1F18E
+        || within(c, 0x1F191, 0x1F19A) || within(c, 0x1F200, 0x1F320) || within(c, 0x1F32D, 0x1F335)
+        || within(c, 0x1F337, 0x1F37C) || within(c, 0x1F37E, 0x1F393) || within(c, 0x1F3A0, 0x1F3CA)
+        || within(c, 0x1F3CF, 0x1F3D3) || within(c, 0x1F3E0, 0x1F3F0) || c == 0x1F3F4
+        || within(c, 0x1F3F8, 0x1F43E) || c == 0x1F440 || within(c, 0x1F442, 0x1F4FC)
+        || within(c, 0x1F4FF, 0x1F53D) || within(c, 0x1F54B, 0x1F54E) || within(c, 0x1F550, 0x1F567)
+        || c == 0x1F57A || c == 0x1F595 || c == 0x1F596 || c == 0x1F5A4 || within(c, 0x1F5FB, 0x1F64F)
+        || within(c, 0x1F680, 0x1F6C5) || c == 0x1F6CC || within(c, 0x1F6D0, 0x1F6D2)
+        || within(c, 0x1F6D5, 0x1F6D7) || within(c, 0x1F6DC, 0x1F6DF) || within(c, 0x1F6EB, 0x1F6EC)
+        || within(c, 0x1F6F4, 0x1F6FC) || within(c, 0x1F7E0, 0x1F7EB) || c == 0x1F7F0
+        || within(c, 0x1F90C, 0x1F93A) || within(c, 0x1F93C, 0x1F945) || within(c, 0x1F947, 0x1F9FF)
+        || within(c, 0x1FA70, 0x1FAFF) { return 2; }
+    return 1;
+}
+
+// A cell stores one number, so a cluster is a chain of (previous, code point)
+// links. Ids start after the last Unicode code point.
+const FIRST = 0x110000;
+const LIMIT = 65536;
+const SLOTS = 131072;
+
+struct Clusters { prev: int[]; last: int[]; table: int[]; count: int; }
+
+fn clusters() -> *Clusters {
+    let prev = make int[LIMIT];
+    let last = make int[LIMIT];
+    let table = make int[SLOTS];
+    return new Clusters { prev: prev, last: last, table: table, count: 0 };
+}
+
+impl Clusters {
+    // The id for `id` extended by c. Returns `id` unchanged when the table is full.
+    fn join(self, id: int, c: int) -> int {
+        let p = self.prev;
+        let q = self.last;
+        let t = self.table;
+        let h = (id * 31 + c * 2654435761) & 0x7FFFFFFF;
+        let i = 0;
+        while i < 64 {
+            let k = (h + i) & (SLOTS - 1);
+            let e = get(t, k) - 1;
+            if e < 0 {
+                let n = self.count;
+                if n >= LIMIT { return id; }
+                set(p, n, id);
+                set(q, n, c);
+                set(t, k, n + 1);
+                self.count = n + 1;
+                return FIRST + n;
+            }
+            if get(p, e) == id && get(q, e) == c { return FIRST + e; }
+            i += 1;
+        }
+        return id;
+    }
+
+    fn tail(self, id: int) -> int {
+        if id < FIRST { return id; }
+        return get(self.last, id - FIRST);
+    }
+
+    fn parent(self, id: int) -> int {
+        return get(self.prev, id - FIRST);
+    }
+
+    // Write the code points in order and return how many there are.
+    fn expand(self, id: int, out: int[]) -> int {
+        let n = 1;
+        let x = id;
+        while x >= FIRST && n < out.len { x = self.parent(x); n += 1; }
+        let i = n - 1;
+        x = id;
+        while i >= 0 {
+            set(out, i, self.tail(x));
+            x = self.parent(x);
+            i -= 1;
+        }
+        return n;
+    }
+}

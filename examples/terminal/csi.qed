@@ -1,0 +1,334 @@
+// Control sequences: cursor motion, editing, modes, colors and reports.
+import term as tm { Term };
+import cell { get, set, min, max, clamp, BOLD, DIM, ITALIC, UNDER, UNDER_SHIFT, BLINK, INVERSE, HIDDEN, STRIKE, OVER,
+              COLOR, BG_SHIFT, TINT_SHIFT, INDEXED, RGB };
+
+fn begin(t: *Term) {
+    let p = t.params;
+    let j = t.joined;
+    for i in 0..p.len { p[i] = 0; }
+    for i in 0..j.len { j[i] = 0; }
+    t.count = 1;
+    t.mark = 0;
+    t.inter = 0;
+}
+
+fn digit(t: *Term, d: int) {
+    let p = t.params;
+    let i = t.count - 1;
+    set(p, i, min(get(p, i) * 10 + d, 999999));
+}
+
+// Colons join subparameters, as in 4:3 for a curly underline.
+fn next(t: *Term, joined: int) {
+    let j = t.joined;
+    let i = t.count;
+    set(j, i, joined);
+    if i <= j.len { t.count = i + 1; }
+}
+
+fn arg(t: *Term, i: int) -> int {
+    if i >= t.count { return 0; }
+    return get(t.params, i);
+}
+
+fn sub(t: *Term, i: int) -> bool {
+    return i < t.count && get(t.joined, i) != 0;
+}
+
+fn run(t: *Term, b: int) {
+    if t.mark == '?' { private(t, b); return; }
+    if t.mark != 0 { extended(t, b); return; }
+    if t.inter != 0 {
+        if t.inter == ' ' && b == 'q' {
+            let s = arg(t, 0);
+            t.shape = s;
+            t.blink = s == 0 || s % 2 == 1;
+        } else if t.inter == '!' && b == 'p' {
+            t.modes = tm.WRAP | tm.SHOW | tm.ALT_SCROLL;
+            t.attr = 0;
+            t.ink = 0;
+            t.top = 0;
+            t.bot = t.rows - 1;
+        }
+        return;
+    }
+    let n = max(1, arg(t, 0));
+    let g = t.g;
+    match b {
+        'A' => { t.step(-n, 0); }
+        'B' => { t.step(n, 0); }
+        'e' => { t.step(n, 0); }
+        'C' => { t.step(0, n); }
+        'a' => { t.step(0, n); }
+        'D' => { t.step(0, -n); }
+        'E' => { t.step(n, -t.cols); }
+        'F' => { t.step(-n, -t.cols); }
+        'G' => { t.cx = min(n, t.cols) - 1; t.wait = false; }
+        '`' => { t.cx = min(n, t.cols) - 1; t.wait = false; }
+        'd' => { t.move_to(n - 1, t.cx); }
+        'H' => { t.move_to(n - 1, max(1, arg(t, 1)) - 1); }
+        'f' => { t.move_to(n - 1, max(1, arg(t, 1)) - 1); }
+        'I' => { t.tab(n); }
+        'Z' => { t.untab(n); }
+        'J' => { erase(t, arg(t, 0)); }
+        'K' => {
+            t.wait = false;
+            let how = arg(t, 0);
+            if how == 0 { g.clear(t.cy, t.cx, t.cols, t.paper()); }
+            else if how == 1 { g.clear(t.cy, 0, t.cx + 1, t.paper()); }
+            else if how == 2 { g.clear(t.cy, 0, t.cols, t.paper()); }
+        }
+        'X' => { t.wait = false; g.clear(t.cy, t.cx, t.cx + n, t.paper()); }
+        '@' => { t.wait = false; g.shift(t.cy, t.cx, min(n, t.cols - t.cx), t.paper()); }
+        'P' => { t.wait = false; g.shift(t.cy, t.cx, -min(n, t.cols - t.cx), t.paper()); }
+        'L' => {
+            if t.cy >= t.top && t.cy <= t.bot { g.down(t.cy, t.bot, n, t.paper()); t.cx = 0; t.wait = false; }
+        }
+        'M' => { if t.cy >= t.top && t.cy <= t.bot { remove(t, n); } }
+        'S' => { t.scroll_up(t.top, n); }
+        'T' => { g.down(t.top, t.bot, n, t.paper()); }
+        'b' => { repeat(t, min(n, t.cols * t.rows)); }
+        'c' => { if arg(t, 0) == 0 { t.out.esc("[?62;22;52c"); } }
+        'g' => {
+            if arg(t, 0) == 0 { t.stop(t.cx, 0); }
+            else if arg(t, 0) == 3 { clear_stops(t); }
+        }
+        'h' => { modes(t, true); }
+        'l' => { modes(t, false); }
+        'm' => { style(t); }
+        'n' => { status(t, arg(t, 0)); }
+        'r' => {
+            let top = n - 1;
+            let bot = t.rows - 1;
+            if arg(t, 1) > 0 { bot = min(arg(t, 1), t.rows) - 1; }
+            if top < bot { t.top = top; t.bot = bot; t.move_to(0, 0); }
+        }
+        's' => { t.save(); }
+        'u' => { t.restore(); }
+        't' => { if arg(t, 0) == 18 { t.out.esc("[8;"); pair(t, t.rows, t.cols); t.out.text("t"); } }
+        _ => { }
+    }
+}
+
+fn repeat(t: *Term, n: int) {
+    let left = n;
+    while left > 0 && t.last > 0 { t.put(t.last); left -= 1; }
+}
+
+fn clear_stops(t: *Term) { for i in 0..2000 { t.stop(i, 0); } }
+
+// Deleting lines must not push them into the scrollback, even at the top row.
+fn remove(t: *Term, n: int) {
+    let g = t.g;
+    let count = min(n, t.bot - t.cy + 1);
+    let r = t.cy;
+    while r <= t.bot {
+        if r + count <= t.bot { g.copy_row(r, r + count); } else { g.clear(r, 0, t.cols, t.paper()); }
+        r += 1;
+    }
+    t.cx = 0;
+    t.wait = false;
+}
+
+fn pair(t: *Term, a: int, b: int) {
+    t.out.num(a);
+    t.out.text(";");
+    t.out.num(b);
+}
+
+fn erase(t: *Term, how: int) {
+    let g = t.g;
+    t.wait = false;
+    if how == 0 {
+        g.clear(t.cy, t.cx, t.cols, t.paper());
+        t.wipe(t.cy + 1, t.rows);
+    } else if how == 1 {
+        t.wipe(0, t.cy);
+        g.clear(t.cy, 0, t.cx + 1, t.paper());
+    } else if how == 2 {
+        // Clearing the main screen keeps its text in the scrollback.
+        let used = t.rows;
+        while used > 0 && g.used(used - 1) == 0 { used -= 1; }
+        if !t.alt && used > 0 { g.up(0, t.rows - 1, used, t.paper()); }
+        t.wipe(0, t.rows);
+    } else if how == 3 {
+        g.drop_history();
+        t.view = 0;
+        t.picked = false;
+    }
+}
+
+fn align(t: *Term) {
+    let g = t.g;
+    for r in 0..t.rows { for c in 0..t.cols { g.put(r, c, 'E', 0); } }
+    t.top = 0;
+    t.bot = t.rows - 1;
+    t.move_to(0, 0);
+}
+
+fn status(t: *Term, what: int) {
+    if what == 5 { t.out.esc("[0n"); }
+    if what == 6 {
+        let row = t.cy + 1;
+        if t.has(tm.ORIGIN) { row -= t.top; }
+        t.out.esc("[");
+        pair(t, row, t.cx + 1);
+        t.out.text("R");
+    }
+}
+
+fn modes(t: *Term, on: bool) {
+    for i in 0..t.count {
+        let m = arg(t, i);
+        if m == 4 { t.mode(tm.INSERT, on); }
+        if m == 20 { t.mode(tm.NEWLINE, on); }
+    }
+}
+
+fn mode_bit(m: int) -> int {
+    match m {
+        1 => { return tm.APP_CURSOR; }
+        6 => { return tm.ORIGIN; }
+        7 => { return tm.WRAP; }
+        25 => { return tm.SHOW; }
+        1000 => { return tm.CLICK; }
+        1002 => { return tm.DRAG; }
+        1003 => { return tm.MOTION; }
+        1004 => { return tm.FOCUS; }
+        1006 => { return tm.SGR_MOUSE; }
+        1007 => { return tm.ALT_SCROLL; }
+        2004 => { return tm.PASTE; }
+        2026 => { return tm.SYNC; }
+        _ => { return 0; }
+    }
+}
+
+fn private(t: *Term, b: int) {
+    if b == 'u' {
+        t.out.esc("[?");
+        t.out.num(t.key_flags());
+        t.out.text("u");
+        return;
+    }
+    if b == 'p' && t.inter == '$' {
+        let m = arg(t, 0);
+        let bit = mode_bit(m);
+        let known = 0;
+        if bit != 0 { known = 2; if t.has(bit) { known = 1; } }
+        if m == 1049 { known = 2; if t.alt { known = 1; } }
+        t.out.esc("[?");
+        pair(t, m, known);
+        t.out.text("$y");
+        return;
+    }
+    if b == 'J' { erase(t, arg(t, 0)); return; }
+    if b == 'n' { status(t, arg(t, 0)); return; }
+    if b != 'h' && b != 'l' { return; }
+    let on = b == 'h';
+    for i in 0..t.count {
+        let m = arg(t, i);
+        let bit = mode_bit(m);
+        if bit != 0 { t.mode(bit, on); }
+        if m == 6 { t.move_to(0, 0); }
+        if m == 12 { t.blink = on; }
+        if m == 47 || m == 1047 { t.screen(on, true); }
+        if m == 1048 { if on { t.save(); } else { t.restore(); } }
+        if m == 1049 && on != t.alt {
+            if on { t.save(); }
+            t.screen(on, true);
+            if !on { t.restore(); }
+        }
+    }
+}
+
+// Sequences marked with >, = or <.
+fn extended(t: *Term, b: int) {
+    if b == 'c' && t.mark == '>' { t.out.esc("[>1;10;0c"); }
+    if b == 'q' && t.mark == '>' {
+        t.out.esc("P>|Lemma 0.1.0");
+        t.out.esc("\\");
+    }
+    if b != 'u' { return; }
+    // Only "disambiguate escape codes" (1) of the kitty protocol is supported.
+    let flags = arg(t, 0) & 1;
+    if t.mark == '>' { t.key_push(1, flags, true); }
+    if t.mark == '<' { t.key_push(-max(1, arg(t, 0)), 0, false); }
+    if t.mark == '=' {
+        let how = max(1, arg(t, 1));
+        if how == 2 { flags = flags | t.key_flags(); }
+        if how == 3 { flags = t.key_flags() & ~flags; }
+        t.key_push(0, flags, true);
+    }
+}
+
+fn paint(t: *Term, target: int, color: int) {
+    if target == 38 { t.ink = (t.ink & ~COLOR) | color; }
+    if target == 48 { t.ink = (t.ink & COLOR) | (color << BG_SHIFT); }
+    if target == 58 { t.attr = (t.attr & ((1 << TINT_SHIFT) - 1)) | (color << TINT_SHIFT); }
+}
+
+// Parse 38/48/58 with either separator and return the last index consumed.
+fn extended_color(t: *Term, i: int) -> int {
+    let target = arg(t, i);
+    let kind = arg(t, i + 1);
+    if kind == 5 {
+        paint(t, target, INDEXED | (arg(t, i + 2) & 255));
+        return i + 2;
+    }
+    if kind != 2 { return i + 1; }
+    let k = i + 2;
+    // The colon form may carry a color space before the components.
+    if sub(t, i + 1) && sub(t, i + 5) { k += 1; }
+    let rgb = ((arg(t, k) & 255) << 16) | ((arg(t, k + 1) & 255) << 8) | (arg(t, k + 2) & 255);
+    paint(t, target, RGB | rgb);
+    return k + 2;
+}
+
+fn style(t: *Term) {
+    let i = 0;
+    while i < t.count {
+        let v = arg(t, i);
+        if v >= 30 && v <= 37 { paint(t, 38, INDEXED | (v - 30)); }
+        else if v >= 40 && v <= 47 { paint(t, 48, INDEXED | (v - 40)); }
+        else if v >= 90 && v <= 97 { paint(t, 38, INDEXED | (v - 82)); }
+        else if v >= 100 && v <= 107 { paint(t, 48, INDEXED | (v - 92)); }
+        else if v == 38 || v == 48 || v == 58 { i = extended_color(t, i); }
+        else if v == 4 {
+            let line = 1;
+            if sub(t, i + 1) { line = min(arg(t, i + 1), 5); }
+            t.attr = (t.attr & ~UNDER) | (line << UNDER_SHIFT);
+        }
+        else { attribute(t, v); }
+        i += 1;
+        while sub(t, i) { i += 1; }
+    }
+}
+
+fn attribute(t: *Term, v: int) {
+    match v {
+        0 => { t.attr = 0; t.ink = 0; }
+        1 => { t.attr |= BOLD; }
+        2 => { t.attr |= DIM; }
+        3 => { t.attr |= ITALIC; }
+        5 => { t.attr |= BLINK; }
+        6 => { t.attr |= BLINK; }
+        7 => { t.attr |= INVERSE; }
+        8 => { t.attr |= HIDDEN; }
+        9 => { t.attr |= STRIKE; }
+        21 => { t.attr = (t.attr & ~UNDER) | (2 << UNDER_SHIFT); }
+        22 => { t.attr &= ~(BOLD | DIM); }
+        23 => { t.attr &= ~ITALIC; }
+        24 => { t.attr &= ~UNDER; }
+        25 => { t.attr &= ~BLINK; }
+        27 => { t.attr &= ~INVERSE; }
+        28 => { t.attr &= ~HIDDEN; }
+        29 => { t.attr &= ~STRIKE; }
+        39 => { paint(t, 38, 0); }
+        49 => { paint(t, 48, 0); }
+        53 => { t.attr |= OVER; }
+        55 => { t.attr &= ~OVER; }
+        59 => { paint(t, 58, 0); }
+        _ => { }
+    }
+}

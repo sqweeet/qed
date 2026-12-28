@@ -1,0 +1,309 @@
+// The terminal core runs without a window, a GPU or a shell, on every target.
+// `~` stands for ESC in these inputs.
+import "../examples/terminal/term.qed" as tm;
+import "../examples/terminal/vt.qed" as vt;
+import "../examples/terminal/keys.qed" as keys;
+import "../examples/terminal/select.qed" as select;
+import "../examples/terminal/unicode.qed" as uni;
+import "../examples/terminal/cell.qed" as cell;
+import "../examples/terminal/theme.qed" as theme;
+import "../examples/terminal/buf.qed" as bufs;
+
+struct Rig { t: *tm.Term; own links: *uni.Clusters; }
+
+fn rig(cols: int, rows: int) -> *Rig {
+    let links = uni.clusters();
+    let colors = theme.palette("lemma");
+    let r = new Rig { t: null, links: links };
+    r.t = tm.term(cols, rows, 100, colors, r.links);
+    return r;
+}
+
+impl Rig {
+    fn close(self) { let t = self.t; tm.close(t); }
+
+    fn say(self, s: str) {
+        let raw = bufs.buf();
+        for b in s { if b as int == '~' { raw.push(27); } else { raw.push(b as int); } }
+        let text = raw.string(0);
+        vt.feed(self.t, text as *u8, text.len);
+    }
+
+    // The visible text of a row with blanks as spaces, trimmed at the end.
+    fn row(self, r: int) -> str {
+        let t = self.t;
+        let out = bufs.buf();
+        let scratch = make int[32];
+        let n = t.g.used(r);
+        let c = 0;
+        while c < n { select.copy_cell(t, out, t.g.base + r, c, scratch); c += 1; }
+        while out.len > 0 && out.at(out.len - 1) == 32 { out.len -= 1; }
+        return out.string(0);
+    }
+
+    fn is(self, r: int, want: str) -> bool {
+        let got = self.row(r);
+        if got == want { return true; }
+        println(f"row {r}: got [{got}], expected [{want}]");
+        return false;
+    }
+
+    fn at(self, y: int, x: int) -> bool {
+        if self.t.cy == y && self.t.cx == x { return true; }
+        println(f"cursor {self.t.cy},{self.t.cx}, expected {y},{x}");
+        return false;
+    }
+
+    // Compare and clear the reply, with ESC shown as ~.
+    fn sent(self, want: str) -> bool {
+        let o = self.t.out;
+        let shown = bufs.buf();
+        let i = 0;
+        while i < o.len { if o.at(i) == 27 { shown.push('~'); } else { shown.push(o.at(i)); } i += 1; }
+        o.len = 0;
+        let got = shown.string(0);
+        if got == want { return true; }
+        println(f"sent [{got}], expected [{want}]");
+        return false;
+    }
+
+    fn drag(self, r: int, a: int, b: int, unit: int) -> str {
+        select.begin(self.t, self.t.g.base + r, a, unit);
+        select.extend(self.t, self.t.g.base + r, b);
+        let out = select.text(self.t);
+        return out.string(0);
+    }
+}
+
+test "printing wraps lazily, scrolls and keeps history" {
+    let r = rig(5, 3);
+    defer r.close();
+    r.say("abcde");
+    assert(r.at(0, 4) && r.t.wait, "cursor waits at the edge");
+    r.say("f\r\ntwo\r\nthree");
+    assert(r.is(0, "f") && r.is(1, "two") && r.is(2, "three"), "screen");
+    assert(r.is(-1, "abcde") && r.t.g.hist == 1 && r.t.g.wrapped(-1), "scrollback");
+    r.say("~[?7l!!!");
+    assert(r.is(2, "thre!"), "no autowrap");
+}
+
+test "cursor motion, margins and origin mode" {
+    let r = rig(10, 5);
+    defer r.close();
+    r.say("~[3;4H");
+    assert(r.at(2, 3), "CUP");
+    r.say("~[99B~[99C");
+    assert(r.at(4, 9), "motion clamps");
+    r.say("~[2A~[3D~[2G");
+    assert(r.at(2, 1), "CHA");
+    r.say("~[H1\r\n2\r\n3\r\n4\r\n5~[2;4r~[4;1H\n");
+    assert(r.is(0, "1") && r.is(1, "3") && r.is(2, "4") && r.is(3, "") && r.is(4, "5"), "region scroll");
+    r.say("~[2;1H~M");
+    assert(r.is(1, "") && r.is(2, "3") && r.is(3, "4"), "reverse index");
+    r.say("~[?6h~[1;1H");
+    assert(r.at(1, 0), "origin mode");
+    r.say("~[6n");
+    assert(r.sent("~[1;1R"), "report is relative to the origin");
+}
+
+test "erase, insert and delete" {
+    let r = rig(8, 3);
+    defer r.close();
+    r.say("abcdefgh~[1;3H~[2P");
+    assert(r.is(0, "abefgh"), "DCH");
+    r.say("~[2@XY");
+    assert(r.is(0, "abXYefgh"), "ICH");
+    r.say("~[1;3H~[2X");
+    assert(r.is(0, "ab  efgh"), "ECH");
+    r.say("~[1K");
+    assert(r.is(0, "    efgh"), "EL 1");
+    r.say("~[Ha\r\nb\r\nc~[1;1H~[M");
+    assert(r.is(0, "b") && r.is(1, "c") && r.t.g.hist == 0, "DL leaves the scrollback alone");
+    r.say("~[L");
+    assert(r.is(0, "") && r.is(1, "b") && r.is(2, "c"), "IL");
+    r.say("~[4hQ~[4l~[2J");
+    assert(r.is(0, "") && r.is(1, "") && r.t.g.hist == 3, "ED 2 saves the screen");
+    r.say("~[3J");
+    assert(r.t.g.hist == 0, "ED 3 drops the scrollback");
+}
+
+test "colors and attributes" {
+    let r = rig(20, 2);
+    defer r.close();
+    r.say("~[1;3;4:3;31;48;2;1;2;3;58:2::9:8:7mA~[38:5;200mB~[0;38;5;200mC~[38:2:4:5:6mD~[mE");
+    let g = r.t.g;
+    let a = g.a(0, 0);
+    let b = g.b(0, 0);
+    assert((a & cell.BOLD) != 0 && (a & cell.ITALIC) != 0, "bold italic");
+    assert((a & cell.UNDER) >> cell.UNDER_SHIFT == 3, "curly underline");
+    assert((b & cell.COLOR) == (cell.INDEXED | 1), "red");
+    assert(((b >> cell.BG_SHIFT) & cell.COLOR) == (cell.RGB | 0x010203), "24-bit background");
+    assert(((a >> cell.TINT_SHIFT) & cell.COLOR) == (cell.RGB | 0x090807), "underline color");
+    assert(g.b(0, 2) == (cell.INDEXED | 200), "256 colors");
+    assert(g.b(0, 3) == (cell.RGB | 0x040506), "colon form without a color space");
+    assert(g.a(0, 4) == 'E' && g.b(0, 4) == 0, "reset");
+    let colors = theme.palette("ghostty");
+    assert(colors.len == tm.COLORS, "palette size");
+    assert(cell.get(colors, tm.BG) == 0x282C34 && cell.get(colors, 196) == 0xFF0000
+        && cell.get(colors, 255) == 0xEEEEEE, "palette");
+}
+
+test "wide characters, combining marks and emoji" {
+    let r = rig(6, 3);
+    defer r.close();
+    r.say("a日b");
+    assert(r.at(0, 4) && r.is(0, "a日b"), "two columns");
+    r.say("~[1;3HX");
+    assert(r.is(0, "a Xb"), "overwriting half clears the other half");
+    r.say("~[2;1Habcde語");
+    assert(r.is(1, "abcde") && r.is(2, "語") && r.at(2, 2), "wide wraps whole");
+    r.say("~[2J~[Hé🇺🇦👩‍🚀");
+    assert(r.at(0, 5) && r.is(0, "é🇺🇦👩‍🚀"), "clusters");
+    r.say("\r~[K❤️!");
+    assert(r.at(0, 3) && r.is(0, "❤️!"), "variation selector widens");
+}
+
+test "malformed input is replaced and any split parses the same" {
+    let r = rig(20, 2);
+    defer r.close();
+    let bad = [0xC3, 'A', 0xFF, 0xE2, 0x82, 0xED, 0xA0, 0x80, 'B'];
+    for x in bad {
+        let one = [x as u8];
+        vt.feed(r.t, one.ptr, 1);
+    }
+    assert(r.is(0, "�A���B"), "replacement");
+    let s = "~[2J~[H~[31mПривет~]0;имя~\\~[0m";
+    for b in s {
+        let one = [b];
+        if b as int == '~' { one[0] = 27 as u8; }
+        vt.feed(r.t, one.ptr, 1);
+    }
+    assert(r.is(0, "Привет") && r.t.title == "имя", "byte at a time");
+}
+
+test "random bytes never break the invariants" {
+    let r = rig(17, 7);
+    defer r.close();
+    let x = 88172645463325252;
+    let chunk = make u8[4096];
+    let common = "~[];?0123456789:mHJKLMPSTXrhl@u<>= \r\n\t\"!$~";
+    let p = common as *u8;
+    for round in 0..60 {
+        for i in 0..chunk.len {
+            x = x ^ (x << 13);
+            x = x ^ ((x >> 7) & 0x1FFFFFFFFFFFFFF);
+            x = x ^ (x << 17);
+            let v = (x >> 20) & 255;
+            if (x & 3) != 0 { v = p[cell.min(v & 63, common.len - 1)] as int; if v == '~' { v = 27; } }
+            chunk[i] = v as u8;
+        }
+        vt.feed(r.t, chunk.ptr, chunk.len);
+        let t = r.t;
+        assert(t.cx >= 0 && t.cx < t.cols && t.cy >= 0 && t.cy < t.rows, "cursor on screen");
+        assert(t.top >= 0 && t.top <= t.bot && t.bot < t.rows, "margins");
+        assert(t.g.hist >= 0 && t.g.hist <= t.g.cap - t.g.rows, "history");
+        t.out.len = 0;
+        t.resize(5 + (x & 31), 2 + ((x >> 8) & 15));
+    }
+}
+
+test "the alternate screen leaves the main one intact" {
+    let r = rig(8, 3);
+    defer r.close();
+    r.say("main~[?1049h~[Halt");
+    assert(r.is(0, "alt") && r.t.alt, "alternate");
+    r.t.resize(6, 4);
+    r.say("~[?1049l");
+    assert(r.is(0, "main") && r.at(0, 4) && !r.t.alt, "restored");
+}
+
+test "resizing rewraps text and keeps the cursor in place" {
+    let r = rig(10, 4);
+    defer r.close();
+    r.say("0123456789abcde\r\n$ ls");
+    r.t.resize(5, 4);
+    assert(r.is(0, "01234") && r.is(1, "56789") && r.is(2, "abcde") && r.is(3, "$ ls"), "narrow");
+    assert(r.at(3, 4), "cursor follows");
+    r.t.resize(20, 4);
+    assert(r.is(0, "0123456789abcde") && r.is(1, "$ ls") && r.at(1, 4), "wide again");
+    r.t.resize(20, 1);
+    assert(r.is(0, "$ ls") && r.is(-1, "0123456789abcde"), "history from the top");
+}
+
+test "queries, palette, clipboard and synchronized output" {
+    let r = rig(10, 4);
+    defer r.close();
+    r.say("~[c~[5n~[18t~[?2026$p~[?9999$p");
+    assert(r.sent("~[?62;22;52c~[0n~[8;4;10t~[?2026;2$y~[?9999;0$y"), "reports");
+    r.say("~]4;1;#102030~\\~]4;1;?~\\~]11;rgb:ff/8000/0~\\~]11;?~\\");
+    assert(r.sent("~]4;1;rgb:1010/2020/3030~\\~]11;rgb:ffff/8080/0000~\\"), "palette");
+    r.say("~]104~\\~]111~\\");
+    assert(r.t.color(1) == 0xEC6A74 && r.t.color(tm.BG) == 0x15171C, "reset colors");
+    r.say("~]52;c;aGkg0Y8=~\\");
+    let clip = r.t.clip.string(0);
+    assert(r.t.copied && clip == "hi я", "OSC 52");
+    r.say("~]52;c;?~\\");
+    assert(r.sent(""), "the clipboard is never sent back");
+    r.say("~]7;file://mac/tmp/a%20b~\\~[?2026h");
+    assert(r.t.cwd == "/tmp/a b" && r.t.has(tm.SYNC), "directory");
+}
+
+test "keys follow the modes programs set" {
+    let r = rig(10, 4);
+    defer r.close();
+    let t = r.t;
+    keys.press(t, 126, 0, "");
+    keys.press(t, 124, keys.CTRL, "");
+    keys.press(t, 123, keys.ALT, "");
+    keys.press(t, 48, keys.SHIFT, "");
+    keys.press(t, 96, 0, "");
+    assert(r.sent("~[A~[1;5C~b~[Z~[15~"), "legacy keys");
+    keys.press(t, 8, keys.CTRL, "с");
+    assert(t.out.len == 1 && t.out.at(0) == 3, "Ctrl-C on a Cyrillic layout");
+    t.out.len = 0;
+    r.say("~[?1h");
+    keys.press(t, 126, 0, "");
+    assert(r.sent("~OA"), "application cursor keys");
+    r.say("~[>1u~[?u");
+    keys.press(t, 36, keys.SHIFT, "\r");
+    keys.press(t, 53, 0, "");
+    keys.press(t, 8, keys.CTRL, "c");
+    assert(r.sent("~[?1u~[13;2u~[27u~[99;5u"), "kitty protocol");
+    r.say("~[<u~[?u");
+    assert(r.sent("~[?0u"), "pop");
+    r.say("~[?2004h");
+    keys.paste(t, "a\nb~");
+    assert(r.sent("~[200~a\rb~~[201~"), "bracketed paste");
+    r.say("~[?1000h~[?1006h");
+    keys.mouse(t, 0, true, false, 0, 4, 2);
+    keys.mouse(t, 0, false, false, keys.CTRL, 4, 2);
+    assert(r.sent("~[<0;5;3M~[<16;5;3m"), "mouse");
+}
+
+test "selection copies words, wrapped lines and links" {
+    let r = rig(12, 4);
+    defer r.close();
+    r.say("see /usr/bin ok\r\n(https://a.b/c).");
+    assert(r.drag(0, 0, 2, 0) == "see", "characters");
+    assert(r.drag(0, 6, 6, 1) == "/usr/bin", "word");
+    select.all(r.t);
+    let all = select.text(r.t);
+    let text = all.string(0);
+    assert(text == "see /usr/bin ok\n(https://a.b/c).", "soft wraps join, hard breaks stay");
+    r.t.resize(30, 4);
+    assert(select.link(r.t, r.t.g.base + 1, 5) == "https://a.b/c", "link");
+    assert(select.link(r.t, r.t.g.base, 6) == "", "not a link");
+}
+
+test "scrolling back holds the view while output arrives" {
+    let r = rig(6, 2);
+    defer r.close();
+    for i in 0..10 { r.say(f"{i}\r\n"); }
+    r.t.scroll(3);
+    r.say("x\r\ny\r\n");
+    assert(r.t.view == 5, "same lines in view");
+    r.t.scroll(-99);
+    assert(r.t.view == 0, "back to the bottom");
+    r.t.clean();
+    assert(r.t.g.hist == 0 && r.at(0, 0), "clear keeps the prompt row");
+}

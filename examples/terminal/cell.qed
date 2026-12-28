@@ -1,0 +1,39 @@
+// A cell is two ints. A zeroed cell is blank, so fresh memory is a clear screen.
+//   a: code point or cluster id (21 bits), attributes, underline color (26 bits)
+//   b: foreground (26 bits), background (26 bits)
+// A color is 0 for the default, INDEXED | n for the palette or RGB | 0xRRGGBB.
+const CP = 0x1FFFFF;
+const BOLD = 0x200000;
+const DIM = 0x400000;
+const ITALIC = 0x800000;
+const UNDER = 0x7000000;
+const UNDER_SHIFT = 24;
+const BLINK = 0x8000000;
+const INVERSE = 0x10000000;
+const HIDDEN = 0x20000000;
+const STRIKE = 0x40000000;
+const OVER = 0x80000000;
+const WIDE = 0x100000000;
+const TAIL = 0x200000000;
+const TINT_SHIFT = 34;
+
+const COLOR = 0x3FFFFFF;
+const BG_SHIFT = 26;
+const INDEXED = 0x1000000;
+const RGB = 0x2000000;
+
+fn min(a: int, b: int) -> int { if a < b { return a; } return b; }
+fn max(a: int, b: int) -> int { if a > b { return a; } return b; }
+fn clamp(x: int, lo: int, hi: int) -> int { return max(lo, min(x, hi)); }
+fn size(n: int) -> int ensures result >= 0 { if n < 0 { return 0; } return n; }
+
+// Checked access for computed indexes. The prover sees one plain variable
+// here, so every module can use them in strict mode.
+fn get(p: int[], i: int) -> int { if i < 0 || i >= p.len { return 0; } return p[i]; }
+fn set(p: int[], i: int, v: int) { if i >= 0 && i < p.len { p[i] = v; } }
+fn set_byte(p: u8[], i: int, v: int) { if i >= 0 && i < p.len { p[i] = v as u8; } }
+fn copy(p: int[], dst: int, src: int, n: int) {
+    if n < 0 || dst < 0 || src < 0 || dst > p.len - n || src > p.len - n { return; }
+    for i in 0..n { p[dst + i] = p[src + i]; }
+}
+fn div(a: int, b: int) -> int { if b == 0 { return 0; } return a / b; }

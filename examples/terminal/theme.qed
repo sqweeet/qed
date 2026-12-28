@@ -1,0 +1,50 @@
+// Built-in color schemes. Each is background, foreground, cursor, selection
+// and the sixteen ANSI colors, six hex digits apiece.
+import term { FG, BG, CURSOR, SELECT, COLORS };
+import cell { get, set };
+import osc { hex };
+
+fn scheme(name: str) -> str {
+    if name == "ghostty" {
+        return "282c34ffffffffffff3e44511d1f21cc6666b5bd68f0c67481a2beb294bb8abeb7c5c8c6666666d54e53b9ca4ae7c5477aa6dac397d870c0b1eaeaea";
+    }
+    if name == "catppuccin" {
+        return "1e1e2ecdd6f4f5e0dc45475a45475af38ba8a6e3a1f9e2af89b4faf5c2e794e2d5bac2de585b70f38ba8a6e3a1f9e2af89b4faf5c2e794e2d5a6adc8";
+    }
+    if name == "tokyo-night" {
+        return "1a1b26c0caf5c0caf528345715161ef7768e9ece6ae0af687aa2f7bb9af77dcfffa9b1d6414868f7768e9ece6ae0af687aa2f7bb9af77dcfffc0caf5";
+    }
+    if name == "paper" {
+        return "fbfaf72b2d332b2d33d5e0f52b2d33c4353f3f80399a6a002f62c98b3fb51c7f868a8d966b6f7ad9444f4c9445b37d0a3f74e09e52c92a949bc9cbd1";
+    }
+    return "15171cd6d9e0f2b36b2f354223262eec6a748fc77ce5c07b6ea8fec58af95cc8c8c3c7d15a6070ff8b94a9dd97f5d59593c0ffd9aeff84e0def5f7fb";
+}
+
+fn entry(text: str, i: int) -> int {
+    let p = text as *u8;
+    let v = 0;
+    for k in 0..6 {
+        if i * 6 + k < text.len { v = v * 16 + hex(p[i * 6 + k] as int); }
+    }
+    return v;
+}
+
+// The 256-color palette: ANSI, a 6x6x6 cube, then 24 grays.
+fn palette(name: str) -> int[] {
+    let c = make int[COLORS];
+    let s = scheme(name);
+    set(c, BG, entry(s, 0));
+    set(c, FG, entry(s, 1));
+    set(c, CURSOR, entry(s, 2));
+    set(c, SELECT, entry(s, 3));
+    for i in 0..16 { set(c, i, entry(s, 4 + i)); }
+    let steps = [0, 95, 135, 175, 215, 255];
+    for i in 0..216 {
+        let r = get(steps, i / 36);
+        let g = get(steps, i / 6 % 6);
+        let b = get(steps, i % 6);
+        set(c, 16 + i, (r << 16) | (g << 8) | b);
+    }
+    for i in 0..24 { set(c, 232 + i, (8 + i * 10) * 0x10101); }
+    return c;
+}

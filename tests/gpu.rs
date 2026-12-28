@@ -11,6 +11,7 @@ fn gpu_examples_and_tests_verify_in_strict_mode() {
         ("examples/gpu/main.qed", true),
         ("examples/gpu/binary.qed", true),
         ("examples/evolution/main.qed", true),
+        ("examples/terminal/main.qed", true),
         ("packages/gpu/tests.qed", false),
     ] {
         let report = qed::verify_file(Path::new(path), VerifyMode::Strict, main)
@@ -21,14 +22,23 @@ fn gpu_examples_and_tests_verify_in_strict_mode() {
 
 #[test]
 fn evolution_model_runs_without_metal() {
+    run_portable_tests("evolution");
+}
+
+#[test]
+fn terminal_core_runs_without_metal() {
+    run_portable_tests("terminal");
+}
+
+fn run_portable_tests(name: &'static str) {
     // The debug compiler exhausts the Windows CLI's main-thread stack on
-    // this model. Give compilation its own stack and run the native tests
+    // these programs. Give compilation its own stack and run the native tests
     // with the ordinary host defaults.
     let tests = std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
-        .spawn(|| {
+        .spawn(move || {
             let bin = std::env::temp_dir().join(format!(
-                "qed_evolution_{}{}",
+                "qed_{name}_{}{}",
                 std::process::id(),
                 std::env::consts::EXE_SUFFIX
             ));
@@ -38,11 +48,12 @@ fn evolution_model_runs_without_metal() {
                 link_flags: vec!["-lm".to_string()],
                 ..Default::default()
             };
-            qed::compile_to_binary(Path::new("tests/evolution.qed"), &bin, &opts)
-                .unwrap_or_else(|e| panic!("model test compilation failed: {e}"));
+            let source = format!("tests/{name}.qed");
+            qed::compile_to_binary(Path::new(&source), &bin, &opts)
+                .unwrap_or_else(|e| panic!("{name} test compilation failed: {e}"));
             let result = Command::new(&bin).output();
             let _ = std::fs::remove_file(&bin);
-            result.expect("could not run compiled model tests")
+            result.expect("could not run compiled tests")
         })
         .expect("could not start compiler thread")
         .join()
@@ -91,4 +102,28 @@ fn gpu_package_links_and_runs_without_a_window() {
             String::from_utf8_lossy(&tests.stderr)
         );
     }
+
+    // Shell, parser, glyphs and shader together, down to the final pixels.
+    let image = std::env::temp_dir().join(format!("qed_terminal_{}.ppm", std::process::id()));
+    let shot = Command::new(env!("CARGO_BIN_EXE_qedc"))
+        .args(["run", "examples/terminal/main.qed", "--strict", "--", "--shot"])
+        .arg(&image)
+        .arg("printf '\\033[48;2;255;0;0m    \\033[0m \\342\\226\\210 ok'")
+        .output()
+        .expect("could not run qedc");
+    assert!(
+        shot.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&shot.stdout),
+        String::from_utf8_lossy(&shot.stderr)
+    );
+    let pixels = std::fs::read(&image).expect("terminal image");
+    let _ = std::fs::remove_file(&image);
+    let count = |rgb: [u8; 3]| {
+        let start = pixels.iter().position(|&b| b == b'\n').unwrap() + 1;
+        pixels[start..].chunks_exact(3).filter(|p| *p == rgb).count()
+    };
+    let cell = count([255, 0, 0]) / 4;
+    assert!(cell > 100, "red background cells");
+    assert!(count([0xD6, 0xD9, 0xE0]) >= cell, "full block in the text color");
 }
