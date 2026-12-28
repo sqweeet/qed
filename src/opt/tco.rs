@@ -1,4 +1,5 @@
 use crate::diagnostics::Span;
+use crate::sema::effects::has_effects;
 use crate::sema::ir::{TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
@@ -281,13 +282,17 @@ fn emit_smart_param_rebind(
     // Greedily emit any pure update whose destination slot is NOT read by any other remaining arg
     while !remaining.is_empty() {
         let mut emitted_idx = None;
+        // A call can change an inline struct through its address, so a copy
+        // of one keeps its place among the calls.
+        let runs = remaining.iter().any(|(_, _, arg)| has_effects(arg));
         for i in 0..remaining.len() {
             let dst = remaining[i].0;
             let needed_later = remaining
                 .iter()
                 .enumerate()
                 .any(|(j, (_, _, arg))| j != i && expr_reads_slot(arg, dst));
-            if !needed_later && is_pure_expr(&remaining[i].2) {
+            let watched = runs && matches!(remaining[i].1, Type::Struct(..) | Type::Enum(..));
+            if !needed_later && !watched && is_pure_expr(&remaining[i].2) {
                 emitted_idx = Some(i);
                 break;
             }
