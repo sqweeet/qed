@@ -40,7 +40,7 @@ It does not have splits, ligatures, inline images, search or OSC 8 hyperlinks.
 
 ## Settings
 
-Lemma reads your Ghostty config first, from `~/.config/ghostty/` and `~/Library/Application Support/com.mitchellh.ghostty/`, including `config-file` includes and Ghostty's own theme files. Its own file, `~/.config/lemma/config`, overrides those settings. Cmd-Comma opens it, creating it if needed. Cmd-Shift-Comma reloads everything.
+Lemma reads your Ghostty config first, from `~/.config/ghostty/` and `~/Library/Application Support/com.mitchellh.ghostty/`, including `config-file` includes and Ghostty's own theme files. Its own file, `~/.config/lemma/config`, overrides those settings. Anything neither file sets uses Ghostty's default text size, line spacing and padding. Cmd-Comma opens it, creating it if needed. Cmd-Shift-Comma reloads everything.
 
 ```ini
 theme = tokyo-night
@@ -54,8 +54,8 @@ cursor-style = bar
 | `theme` | `lemma` | `lemma`, `ghostty`, `catppuccin`, `tokyo-night`, `paper`, or a Ghostty theme such as `Moonfly` |
 | `background`, `foreground`, `cursor-color` | from the theme | `#rrggbb` |
 | `font-family` | JetBrains Mono if installed, otherwise the system monospaced font | A family name |
-| `font-size`, `line-height` | `14`, `1.1` | 6 to 72, 0.8 to 2 |
-| `padding`, `opacity` | `14`, `1.0` | 0 to 100 points, 0.1 to 1 |
+| `font-size`, `line-height` | `13`, `1.0` | 6 to 72, 0.8 to 2 |
+| `padding`, `opacity` | `2`, `1.0` | 0 to 100 points, 0.1 to 1 |
 | `cursor-style`, `cursor-blink` | `block`, `true` | `block`, `bar`, `underline` |
 | `option-as-alt` | `true` | `false` types special characters with Option |
 | `copy-on-select` | `false` | `true`, `false` |

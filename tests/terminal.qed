@@ -309,6 +309,12 @@ test "scrolling back holds the view while output arrives" {
     assert(r.t.g.hist == 0 && r.at(0, 0), "clear keeps the prompt row");
 }
 
+test "text size and spacing default to Ghostty's" {
+    let c = config.defaults();
+    assert(c.size == 13.0 && c.spacing == 1.0, "text");
+    assert(c.padding == 2.0 && c.padding_y == 2.0, "padding");
+}
+
 test "Ghostty settings apply and bad values are ignored" {
     let c = config.defaults();
     let source = "# comment\ntheme = \"tokyo-night\"\nfont-family = \"Fira Code\"\nfont-size=16\n"

@@ -29,7 +29,7 @@ fn defaults() -> *Config {
     let command = f"";
     return new Config {
         colors: colors, family: family, command: command,
-        size: 14.0, spacing: 1.1, opacity: 1.0, padding: 14.0, padding_y: 14.0,
+        size: 13.0, spacing: 1.0, opacity: 1.0, padding: 2.0, padding_y: 2.0,
         shape: 1, blink: true, option_alt: true, copy_select: false,
         history: 10000, cols: 100, rows: 30
     };
@@ -268,8 +268,8 @@ fn ensure() {
     if !fs.exists(dir) { fs.mkdir(dir); }
     let sample = "# Lemma settings, applied on top of your Ghostty config. Cmd-Shift-, reloads.\n"
         + "# theme = lemma          (ghostty, catppuccin, tokyo-night, paper)\n"
-        + "# font-family = JetBrains Mono\n# font-size = 14\n# line-height = 1.1\n"
-        + "# padding = 14\n# opacity = 1.0\n# cursor-style = block   (bar, underline)\n"
+        + "# font-family = JetBrains Mono\n# font-size = 13\n# line-height = 1.0\n"
+        + "# padding = 2\n# opacity = 1.0\n# cursor-style = block   (bar, underline)\n"
         + "# cursor-blink = true\n# option-as-alt = true\n# copy-on-select = false\n"
         + "# scrollback = 10000\n";
     fs.write_file(file, sample);

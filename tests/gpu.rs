@@ -121,11 +121,13 @@ fn gpu_package_links_and_runs_without_a_window() {
     );
     let pixels = std::fs::read(&image).expect("terminal image");
     let _ = std::fs::remove_file(&image);
-    let count = |rgb: [u8; 3]| {
-        let start = pixels.iter().position(|&b| b == b'\n').unwrap() + 1;
-        pixels[start..].chunks_exact(3).filter(|p| *p == rgb).count()
-    };
+    let start = pixels.iter().position(|&b| b == b'\n').unwrap() + 1;
+    let count = |rgb: [u8; 3]| pixels[start..].chunks_exact(3).filter(|p| *p == rgb).count();
     let cell = count([255, 0, 0]) / 4;
     assert!(cell > 100, "red background cells");
     assert!(count([0xD6, 0xD9, 0xE0]) >= cell, "full block in the text color");
+    let header = String::from_utf8_lossy(&pixels[..start]);
+    let width: usize = header.split(' ').nth(1).unwrap().parse().unwrap();
+    let red = pixels[start..].chunks_exact(3).position(|p| p == [255, 0, 0]).unwrap();
+    assert_eq!((red % width, red / width), (4, 4), "2 points of padding at 2x");
 }

@@ -52,12 +52,15 @@ Font *font_open(const char *family, double points, double scale, double spacing,
         CGSize advance = CGSizeZero;
         CTFontGetGlyphsForCharacters(base, &m, &glyph, 1);
         CTFontGetAdvancesForGlyphs(base, kCTFontOrientationHorizontal, &glyph, &advance, 1);
-        double ascent = CTFontGetAscent(base), descent = CTFontGetDescent(base);
-        double natural = ascent + descent + CTFontGetLeading(base);
+        double below = CTFontGetDescent(base) + CTFontGetLeading(base) / 2;
+        double natural = CTFontGetAscent(base) + CTFontGetLeading(base) / 2 + below;
+        double row = round(natural), slack = (row - natural) / 2;
         f->w = MAX(2, lround(advance.width));
-        f->h = MAX(4, lround(natural * spacing));
+        f->h = MAX(4, lround(row * spacing));
         // Rows are measured from the bottom, as CoreGraphics draws.
-        f->baseline = round((f->h - ascent - descent) / 2 + descent);
+        double extra = (f->h - row) / 2;
+        f->baseline = round(below - slack);
+        f->baseline += f->baseline - below > slack ? floor(extra) : ceil(extra);
         f->rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         double thick = MAX(1, ceil(CTFontGetUnderlineThickness(base)));
         double top = f->h - f->baseline;
