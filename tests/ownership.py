@@ -55,6 +55,15 @@ fn lend(i: int, n: *Node) -> Item { if i % 2 == 0 { return Item.Ref(n); } return
 fn wrap(i: int, n: *Node) -> Option<Item> { if i == 0 { return Option.None; } if i == 1 { return Option.Some(Item.Ref(n)); } return Option.Some(item(i)); }
 fn read(i: int) -> Result<Item, *Node> { if i % 3 == 0 { return Result.Err(mk(i)); } if i > 3 { return read(i - 2); } return Result.Ok(item(i)); }
 fn tell(v: Item) { match v { Item.Nil => { println("nil"); } Item.Text(t) => { println(t); } Item.Ref(n) => { show(n); } Item.Num(i) => { println(i); } } }
+impl Box {
+    fn first(self) -> str { if self.texts.len > 0 { return self.texts.get(0); } return self.words[0]; }
+    fn swap_out(self, own n: *Node) -> *Node { let old = move self.node; self.node = n; return old; }
+    fn rename(self, s: str) -> int { if self.node != null { self.node.name = s; } self.words[1] = s; return s.len; }
+}
+fn kind(s: str) -> int { match s { "even" => { return 1; } "lit" => { return 2; } _ => { return 3; } } }
+fn deep(own n: *Node, i: int) -> *Node { if i <= 0 { return n; } let m = mk(i); m.next = move n; return deep(move m, i - 1); }
+fn cut(n: *Node) -> *Node { let at = n; while at != null && at.next != null { if at.next.next == null { return move at.next; } at = at.next; } return null; }
+fn vowel(b: *Box, n: *Node, i: int) -> bool { return (n != null && n.val > i || b.rename(f"v{i}") > 1) && b.first() == label(i); }
 fn apply(f: fn(str, str) -> str, a: str) -> str { return f(a, "-"); }
 fn twice(a: str, b: str) -> str { return a + b + a; }
 fn total(own v: *Vec<*Node>) -> int ensures result * result >= v.len * 0 { let t = 0; for n in v { t += n.val; } return t; }
@@ -140,6 +149,10 @@ class Program:
         options = [f'{n} > {self.rng.randrange(5)}', f'label({n}).len > 4', f'({n} + 1) % 2 == 0']
         options += [f'{s} != null && {s}.len > 3'] if s else []
         options += [f'{node} != null', f'{node} != null && {node}.name == "n2"'] if node else []
+        box, text = self.of(scope, '*Box'), self.of(scope, '*Vec<str>')
+        options += [f'f"{{{n}}}" + "x" == label({n})', f'({n} > 2 && f"a{{{n}}}".len > 1 || kind(label({n})) == 1)', f'kind({s or f"label({n})"}) < 3']
+        options += [f'vowel({box}, {node or "null"}, {n})', f'{box}.first() == {s or "label(1)"}', f'({n} > 2 || {box}.rename(label({n})) > 3)'] if box else []
+        options += [f'({text}.len > 0 && {text}.pop() == "even")', f'({text}.len > 0 && {text}.get(0) == label({n}))'] if text else []
         return self.rng.choice(options)
 
     def value(self, ty, scope, depth):
@@ -160,10 +173,12 @@ class Program:
             options += [f'{node}.name', f'{node}.tag'] if node else []
             options += [f'{texts}.get(0)', f'{texts}.pop()'] if texts else []
             options += [f'{words}[{rng.randrange(2)}]'] if words else []
+            options += [f'{box}.first()', f'{box}.words[1]', f'{box}.texts.pop()'] if box else []
         if ty == '*Node':
             options += [f'{node}.next', f'move {node}.next'] if node else []
             options += [f'{nodes}.get(0)', f'{nodes}.pop()'] if nodes else []
-            options += [f'{box}.node', f'move {box}.node'] if box else []
+            options += [f'{box}.node', f'move {box}.node', f'{box}.swap_out({sub("*Node")})'] if box else []
+            options += [f'deep({sub("*Node")}, {self.rng.randrange(4)})'] + ([f'cut({node})'] if node else [])
         if ty == 'Option<str>':
             options += [f'Option.Some({sub("str")})', f'word({i})']
         if ty == 'Option<*Node>':
@@ -236,7 +251,8 @@ class Program:
                             f'if {name}.len > 0 {{ eat({name}.pop()); }}'],
             '*Box': [f'push({name}, {i});', f'println(pop({name}));', f'show({name}.node);', f'{name}.node = {node()};',
                      f'{name}.texts.push({text()});', f'{name}.words[0] = {text()};', f'{name}.words = [{text()}, "r"];', f'{name} = box({i});',
-                     f'{name}.texts = new_vec<str>();', f'println({name}.words[1], {name}.texts.len);'],
+                     f'{name}.texts = new_vec<str>();', f'println({name}.words[1], {name}.texts.len);',
+                     f'println({name}.first());', f'show({name}.swap_out({node()}));', f'{name}.rename({text()});', f'show(cut({name}.node));'],
             'peer': [f'show({name});', f'{name} = {self.value(ty, scope, 1)};', f'if {name} != null {{ {name}.name = {text()}; }}']
                     + ([f'linked({lent}, {name});'] * 2 if lent else []),
             'Item': [f'tell({name});', f'tell({name});', f'{name} = {self.value(ty, scope, 1)};', f'tell(move {name});'],
@@ -252,6 +268,8 @@ class Program:
         if rng.random() < 0.06 and ty in ('str', '*Vec<str>'):
             # No calls with `requires` here: this test is not about the prover.
             return 'defer ' + rng.choice(options[:4] if ty == 'str' else options[:2] + [f'{name}.clear();', f'println({name}.len);'])
+        if rng.random() < 0.12 and ty != 'int':
+            return f'if {self.condition(scope)} {{ {name} = {self.value(ty, scope, 1)}; }}'
         return rng.choice(options)
 
     def compound(self, scope, depth, loop):
@@ -327,8 +345,11 @@ def check(qedc, guard, folder, seed, codes):
     source = accepted(qedc, program, entry, binary, MODES[seed % len(MODES)], codes)
     if source is None:
         return 'dropped'
-    keep = run([binary], DYLD_INSERT_LIBRARIES=str(guard), GUARD_KEEP='1')
-    wipe = run([binary], DYLD_INSERT_LIBRARIES=str(guard))
+    try:
+        keep = run([binary], DYLD_INSERT_LIBRARIES=str(guard), GUARD_KEEP='1')
+        wipe = run([binary], DYLD_INSERT_LIBRARIES=str(guard))
+    except subprocess.TimeoutExpired:
+        raise AssertionError(f'seed {seed}: does not stop\n{source}')
     counts = re.search(rb'guard leaked=(-?\d+) double=(\d+) foreign=(\d+)', wipe.stderr)
     stopped = keep.returncode != 0
     same = (keep.stdout, keep.returncode) == (wipe.stdout, wipe.returncode)

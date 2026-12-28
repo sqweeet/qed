@@ -57,27 +57,60 @@ impl<'a> Analyzer<'a> {
         Ok(())
     }
 
-    /// Emits some cleanups of one scope.
+    /// Emits some cleanups of one scope. Deferred statements run before
+    /// anything is freed, because they may use values of later variables.
     pub(super) fn run_scope_exits(
         &mut self,
         level: usize,
         range: impl SliceIndex<[Exit<'a>], Output = [Exit<'a>]>,
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
-        for exit in self.scopes[level].exits[range].to_vec().into_iter().rev() {
-            match exit {
+        let exits = self.scopes[level].exits[range].to_vec();
+        let innermost = self.scopes.len() - 1;
+        let mark = self.scopes[innermost].exits.len();
+        for exit in exits.iter().rev() {
+            if let Exit::Run(deferred) = exit {
+                self.statement(deferred, out)?;
+            }
+        }
+        // Temporaries of the deferred statements that are still in use.
+        let temps = self.scopes[innermost].exits.split_off(mark);
+        self.free_exits(&temps, out);
+        self.free_exits(&exits, out);
+        self.forget_exits(&temps);
+        Ok(())
+    }
+
+    fn free_exits(&mut self, exits: &[Exit<'a>], out: &mut Vec<TStmt>) {
+        for exit in exits.iter().rev() {
+            match *exit {
                 Exit::Leave(slot) => {
                     if self.state.slot(slot).is_owned() {
                         self.drop_owner(slot, out);
                     }
                 }
-                Exit::Run(deferred) => self.statement(deferred, out)?,
                 Exit::EndArena(slot) => {
                     out.push(TStmt::ArenaDestroy { arena_slot: slot, zeroize: self.ctx.zeroize });
                 }
+                Exit::Run(_) => {}
             }
         }
-        Ok(())
+    }
+
+    /// The slots are gone, and so are all borrows from them.
+    fn forget_exits(&mut self, exits: &[Exit<'a>]) {
+        let borrowed = self.state.borrowed_slots();
+        for exit in exits {
+            let (slot, cause) = match *exit {
+                Exit::Leave(slot) => (slot, Cause::LeftScope),
+                Exit::EndArena(slot) => (slot, Cause::ArenaEnded),
+                Exit::Run(_) => continue,
+            };
+            if borrowed.contains(&slot) {
+                self.end_root(slot, cause, Span::dummy());
+            }
+            self.state.set(slot, Val::none());
+        }
     }
 
     /// Runs the cleanups and forgets the slots of the scopes that end.
@@ -86,19 +119,8 @@ impl<'a> Analyzer<'a> {
             return Ok(());
         }
         self.run_exits(depth, out)?;
-        let borrowed = self.state.borrowed_slots();
         for level in depth..self.scopes.len() {
-            for exit in self.scopes[level].exits.clone() {
-                let (slot, cause) = match exit {
-                    Exit::Leave(slot) => (slot, Cause::LeftScope),
-                    Exit::EndArena(slot) => (slot, Cause::ArenaEnded),
-                    Exit::Run(_) => continue,
-                };
-                if borrowed.contains(&slot) {
-                    self.end_root(slot, cause, Span::dummy());
-                }
-                self.state.set(slot, Val::none());
-            }
+            self.forget_exits(&self.scopes[level].exits.clone());
         }
         Ok(())
     }

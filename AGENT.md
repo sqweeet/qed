@@ -88,8 +88,9 @@ src/
 │       ├── expr.rs, order.rs  # Выражения и строгий порядок вычисления операндов
 │       ├── place.rs, borrow.rs         # Чтение полей и элементов, завершение займов
 │       ├── create.rs, store.rs, take.rs # Новые объекты, запись, передача владения и `move a.b`
+│       ├── free.rs            # Ручной `free(...)`
 │       ├── call.rs            # Применение эффектов вызываемой функции к аргументам
-│       └── diag.rs            # Тексты ошибок E0406–E0410
+│       └── diag.rs, diag_free.rs       # Тексты ошибок E0406–E0410
 ├── opt/
 │   ├── mod.rs                 # OptConfig и optimize_program() (после prover, до protect/backend)
 │   ├── fold.rs                # Constant folding, алгебраические тождества, shift-редукция, отсечение мёртвых веток

@@ -15,7 +15,8 @@ impl Analyzer<'_> {
     /// Rejects a local that was moved or freed, or whose owner is gone.
     pub(super) fn check_usable(&mut self, slot: usize, span: Span) -> Result<(), CompileError> {
         let val = self.state.slot(slot);
-        if val.dead.as_ref().is_some_and(|d| d.cause == Cause::Overwritten) && !self.is_temp(slot) {
+        let overwritten = val.dead.as_ref().is_some_and(|d| d.cause == Cause::Overwritten);
+        if overwritten && !self.is_temp(slot) && self.slots.types[slot] == Type::Str {
             self.wanted.copied.insert(slot);
         }
         if let Some(gone) = val.gone {

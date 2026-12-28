@@ -61,6 +61,21 @@ fn main() {
         "60 6 3 8\n10 20 30 \n2 1\n",
     );
     runs(
+        "own_parameter_replaced_on_one_path",
+        r#"
+struct N { n: int; }
+fn node(own p: *N, q: *N, c: bool) { if c { p = q; } println(p.n); }
+fn text(own s: str, c: bool) { if c { s = "lit"; } println(s); }
+fn main() {
+    let q = new N { n: 5 };
+    node(new N { n: 1 }, q, true); node(new N { n: 2 }, q, false);
+    text(f"a{1}", true); text(f"a{2}", false);
+    println(q.n);
+}
+"#,
+        "5\n2\nlit\na2\n5\n",
+    );
+    runs(
         "moved_on_one_path",
         r#"
 struct B { x: int; }

@@ -145,9 +145,39 @@ fn main() {
         "lit\nbeta-2\nalpha-1\nitem-2 item-1 item-2\nq!\nbeta-2\n",
     );
     rejected(
+        "view_of_a_replaced_string",
+        r#"struct View { s: str; n: int; }
+         fn view(s: str, n: int) -> View { return View { s: s, n: n }; }
+         fn main() { let w = [f"p{1}", f"q{2}"]; let v = view(w[1], 3); w[0] = w[1]; println(v.s); }"#,
+        "E0406",
+        &["'v' points to freed memory", "may replace this string in 'w'"],
+    );
+    rejected(
         "string_of_freed_slice",
         "fn main() { let a = [f\"x{1}\"]; let s = a[0]; free(a); println(s); }",
         "E0406",
         &["'s' points to freed memory", "'a' was freed"],
+    );
+}
+
+#[test]
+fn deferred_statements_run_before_frees() {
+    let pick = "fn pick(a: str, b: str) -> str { if a.len > b.len { return a; } return b; }\n";
+    runs(
+        "defer_uses_later_values",
+        &format!("{pick}{}", r#"
+fn later() { let v = "a"; defer println(v); v = pick(f"s{3}", f"longer-{2}"); let w = f"w{1}"; defer println(w); if w.len > 5 { v = w; } }
+fn replaced() { let v = pick(f"one-{1}", f"x{2}"); defer v = pick(f"zz{1}", f"y{2}"); defer println(v); println(v.len); }
+fn exits(n: int) -> str { let v = "a"; { defer v = f"d{n}"; if n > 1 { return v; } let u = f"u{n}"; defer println(u); } return v; }
+fn loops() { for i in 0..3 { let s = f"i{i}"; defer println(s); if i == 1 { continue; } let t = s + "!"; defer s = pick(t, f"q{i}"); if i == 2 { break; } } }
+fn main() { later(); replaced(); println(exits(1), exits(2)); loops(); }
+"#),
+        "w1\nlonger-2\n5\none-1\nu1\nd1 a\ni0!\ni1\ni2!\n",
+    );
+    rejected(
+        "defer_keeps_a_temporary",
+        &format!("{pick}fn main() {{ let v = \"a\"; {{ defer v = pick(f\"zz{{1}}\", f\"y{{2}}\"); }} println(v); }}"),
+        "E0406",
+        &["'v' points to freed memory", "went out of scope"],
     );
 }

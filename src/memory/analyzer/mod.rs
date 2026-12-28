@@ -9,7 +9,9 @@ mod borrow;
 mod call;
 mod create;
 mod diag;
+mod diag_free;
 mod expr;
+mod free;
 mod loops;
 mod order;
 mod place;
@@ -27,7 +29,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
-use super::build::{null, Slots};
+use super::build::{null, store, Slots};
 use super::drops::DropGlue;
 use super::state::State;
 use super::summary::{IndirectCalls, Summary};
@@ -165,13 +167,16 @@ impl<'a> Analyzer<'a> {
         let mut out = Vec::new();
         self.open_scope(false);
         for (index, (_, slot, ty)) in self.func.params.iter().enumerate() {
-            self.enter_param(index, *slot, ty, &mut out);
+            self.enter_param(index, *slot, ty);
         }
         for &slot in &self.plan.partly_owned.clone() {
             let hidden = self.slots.add("__owner", self.slots.types[slot].clone());
             self.hidden.insert(slot, hidden);
-            if self.declared.contains_key(&slot) {
-                out.push(self.clear_slot(hidden, self.func.span));
+            let span = self.func.span;
+            if self.state.slot(slot).is_owned() {
+                out.push(store(hidden, self.slots.load(slot, span)));
+            } else if self.declared.contains_key(&slot) {
+                out.push(self.clear_slot(hidden, span));
             }
         }
         self.statements(&self.func.body, &mut out)?;
@@ -180,7 +185,7 @@ impl<'a> Analyzer<'a> {
         Ok(out)
     }
 
-    fn enter_param(&mut self, index: usize, slot: usize, ty: &Type, _out: &mut [TStmt]) {
+    fn enter_param(&mut self, index: usize, slot: usize, ty: &Type) {
         self.declare(slot);
         if !self.ctx.types.tracks(ty) {
             return;
