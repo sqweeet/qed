@@ -18,12 +18,13 @@ struct Document {
     error: str;     // "", "invalid_json", "invalid_utf8", "duplicate_key", "too_deep" or "too_large"
     root: int;
     own tokens: *Tokens;
-    // Where the last item call ended, so that a loop over indexes takes one
-    // step per item.
-    near_array: int;
-    near_index: int;
-    near_node: int;
+    // Where the last item calls ended, the latest first: an array, an index in
+    // it and the item there. So a loop over indexes takes one step per item,
+    // also inside loops over the arrays around it.
+    own near: *int;
 }
+
+const NEAR_ARRAYS: int = 8;
 
 // Copies the text, so the document does not depend on it.
 fn parse(text: str) -> *Document {
@@ -33,9 +34,11 @@ fn parse(text: str) -> *Document {
     if tokens.count > 0 {
         root = 0;
     }
-    return new Document {
-        valid: root == 0, error: error, root: root, tokens: tokens, near_array: -1, near_index: 0, near_node: 0,
-    };
+    let near = new int[NEAR_ARRAYS * 3];
+    for i in 0..NEAR_ARRAYS {
+        near[i * 3] = -1;
+    }
+    return new Document { valid: root == 0, error: error, root: root, tokens: tokens, near: near };
 }
 
 // null counts as "".
@@ -166,19 +169,28 @@ impl Document {
         if !self.is_array(node) || index < 0 || index >= child_count(self.tokens, node) {
             return -1;
         }
+        let near = self.near;
+        let slot = 0;
+        while slot < (NEAR_ARRAYS - 1) * 3 && near[slot] != node {
+            slot += 3;
+        }
         let at = first_child(self.tokens, node);
         let left = index;
-        if node == self.near_array && index >= self.near_index {
-            at = self.near_node;
-            left = index - self.near_index;
+        if near[slot] == node && index >= near[slot + 1] {
+            at = near[slot + 2];
+            left = index - near[slot + 1];
         }
         while left > 0 {
             at = token_after(self.tokens, at);
             left -= 1;
         }
-        self.near_array = node;
-        self.near_index = index;
-        self.near_node = at;
+        while slot > 0 {
+            slot -= 1;
+            near[slot + 3] = near[slot];
+        }
+        near[0] = node;
+        near[1] = index;
+        near[2] = at;
         return at;
     }
 

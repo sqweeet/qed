@@ -228,3 +228,40 @@ fn main() -> int {
     let out = run_std_with("json_numbers", src, VerifyMode::Strict, &[], &input);
     assert_eq!(out, format!("{} 0\n", lines.len()));
 }
+
+/// Only the last array was remembered, so a loop inside a loop walked the
+/// outer array again for every inner item: 1000 x 1000 numbers took 1.7 s.
+#[test]
+fn test_json_reads_nested_arrays_by_path_in_linear_time() {
+    let src = r#"import std.json;
+import std.strbuf { new_strbuf };
+fn main() -> int {
+    let n = 1500;
+    let b = new_strbuf();
+    b.append("{\"rows\":[");
+    for y in 0..n {
+        if y > 0 { b.append(","); }
+        b.append("[");
+        for x in 0..n { if x > 0 { b.append(","); } b.append_int((y * 7 + x) % 10); }
+        b.append("]");
+    }
+    b.append("]}");
+    let d = json.parse(b.finish());
+    let wrong = 0;
+    for y in 0..n { for x in 0..n { if d.integer(f"/rows/{y}/{x}", -1) != (y * 7 + x) % 10 { wrong += 1; } } }
+    println(d.ok(), wrong);
+    // Any order gives the same items, also with more arrays than are remembered.
+    let rows = d.find("/rows");
+    for i in 0..20000 {
+        let y = i * 7919 % 23;
+        let x = i * 104729 % n;
+        if d.integer_at(d.item(d.item(rows, y), x), -1) != (y * 7 + x) % 10 { wrong += 1; }
+    }
+    println(wrong, d.item(rows, n), d.item(rows, 0) == d.first(rows));
+    return 0;
+}
+"#;
+    let start = std::time::Instant::now();
+    assert_eq!(run_std("json_nested", src), "true 0\n0 -1 true\n");
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
