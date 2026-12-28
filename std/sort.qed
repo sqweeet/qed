@@ -30,8 +30,9 @@ fn sort_vec<T>(v: *Vec<T>) {
 // The casts tell the element types apart and fold to constants: only a float
 // keeps the half and only a u8 loses the 256.
 fn sort_numbers<T>(p: *T, n: int) {
-    if (0.5 as T) as float > 0.0 {
+    if (0.5 as T) as float > 0.0 { // for other types use sort_by or sort_strings
         let keys = p as ptr as *int;
+        clear_nan_signs(keys, n);
         flip_float_order(keys, n);
         sort_ints(keys, n);
         flip_float_order(keys, n);
@@ -42,12 +43,23 @@ fn sort_numbers<T>(p: *T, n: int) {
     }
 }
 
+// 0.0 / 0.0 is a negative NaN on x86-64 and a positive one on ARM. The sign
+// means nothing, and without it every NaN sorts after the numbers.
+fn clear_nan_signs(p: *int, n: int) {
+    for i in 0..n {
+        let magnitude = p[i] & 0x7FFFFFFFFFFFFFFF;
+        if magnitude > 0x7FF0000000000000 {
+            p[i] = magnitude;
+        }
+    }
+}
+
 // Bit patterns of floats order like ints, except that negative ones run
 // backwards. Flipping their other bits fixes that, and doing it twice undoes it.
 fn flip_float_order(p: *int, n: int) {
     for i in 0..n {
         let x = p[i];
-        p[i] = x ^ ((x >> 63) & 9223372036854775807);
+        p[i] = x ^ ((x >> 63) & 0x7FFFFFFFFFFFFFFF);
     }
 }
 
@@ -361,6 +373,7 @@ fn lower_bound_raw<T>(p: *T, n: int, x: T) -> int
 }
 
 // --- Whole sequences ---
+// min and max skip NaN.
 
 fn is_sorted<T>(items: T[]) -> bool {
     for i in 1..items.len {
@@ -411,9 +424,24 @@ fn max_vec<T>(v: *Vec<T>) -> T
     return max_raw<T>(v.data, v.len);
 }
 
-fn min_raw<T>(p: *T, n: int) -> T {
-    let best = p[0];
-    for i in 1..n {
+// Steps over NaN at the start, so it only wins when there is nothing else.
+fn first_number<T>(p: *T, n: int) -> int
+    requires n > 0
+    ensures result >= 0 && result < n
+{
+    let i = 0;
+    while i < n - 1 && p[i] != p[i] invariant i >= 0 && i < n {
+        i += 1;
+    }
+    return i;
+}
+
+fn min_raw<T>(p: *T, n: int) -> T
+    requires n > 0
+{
+    let from = first_number<T>(p, n);
+    let best = p[from];
+    for i in from + 1..n {
         if p[i] < best {
             best = p[i];
         }
@@ -421,9 +449,12 @@ fn min_raw<T>(p: *T, n: int) -> T {
     return best;
 }
 
-fn max_raw<T>(p: *T, n: int) -> T {
-    let best = p[0];
-    for i in 1..n {
+fn max_raw<T>(p: *T, n: int) -> T
+    requires n > 0
+{
+    let from = first_number<T>(p, n);
+    let best = p[from];
+    for i in from + 1..n {
         if p[i] > best {
             best = p[i];
         }

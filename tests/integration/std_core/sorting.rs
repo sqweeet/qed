@@ -154,3 +154,31 @@ fn main() -> int {
 "#;
     assert_eq!(run_std_checked("sort_strings", src), "0 -2 9\n");
 }
+
+/// 0.0 / 0.0 is a negative NaN on x86-64, and the order of the bits put that
+/// one before every number. min and max depended on where a NaN stood.
+#[test]
+fn test_sort_places_every_nan_last() {
+    let src = r#"import std.sort as sort;
+import std.fmt as fmt;
+fn main() -> int {
+    let nan = make float[2];
+    let bits = nan.ptr as ptr as *int;
+    bits[0] = 0x7FF8000000000000;
+    bits[1] = bits[0] | (1 << 63);
+    let a = [1.5, nan[1], -2.0, nan[0], 0.0, -0.0, nan[1], 1.0 / 0.0, -1.0 / 0.0];
+    println(sort.min<float>(a), sort.max<float>(a), sort.max<float>([nan[0], 2.0, nan[1], 1.0]), sort.min<float>([nan[1]]) != 0.0);
+    sort.sort<float>(a);
+    for x in a { print(fmt.number(x), ""); }
+    println(sort.binary_search<float>(a, 1.5));
+    let many = make float[1000];
+    for i in 0..1000 { if i % 10 == 0 { many[i] = nan[i / 10 % 2]; } else { many[i] = (500 - i) as float; } }
+    sort.sort<float>(many);
+    let bad = 0;
+    for i in 0..1000 { if (many[i] != many[i]) != (i >= 900) { bad += 1; } }
+    println(bad);
+    return 0;
+}
+"#;
+    assert_eq!(run_std_checked("sort_nan", src), "-inf inf 2 true\n-inf -2 -0 0 1.5 inf nan nan nan 4\n0\n");
+}
