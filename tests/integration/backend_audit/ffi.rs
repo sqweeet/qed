@@ -30,3 +30,88 @@ fn main() {
      int c_byte(int n) { return 0x7fff00 | n; }\nint c_neg(int x) { return -x; }\n",
     "false\ntrue true false true\n7 8 -5 5\n");
 }
+
+#[test]
+fn variadic_functions_get_every_argument() {
+    check_ffi("ffi_variadic", r#"
+extern fn snprintf(buf: ptr, n: int, fmt: str, ...) -> i32;
+extern fn sscanf(text: str, fmt: str, ...) -> i32;
+extern fn add_all(count: i32, ...) -> float;
+enum Color { Red, Green }
+fn next(n: *int) -> int { n[0] += 1; return n[0]; }
+fn main() {
+    let b = make u8[256];
+    let n = make int[1];
+    let x = 2.25;
+    println(snprintf(b.ptr as ptr, b.len, "plain"), b.ptr as str);
+    let used = snprintf(b.ptr as ptr, b.len, "%lld %g %s %d %c %d|%g|%lld %lld %lld|%g %g %g %g %g %g %g %g %g|%d %lld",
+        7, 1.5, f"hi{x}", -3, 65, true, x, next(n.ptr), next(n.ptr), next(n.ptr),
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5, Color.Green, null);
+    println(used > 50, b.ptr as str);
+    let v = make int[1]; let w = make float[1];
+    println(sscanf("12 5.5", "%lld %lf", v.ptr, w.ptr), v[0], w[0]);
+    println(add_all(3, 1.5, 2.5, 3.5));
+}
+"#, "#include <stdarg.h>\ndouble add_all(int n, ...) { va_list ap; double s = 0; va_start(ap, n);\n\
+     while (n--) s += va_arg(ap, double); va_end(ap); return s; }\n",
+    "5 plain\ntrue 7 1.5 hi2.25 -3 A 1|2.25|1 2 3|1 2 3 4 5 6 7 8 9.5|1 0\n2 12 5.5\n7.5\n");
+}
+
+#[test]
+fn c_can_call_qed_functions() {
+    // The C side passes garbage above its narrow arguments, as the ABIs allow.
+    check_ffi("ffi_callbacks", r#"
+extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr) -> i32);
+extern fn narrow(f: fn(i32, u8, bool, float, int) -> i32) -> i32;
+extern fn maybe(f: fn() -> void) -> bool;
+extern fn negate(x: i32) -> i32;
+fn down(a: ptr, b: ptr) -> int {
+    let x = a as *int; let y = b as *int;
+    if x[0] > y[0] { return -1; }
+    if x[0] < y[0] { return 1; }
+    return 0;
+}
+fn show(a: int, b: u8, c: bool, d: float, e: int) -> int { println(a, b, c, d, e); return a - 1; }
+fn hello() { println("called"); }
+fn apply(f: fn(int) -> int, x: int) -> int { return f(x); }
+fn main() {
+    let a = [3, 9, 1, 7];
+    qsort(a.ptr as ptr, a.len, 8, down);
+    println(a[0], a[1], a[2], a[3]);
+    println(narrow(show));
+    println(maybe(hello), maybe(null));
+    println(apply(negate, 5));
+}
+"#, "#include <stdlib.h>\n#include <stdbool.h>\n\
+     typedef long long wide;\n\
+     int narrow(int (*f)(wide, wide, wide, double, wide)) { return f(0x77fffffffeLL, 0x7705, 0x7700, 1.5, 1LL << 40); }\n\
+     bool maybe(void (*f)(void)) { if (!f) return false; f(); return true; }\n\
+     int negate(int x) { return -x; }\n",
+    "9 7 3 1\n-2 5 false 1.5 1099511627776\n-3\ncalled\ntrue false\n-5\n");
+}
+
+#[test]
+fn foreign_declarations_that_cannot_work_are_rejected() {
+    let cases = [
+        ("extern fn printf(fmt: str, x: int) -> i32; fn main() { printf(\"%lld\", 1); }", "E0323"),
+        ("extern \"open\" fn c_open(path: str, flags: i32, mode: i32) -> i32; fn main() {}", "E0323"),
+        ("extern fn snprintf(b: ptr, n: int, ...) -> i32; fn main() {}", "E0323"),
+        ("extern fn f(...) -> i32; fn main() {}", "E0205"),
+        ("fn f(a: int, ...) {} fn main() {}", "E0205"),
+        ("extern fn f(a: int, ...); fn main() { f(1, [1, 2]); }", "E0301"),
+        ("extern fn f(a: int, ...); fn main() { f(); }", "E0318"),
+        ("extern fn f(a: int, ...); fn main() { let g = f; }", "E0301"),
+        ("extern fn each(f: fn(bool) -> void); fn show(b: bool) {} fn main() { let g = show; each(g); }", "E0301"),
+        ("extern fn each(f: fn(int[]) -> void); fn main() {}", "E0301"),
+        ("extern fn get() -> fn(int) -> int; fn main() {}", "E0301"),
+        ("fn each(f: fn(i32) -> void) {} fn main() {}", "E0301"),
+    ];
+    for (source, code) in cases {
+        let dir = TestDir(temp_test_dir("ffi_rejects"));
+        fs::write(dir.0.join("main.qed"), source).unwrap();
+        let err = qed::verify_file(&dir.0.join("main.qed"), VerifyMode::Hybrid, false).unwrap_err().to_string();
+        assert!(err.contains(code), "{source}\n{err}");
+    }
+    // Without extra arguments a fixed declaration is correct.
+    check_all("ffi_open", "extern fn printf(fmt: str) -> i32; fn main() { printf(\"ok\\n\"); }", "ok\n");
+}

@@ -110,7 +110,7 @@ impl Codegen {
                 runtime_requires,
                 ..
             } => {
-                let ret = self.call_sigs.get(callee_key).map_or(ReturnFix::Full, |sig| sig.ret);
+                let (ret, variadic) = self.call_sigs.get(callee_key).map_or((ReturnFix::Full, None), |s| (s.ret, s.variadic));
                 let sret_rel = if expr.ty.is_value_aggregate(&self.layouts) {
                     self.cur_expr_scratch
                         .get(&(expr as *const TExpr as usize))
@@ -122,6 +122,7 @@ impl Codegen {
                     target_sym,
                     args,
                     ret,
+                    variadic,
                     runtime_requires,
                     slot_types,
                     sret_rel,
@@ -607,6 +608,7 @@ impl Codegen {
         target_sym: &str,
         args: &[TExpr],
         ret: ReturnFix,
+        variadic: Option<usize>,
         runtime_requires: &[(TExpr, String)],
         slot_types: &[Type],
         sret_rel: Option<usize>,
@@ -618,7 +620,7 @@ impl Codegen {
             self.line(&format!("{}:", ok_lbl));
         }
         let has_vs_arg = args.iter().any(|a| a.ty.is_value_aggregate(&self.layouts));
-        let force_general = sret_rel.is_some() || has_vs_arg;
+        let force_general = sret_rel.is_some() || has_vs_arg || variadic.is_some();
 
         if !force_general && args.is_empty() {
             self.ins(&format!("bl {}", target_sym));
@@ -672,6 +674,11 @@ impl Codegen {
                 int_idx += 1;
             }
         }
+        if let Some(named) = variadic {
+            self.emit_variadic_call(target_sym, &reg_plan, named);
+            self.emit_return_fix(ret);
+            return;
+        }
         for &(is_flt, idx) in reg_plan.iter().rev() {
             self.ins(&format!(
                 "ldr {}{}, [sp], #16",
@@ -685,6 +692,24 @@ impl Codegen {
         }
         self.ins(&format!("bl {}", target_sym));
         self.emit_return_fix(ret);
+    }
+
+    /// Apple passes everything behind `...` on the stack, eight bytes each.
+    /// The arguments wait in 16-byte cells, the last one on top.
+    fn emit_variadic_call(&mut self, target_sym: &str, cells: &[(bool, usize)], named: usize) {
+        let tail = ((cells.len() - named) * 8).next_multiple_of(16);
+        self.ins(&format!("sub sp, sp, #{}", tail));
+        for (i, &(is_flt, idx)) in cells.iter().enumerate() {
+            let cell = tail + 16 * (cells.len() - 1 - i);
+            if i < named {
+                self.ins(&format!("ldr {}{}, [sp, #{}]", if is_flt { "d" } else { "x" }, idx, cell));
+            } else {
+                self.ins(&format!("ldr x9, [sp, #{}]", cell));
+                self.ins(&format!("str x9, [sp, #{}]", 8 * (i - named)));
+            }
+        }
+        self.ins(&format!("bl {}", target_sym));
+        self.ins(&format!("add sp, sp, #{}", tail + 16 * cells.len()));
     }
 
     fn emit_call_indirect(&mut self, callee: &TExpr, args: &[TExpr], slot_types: &[Type]) {

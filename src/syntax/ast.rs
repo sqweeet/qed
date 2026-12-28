@@ -184,6 +184,8 @@ pub struct ExternFnDecl {
     pub name: String,
     pub link_name: Option<String>,
     pub params: Vec<Param>,
+    /// Declared with a trailing `...`.
+    pub variadic: bool,
     pub return_type: Type,
     pub requires: Vec<ContractClause>,
     pub ensures: Vec<ContractClause>,

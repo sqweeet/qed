@@ -39,6 +39,13 @@ impl CGen<'_> {
                         *v = format!("(int){v}");
                     }
                 }
+                // Behind `...` every integer takes a whole register or stack
+                // slot, as in the assembly backends.
+                for (v, arg) in vals.iter_mut().zip(args).skip(f.param_types.len()) {
+                    if !matches!(arg.ty, Type::Float) {
+                        *v = format!("(i64){v}");
+                    }
+                }
                 self.extern_name(f)
             }
             None => func_name(target_sym),
@@ -80,7 +87,10 @@ impl CGen<'_> {
             Type::Bool | Type::U8 => "unsigned".into(),
             _ => self.ctype(&f.return_type),
         };
-        let params = self.param_list(&f.param_types);
+        let mut params = self.param_list(&f.param_types);
+        if f.variadic {
+            params += ", ...";
+        }
         let doubles = |n: usize| {
             f.return_type == Type::Float && f.param_types.len() == n && f.param_types.iter().all(|p| *p == Type::Float)
         };

@@ -143,24 +143,15 @@ pub fn resolve_type(
             resolve_named_type(module, mod_alias, sname, span, struct_exists, enums)
         }
         Type::Fn { params, ret } => {
-            if allow_i32 {
-                return Err(CompileError::with_span(
-                    "E0301",
-                    &module.display_name,
-                    &module.source,
-                    span,
-                    "function types are not supported in extern fn signatures",
-                ));
-            }
             let mut rp = Vec::with_capacity(params.len());
             for p in params {
-                let t = resolve_type(module, p, span, struct_exists, enums, false)?;
-                validate_value_type(module, &t, span, false)?;
+                let t = resolve_type(module, p, span, struct_exists, enums, allow_i32)?;
+                validate_value_type(module, &t, span, allow_i32)?;
                 rp.push(t);
             }
-            let rt = resolve_type(module, ret, span, struct_exists, enums, false)?;
+            let rt = resolve_type(module, ret, span, struct_exists, enums, allow_i32)?;
             if rt != Type::Void {
-                validate_value_type(module, &rt, span, false)?;
+                validate_value_type(module, &rt, span, allow_i32)?;
             }
             Ok(Type::Fn { params: rp, ret: Box::new(rt) })
         }

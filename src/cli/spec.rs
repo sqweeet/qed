@@ -122,7 +122,9 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 ### Entry Points, Structs, C FFI & Tests
 - `fn main()` / `fn main() -> int` / `fn main(argc: int, argv: *str) -> int`
 - `struct Vec2 { x: float; y: float; }` → `let v = new Vec2 { x: 1.0, y: 2.0 }; v.x = 3.0; free(v);`
-- `extern fn sqrt(x: float) -> float;` / `extern "c_sym" fn name(...) -> i32;`
+- `extern fn sqrt(x: float) -> float;` / `extern "c_sym" fn name(a: ptr) -> i32;`
+- C variadics need `...`: `extern fn snprintf(buf: ptr, n: int, fmt: str, ...) -> i32;` (integers pass as 64 bits, use `%lld`; no slices or structs; a known C variadic without `...` is `E0323`).
+- C callbacks: `extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr) -> i32);`, call `qsort(a.ptr as ptr, a.len, 8, compare)`. The QED function uses `int` for `i32`. Callbacks with `i32`/`u8`/`bool` parameters must be passed by function name; `null` is allowed.
 - Builtins: `print(...)`, `println(...)`, `assert(cond, "msg");`, `free(p);`, `test "name" { ... }`.
 
 ## 4. Formal Verification (Built-in SMT-lite Prover)

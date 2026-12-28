@@ -1,5 +1,6 @@
 pub mod arm64;
 pub mod c;
+pub mod adapters;
 mod embedded;
 mod frame;
 pub mod link;

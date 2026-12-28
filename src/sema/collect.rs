@@ -8,6 +8,7 @@ use crate::syntax::ast::{BinOp, ContractClause, Expr, ExprKind, Stmt, Type, Unar
 use crate::syntax::loader::{LoadedModule, Program};
 
 use super::checker::FnChecker;
+use super::externs::{as_value, extern_sig};
 use super::ir::{ConstVal, EnumDef, StructLayout, TContract, TFuncRef};
 use super::types::{canonical_struct_key, check_param_count, resolve_type, validate_value_type};
 use super::FuncSig;
@@ -371,18 +372,6 @@ pub(crate) fn collect_function_sigs(
     let mut sigs = Vec::with_capacity(program.modules.len());
     for module in &program.modules {
         let mut mod_sigs = HashMap::new();
-        let validate_extern = |ty: &Type, span: Span| {
-            if let Type::Enum(key, name) = ty {
-                if enums.values().any(|e| e.canonical_key == *key && e.is_data) {
-                    return Err(CompileError::with_span(
-                        "E0301", &module.display_name, &module.source, span,
-                        format!("extern fn cannot pass or return data enum '{name}' by value"),
-                    ));
-                }
-            }
-            validate_value_type(module, ty, span, true)
-        };
-
         for ext in &module.ast.externs {
             if mod_sigs.contains_key(&ext.name) {
                 return Err(CompileError::with_span(
@@ -393,41 +382,7 @@ pub(crate) fn collect_function_sigs(
                     format!("duplicate function '{}'", ext.name),
                 ));
             }
-            check_param_count(module, &ext.name, &ext.params, ext.span)?;
-            let mut params = Vec::new();
-            let mut param_owned = Vec::new();
-            for p in &ext.params {
-                let ty = resolve_type(module, &p.ty, p.span, struct_exists, enums, true)?;
-                validate_extern(&ty, p.span)?;
-                params.push((p.name.clone(), ty));
-                param_owned.push(p.is_owned);
-            }
-            let ret_raw =
-                resolve_type(module, &ext.return_type, ext.span, struct_exists, enums, true)?;
-            let (return_type, ret_is_i32) = if ret_raw == Type::CInt32 {
-                (Type::Int, true)
-            } else {
-                if ret_raw != Type::Void {
-                    validate_extern(&ret_raw, ext.span)?;
-                }
-                (ret_raw, false)
-            };
-            let raw_sym = ext.link_name.as_deref().unwrap_or(&ext.name);
-            let inferred_consumed = vec![false; ext.params.len()];
-            mod_sigs.insert(
-                ext.name.clone(),
-                FuncSig {
-                    key: format!("m{}::{}", module.id, ext.name),
-                    sym_name: format!("_{}", raw_sym),
-                    display_name: ext.name.clone(),
-                    params,
-                    param_owned,
-                    return_type,
-                    ret_is_i32,
-                    has_contracts: !ext.requires.is_empty() || !ext.ensures.is_empty(),
-                    param_inferred_consumed: inferred_consumed,
-                },
-            );
+            mod_sigs.insert(ext.name.clone(), extern_sig(module, ext, struct_exists, enums)?);
         }
 
         for func in &module.ast.functions {
@@ -521,6 +476,8 @@ pub(crate) fn collect_function_sigs(
                     param_owned,
                     return_type,
                     ret_is_i32: false,
+                    is_extern: false,
+                    variadic: false,
                     has_contracts: !func.requires.is_empty() || !func.ensures.is_empty(),
                     param_inferred_consumed: inferred_consumed,
                 },
@@ -567,6 +524,7 @@ pub(crate) fn build_func_registry(
                     param_owned: sig.param_owned.clone(),
                     return_type: sig.return_type.clone(),
                     ret_is_i32: sig.ret_is_i32,
+                    variadic: sig.variadic,
                     requires: req,
                     ensures: ens,
                     result_slot: res_slot,
@@ -598,6 +556,7 @@ pub(crate) fn build_func_registry(
                     param_owned: sig.param_owned.clone(),
                     return_type: sig.return_type.clone(),
                     ret_is_i32: false,
+                    variadic: false,
                     requires: req,
                     ensures: ens,
                     result_slot: res_slot,
@@ -631,11 +590,7 @@ fn check_contracts(
         return_type.clone(),
     );
     for (pname, pty) in params {
-        let pty_norm = if *pty == Type::CInt32 {
-            Type::Int
-        } else {
-            pty.clone()
-        };
+        let pty_norm = as_value(pty);
         checker.declare_var(pname, pty_norm, Span::dummy())?;
     }
 

@@ -1,0 +1,135 @@
+//! Functions that stand between QED function values and C.
+//!
+//! QED passes every integer in 64 bits. C leaves the upper bits of an `int`,
+//! `bool` or `uint8_t` undefined, in the parameters of a callback as well as in
+//! the result of a C function called through a function value. An adapter
+//! clears them. It is ordinary typed IR, so every backend compiles it.
+use std::collections::HashMap;
+
+use crate::diagnostics::Span;
+use crate::sema::externs::is_narrow;
+use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
+use crate::sema::visit::exprs_mut;
+use crate::syntax::ast::{BinOp, Type};
+
+pub fn add_adapters(program: &mut CheckedProgram) {
+    let mut adapters = Adapters { registry: &program.func_registry, made: HashMap::new(), functions: Vec::new() };
+    for f in program.functions.iter_mut().chain(&mut program.tests) {
+        exprs_mut(&mut f.body, &mut |e| adapters.expr(e));
+    }
+    program.functions.append(&mut adapters.functions);
+}
+
+struct Adapters<'a> {
+    registry: &'a HashMap<String, TFuncRef>,
+    /// Adapter symbols by target and declared parameter types.
+    made: HashMap<(String, Vec<Type>), String>,
+    functions: Vec<TFunction>,
+}
+
+impl Adapters<'_> {
+    fn expr(&mut self, e: &mut TExpr) {
+        match &mut e.kind {
+            TExprKind::Call { callee_key, args, .. } => {
+                let Some(callee) = self.registry.get(callee_key).filter(|f| f.is_extern) else { return };
+                for (arg, declared) in args.iter_mut().zip(&callee.param_types) {
+                    let (TExprKind::FuncRef { target_sym }, Type::Fn { params, .. }) = (&mut arg.kind, declared) else {
+                        continue;
+                    };
+                    if params.iter().any(is_narrow) {
+                        *target_sym = self.adapter(target_sym, params);
+                    }
+                }
+            }
+            TExprKind::FuncRef { target_sym } => {
+                let ret = self.target(target_sym).filter(|(_, f)| f.is_extern).map(|(_, f)| (f.ret_is_i32, &f.return_type));
+                if matches!(ret, Some((true, _) | (_, Type::Bool | Type::U8))) {
+                    *target_sym = self.adapter(target_sym, &[]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn target(&self, sym: &str) -> Option<(&String, &TFuncRef)> {
+        self.registry.iter().find(|(_, f)| f.target_sym == sym)
+    }
+
+    /// `declared` holds the C parameter types, or nothing when QED is the caller.
+    fn adapter(&mut self, sym: &str, declared: &[Type]) -> String {
+        let Some((key, target)) = self.target(sym) else { return sym.to_string() };
+        let id = (sym.to_string(), declared.to_vec());
+        if let Some(made) = self.made.get(&id) {
+            return made.clone();
+        }
+        let span = Span::dummy();
+        let expr = |kind, ty: &Type| TExpr { kind, ty: ty.clone(), span };
+        let mut slot_types = Vec::new();
+        let mut args = Vec::new();
+        for (slot, ty) in target.param_types.iter().enumerate() {
+            let ty = if *ty == Type::CInt32 { &Type::Int } else { ty };
+            let narrow = declared.get(slot).filter(|d| is_narrow(d));
+            let raw = if narrow.is_some() { Type::Int } else { ty.clone() };
+            let load = expr(TExprKind::LoadLocal(slot), &raw);
+            slot_types.push(raw);
+            let int = |v| expr(TExprKind::IntLit(v), &Type::Int);
+            let binary = |op, lhs, rhs, ty: &Type| {
+                expr(TExprKind::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs), check_div_zero: false }, ty)
+            };
+            args.push(match narrow {
+                Some(Type::CInt32) => {
+                    let high = binary(BinOp::Shl, load, int(32), &Type::Int);
+                    binary(BinOp::Shr, high, int(32), &Type::Int)
+                }
+                Some(Type::U8) => {
+                    let kind = TExprKind::Cast { expr: Box::new(load), from_ty: Type::Int, to_ty: Type::U8 };
+                    expr(kind, &Type::U8)
+                }
+                Some(_) => binary(BinOp::Neq, binary(BinOp::BitAnd, load, int(255), &Type::Int), int(0), &Type::Bool),
+                None => load,
+            });
+        }
+        let call = expr(
+            TExprKind::Call {
+                target_sym: sym.to_string(),
+                callee_key: key.clone(),
+                args,
+                ret_is_i32: target.ret_is_i32,
+                runtime_requires: Vec::new(),
+            },
+            &target.return_type,
+        );
+        let body = if target.return_type == Type::Void {
+            vec![TStmt::Expr(call)]
+        } else {
+            vec![TStmt::Return { value: Some(call), span, runtime_ensures: Vec::new() }]
+        };
+        let name = format!("__callback_{}", self.functions.len());
+        let sym_name = format!("_qed{name}");
+        let slot_names: Vec<String> = (0..slot_types.len()).map(|i| format!("p{i}")).collect();
+        self.functions.push(TFunction {
+            key: format!("m0::{name}"),
+            name: format!("callback for {}", target.display_name),
+            sym_name: sym_name.clone(),
+            file: String::new(),
+            source: String::new(),
+            span,
+            is_entry_main: false,
+            main_has_args: false,
+            zero_stack: false,
+            is_test: false,
+            test_title: None,
+            params: slot_types.iter().enumerate().map(|(i, ty)| (slot_names[i].clone(), i, ty.clone())).collect(),
+            param_owned: vec![false; slot_types.len()],
+            slot_names,
+            slot_types,
+            result_slot: None,
+            return_type: target.return_type.clone(),
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            body,
+        });
+        self.made.insert(id, sym_name.clone());
+        sym_name
+    }
+}

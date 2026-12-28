@@ -97,6 +97,8 @@ pub struct TFuncRef {
     pub param_owned: Vec<bool>,
     pub return_type: Type,
     pub ret_is_i32: bool,
+    /// C variadic: calls may pass more arguments than `param_types` names.
+    pub variadic: bool,
     pub requires: Vec<TContract>,
     pub ensures: Vec<TContract>,
     pub result_slot: Option<usize>,

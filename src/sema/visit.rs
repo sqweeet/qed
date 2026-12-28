@@ -1,0 +1,103 @@
+//! One traversal of the typed IR for passes that rewrite single expressions.
+use super::ir::{StateTransition, TExpr, TExprKind, TStmt};
+
+/// Calls `f` for every expression in `stmts`, outer expressions first.
+pub fn exprs_mut(stmts: &mut [TStmt], f: &mut dyn FnMut(&mut TExpr)) {
+    for s in stmts {
+        stmt_mut(s, f);
+    }
+}
+
+fn stmt_mut(s: &mut TStmt, f: &mut dyn FnMut(&mut TExpr)) {
+    match s {
+        TStmt::StoreLocal { value: e, .. }
+        | TStmt::Expr(e)
+        | TStmt::Prove { cond: e, .. }
+        | TStmt::Assert { cond: e, .. } => expr_mut(e, f),
+        TStmt::StoreIndex { base, index, value, .. } => {
+            expr_mut(base, f);
+            expr_mut(index, f);
+            expr_mut(value, f);
+        }
+        TStmt::StoreField { base, value, .. } => {
+            expr_mut(base, f);
+            expr_mut(value, f);
+        }
+        TStmt::If { cond, then_body, else_body, .. } => {
+            expr_mut(cond, f);
+            exprs_mut(then_body, f);
+            exprs_mut(else_body.as_deref_mut().unwrap_or_default(), f);
+        }
+        TStmt::While { cond, invariants, body, .. } => {
+            expr_mut(cond, f);
+            invariants.iter_mut().for_each(|c| expr_mut(&mut c.expr, f));
+            exprs_mut(body, f);
+        }
+        TStmt::For { init, cond, step, invariants, body, .. } => {
+            init.iter_mut().chain(step).for_each(|s| stmt_mut(s, f));
+            cond.iter_mut().for_each(|c| expr_mut(c, f));
+            invariants.iter_mut().for_each(|c| expr_mut(&mut c.expr, f));
+            exprs_mut(body, f);
+        }
+        TStmt::Return { value, runtime_ensures, .. } => {
+            value.iter_mut().for_each(|v| expr_mut(v, f));
+            runtime_ensures.iter_mut().for_each(|c| expr_mut(&mut c.expr, f));
+        }
+        TStmt::Block(body) | TStmt::Arena { body, .. } => exprs_mut(body, f),
+        TStmt::Defer { stmt, .. } => stmt_mut(stmt, f),
+        TStmt::StateMachine { blocks, .. } => {
+            for b in blocks {
+                exprs_mut(&mut b.stmts, f);
+                if let StateTransition::Branch { cond, .. } = &mut b.transition {
+                    expr_mut(cond, f);
+                }
+            }
+        }
+        TStmt::Break
+        | TStmt::Continue
+        | TStmt::ArenaDestroy { .. }
+        | TStmt::DropPtr { .. }
+        | TStmt::DropSlice { .. } => {}
+    }
+}
+
+pub fn expr_mut(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
+    f(e);
+    match &mut e.kind {
+        TExprKind::Unary { expr: inner, .. }
+        | TExprKind::Cast { expr: inner, .. }
+        | TExprKind::BuiltinFree { ptr_expr: inner, .. }
+        | TExprKind::SliceLen { slice: inner }
+        | TExprKind::SlicePtr { slice: inner }
+        | TExprKind::StrLen { expr: inner }
+        | TExprKind::NewArray { len: inner, .. }
+        | TExprKind::MakeSlice { len: inner, .. }
+        | TExprKind::FieldLoad { base: inner, .. } => expr_mut(inner, f),
+        TExprKind::Binary { lhs: a, rhs: b, .. } | TExprKind::IndexLoad { base: a, index: b, .. } => {
+            expr_mut(a, f);
+            expr_mut(b, f);
+        }
+        TExprKind::Call { args, runtime_requires, .. } => {
+            args.iter_mut().for_each(|a| expr_mut(a, f));
+            runtime_requires.iter_mut().for_each(|(cond, _)| expr_mut(cond, f));
+        }
+        TExprKind::CallIndirect { callee, args } => {
+            expr_mut(callee, f);
+            args.iter_mut().for_each(|a| expr_mut(a, f));
+        }
+        TExprKind::BuiltinPrint { args: list, .. }
+        | TExprKind::StrBuild { parts: list, .. }
+        | TExprKind::ArrayLit { elems: list, .. } => list.iter_mut().for_each(|a| expr_mut(a, f)),
+        TExprKind::NewStruct { field_inits, .. } => field_inits.iter_mut().for_each(|(_, _, v)| expr_mut(v, f)),
+        TExprKind::IntLit(_)
+        | TExprKind::EncodedInt(_)
+        | TExprKind::FloatLit(_)
+        | TExprKind::BoolLit(_)
+        | TExprKind::StrLit(_)
+        | TExprKind::EncryptedStr { .. }
+        | TExprKind::NullLit
+        | TExprKind::LoadLocal(_)
+        | TExprKind::Move { .. }
+        | TExprKind::FuncRef { .. } => {}
+    }
+}

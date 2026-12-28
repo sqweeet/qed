@@ -21,6 +21,8 @@ pub(super) enum ReturnFix {
 /// What a call site needs to know about a function.
 pub(super) struct CallSig {
     pub ret: ReturnFix,
+    /// Number of named parameters when the rest go through `...`.
+    pub variadic: Option<usize>,
     params: Vec<Type>,
 }
 
@@ -32,7 +34,7 @@ impl CallSig {
             Type::Bool if f.is_extern => ReturnFix::Bool,
             _ => ReturnFix::Full,
         };
-        Self { ret, params: f.param_types.clone() }
+        Self { ret, variadic: f.variadic.then_some(f.param_types.len()), params: f.param_types.clone() }
     }
 
     /// A struct argument is passed as the address of the caller's storage and

@@ -1,4 +1,5 @@
 mod expr;
+mod foreign;
 mod place;
 mod stmt;
 

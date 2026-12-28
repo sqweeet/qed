@@ -144,6 +144,7 @@ fn check_program(
             zeroize: protect_cfg.enabled,
         },
     )?;
+    backend::adapters::add_adapters(&mut checked);
     Ok((checked, report))
 }
 

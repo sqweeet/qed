@@ -112,7 +112,7 @@ impl Codegen {
                 runtime_requires,
                 ..
             } => {
-                let ret = self.call_sigs.get(callee_key).map_or(ReturnFix::Full, |sig| sig.ret);
+                let (ret, variadic) = self.call_sigs.get(callee_key).map_or((ReturnFix::Full, None), |s| (s.ret, s.variadic));
                 let sret_rel = if expr.ty.is_value_aggregate(&self.layouts) {
                     self.cur_expr_scratch
                         .get(&(expr as *const TExpr as usize))
@@ -124,6 +124,7 @@ impl Codegen {
                     target_sym,
                     args,
                     ret,
+                    variadic,
                     runtime_requires,
                     slot_types,
                     sret_rel,
@@ -657,6 +658,7 @@ impl Codegen {
         target_sym: &str,
         args: &[TExpr],
         ret: ReturnFix,
+        variadic: Option<usize>,
         runtime_requires: &[(TExpr, String)],
         slot_types: &[Type],
         sret_rel: Option<usize>,
@@ -671,7 +673,7 @@ impl Codegen {
         let has_vs_arg = args
             .iter()
             .any(|a| a.ty.is_value_aggregate(&self.layouts));
-        let force_general = sret_rel.is_some() || has_vs_arg;
+        let force_general = sret_rel.is_some() || has_vs_arg || variadic.is_some();
 
         if !force_general && args.is_empty() {
             self.emit_call_target(target_sym);
@@ -734,6 +736,10 @@ impl Codegen {
         if let Some(rel) = sret_rel {
             let off = self.cur_extra_base + rel as i64;
             self.emit_rbp_addr("rdi", off);
+        }
+        if variadic.is_some() {
+            // The callee saves as many vector registers as al says.
+            self.ins(&format!("mov eax, {}", n_flt_args.min(8)));
         }
 
         self.emit_call_target(target_sym);
