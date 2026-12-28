@@ -5,11 +5,18 @@ use super::*;
 
 #[path = "std_core/strings.rs"]
 mod strings;
+#[path = "std_core/vectors.rs"]
+mod vectors;
 
 /// Builds `src` in strict mode, checks that both build modes print the same
 /// text, runs the optimized program under `leaks` on macOS and returns stdout.
 fn run_std(name: &str, src: &str) -> String {
     run_std_with(name, src, VerifyMode::Strict, &[], "")
+}
+
+/// The same for programs whose bounds are only known at run time.
+fn run_std_checked(name: &str, src: &str) -> String {
+    run_std_with(name, src, VerifyMode::Hybrid, &[], "")
 }
 
 fn run_std_with(name: &str, src: &str, mode: VerifyMode, args: &[&str], input: &str) -> String {

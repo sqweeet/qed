@@ -55,7 +55,9 @@ import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }
 import std/map { Map, new_map };        // generic open-addressing Map<K,V>: new_map<K,V>(), len, insert(own k, own v)->bool, get(k)->Option<V>, contains(k), remove(k)->bool, clear()
 import std/set { Set, new_set };        // generic Set<T> (Map<T,bool>): new_set<T>(), len, insert(own k)->bool, contains(k), remove(k)->bool, clear()
 import std/math { clamp_i, PI };        // selective direct imports (functions, consts, structs, enums, generics)
-import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), v.push(own x), v.get(i) [requires 0<=i<len], v.set(i, own x) [requires 0<=i<len], v.pop() [requires len>0], v.clear()
+import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), with_capacity<T>(n), from_slice<T>(T[]) (copies strings), extend_slice<T>(v,T[])
+// v.push(own x), v.get(i)/set(i, own x)/remove(i)/swap_remove(i)/swap(i,j) [require 0<=i<len], v.insert(i, own x) [requires 0<=i<=len], v.pop()/first()/last() [require len>0]
+// v.extend(own *Vec<T>), v.reverse(), v.reserve(extra), v.truncate(n), v.is_empty(), v.clear(); vec.index_of<T>(v,x)->int (-1 if absent), vec.contains<T>(v,x)->bool
 import url;                             // encode(s)->str (%HH UTF-8 component), decode(s)->Result<str,DecodeError>, param(base,name,value)->str
 import net;                             // synchronous HTTP(S) via libcurl: Response{status,body,error,headers}, ok(), header(name), get(url), post_json(url,body), request(method,url,headers,body,timeout_ms); auto -lcurl; TLS verify on, QED_NET_CA_FILE optional CA
 // net.get_bytes(url), post_bytes(url,data,content_type), request_bytes(method,url,headers,data,timeout_ms)
