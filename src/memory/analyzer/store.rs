@@ -50,6 +50,9 @@ impl Analyzer<'_> {
 
         let changed = types.cell_buffers(&object.expr.ty);
         self.end_iterations(&object.val, &changed, span);
+        if owned {
+            self.only_in_arena(&object.val, base)?;
+        }
         let arena = self.arena_of(&object.val);
         if !owned || arena.is_some() || !types.tracks(ty) {
             let is_place = types.is_aggregate(&object.expr.ty);
@@ -158,7 +161,7 @@ impl Analyzer<'_> {
         let object = buffer.val;
         let strings = *elem_ty == Type::Str
             && (is_slice || object.loans.iter().any(|l| self.ctx.types.is_str_slice(l.ty)));
-        if strings && !object.loans.iter().any(|l| self.is_arena(l.root)) {
+        if strings && !self.only_in_arena(&object, base)? {
             self.save_all(&mut args, out);
             let [buffer, at] = args;
             let place = (buffer, at, is_slice, check_bounds);

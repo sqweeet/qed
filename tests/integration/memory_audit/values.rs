@@ -243,6 +243,20 @@ fn objects_in_an_arena_do_not_own_their_fields() {
         &format!("{head}fn main() {{ arena {{ let v = new N {{ n: 1, next: mk(2) }}; println(eat(move v.next)); }} }}"),
         &["cannot be given to 'eat'"],
     );
+    for (name, change) in [("maybe_arena_field", "u.next = mk(4);"), ("maybe_arena_move", "let w = move u.next;")] {
+        rejected(
+            name,
+            &format!("{head}fn main() {{ let k = mk(3); arena {{ let u = new N {{ n: 1, next: null }}; if k.n > 2 {{ u = k; }} {change} println(u.n); }} }}"),
+            "E0407",
+            &["cannot change what 'u' owns", "only some paths"],
+        );
+    }
+    rejected(
+        "maybe_arena_strings",
+        r#"fn main() { let a = ["a"]; arena { let b = make str[1]; if a.len > 0 { b = a; } let s = f"s{1}"; b[0] = s; println(b[0]); } }"#,
+        "E0407",
+        &["cannot change what 'b' owns"],
+    );
     rejected(
         "free_in_an_arena_object",
         &format!("{HEAD}{head}fn main() {{ arena {{ let v = new N {{ n: 1, next: mk(2) }}; free(v.next); println(v.n); }} }}"),

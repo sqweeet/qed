@@ -221,6 +221,12 @@ impl Analyzer<'_> {
     /// True if the object behind these plain loads is in an arena.
     pub(super) fn in_arena(&mut self, object: &TExpr) -> Result<bool, CompileError> {
         let val = self.peek(object)?;
+        self.only_in_arena(&val, object)
+    }
+
+    /// The same for a value that is known already. An object that is in an
+    /// arena on some paths only is an error: nobody knows who owns its parts.
+    pub(super) fn only_in_arena(&self, val: &Val, object: &TExpr) -> Result<bool, CompileError> {
         let count = val.loans.iter().filter(|l| self.is_arena(l.root)).count();
         if count > 0 && (count < val.loans.len() || val.raw) {
             return Err(self.maybe_arena_error(object));

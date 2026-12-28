@@ -39,7 +39,7 @@ impl Analyzer<'_> {
         self.error(
             "E0407",
             object.span,
-            format!("cannot take a field out of {}: only some paths allocate it in an arena", self.quoted_place(object)),
+            format!("cannot change what {} owns: only some paths allocate it in an arena", self.quoted_place(object)),
             "use separate variables for the arena object and the other one".to_string(),
         )
     }
