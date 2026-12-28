@@ -6,8 +6,8 @@
 // Functions ending in _vec do the same for a Vec.
 
 import std.vec { Vec };
+import std.sort_text { sort_text };
 
-extern fn strcmp(a: str, b: str) -> i32;
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 
 const MAX_ITEMS: int = 1152921504606846975;
@@ -231,11 +231,7 @@ fn sort_vec_by<T>(v: *Vec<T>, compare: fn(T, T) -> int) {
 
 // Byte order, the same as str.compare.
 fn sort_strings(v: *Vec<str>) {
-    sort_raw<str>(v.data, v.len, compare_strings);
-}
-
-fn compare_strings(a: str, b: str) -> int {
-    return strcmp(a, b);
+    sort_text(v.data, v.len);
 }
 
 fn at_most(n: int, limit: int) -> int
@@ -394,22 +390,42 @@ fn reverse_raw<T>(p: *T, n: int) {
 fn min<T>(items: T[]) -> T
     requires items.len > 0
 {
-    let best = items[0];
-    for x in items {
-        if x < best {
-            best = x;
-        }
-    }
-    return best;
+    return min_raw<T>(items.ptr, items.len);
 }
 
 fn max<T>(items: T[]) -> T
     requires items.len > 0
 {
-    let best = items[0];
-    for x in items {
-        if x > best {
-            best = x;
+    return max_raw<T>(items.ptr, items.len);
+}
+
+fn min_vec<T>(v: *Vec<T>) -> T
+    requires v.len > 0
+{
+    return min_raw<T>(v.data, v.len);
+}
+
+fn max_vec<T>(v: *Vec<T>) -> T
+    requires v.len > 0
+{
+    return max_raw<T>(v.data, v.len);
+}
+
+fn min_raw<T>(p: *T, n: int) -> T {
+    let best = p[0];
+    for i in 1..n {
+        if p[i] < best {
+            best = p[i];
+        }
+    }
+    return best;
+}
+
+fn max_raw<T>(p: *T, n: int) -> T {
+    let best = p[0];
+    for i in 1..n {
+        if p[i] > best {
+            best = p[i];
         }
     }
     return best;

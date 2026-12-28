@@ -34,6 +34,7 @@ fn main() -> int {
     vec.extend_slice<int>(numbers, ints);
     sort.sort_vec<int>(numbers);
     sort.sort_vec_by<int>(numbers, up);
+    if numbers.len > 0 { println(sort.min_vec<int>(numbers), sort.max_vec<int>(numbers)); }
     println(numbers.len, vec.index_of<int>(numbers, 3), vec.contains<int>(numbers, 8), sort.lower_bound_vec<int>(numbers, 2), sort.binary_search_vec<int>(numbers, 7));
 
     let words = vec.with_capacity<str>(4);
@@ -65,7 +66,7 @@ fn main() -> int {
 }
 "#;
     let out = run_std("strict_modules", &format!("{imports}{body}"));
-    assert_eq!(out, "false 0 -1 1 2\n6 4 false 2 -1\na,b\ny2\nx1\n1 1 5 -1 true true\nz3\n1 true\n");
+    assert_eq!(out, "false 0 -1 1 2\n1 3\n6 4 false 2 -1\na,b\ny2\nx1\n1 1 5 -1 true true\nz3\n1 true\n");
 }
 
 #[test]

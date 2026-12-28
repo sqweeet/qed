@@ -120,3 +120,37 @@ fn main() -> int {
     assert_eq!(run_std("sort_worst", src), "true true\n0 0 1 1\n");
     assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
+
+/// sort_strings compares the first eight bytes as one number. Most strings here
+/// share them, end inside them or hold bytes above 127.
+#[test]
+fn test_sort_strings_agrees_with_a_comparator() {
+    let src = r#"import std.sort as sort;
+import std.str as str;
+import std.vec { Vec, new_vec };
+fn compare(a: str, b: str) -> int { return str.compare(a, b); }
+fn main() -> int {
+    let parts = ["", "a", "b", "ab", "same8byt", "same8byte", "ж", "я", "\n", "~"];
+    let x = 88172645463325252;
+    let bad = 0;
+    for round in 0..300 {
+        let a = new_vec<str>();
+        let b = new_vec<str>();
+        for i in 0..round {
+            x = x ^ (x << 13); x = x ^ ((x >> 7) & 144115188075855871); x = x ^ (x << 17);
+            let s = f"{parts[(x >> 8) & 7]}{parts[(x >> 16) & 7]}{parts[2 + ((x >> 24) & 7)]}";
+            a.push(f"{s}");
+            b.push(f"{s}");
+        }
+        sort.sort_strings(a);
+        sort.sort_vec_by<str>(b, compare);
+        for i in 0..round { if str.compare(a.get(i), b.get(i)) != 0 { bad += 1; } }
+    }
+    let v = new_vec<int>();
+    v.push(4); v.push(-2); v.push(9);
+    println(bad, sort.min_vec<int>(v), sort.max_vec<int>(v));
+    return 0;
+}
+"#;
+    assert_eq!(run_std_checked("sort_strings", src), "0 -2 9\n");
+}

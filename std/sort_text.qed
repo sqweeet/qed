@@ -1,0 +1,120 @@
+// QED Standard Library: the string sort behind sort.sort_strings. A merge sort
+// that keeps the first eight bytes of every string beside its pointer, so most
+// comparisons need no look at the strings.
+
+extern fn strcmp(a: str, b: str) -> i32;
+
+const MAX_ITEMS: int = 1152921504606846975;
+const SHORT_RUN: int = 12;
+
+// The first eight bytes as an int that orders like the text.
+fn first_bytes(s: str) -> int {
+    let p = s as *u8;
+    let key = 0;
+    let shift = 56;
+    let i = 0;
+    while shift >= 0 && p[i] != (0 as u8) {
+        key = key | ((p[i] as int) << shift);
+        shift -= 8;
+        i += 1;
+    }
+    // Bytes are unsigned, so the smallest text becomes the smallest int.
+    return key ^ (-9223372036854775807 - 1);
+}
+
+fn is_after(a_key: int, a: str, b_key: int, b: str) -> bool {
+    if a_key != b_key {
+        return a_key > b_key;
+    }
+    return strcmp(a, b) as int > 0;
+}
+
+fn at_most(n: int, limit: int) -> int
+    ensures result <= n && result <= limit
+{
+    if n < limit {
+        return n;
+    }
+    return limit;
+}
+
+fn sort_text(p: *str, n: int) {
+    if n < 2 {
+        return;
+    }
+    assert(n < MAX_ITEMS);
+    let keys = new int[n];
+    for i in 0..n {
+        keys[i] = first_bytes(p[i]);
+    }
+    let start = 0;
+    while start < n {
+        insert_run(keys, p, start, at_most(start + SHORT_RUN, n));
+        start += SHORT_RUN;
+    }
+    if n <= SHORT_RUN {
+        return;
+    }
+    let spare_keys = new int[n];
+    let spare = new str[n];
+    let width = SHORT_RUN;
+    while width < n {
+        let lo = 0;
+        while lo < n {
+            let mid = at_most(lo + width, n);
+            merge(keys, p, spare_keys, spare, lo, mid, at_most(mid + width, n));
+            lo += width * 2;
+        }
+        width = width * 2;
+    }
+}
+
+fn insert_run(keys: *int, p: *str, lo: int, hi: int) {
+    for i in lo..hi {
+        let key = keys[i];
+        let s = p[i];
+        let j = i;
+        while j > lo && is_after(keys[j - 1], p[j - 1], key, s) {
+            keys[j] = keys[j - 1];
+            p[j] = p[j - 1];
+            j -= 1;
+        }
+        keys[j] = key;
+        p[j] = s;
+    }
+}
+
+fn merge(keys: *int, p: *str, spare_keys: *int, spare: *str, lo: int, mid: int, hi: int) {
+    if mid >= hi || !is_after(keys[mid - 1], p[mid - 1], keys[mid], p[mid]) {
+        return;
+    }
+    assert(lo >= 0 && lo <= mid && mid < MAX_ITEMS);
+    let count = mid - lo;
+    for i in 0..count {
+        spare_keys[i] = keys[lo + i];
+        spare[i] = p[lo + i];
+    }
+    let i = 0;
+    let j = mid;
+    let at = lo;
+    while i < count && j < hi {
+        let left = spare_keys[i];
+        let right = keys[j];
+        if right < left || (right == left && strcmp(p[j], spare[i]) as int < 0) {
+            keys[at] = right;
+            p[at] = p[j];
+            j += 1;
+        } else {
+            keys[at] = left;
+            p[at] = spare[i];
+            i += 1;
+        }
+        at += 1;
+    }
+    while i < count {
+        keys[at] = spare_keys[i];
+        p[at] = spare[i];
+        i += 1;
+        at += 1;
+    }
+}
