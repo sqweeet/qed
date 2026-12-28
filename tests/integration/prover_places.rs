@@ -99,3 +99,20 @@ fn main(argc: int, argv: *str) -> int {
 }
 "#, "5 0 6 7 8\n10 17 10\n");
 }
+
+#[test]
+fn a_cast_that_is_not_proven_promises_nothing_to_the_caller() {
+    // The caller was told that n is 0, 1 or 2, so that `n > 5` never happened
+    // and its own index needed no check.
+    traps("cast_in_callee", r#"
+enum C { A, B, D }
+struct S { x: int; }
+fn f(s: *S, n: int) { let c = n as C; if n > 5 { s.x = 1000000; } }
+fn main(argc: int, argv: *str) -> int {
+    let s = new S { x: 0 };
+    f(s, argc + 9);
+    println([1, 2, 3][s.x]);
+    return 0;
+}
+"#, "");
+}

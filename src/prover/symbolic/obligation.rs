@@ -121,8 +121,12 @@ impl FnVerifier<'_> {
         span: Span,
         site: (Span, Check),
     ) -> Result<(), CompileError> {
+        // Nothing stops the program right after a cast that is wrong.
+        let holds_after = !matches!(claim, Claim::Cast { .. });
         if self.exits.is_some() {
-            state.assume(goal);
+            if holds_after {
+                state.assume(goal);
+            }
             return Ok(());
         }
         let outcome = self.prove(state, &goal);
@@ -150,7 +154,7 @@ impl FnVerifier<'_> {
             }
             _ => self.record(&claim, span, ObligationStatus::RuntimeChecked, None),
         }
-        if !matches!(claim, Claim::Cast { .. }) {
+        if holds_after {
             state.assume(goal);
         }
         Ok(())
