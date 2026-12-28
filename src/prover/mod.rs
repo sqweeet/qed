@@ -4,6 +4,7 @@ mod enums;
 mod hash;
 pub mod linear;
 mod prepare;
+mod puns;
 pub mod report;
 pub mod solver;
 mod symbolic;
