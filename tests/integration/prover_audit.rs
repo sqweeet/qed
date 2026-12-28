@@ -138,7 +138,8 @@ fn main() {
     prove(h.p.x == 1);
 }
 "#);
-    // The callee copies its argument after all of them were evaluated.
+    // Whether the argument is copied before or after a later one changes it
+    // depends on the checks of the call, so neither value may be assumed.
     refused("copy_into_argument", "E0405", r#"
 fn set(h: *H) -> int { h.p.x = 77; return 1; }
 fn need(p: P, z: int) -> int
@@ -692,6 +693,34 @@ fn strict_programs_can_import_the_standard_library() {
         let report = verify(&source, VerifyMode::Strict).unwrap_or_else(|e| panic!("std.{module}: {e}"));
         assert_eq!(report.runtime_count(), 0, "std.{module}");
     }
+}
+
+#[test]
+fn a_later_argument_leaves_an_earlier_struct_unknown() {
+    let shared = r#"
+struct P { x: int; y: int; }
+struct H { p: P; n: int; }
+fn set(h: *H) -> int { h.p.x = 77; return 1; }
+fn first(p: P, z: int) -> int ensures result == p.x { return p.x; }
+fn second(p: P, z: int) -> int ensures result == p.y { return p.y; }
+"#;
+    for value in [1, 77] {
+        refuses("changed_argument", "E0400", &format!("{shared}
+fn main() {{
+    let h = new H {{ p: P {{ x: 1, y: 2 }}, n: 0 }};
+    let r = first(h.p, set(h));
+    prove(r == {value});
+}}
+"));
+    }
+    proves("unchanged_part", &format!("{shared}{}", r#"
+fn main() {
+    let h = new H { p: P { x: 1, y: 2 }, n: 0 };
+    let r = second(h.p, set(h));
+    prove(r == 2);
+    println(r);
+}
+"#), "2\n");
 }
 
 #[test]

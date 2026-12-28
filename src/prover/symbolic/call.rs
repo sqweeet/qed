@@ -74,17 +74,40 @@ impl<'a> FnVerifier<'a> {
 
     fn arguments(&mut self, args: &'a [TExpr], state: &mut SymState) -> Result<Vec<SymVal>, CompileError> {
         let mut vals = Vec::with_capacity(args.len());
+        let mut copies = Vec::new();
         for arg in args {
-            vals.push(self.eval(arg, state)?);
-        }
-        // The callee copies a struct passed by value when it starts, so a later
-        // argument can still change it.
-        for (val, arg) in vals.iter_mut().zip(args) {
+            let mut val = self.eval(arg, state)?;
             if let Some(id) = self.world.struct_id(&arg.ty) {
-                *val = SymVal::Obj(self.copy_struct(state, val, id));
+                let copy = self.copy_struct(state, &val, id);
+                if let SymVal::Obj(source) = val {
+                    copies.push((copy, source));
+                }
+                val = SymVal::Obj(copy);
+            }
+            vals.push(val);
+        }
+        copies.into_iter().for_each(|(copy, source)| self.blur(state, copy, source));
+        Ok(vals)
+    }
+
+    /// A struct passed by value is saved when it is evaluated if the call keeps
+    /// a runtime check, otherwise the callee copies it when it starts. What a
+    /// later argument changed in between is unknown.
+    fn blur(&mut self, state: &mut SymState, copy: usize, source: usize) {
+        for (_, ty, offset) in self.world.structs[self.objects[copy].ty].fields.clone() {
+            let early = self.load_field(state, copy, offset, &ty);
+            let late = self.load_field(state, source, offset, &ty);
+            match (&early, &late) {
+                (SymVal::Obj(copy), SymVal::Obj(source)) if self.world.struct_id(&ty).is_some() => {
+                    self.blur(state, *copy, *source)
+                }
+                _ if early.same(&late) => {}
+                _ => {
+                    let lost = self.fresh("__arg".into(), &ty, Origin::Lost);
+                    state.fields.insert((copy, offset), lost);
+                }
             }
         }
-        Ok(vals)
     }
 
     /// A call whose target or meaning is not known here.
