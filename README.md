@@ -234,7 +234,7 @@ Targets (`--target`): `arm64-macos`, `x86_64-linux`, `x86_64-windows` (`win64`).
 - **Zero-GC Memory** — lexical RAII auto-drop, `own` fields/params, `move`, `defer`, O(1) `arena` bump allocator, static UAF/double-free/escape checks.
 - **Direct C FFI** — `extern fn`, direct `.c` file linking, `-l<lib>` / `-framework <Name>`.
 - **Release Hardening (`--safe`)** — control-flow flattening, opaque predicates, MBA constants, encrypted strings, symbol stripping, stack/heap zeroing.
-- **Standard Library** — `std/math`, `std/str`, `std/bytes`, `std/fs`, `std/path`, `std/time`, `std/random`, `std/os`, `std/io`, `std/vec` (`Vec<T>`), `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
+- **Standard Library** — `std/math`, `std/str`, `std/strbuf`, `std/fmt`, `std/bytes`, `std/fs`, `std/io`, `std/path`, `std/os` (environment, running programs), `std/time`, `std/random`, `std/vec` (`Vec<T>`), `std/map`, `std/set`, `std/sort`, `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
 - **LLM Tooling** — `qedc spec` and structured `--json` diagnostics (`code`, `file`, `line`, `col`, `hint`, `counterexample`).
 
 ## Documentation
