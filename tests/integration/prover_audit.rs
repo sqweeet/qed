@@ -674,3 +674,22 @@ fn main() {
     let report = verify(&checked, VerifyMode::Strict).unwrap();
     assert!(report.obligations.iter().any(|o| o.kind == "enum cast"), "{}", report.format_text("main.qed"));
 }
+
+#[test]
+fn strict_programs_can_import_the_standard_library() {
+    // These two allocate lengths that nothing in their source limits yet.
+    const UNPROVEN: [&str; 2] = ["json", "url"];
+    let mut modules: Vec<String> = fs::read_dir("std")
+        .unwrap()
+        .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+        .filter_map(|name| name.strip_suffix(".qed").map(str::to_string))
+        .filter(|name| !UNPROVEN.contains(&name.as_str()))
+        .collect();
+    modules.sort_unstable();
+    assert!(modules.len() >= 17, "{modules:?}");
+    for module in modules {
+        let source = format!("import std.{module};\nfn main() {{ println(1); }}\n");
+        let report = verify(&source, VerifyMode::Strict).unwrap_or_else(|e| panic!("std.{module}: {e}"));
+        assert_eq!(report.runtime_count(), 0, "std.{module}");
+    }
+}
