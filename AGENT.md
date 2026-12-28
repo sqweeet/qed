@@ -84,7 +84,7 @@ src/
 │   ├── state.rs               # Решётка состояний владения (Owned/MaybeOwned/Arena/Moved/Freed)
 │   └── analyzer.rs            # Проверка UAF/Double-Free/Escape (E0406–E0408), RAII, defer, arena
 ├── opt/
-│   ├── mod.rs                 # OptConfig и optimize_program() (после prover, до protect/backend)
+│   ├── mod.rs                 # OptConfig, optimize_program() для asm и optimize_for_c() (после prover, до protect/backend)
 │   ├── fold.rs                # Constant folding, алгебраические тождества, shift-редукция, отсечение мёртвых веток
 │   ├── dce.rs                 # Dead code elimination (после return/break/continue, proven-нопы)
 │   └── peephole.rs            # Таргетный peephole по ARM64 / x86_64 ассемблеру
@@ -196,7 +196,7 @@ src/
 - `E02xx` — парсер, загрузчик модулей и пакетный менеджер (`import`, `E0253` selective symbol, `E026x` `qed.toml`/deps)
 - `E03xx` — тайпчекер и семантика (`E0319` non-exhaustive match, `E0320` const eval)
 - `E04xx` — формальный верификатор и анализ памяти (`E0400` prove, `E0401` ensures, `E0402` requires, `E0403` invariant, `E0404` division by zero, `E0405` array bounds / `len >= 0`, `E0406` use-after-free/move/escaping borrow, `E0407` double-free/arena-free, `E0408` arena escape, `E0409` null pointer dereference)
-- `E05xx` — ассемблер и линковка (`clang`)
+- `E05xx` — C-компилятор и линковка (`clang` / `cc` / `gcc`)
 
 ---
 
