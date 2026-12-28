@@ -33,7 +33,7 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 ```
 import std/fs;                          // fs.read_file(p)->str (owned, "" on err), fs.try_read_file(p)->Result<str,IoError>, fs.write_file(p,s)->bool, fs.append_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite; pipes and /dev/stdin work
 // fs.try_write_file(p,s), fs.try_append_file(p,s) -> Result<int,WriteError> (bytes); IoError = NotFound | ReadError; WriteError = NotFound | Denied | NoSpace | Failed
-// fs.is_file(p), is_dir(p), mkdir(p), remove_file(p), remove_dir(p) (empty only), copy_file(src,dst) (no overwrite) -> bool
+// fs.is_file(p), is_dir(p), mkdir(p), rename(from,to) (replaces a file), remove_file(p), remove_dir(p) (empty only), copy_file(src,dst) (no overwrite) -> bool
 // fs.list_dir(p) -> Result<*Vec<str>,IoError> (names without . and .., filesystem order)
 import path;                            // join(base,child), basename(p), dirname(p), ext(p) (includes dot), is_absolute(p)
 import time;                            // unix(), unix_ms(), monotonic_ms(), sleep_ms(ms)->bool (0..86400000 inclusive), iso_utc(seconds)->str

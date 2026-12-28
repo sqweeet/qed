@@ -107,6 +107,7 @@ fn write_error(status: int) -> WriteError {
 extern "qed_fs_is_file" fn c_fs_is_file(path: str) -> i32;
 extern "qed_fs_is_dir" fn c_fs_is_dir(path: str) -> i32;
 extern "qed_fs_mkdir" fn c_fs_mkdir(path: str) -> i32;
+extern "qed_fs_rename" fn c_fs_rename(from: str, to: str) -> i32;
 extern "qed_fs_remove_file" fn c_fs_remove_file(path: str) -> i32;
 extern "qed_fs_remove_dir" fn c_fs_remove_dir(path: str) -> i32;
 extern "qed_fs_copy_file" fn c_fs_copy_file(src: str, dst: str) -> i32;
@@ -125,6 +126,12 @@ fn is_dir(path: str) -> bool {
 
 fn mkdir(path: str) -> bool {
     return c_fs_mkdir(path) != 0;
+}
+
+// Moves a file or directory. An existing file at `to` is replaced, in one step
+// when both are on the same volume.
+fn rename(from: str, to: str) -> bool {
+    return c_fs_rename(from, to) != 0;
 }
 
 fn remove_file(path: str) -> bool {

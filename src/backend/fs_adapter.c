@@ -51,6 +51,15 @@ static int qed_fs_kind(const char *path) {
     return 0;
 }
 
+/* Moves a file or directory and replaces an existing file, on every target. */
+int qed_fs_rename(const char *from, const char *to) {
+#ifdef _WIN32
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) ? 1 : 0;
+#else
+    return rename(from, to) == 0;
+#endif
+}
+
 int qed_fs_is_file(const char *path) {
     return qed_fs_kind(path) == 1 ? 1 : 0;
 }

@@ -199,3 +199,21 @@ fn main(argc: int, argv: *str) -> int {
     let out = run_std_with("read_owned", src, VerifyMode::Strict, &[file.to_str().unwrap()], "");
     assert_eq!(out, "100000\n");
 }
+
+#[test]
+fn test_fs_rename_moves_and_replaces() {
+    let src = r#"import std.fs;
+import std.path;
+fn main(argc: int, argv: *str) -> int {
+    let a = path.join(argv[1], "a.txt");
+    let b = path.join(argv[1], "b.txt");
+    println(fs.write_file(a, "new"), fs.write_file(b, "old"), fs.rename(a, b), fs.exists(a));
+    let text = fs.read_file(b);
+    println(text, fs.rename(a, b));
+    return 0;
+}
+"#;
+    let dir = TestDir(temp_test_dir("fs_rename_data"));
+    let out = run_std_with("fs_rename", src, VerifyMode::Strict, &[dir.0.to_str().unwrap()], "");
+    assert_eq!(out, "true true true false\nnew false\n");
+}
