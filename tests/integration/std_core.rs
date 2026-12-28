@@ -7,6 +7,8 @@ use super::*;
 mod maps;
 #[path = "std_core/sorting.rs"]
 mod sorting;
+#[path = "std_core/streams.rs"]
+mod streams;
 #[path = "std_core/strings.rs"]
 mod strings;
 #[path = "std_core/text_building.rs"]

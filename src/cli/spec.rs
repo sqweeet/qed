@@ -31,7 +31,8 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 ## 3. Syntax (C-like, semicolons required)
 ### Imports, Packages & Standard Library
 ```
-import std/fs;                          // fs.read_file(p)->str ("" on err), fs.try_read_file(p)->Result<str,IoError>, fs.write_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite
+import std/fs;                          // fs.read_file(p)->str (owned, "" on err), fs.try_read_file(p)->Result<str,IoError>, fs.write_file(p,s)->bool, fs.append_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite; pipes and /dev/stdin work
+// fs.try_write_file(p,s), fs.try_append_file(p,s) -> Result<int,WriteError> (bytes); IoError = NotFound | ReadError; WriteError = NotFound | Denied | NoSpace | Failed
 // fs.is_file(p), is_dir(p), mkdir(p), remove_file(p), remove_dir(p) (empty only), copy_file(src,dst) (no overwrite) -> bool
 // fs.list_dir(p) -> Result<*Vec<str>,IoError> (names without . and .., filesystem order)
 import path;                            // join(base,child), basename(p), dirname(p), ext(p) (includes dot), is_absolute(p)
@@ -70,7 +71,9 @@ import net;                             // synchronous HTTP(S) via libcurl: Resp
 // and upload_file(url,field,path) (multipart) return *ByteResponse with body:u8[] (4 MiB), ok(), header(name)
 // net.download(url,path)->*Response streams to disk, replaces on 2xx only, empty body. File transfers time out after 60 s.
 import json;                            // parse(text)->*Document (owned copy, strict RFC 8259, 4 MiB, depth 64), doc.ok()/error, has/is_null/length/text/integer/number/boolean with JSON Pointer paths; json.quote(str)->str
-import std/io;                          // io.read_line, io.write_byte
+import std/io;                          // next_line()->Option<str> (None at end of input, any length), read_all()->str, read_all_bytes()->u8[], read_line(max)->str, write(s), write_byte(b), flush()->bool, eprint(s)/eprintln(s) to stderr
+// io.open(p)->Result<*Reader,IoError>: r.next_line(), r.close(). Fast output: io.stdout()->*Writer, io.create(p)/io.append(p)->Result<*Writer,WriteError>:
+// w.write(s), write_line, write_byte, write_int, write_float, write_bytes, flush()->bool, close()->bool (call one at the end). Take w out with `let r = io.create(p); match move r { ... }`
 import std/os;                          // os.exit, os.getenv_or, os.unix_time
 import mydep;                           // package from qed.toml [dependencies] (resolves src/lib.qed)
 import mydep/submod { helper };         // submodule from dependency package

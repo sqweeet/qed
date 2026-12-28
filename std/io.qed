@@ -1,12 +1,71 @@
-// QED Standard Library: Standard I/O
+// QED Standard Library: standard streams, line reading and buffered writing.
+// Everything here shares the buffers of C stdio, so it mixes with println,
+// read_line and C code in any order.
+
+import std.option { Option };
+import std.result { Result };
+import std.strbuf { StrBuf, new_strbuf };
+import std.fs { IoError, WriteError, adopt_text, write_error, c_io_read_all, c_fs_write, fopen, fclose, fwrite };
 
 extern fn getchar() -> i32;
 extern fn putchar(c: i32) -> i32;
+extern fn fflush(file: ptr) -> i32;
+extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
+extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
+extern "qed_io_stdin" fn c_stdin() -> ptr;
+extern "qed_io_stdout" fn c_stdout() -> ptr;
+extern "qed_io_stderr" fn c_stderr() -> ptr;
+extern "qed_io_line" fn c_line(file: ptr) -> ptr;
+extern "qed_io_binary_stdin" fn c_binary_stdin();
 
-fn write_byte(b: u8) {
-    putchar(b as int);
+// Buffered bytes that make a Writer pass them on.
+const WRITE_CHUNK: int = 65536;
+
+// --- Standard input ---
+
+// The next line without its line break, or None at the end of the input.
+// Lines may have any length.
+fn next_line() -> Option<str> {
+    return line_from(c_stdin());
 }
 
+fn line_from(file: ptr) -> Option<str> {
+    let text = c_line(file);
+    if text == null {
+        return Option.None;
+    }
+    return Option.Some(adopt_text(text as *u8));
+}
+
+// Everything left in the standard input. Empty when nothing is.
+fn read_all() -> str {
+    let length = new int[1];
+    let text = c_io_read_all(c_stdin(), length);
+    if text == null {
+        let empty = new u8[1];
+        return empty as str;
+    }
+    return adopt_text(text as *u8);
+}
+
+// The same as bytes, NUL bytes included.
+fn read_all_bytes() -> u8[] {
+    c_binary_stdin();
+    let length = new int[1];
+    let data = c_io_read_all(c_stdin(), length);
+    let n = length[0];
+    if data == null || n <= 0 {
+        return make u8[0];
+    }
+    let out = make u8[n];
+    memcpy(out.ptr, data, n);
+    free(data);
+    return out;
+}
+
+// At most max_len bytes of the next line. A longer line continues in the next
+// call, and the end of the input looks like an empty line. next_line has
+// neither limit.
 fn read_line(max_len: int) -> str
     requires max_len >= 0 && max_len < 9223372036854775807
 {
@@ -22,4 +81,162 @@ fn read_line(max_len: int) -> str
     }
     buf[i] = 0 as u8;
     return buf as str;
+}
+
+// --- Standard output and error ---
+
+fn write_byte(b: u8) {
+    putchar(b as int);
+}
+
+// Text to standard output without a line break.
+fn write(s: str) {
+    fwrite(s as ptr, 1, strlen(s), c_stdout());
+}
+
+// Sends out what println and write have buffered.
+fn flush() -> bool {
+    return fflush(c_stdout()) == 0;
+}
+
+// Text to standard error. Format numbers with f"...".
+fn eprint(s: str) {
+    fwrite(s as ptr, 1, strlen(s), c_stderr());
+}
+
+fn eprintln(s: str) {
+    eprint(s);
+    fwrite("\n" as ptr, 1, 1, c_stderr());
+}
+
+// --- Files and streams piece by piece ---
+
+struct Reader {
+    file: ptr;
+}
+
+// Opens a file for reading line by line.
+fn open(path: str) -> Result<*Reader, IoError> {
+    let f = fopen(path, "rb");
+    if f == null {
+        return Result.Err(IoError.NotFound);
+    }
+    return Result.Ok(new Reader { file: f });
+}
+
+impl Reader {
+    fn next_line(self) -> Option<str> {
+        if self.file == null {
+            return Option.None;
+        }
+        return line_from(self.file);
+    }
+
+    fn close(self) {
+        if self.file != null {
+            fclose(self.file);
+            self.file = null;
+        }
+    }
+}
+
+// Collects output and writes it in large pieces, which is several times faster
+// than println for many short lines. The last piece goes out with flush or
+// close, so call one of them.
+struct Writer {
+    own buf: *StrBuf;
+    file: ptr;
+    failed: bool;
+}
+
+fn writer_for(file: ptr) -> *Writer {
+    let buf = new_strbuf();
+    return new Writer { buf: buf, file: file, failed: false };
+}
+
+fn stdout() -> *Writer {
+    return writer_for(c_stdout());
+}
+
+// Replaces the file.
+fn create(path: str) -> Result<*Writer, WriteError> {
+    return open_writer(path, "wb");
+}
+
+// Adds to the end of the file.
+fn append(path: str) -> Result<*Writer, WriteError> {
+    return open_writer(path, "ab");
+}
+
+fn open_writer(path: str, mode: str) -> Result<*Writer, WriteError> {
+    let f = fopen(path, mode);
+    if f == null {
+        // Trying again through the C side tells why.
+        return Result.Err(write_error(c_fs_write(path, mode, "", 0)));
+    }
+    return Result.Ok(writer_for(f));
+}
+
+impl Writer {
+    fn write(self, s: str) {
+        self.buf.append(s);
+        self.pass_on(WRITE_CHUNK);
+    }
+
+    fn write_line(self, s: str) {
+        self.buf.append(s);
+        self.buf.append_byte('\n' as u8);
+        self.pass_on(WRITE_CHUNK);
+    }
+
+    fn write_byte(self, b: u8) {
+        self.buf.append_byte(b);
+        self.pass_on(WRITE_CHUNK);
+    }
+
+    fn write_int(self, n: int) {
+        self.buf.append_int(n);
+        self.pass_on(WRITE_CHUNK);
+    }
+
+    fn write_float(self, x: float) {
+        self.buf.append_float(x);
+        self.pass_on(WRITE_CHUNK);
+    }
+
+    fn write_bytes(self, data: u8[]) {
+        self.buf.append_bytes(data);
+        self.pass_on(WRITE_CHUNK);
+    }
+
+    // Hands the buffer to stdio once it holds at least `enough` bytes.
+    fn pass_on(self, enough: int) {
+        let n = self.buf.len;
+        if n < enough {
+            return;
+        }
+        if self.file == null || fwrite(self.buf.data as ptr, 1, n, self.file) != n {
+            self.failed = true;
+        }
+        self.buf.clear();
+    }
+
+    // True when everything so far reached the system.
+    fn flush(self) -> bool {
+        self.pass_on(1);
+        if self.file == null || fflush(self.file) != 0 {
+            self.failed = true;
+        }
+        return !self.failed;
+    }
+
+    // Flushes and closes the file. Standard output stays open.
+    fn close(self) -> bool {
+        let ok = self.flush();
+        if self.file != null && self.file != c_stdout() {
+            ok = fclose(self.file) == 0 && ok;
+            self.file = null;
+        }
+        return ok;
+    }
 }

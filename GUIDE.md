@@ -352,7 +352,7 @@ struct Holder {
 
 - String literals (`"hello"`) live in read-only memory and are never freed.
 - Constructed strings (`f"..."`, `a + b`, `str.concat`, `str.slice`, `str.trim`, and user functions whose every return path returns a heap string / `buf as str`) are **heap-owned** and automatically freed via RAII (or bump-allocated in the active `arena`).
-- Functions that mix static literals and heap buffers (like `std/fs.read_file`, which returns `""` on error) return an unowned `str` so callers never accidentally free static memory.
+- Functions that mix static literals and heap buffers return an unowned `str` so callers never accidentally free static memory.
 - In structs, `own text: str;` is an owning string field (auto-freed on drop and overwrite; storing a static string literal `"lit"` into an `own str` field is rejected with `E0406`). Plain `text: str;` is non-owning (for static literals or externally owned buffers).
 - Storing `buf as str` into a struct field (`new Token { text: buf as str }`) or returning `return buf as str;` automatically transfers ownership of `buf` (no premature free on function exit).
 
@@ -526,9 +526,9 @@ extern "exit" fn c_exit(code: i32);
 | **`std/path`** | `join(base, child)`, `basename(p)`, `dirname(p)`, `ext(p)` return owned strings. `is_absolute(p)` returns a boolean. |
 | **`std/time`** | `unix()`, `unix_ms()`, `monotonic_ms()`, `sleep_ms(ms)`, `iso_utc(seconds)`. |
 | **`std/random`** | `range(start, end)`, `unit()`, `choice<T>(items)`. |
-| **`std/fs`** | [Directory operations and copying](#files-paths-time-and-random-selection), `exists(path: str) -> bool`, `read_file(path: str) -> str` *(returns `""` on error)*, `try_read_file(path: str) -> Result<str, IoError>`, `write_file(path: str, content: str) -> bool`, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int` |
+| **`std/fs`** | [Directory operations and copying](#files-paths-time-and-random-selection), `exists(path: str) -> bool`, `read_file(path: str) -> str` *(owned, `""` on error)*, `try_read_file(path: str) -> Result<str, IoError>`, `write_file(path: str, content: str) -> bool`, `append_file(path: str, content: str) -> bool`, `try_write_file` and `try_append_file` `-> Result<int, WriteError>` *(bytes written, or `NotFound`, `Denied`, `NoSpace`, `Failed`)*, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int`. The read functions accept pipes and devices such as `/dev/stdin`. |
 | **`std/os`** | `exit(code: int)`, `getenv_or(name: str, fallback: str) -> str`, `unix_time() -> int` |
-| **`std/io`** | `read_line(max_len: int) -> str`, `write_byte(b: u8)` |
+| **`std/io`** | [Streams](#streams): `next_line() -> Option<str>`, `read_all() -> str`, `read_all_bytes() -> u8[]`, `read_line(max_len: int) -> str`, `write(s)`, `write_byte(b: u8)`, `flush() -> bool`, `eprint(s)`, `eprintln(s)`, `Reader` from `open(path)`, `Writer` from `stdout()`, `create(path)` and `append(path)`. |
 | **`std/url`** | `encode(s: str) -> str` (component encoding, uppercase `%HH` over UTF-8 bytes, unreserved `A-Za-z0-9-._~`), `decode(s: str) -> Result<str, DecodeError>` (strict percent/UTF-8/NUL/NUL-free checks, `+` stays plus), `param(base: str, name: str, value: str) -> str` (appends `name=value` before `#`, respecting existing `?`/`&`) |
 | **`std/utf8`** | internal shared validator: `is_valid(p: *u8, n: int) -> bool` (strict RFC 3629 UTF-8 validation) |
 | **`std/json`** | `parse(text: str) -> *Document` (borrows input and stores an owned copy; strict RFC 8259, one root value, max 4 MiB, max 64 open containers, duplicate decoded object keys rejected in linear expected time via `Set<str>`, optional `\u0000` rejected, strict UTF-8); `Document` methods `ok() -> bool`, fields `error: str`, `has(path) -> bool`, `is_null(path) -> bool`, `length(path) -> int`, `text(path, fallback) -> str` (owned independent string on both paths), `integer(path, fallback) -> int` (i64 decimal integer tokens only), `number(path, fallback) -> float` (finite numbers incl. exponent: long mantissas are normalized, normalized exponent is combined before scaling, f64 max boundaries round correctly including equivalent mantissa/exponent forms while true overflow returns fallback, subnormals/underflow handled, locale-independent pure arithmetic), `boolean(path, fallback) -> bool`. Paths use RFC 6901 JSON Pointer (`""` root, `~0` `~`, `~1` `/`, array indexes without leading zeros); invalid/missing/mismatched paths give false/-1/fallback. `quote(text: str) -> str` returns a valid quoted JSON string escaping control characters while keeping UTF-8 readable. Invalid documents keep error state and all getters safely fall back. |
@@ -570,6 +570,36 @@ for (let i = counts.first(); i >= 0; i = counts.next(i)) {
 - `at(k)`, `key_at(i)` and `value_at(i)` borrow from the map. `at` stops the program when the key is missing. `set_at(i, own v)` replaces a value.
 - `find(k)`, `first()` and `next(i)` return a position or `-1`. Iteration follows insertion order. Removing entries inside the loop is allowed. An insert may move entries, so take new positions after it.
 - Lookups, inserts and removals take constant time on average. Removed entries are reclaimed without growing the table. The hash has no secret seed, so do not index untrusted input that can be chosen to collide.
+
+### Streams
+
+`std/io` shares the buffers of C stdio, so it mixes with `println` and C code. Lines may have any length and come without `\n` or `\r\n`.
+
+```qed
+import std.io;
+import std.option { Option };
+
+while true {
+    match io.next_line() {
+        Option.Some(line) => { println(line.len); }
+        Option.None => { break; } // end of the input
+    }
+}
+
+let made = io.create("table.txt");
+match move made {
+    Result.Ok(out) => {
+        for i in 0..1000 { out.write_int(i); out.write("\n"); }
+        if !out.close() { io.eprintln("cannot write table.txt"); }
+    }
+    Result.Err(e) => { io.eprintln("cannot create table.txt"); }
+}
+```
+
+- `next_line()` returns `None` at the end of the input. `read_line(max_len)` cuts longer lines and returns an empty string at the end.
+- A `Writer` has `write`, `write_line`, `write_byte`, `write_int`, `write_float`, `write_bytes`, `flush() -> bool` and `close() -> bool`. It collects 64 KiB before writing, so call `flush` or `close` at the end. Both return `false` when anything since the start failed to arrive.
+- `io.open(path) -> Result<*Reader, IoError>` reads a file with `next_line()` and `close()`.
+- A string from `read_all` or `fs.read_file` ends at the first NUL byte. Use `read_all_bytes` or `bytes.read_file` for binary data.
 
 ### Binary HTTP
 

@@ -4,12 +4,17 @@ import std.result { Result };
 import std.vec { Vec, new_vec };
 
 enum IoError { NotFound, ReadError }
+enum WriteError { NotFound, Denied, NoSpace, Failed }
 
 extern fn fopen(path: str, mode: str) -> ptr;
 extern fn fclose(file: ptr) -> i32;
 extern fn fseek(file: ptr, offset: int, whence: i32) -> i32;
 extern fn ftell(file: ptr) -> int;
 extern "qed_fs_read_size" fn c_fs_read_size(file: ptr) -> int;
+extern "qed_fs_read" fn c_fs_read(path: str, length: *int) -> ptr;
+extern "qed_fs_write" fn c_fs_write(path: str, mode: str, data: str, n: int) -> int;
+extern "qed_io_read_all" fn c_io_read_all(file: ptr, length: *int) -> ptr;
+extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 extern fn fread(buf: ptr, size: int, count: int, file: ptr) -> int;
 extern fn fwrite(buf: ptr, size: int, count: int, file: ptr) -> int;
 extern fn access(path: str, mode: i32) -> i32;
@@ -22,64 +27,81 @@ fn exists(path: str) -> bool {
     return access(path, 0) == 0;
 }
 
-fn read_file(path: str) -> str {
-    let f = fopen(path, "rb");
-    if f == null {
-        return "";
-    }
-    let size = c_fs_read_size(f);
-    if size <= 0 || size >= 9223372036854775807 {
-        fclose(f);
-        return "";
-    }
-    let buf = new u8[size + 1];
-    let n = fread(buf as ptr, 1, size, f);
-    buf[n] = 0 as u8;
-    fclose(f);
-    return buf as str;
+// Memory from the C side becomes an owned string without a copy.
+fn adopt_text(own p: *u8) -> str {
+    return p as str;
 }
 
-fn write_file(path: str, content: str) -> bool {
-    let f = fopen(path, "wb");
-    if f == null {
-        return false;
+fn empty_text() -> str {
+    let empty = new u8[1];
+    return empty as str;
+}
+
+// The whole file, or "" when it cannot be read. Pipes and devices such as
+// /dev/stdin work too. The text ends at the first NUL byte: use bytes.read_file
+// for binary data.
+fn read_file(path: str) -> str {
+    let length = new int[1];
+    let text = c_fs_read(path, length);
+    if text == null {
+        return empty_text();
     }
-    let n = strlen(content);
-    let written = fwrite(content as ptr, 1, n, f);
-    fclose(f);
-    return written == n;
+    return adopt_text(text as *u8);
 }
 
 fn try_read_file(path: str) -> Result<str, IoError> {
-    let f = fopen(path, "rb");
-    if f == null {
-        return Result.Err(IoError.NotFound);
-    }
-    let size = c_fs_read_size(f);
-    if size < 0 {
-        fclose(f);
+    let length = new int[1];
+    let text = c_fs_read(path, length);
+    if text == null {
+        if length[0] == -1 {
+            return Result.Err(IoError.NotFound);
+        }
         return Result.Err(IoError.ReadError);
     }
-    if size == 0 {
-        fclose(f);
-        let empty = new u8[1];
-        empty[0] = 0 as u8;
-        return Result.Ok(empty as str);
+    return Result.Ok(adopt_text(text as *u8));
+}
+
+// Replaces the file. False when any part of the text could not be written.
+fn write_file(path: str, content: str) -> bool {
+    return c_fs_write(path, "wb", content, strlen(content)) == 0;
+}
+
+// Adds to the end of the file and creates it when it is missing.
+fn append_file(path: str, content: str) -> bool {
+    return c_fs_write(path, "ab", content, strlen(content)) == 0;
+}
+
+// The same two functions with the reason of a failure. Ok holds the number of
+// bytes written.
+fn try_write_file(path: str, content: str) -> Result<int, WriteError> {
+    let n = strlen(content);
+    return write_result(c_fs_write(path, "wb", content, n), n);
+}
+
+fn try_append_file(path: str, content: str) -> Result<int, WriteError> {
+    let n = strlen(content);
+    return write_result(c_fs_write(path, "ab", content, n), n);
+}
+
+fn write_result(status: int, written: int) -> Result<int, WriteError> {
+    if status == 0 {
+        return Result.Ok(written);
     }
-    if size >= 9223372036854775807 {
-        fclose(f);
-        return Result.Err(IoError.ReadError);
+    return Result.Err(write_error(status));
+}
+
+// The reason behind a status of c_fs_write.
+fn write_error(status: int) -> WriteError {
+    if status == 1 {
+        return WriteError.NotFound;
     }
-    let buf = new u8[size + 1];
-    let n = fread(buf as ptr, 1, size, f);
-    if n != size {
-        fclose(f);
-        free(buf);
-        return Result.Err(IoError.ReadError);
+    if status == 2 {
+        return WriteError.Denied;
     }
-    buf[n] = 0 as u8;
-    fclose(f);
-    return Result.Ok(buf as str);
+    if status == 3 {
+        return WriteError.NoSpace;
+    }
+    return WriteError.Failed;
 }
 
 extern "qed_fs_is_file" fn c_fs_is_file(path: str) -> i32;
@@ -141,11 +163,7 @@ fn list_dir(path: str) -> Result<*Vec<str>, IoError> {
             return Result.Err(IoError.ReadError);
         }
         let buf = new u8[n + 1];
-        let src = name as *u8;
-        for i in 0..n {
-            buf[i] = src[i];
-        }
-        buf[n] = 0 as u8;
+        memcpy(buf as ptr, name, n);
         items.push(buf as str);
     }
     if c_fs_dir_status(ctx) != 0 {
