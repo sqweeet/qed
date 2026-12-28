@@ -5364,6 +5364,8 @@ mod fs_tests;
 mod time;
 #[path = "integration/random.rs"]
 mod random;
+#[path = "integration/std_core.rs"]
+mod std_core;
 
 #[test]
 fn standard_adapters_respect_local_modules_and_transitive_imports() {

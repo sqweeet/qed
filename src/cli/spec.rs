@@ -45,7 +45,11 @@ import bytes;                           // binary u8[] buffers (also import std.
 // bytes.read_file(path)->Result<u8[],BytesError>, write_file(path,data)->bool (binary, overwrite)
 // BytesError = Nul | InvalidUtf8 | InvalidHex | OpenFailed | ReadFailed
 import net; import url; import json;    // short std modules -> std/net.qed, std/url.qed, std/json.qed
-import std.str as s;                    // s.len(s)->int, s.equals(a,b)->bool, s.byte_at(s,i)->u8, s.concat/slice/trim (owned), s.starts_with, s.contains, s.to_int, s.to_float, s.parse_int(str)->Result<int,ParseError>
+import std.str as s;                    // all returned text is owned; offsets are bytes, case and spaces are ASCII
+// s.len, is_empty, equals, compare(a,b)->-1/0/1, byte_at(s,i)->u8, starts_with, ends_with, contains, count(s,sub), find(s,sub)->int (-1 if absent), find_from(s,sub,at), rfind
+// s.slice(s,start,end) (clamps), concat, repeat(s,n), replace(s,old,new), trim, trim_start, trim_end, upper, lower
+// s.split(s,sep)->*Vec<str> (keeps empty pieces), lines(s) (drops \n and \r\n), words(s), join(*Vec<str>,sep), join_slice(str[],sep)
+// s.to_int, s.to_float (lenient), s.parse_int(s)->Result<int,ParseError>, s.parse_float(s)->Result<float,ParseError>
 import std/option { Option };           // enum Option<T> { None, Some(T) }
 import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }
 import std/map { Map, new_map };        // generic open-addressing Map<K,V>: new_map<K,V>(), len, insert(own k, own v)->bool, get(k)->Option<V>, contains(k), remove(k)->bool, clear()

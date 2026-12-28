@@ -657,6 +657,38 @@ impl<'a> FnChecker<'a> {
                     Ok(a)
                 }
             }
+            // Byte arithmetic on raw pointers for the libc calls inside std.
+            // Every backend keeps pointers as 64-bit integers, so casts are enough.
+            "__qed_offset" | "__qed_address" => {
+                let want = if name == "__qed_offset" { 2 } else { 1 };
+                if args.len() != want {
+                    return Err(self.err("E0318", span, format!("{name} expects {want} argument(s)")));
+                }
+                let p = self.check_expr(&args[0])?;
+                if !matches!(p.ty, Type::Ptr | Type::Str | Type::Pointer(_)) {
+                    return Err(self.err("E0301", span, format!("{name} expects a pointer")));
+                }
+                let cast = |e: TExpr, to: Type| TExpr {
+                    ty: to.clone(),
+                    kind: TExprKind::Cast { from_ty: e.ty.clone(), to_ty: to, expr: Box::new(e) },
+                    span,
+                };
+                let address = cast(p, Type::Int);
+                if want == 1 {
+                    return Ok(address);
+                }
+                let n = self.check_expr(&args[1])?;
+                if n.ty != Type::Int {
+                    return Err(self.err("E0301", span, "__qed_offset expects an int byte count"));
+                }
+                let sum = TExprKind::Binary {
+                    op: BinOp::Add,
+                    lhs: Box::new(address),
+                    rhs: Box::new(n),
+                    check_div_zero: false,
+                };
+                Ok(cast(TExpr { kind: sum, ty: Type::Int, span }, Type::Ptr))
+            }
             _ => unreachable!(),
         }
     }
@@ -1203,7 +1235,7 @@ impl<'a> FnChecker<'a> {
             }
         }
         if module.is_none()
-            && matches!(name, "__qed_hash" | "__qed_eq" | "__qed_clone")
+            && matches!(name, "__qed_hash" | "__qed_eq" | "__qed_clone" | "__qed_offset" | "__qed_address")
         {
             return self.check_map_intrinsic(name, args, span);
         }

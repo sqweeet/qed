@@ -519,7 +519,7 @@ extern "exit" fn c_exit(code: i32);
 | **`std/bytes`** | [Binary data](#binary-data) on `u8[]` with `from_str`, `to_str`, `from_hex`, `to_hex`, `slice`, `concat`, `equals`, `read_file` and `write_file`. |
 | **`std/map`** | `Map<K, V>`, `new_map<K, V>() -> *Map<K,V>` with `len`, `insert(own k, own v) -> bool`, `get(k) -> Option<V>`, `contains(k) -> bool`, `remove(k) -> bool`, `clear()`. Open addressing (power-of-two capacity, empty/live/deleted states, 70–75% growth rehashing only live entries); keys supported: `int`, `u8`, `bool`, ordinary enum, `str` (content-hashed/compared, copied on insert, independent copies returned for string values); float and data-enum keys are rejected (`E0301`). |
 | **`std/set`** | `Set<T>`, `new_set<T>() -> *Set<T>` backed by `Map<T, bool>` with `len`, `insert(own k) -> bool`, `contains(k) -> bool`, `remove(k) -> bool`, `clear()`. |
-| **`std/str`** | `len(s: str) -> int`, `equals(a: str, b: str) -> bool`, `byte_at(s: str, i: int) -> u8`, `concat(a: str, b: str) -> str` *(owned)*, `slice(s: str, start: int, end: int) -> str` *(owned)*, `trim(s: str) -> str` *(owned)*, `starts_with(s: str, prefix: str) -> bool`, `contains(s: str, needle: str) -> bool`, `to_int(s: str) -> int`, `to_float(s: str) -> float`, `parse_int(s: str) -> Result<int, ParseError>` *(Empty/Invalid/Overflow, strict-checked bounds before multiplication)* |
+| **`std/str`** | [Text functions](#text) on UTF-8 bytes: `len`, `is_empty`, `equals`, `compare`, `byte_at`, `starts_with`, `ends_with`, `contains`, `count`, `find`, `find_from`, `rfind`, `slice`, `concat`, `repeat`, `replace`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `split`, `lines`, `words`, `join`, `join_slice`, `to_int`, `to_float`, `parse_int`, `parse_float` |
 | **`std/path`** | `join(base, child)`, `basename(p)`, `dirname(p)`, `ext(p)` return owned strings. `is_absolute(p)` returns a boolean. |
 | **`std/time`** | `unix()`, `unix_ms()`, `monotonic_ms()`, `sleep_ms(ms)`, `iso_utc(seconds)`. |
 | **`std/random`** | `range(start, end)`, `unit()`, `choice<T>(items)`. |
@@ -535,6 +535,16 @@ extern "exit" fn c_exit(code: i32);
 Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqrt`, `sin`, etc.), pass `-lm` or add `libs = ["m"]` in `qed.toml`.
 
 **libcurl dependency for `std/net`:** linking a program that resolves the standard `std/net` module requires system libcurl development headers (`curl/curl.h`) and library (`-lcurl`): supplied by the macOS SDK/Xcode Command Line Tools on macOS, `libcurl4-openssl-dev` / `libcurl-devel` on Linux, and the matching MinGW-w64 libcurl package on Windows. `qedc verify`/`qedc asm` and programs that do not use `std/net` never require libcurl. Missing headers/library produce `E0502` with a platform hint. DNS resolution and TLS trust use the platform libcurl backend; certificate and hostname verification are always enabled (no insecure/downgrade switch, no localhost exception). `QED_NET_CA_FILE` may point at an explicit CA file via `CURLOPT_CAINFO`; an explicitly set but unreadable file reports `tls`. The system trust store is never modified. DNS behavior/timeouts follow the linked libcurl build and system resolver.
+
+### Text
+
+`std/str` works on byte offsets. Case and whitespace rules cover ASCII and leave other UTF-8 bytes unchanged. Every returned string is an owned copy.
+
+- `find`, `find_from(s, needle, from)` and `rfind` return an offset or `-1`. `compare(a, b)` returns `-1`, `0` or `1` in byte order.
+- `slice(s, start, end)` clamps its offsets and reads only the bytes near the slice, so cutting a large text piece by piece is linear. A `start` past the end gives `""` when it overshoots by at most 1024 bytes. A larger overshoot is a caller bug.
+- `split(s, sep)` keeps empty pieces, and an empty `sep` gives the whole text. `lines(s)` drops `\n` and `\r\n` and adds no empty line after a final line break. `words(s)` splits at runs of whitespace. All three return `*Vec<str>`.
+- `join(parts, sep)` takes a `*Vec<str>`, `join_slice(parts, sep)` takes a `str[]`.
+- `parse_int` and `parse_float` accept a whole decimal number or return `ParseError.Empty`, `Invalid` or `Overflow`. `to_int` and `to_float` stop at the first unexpected byte, like C.
 
 ### Binary HTTP
 

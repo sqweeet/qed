@@ -1,20 +1,110 @@
 // QED Standard Library: Strings (C-compatible UTF-8 / byte helpers)
+//
+// `str` is a pointer to zero-terminated bytes without a stored length, so
+// `s.len` walks the whole text. Every function here walks its input once at
+// most. Offsets are byte offsets. Case and whitespace rules cover ASCII only
+// and copy all other UTF-8 bytes unchanged. Returned strings are owned.
 
 import std.result { Result };
+import std.vec { Vec };
 
 enum ParseError { Empty, Invalid, Overflow }
 
 extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
 extern fn strcmp(a: str, b: str) -> i32;
+extern fn strncmp(a: str, b: str, n: int) -> i32;
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
+extern fn memcmp(a: ptr, b: ptr, n: int) -> i32;
+extern fn memchr(p: ptr, byte: i32, n: int) -> ptr;
 extern fn strstr(haystack: str, needle: str) -> ptr;
 extern fn atoll(s: str) -> int;
 extern fn atof(s: str) -> float;
+extern fn strtod(s: str, end: ptr) -> float;
+
+const MAX_LEN: int = 9223372036854775806;
+const MAX_FLOAT: float = 1.7976931348623157e308;
+// How far before `start` slice() looks for the terminator.
+const SLICE_GUARD: int = 1024;
+
+// --- Building blocks ---
+
+// Copies n bytes from offset `from` into a new string.
+fn copy_bytes(s: str, from: int, n: int) -> str
+    requires n >= 0 && n <= MAX_LEN
+{
+    let buf = new u8[n + 1];
+    memcpy(buf as ptr, __qed_offset(s, from), n);
+    buf[n] = 0 as u8;
+    return buf as str;
+}
+
+// Offset of the first `byte` in [from, end), or end when there is none.
+fn next_byte(s: str, from: int, end: int, byte: int) -> int
+    requires from >= 0 && from <= end
+    ensures result >= from && result <= end
+{
+    let hit = memchr(__qed_offset(s, from), byte, end - from);
+    if hit == null {
+        return end;
+    }
+    let at = __qed_address(hit) - __qed_address(s);
+    // memchr stays inside the range. The test gives the prover that fact.
+    if at < from || at > end {
+        return end;
+    }
+    return at;
+}
+
+// Offset of the first `needle` at or after `from`, or n when there is none.
+fn next_match(s: str, from: int, n: int, needle: str, needle_len: int) -> int
+    requires from >= 0 && from <= n
+    ensures result >= from && result <= n
+{
+    if needle_len == 1 {
+        return next_byte(s, from, n, byte_at(needle, 0) as int);
+    }
+    let hit = strstr(__qed_offset(s, from) as str, needle);
+    if hit == null {
+        return n;
+    }
+    let at = __qed_address(hit) - __qed_address(s);
+    if at < from || at > n {
+        return n;
+    }
+    return at;
+}
+
+// A computed length that fits an allocation with the terminator.
+fn checked_len(n: int) -> int
+    ensures result >= 0 && result <= MAX_LEN
+{
+    assert(n >= 0 && n <= MAX_LEN, "string length overflow");
+    return n;
+}
+
+// The offset right after a match. It cannot leave the string, and the check
+// lets the prover carry that through the loops below.
+fn past_match(at: int, n: int) -> int
+    ensures result >= 0 && result <= n
+{
+    assert(at >= 0 && at <= n, "string offset out of range");
+    return at;
+}
+
+fn is_space(c: int) -> bool {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+// --- Length, comparison and search ---
 
 fn len(s: str) -> int
     ensures result >= 0
 {
     return strlen(s);
+}
+
+fn is_empty(s: str) -> bool {
+    return byte_at(s, 0) as int == 0;
 }
 
 fn equals(a: str, b: str) -> bool {
@@ -24,88 +114,433 @@ fn equals(a: str, b: str) -> bool {
     return strcmp(a, b) == 0;
 }
 
+// Byte order: -1, 0 or 1. Can be passed as a comparator to std/sort.
+fn compare(a: str, b: str) -> int {
+    let c = strcmp(a, b);
+    if c < 0 {
+        return -1;
+    }
+    if c > 0 {
+        return 1;
+    }
+    return 0;
+}
+
 fn byte_at(s: str, i: int) -> u8 {
     let p = s as *u8;
     return p[i];
 }
 
-fn concat(a: str, b: str) -> str {
-    let la = strlen(a);
-    let lb = strlen(b);
-    if la > 4611686018427387903 || lb > 4611686018427387903 {
-        return "";
-    }
-    let buf = new u8[la + lb + 1];
-    memcpy(buf as ptr, a as ptr, la);
-    let b_bytes = b as *u8;
-    for i in 0..lb {
-        buf[la + i] = b_bytes[i];
-    }
-    buf[la + lb] = 0 as u8;
-    return buf as str;
-}
-
-fn slice(s: str, start: int, end: int) -> str {
-    let n = strlen(s);
-    let lo = start;
-    if lo < 0 { lo = 0; }
-    if lo > n { lo = n; }
-    let hi = end;
-    if hi < lo { hi = lo; }
-    if hi > n { hi = n; }
-    let sub_len = hi - lo;
-    let buf = new u8[sub_len + 1];
-    let src = s as *u8;
-    for i in 0..sub_len {
-        buf[i] = src[lo + i];
-    }
-    buf[sub_len] = 0 as u8;
-    return buf as str;
-}
-
-fn trim(s: str) -> str {
-    let n = strlen(s);
-    let src = s as *u8;
-    let lo = 0;
-    while lo < n {
-        let c = src[lo] as int;
-        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
-            lo += 1;
-        } else {
-            break;
-        }
-    }
-    let hi = n;
-    while hi > lo {
-        let c = src[hi - 1] as int;
-        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
-            hi -= 1;
-        } else {
-            break;
-        }
-    }
-    return slice(s, lo, hi);
-}
-
 fn starts_with(s: str, prefix: str) -> bool {
-    let ls = strlen(s);
-    let lp = strlen(prefix);
-    if lp > ls {
-        return false;
-    }
-    let ps = s as *u8;
-    let pp = prefix as *u8;
-    for i in 0..lp {
-        if ps[i] != pp[i] {
-            return false;
-        }
-    }
-    return true;
+    return strncmp(s, prefix, strlen(prefix)) == 0;
+}
+
+fn ends_with(s: str, suffix: str) -> bool {
+    let n = strlen(s);
+    let m = strlen(suffix);
+    return m <= n && memcmp(__qed_offset(s, n - m), suffix as ptr, m) == 0;
 }
 
 fn contains(s: str, needle: str) -> bool {
     return strstr(s, needle) != null;
 }
+
+// Offset of the first `needle`, or -1. An empty needle is found at 0.
+fn find(s: str, needle: str) -> int
+    ensures result >= -1
+{
+    let hit = strstr(s, needle);
+    if hit == null {
+        return -1;
+    }
+    let at = __qed_address(hit) - __qed_address(s);
+    if at < 0 {
+        return -1;
+    }
+    return at;
+}
+
+// Like find, but starts at offset `from`. A `from` past the end gives -1.
+fn find_from(s: str, needle: str, from: int) -> int
+    ensures result >= -1
+{
+    let n = strlen(s);
+    if from > n {
+        return -1;
+    }
+    let start = from;
+    if start < 0 {
+        start = 0;
+    }
+    let m = strlen(needle);
+    if m == 0 {
+        return start;
+    }
+    let at = next_match(s, start, n, needle, m);
+    if at == n {
+        return -1;
+    }
+    return at;
+}
+
+// Offset of the last `needle`, or -1. An empty needle is found at the end.
+fn rfind(s: str, needle: str) -> int
+    ensures result >= -1
+{
+    let m = strlen(needle);
+    let first = byte_at(needle, 0);
+    let p = s as *u8;
+    let i = strlen(s) - m;
+    while i >= 0
+        invariant i >= -9223372036854775807
+    {
+        if (p[i] == first || m == 0) && memcmp(__qed_offset(s, i), needle as ptr, m) == 0 {
+            return i;
+        }
+        i -= 1;
+    }
+    return -1;
+}
+
+// Number of matches that do not overlap. An empty needle has none.
+fn count(s: str, needle: str) -> int
+    ensures result >= 0
+{
+    let n = strlen(s);
+    let m = strlen(needle);
+    let total = 0;
+    if m == 0 {
+        return 0;
+    }
+    let at = next_match(s, 0, n, needle, m);
+    while at < n && at <= n - m && total < MAX_LEN
+        invariant at >= 0 && at <= n
+        invariant total >= 0
+    {
+        total += 1;
+        at = next_match(s, at + m, n, needle, m);
+    }
+    return total;
+}
+
+// --- Copies ---
+
+fn concat(a: str, b: str) -> str {
+    let la = strlen(a);
+    let lb = strlen(b);
+    assert(la <= MAX_LEN - lb, "string length overflow");
+    let buf = new u8[la + lb + 1];
+    memcpy(buf as ptr, a as ptr, la);
+    memcpy(__qed_offset(buf, la), b as ptr, lb);
+    buf[la + lb] = 0 as u8;
+    return buf as str;
+}
+
+// Copies the bytes [start, end), clamped to the string. The cost depends on
+// the piece, not on the whole text, so cutting a file into pieces is linear.
+// A start past the end gives "". That is checked up to SLICE_GUARD bytes past
+// the terminator; a start even further out is a caller bug.
+fn slice(s: str, start: int, end: int) -> str {
+    let lo = start;
+    if lo < 0 {
+        lo = 0;
+    }
+    let hi = end;
+    if hi > MAX_LEN {
+        hi = MAX_LEN;
+    }
+    if hi <= lo {
+        return copy_bytes(s, 0, 0);
+    }
+    let from = 0;
+    if lo > SLICE_GUARD {
+        from = lo - SLICE_GUARD;
+    }
+    let stop = next_byte(s, from, hi, 0);
+    if stop <= lo {
+        return copy_bytes(s, 0, 0);
+    }
+    return copy_bytes(s, lo, stop - lo);
+}
+
+// First and last offsets of s without surrounding spaces.
+fn skip_space(s: str, n: int) -> int
+    requires n >= 0
+    ensures result >= 0 && result <= n
+{
+    let p = s as *u8;
+    let lo = 0;
+    while lo < n && is_space(p[lo] as int)
+        invariant lo >= 0 && lo <= n
+    {
+        lo += 1;
+    }
+    return lo;
+}
+
+fn drop_space(s: str, lo: int, n: int) -> int
+    requires lo >= 0 && lo <= n
+    ensures result >= lo && result <= n
+{
+    let p = s as *u8;
+    let hi = n;
+    while hi > lo && is_space(p[hi - 1] as int)
+        invariant hi >= lo && hi <= n
+    {
+        hi -= 1;
+    }
+    return hi;
+}
+
+fn trim(s: str) -> str {
+    let n = strlen(s);
+    let lo = skip_space(s, n);
+    return copy_bytes(s, lo, drop_space(s, lo, n) - lo);
+}
+
+fn trim_start(s: str) -> str {
+    let n = strlen(s);
+    let lo = skip_space(s, n);
+    return copy_bytes(s, lo, n - lo);
+}
+
+fn trim_end(s: str) -> str {
+    return copy_bytes(s, 0, drop_space(s, 0, strlen(s)));
+}
+
+fn upper(s: str) -> str {
+    let n = strlen(s);
+    let buf = new u8[n + 1];
+    let p = s as *u8;
+    for i in 0..n {
+        let c = p[i] as int;
+        if c >= 'a' && c <= 'z' {
+            c -= 32;
+        }
+        buf[i] = c as u8;
+    }
+    return buf as str;
+}
+
+fn lower(s: str) -> str {
+    let n = strlen(s);
+    let buf = new u8[n + 1];
+    let p = s as *u8;
+    for i in 0..n {
+        let c = p[i] as int;
+        if c >= 'A' && c <= 'Z' {
+            c += 32;
+        }
+        buf[i] = c as u8;
+    }
+    return buf as str;
+}
+
+// `times` copies of s in a row. Zero or fewer gives "".
+fn repeat(s: str, times: int) -> str {
+    let n = strlen(s);
+    if n == 0 || times <= 0 {
+        return copy_bytes(s, 0, 0);
+    }
+    assert(times <= MAX_LEN / n, "string length overflow");
+    let total = checked_len(n * times);
+    let buf = new u8[total + 1];
+    // Double the filled part, so short strings do not cost a call per copy.
+    memcpy(buf as ptr, s as ptr, n);
+    let done = n;
+    while done < total {
+        let step = done;
+        if step > total - done {
+            step = total - done;
+        }
+        memcpy(__qed_offset(buf, done), buf as ptr, step);
+        done += step;
+    }
+    return buf as str;
+}
+
+// Replaces every match of `old`, left to right. An empty `old` changes nothing.
+fn replace(s: str, old: str, with: str) -> str {
+    let n = strlen(s);
+    let m = strlen(old);
+    let w = strlen(with);
+    let hits = count(s, old);
+    assert(w <= m || hits <= (MAX_LEN - n) / (w - m), "string length overflow");
+    let total = checked_len(n + hits * (w - m));
+    let buf = new u8[total + 1];
+    let from = 0;
+    let out = 0;
+    for i in 0..hits
+        invariant from >= 0 && from <= n
+    {
+        let at = next_match(s, from, n, old, m);
+        memcpy(__qed_offset(buf, out), __qed_offset(s, from), at - from);
+        out += at - from;
+        memcpy(__qed_offset(buf, out), with as ptr, w);
+        out += w;
+        from = past_match(at + m, n);
+    }
+    memcpy(__qed_offset(buf, out), __qed_offset(s, from), n - from);
+    return buf as str;
+}
+
+// --- Cutting and joining ---
+
+// Cutting builds its array by hand, because the number of pieces is unknown
+// until the end of the only pass over the text.
+fn doubled(room: int) -> int
+    requires room > 0
+    ensures result > 0
+{
+    assert(room <= MAX_LEN / 16, "too many pieces");
+    return room * 2;
+}
+
+fn regrown(items: *str, len: int, room: int) -> *str
+    requires room > 0
+{
+    let bigger = new str[room];
+    memcpy(bigger as ptr, items as ptr, len * 8);
+    return bigger;
+}
+
+// The pieces between separators, including empty ones: "a,,b" gives 3 and ""
+// gives 1. An empty separator returns the whole string as one piece.
+fn split(s: str, sep: str) -> *Vec<str> {
+    let n = strlen(s);
+    let m = strlen(sep);
+    let room = 16;
+    let items = new str[room];
+    let len = 0;
+    let from = 0;
+    let more = true;
+    while more
+        invariant from >= 0 && from <= n
+        invariant room > 0
+    {
+        let at = n;
+        if m > 0 {
+            at = next_match(s, from, n, sep, m);
+        }
+        if len == room {
+            room = doubled(room);
+            items = regrown(items, len, room);
+        }
+        items[len] = copy_bytes(s, from, at - from);
+        len += 1;
+        if at < n {
+            from = past_match(at + m, n);
+        } else {
+            more = false;
+        }
+    }
+    return new Vec<str> { data: items, len: len, cap: room };
+}
+
+// A line ends before the "\r" of a "\r\n" break at offset `at`.
+fn without_cr(s: str, from: int, at: int, n: int) -> int
+    requires from >= 0 && from <= at
+    ensures result >= from && result <= at
+{
+    let p = s as *u8;
+    if at > from && at < n && p[at - 1] as int == '\r' {
+        return at - 1;
+    }
+    return at;
+}
+
+// Lines without their "\n" or "\r\n". A final line break does not add an
+// empty line, so "" gives no lines.
+fn lines(s: str) -> *Vec<str> {
+    let n = strlen(s);
+    let room = 16;
+    let items = new str[room];
+    let len = 0;
+    let from = 0;
+    while from < n
+        invariant from >= 0 && from <= n
+        invariant room > 0
+    {
+        let at = next_byte(s, from, n, '\n');
+        if len == room {
+            room = doubled(room);
+            items = regrown(items, len, room);
+        }
+        items[len] = copy_bytes(s, from, without_cr(s, from, at, n) - from);
+        len += 1;
+        from = at;
+        if at < n {
+            from = at + 1;
+        }
+    }
+    return new Vec<str> { data: items, len: len, cap: room };
+}
+
+// Words separated by any run of spaces, tabs or line breaks.
+fn words(s: str) -> *Vec<str> {
+    let n = strlen(s);
+    let p = s as *u8;
+    let total = 0;
+    let inside = false;
+    for i in 0..n {
+        let space = is_space(p[i] as int);
+        if !space && !inside {
+            total += 1;
+        }
+        inside = !space;
+    }
+    let items = new str[checked_len(total)];
+    let i = 0;
+    for w in 0..total
+        invariant i >= 0 && i <= n
+    {
+        while i < n && is_space(p[i] as int)
+            invariant i >= 0 && i <= n
+        {
+            i += 1;
+        }
+        let start = i;
+        while i < n && !is_space(p[i] as int)
+            invariant i >= start && i <= n
+        {
+            i += 1;
+        }
+        items[w] = copy_bytes(s, start, i - start);
+    }
+    return new Vec<str> { data: items, len: total, cap: total };
+}
+
+fn join(parts: *Vec<str>, sep: str) -> str {
+    return join_raw(parts.data, parts.len, sep);
+}
+
+fn join_slice(parts: str[], sep: str) -> str {
+    return join_raw(parts.ptr, parts.len, sep);
+}
+
+fn join_raw(items: *str, n: int, sep: str) -> str {
+    let gap = strlen(sep);
+    let total = 0;
+    for i in 0..n {
+        let size = strlen(items[i]);
+        assert(gap <= MAX_LEN - total && size <= MAX_LEN - total - gap, "string length overflow");
+        total += gap + size;
+    }
+    let buf = new u8[checked_len(total) + 1];
+    let out = 0;
+    for i in 0..n {
+        if i > 0 {
+            memcpy(__qed_offset(buf, out), sep as ptr, gap);
+            out += gap;
+        }
+        let size = strlen(items[i]);
+        memcpy(__qed_offset(buf, out), items[i] as ptr, size);
+        out += size;
+    }
+    return buf as str;
+}
+
+// --- Numbers ---
 
 fn to_int(s: str) -> int {
     return atoll(s);
@@ -187,4 +622,69 @@ fn parse_int(s: str) -> Result<int, ParseError> {
         return parse_pos_digits(p, n, 1);
     }
     return parse_pos_digits(p, n, 0);
+}
+
+fn skip_digits(p: *u8, n: int, from: int) -> int
+    requires from >= 0 && from <= n
+    ensures result >= from && result <= n
+{
+    let i = from;
+    while i < n && p[i] >= ('0' as u8) && p[i] <= ('9' as u8) invariant i >= from && i <= n {
+        i += 1;
+    }
+    return i;
+}
+
+// Whether p[at..n) is [+-]digits, the tail of an exponent.
+fn is_exponent(p: *u8, n: int, at: int) -> bool
+    requires at >= 0 && at <= n
+{
+    let i = at;
+    if i < n && (p[i] == ('+' as u8) || p[i] == ('-' as u8)) {
+        i += 1;
+    }
+    return i < n && skip_digits(p, n, i) == n;
+}
+
+// Whether p[at..n) is digits[.digits][e[+-]digits] with a digit before the
+// exponent: a leading or a trailing dot is fine, a lone dot is not.
+fn is_decimal(p: *u8, n: int, at: int) -> bool
+    requires at >= 0 && at <= n
+{
+    let i = skip_digits(p, n, at);
+    let digits = i - at;
+    if i < n && p[i] == ('.' as u8) {
+        let stop = skip_digits(p, n, i + 1);
+        digits += stop - i - 1;
+        i = stop;
+    }
+    if digits == 0 {
+        return false;
+    }
+    if i < n && (p[i] == ('e' as u8) || p[i] == ('E' as u8)) {
+        return is_exponent(p, n, i + 1);
+    }
+    return i == n;
+}
+
+// The nearest float to a decimal number like -1.5e3. Unlike to_float it accepts
+// nothing before or after the number, and no inf, nan or hexadecimal digits.
+fn parse_float(s: str) -> Result<float, ParseError> {
+    let n = strlen(s);
+    if n == 0 {
+        return Result.Err(ParseError.Empty);
+    }
+    let p = s as *u8;
+    let at = 0;
+    if p[0] == ('-' as u8) || p[0] == ('+' as u8) {
+        at = 1;
+    }
+    if !is_decimal(p, n, at) {
+        return Result.Err(ParseError.Invalid);
+    }
+    let x = strtod(s, null);
+    if x > MAX_FLOAT || x < -MAX_FLOAT {
+        return Result.Err(ParseError.Overflow);
+    }
+    return Result.Ok(x);
 }
