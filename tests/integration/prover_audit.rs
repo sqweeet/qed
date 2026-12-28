@@ -693,3 +693,34 @@ fn strict_programs_can_import_the_standard_library() {
         assert_eq!(report.runtime_count(), 0, "std.{module}");
     }
 }
+
+#[test]
+fn inlining_keeps_a_place_in_memory() {
+    // The inliner saved an inline struct as a copy when a later part of the
+    // statement was inlined: the store went into the copy.
+    runs("inline_place", r#"
+struct P { x: int; y: int; }
+impl P { fn add(self, n: int) -> int { self.y += n; return self.y; } }
+struct H { p: P; n: int; }
+enum E { A, B(int) }
+struct K { e: E; n: int; }
+fn put(p: P[], n: int) -> int { p[1].x = 5; return n; }
+fn set(h: *H) -> int { h.p.x = 77; return 1; }
+fn first(p: P, z: int) -> int { return p.x; }
+fn swap(k: *K) -> int { k.e = E.B(5); return 2; }
+fn show(e: E, n: int) -> int { match e { E.A => { return 0; } E.B(v) => { return v; } } }
+fn main() {
+    let a = [P { x: 0, y: 0 }, P { x: 0, y: 0 }];
+    a[1].y = put(a, 3);
+    println(a[1].x, a[1].y);
+    a[1].add(put(a, 4));
+    let h = new H { p: P { x: 1, y: 2 }, n: 0 };
+    h.p.add(set(h));
+    println(a[1].y, h.p.y);
+    h.p.x = 1;
+    println(first(h.p, set(h)));
+    let k = new K { e: E.A, n: 0 };
+    println(show(k.e, swap(k)));
+}
+"#, "5 3\n7 3\n77\n5\n");
+}
