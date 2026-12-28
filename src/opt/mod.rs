@@ -65,9 +65,15 @@ pub fn optimize_program(program: &mut CheckedProgram, config: &OptConfig) {
 }
 
 /// Passes worth running before the C compiler, which repeats the others
-/// better. It cannot know that a tail call must not grow the stack.
+/// better. It cannot know that a tail call must not grow the stack, and it
+/// vectorizes more loops when index arithmetic is already outside of them.
 pub fn optimize_for_c(program: &mut CheckedProgram) {
     simplify(program);
+    for func in program.functions.iter_mut().chain(&mut program.tests) {
+        if !func.involves_value_aggregate(&program.struct_layouts) {
+            licm::hoist_invariants(func);
+        }
+    }
 }
 
 fn simplify(program: &mut CheckedProgram) {
