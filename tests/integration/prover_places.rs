@@ -1,6 +1,6 @@
 //! Which place in memory an expression means: receivers, inline elements, and
 //! slices that a later part of the same expression replaces.
-use super::prover_audit::{proves, refuses, traps};
+use super::prover_audit::{proves, refuses, runs, traps};
 
 /// The array of the tests below. The prover followed only one name of a struct,
 /// so that 1000000 was a proven index of it.
@@ -72,4 +72,30 @@ fn main() {{
     println({ARR}[p.x]);
 }}
 "));
+}
+
+#[test]
+fn a_method_with_runtime_checks_still_changes_the_struct() {
+    // The memory pass saves the arguments of such a call in temporaries, and
+    // the method wrote into the temporary.
+    runs("checked_receiver", r#"
+struct P { x: int; y: int; }
+struct H { p: P; n: int; }
+impl P {
+    fn set(self, v: int) -> int requires v * v * v < 1000000 && self.x * self.x * self.x < 1000 { self.x = v; return v; }
+    fn add(self, o: P) -> int requires o.x * o.x * o.x < 100000 { self.x += o.x; o.x = 0; return self.x; }
+}
+fn mk(n: int) -> P { return P { x: n, y: n }; }
+fn main(argc: int, argv: *str) -> int {
+    let v = P { x: 0, y: 0 };
+    v.set(argc + 4);
+    let a = [P { x: 0, y: 0 }, P { x: 0, y: 0 }];
+    a[argc].set(argc + 5);
+    let h = new H { p: P { x: 1, y: 1 }, n: 2 };
+    h.p.set(argc + 6);
+    println(v.x, a[0].x, a[1].x, h.p.x, mk(argc).set(argc + 7));
+    println(v.add(v), h.p.add(v), v.x);
+    return 0;
+}
+"#, "5 0 6 7 8\n10 17 10\n");
 }

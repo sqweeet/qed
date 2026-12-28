@@ -4,6 +4,7 @@
 //! never visited keeps all of its checks.
 use crate::diagnostics::Span;
 use crate::sema::ir::{TContract, TExpr, TExprKind, TFuncRef, TStmt};
+use crate::syntax::ast::Type;
 use std::collections::HashMap as Table;
 
 use super::hash::HashMap;
@@ -113,7 +114,7 @@ fn add_requires(
     needed: &dyn Fn(usize) -> bool,
 ) {
     let line = expr.span.line;
-    let TExprKind::Call { callee_key, runtime_requires, .. } = &mut expr.kind else { return };
+    let TExprKind::Call { callee_key, args, runtime_requires, .. } = &mut expr.kind else { return };
     let Some(callee) = registry.get(callee_key) else { return };
     let failed = callee.requires.iter().enumerate().filter(|(i, _)| needed(*i));
     *runtime_requires = failed
@@ -124,6 +125,27 @@ fn add_requires(
             (cond, format!("precondition '{text}' of '{name}' failed at {file}:{line}"))
         })
         .collect();
+    if !runtime_requires.is_empty() {
+        args.iter_mut().zip(&callee.param_types).for_each(|(arg, param)| pass_address(arg, param));
+    }
+}
+
+/// The memory pass saves the arguments of such a call, because the checks read
+/// them too. The receiver of `value.method()` is a place, and the callee would
+/// write into the saved copy.
+fn pass_address(arg: &mut TExpr, param: &Type) {
+    let is_place = matches!(
+        arg.kind,
+        TExprKind::LoadLocal(_) | TExprKind::FieldLoad { .. } | TExprKind::IndexLoad { .. }
+    );
+    if is_place && arg.ty.is_value_struct() && matches!(param, Type::Pointer(_)) {
+        let kind = TExprKind::Cast {
+            from_ty: arg.ty.clone(),
+            to_ty: param.clone(),
+            expr: Box::new(arg.clone()),
+        };
+        *arg = TExpr { kind, ty: param.clone(), span: arg.span };
+    }
 }
 
 /// A contract that is evaluated at run time was not verified itself, so it
