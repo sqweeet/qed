@@ -23,10 +23,11 @@ impl<'a> FnVerifier<'a> {
     ) -> Result<SymVal, CompileError> {
         let effects = self.world.call_effects(key);
         let callee = self.world.registry.get(key);
+        let types = callee.map(|c| c.param_types.as_slice());
         let (Some(callee), false) = (callee, self.in_contract) else {
-            return self.call_blind(args, ret_ty, effects, state);
+            return self.call_blind(args, types, ret_ty, effects, state);
         };
-        let vals = self.arguments(args, state)?;
+        let vals = self.arguments(args, types, state)?;
         let mut env: HashMap<usize, SymVal> = vals.iter().cloned().enumerate().collect();
 
         let kind = format!("call requires {}", callee.display_name);
@@ -72,12 +73,20 @@ impl<'a> FnVerifier<'a> {
         forms
     }
 
-    fn arguments(&mut self, args: &'a [TExpr], state: &mut SymState) -> Result<Vec<SymVal>, CompileError> {
+    /// The receiver of `value.method()` is an inline struct for a parameter that
+    /// is a pointer: the callee works on the struct itself, not on a copy.
+    fn arguments(
+        &mut self,
+        args: &'a [TExpr],
+        params: Option<&[Type]>,
+        state: &mut SymState,
+    ) -> Result<Vec<SymVal>, CompileError> {
         let mut vals = Vec::with_capacity(args.len());
         let mut copies = Vec::new();
-        for arg in args {
+        for (i, arg) in args.iter().enumerate() {
             let mut val = self.eval(arg, state)?;
-            if let Some(id) = self.world.struct_id(&arg.ty) {
+            let param = params.and_then(|params| params.get(i)).unwrap_or(&arg.ty);
+            if let Some(id) = self.world.struct_id(param) {
                 let copy = self.copy_struct(state, &val, id);
                 if let SymVal::Obj(source) = val {
                     copies.push((copy, source));
@@ -114,11 +123,12 @@ impl<'a> FnVerifier<'a> {
     pub(super) fn call_blind(
         &mut self,
         args: &'a [TExpr],
+        params: Option<&[Type]>,
         ret_ty: &Type,
         effects: &Effects,
         state: &mut SymState,
     ) -> Result<SymVal, CompileError> {
-        let vals = self.arguments(args, state)?;
+        let vals = self.arguments(args, params, state)?;
         self.call_effects(state, &vals, args, effects);
         Ok(self.fresh("__ret".into(), ret_ty, Origin::Lost))
     }

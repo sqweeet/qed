@@ -67,7 +67,7 @@ impl<'a> FnVerifier<'a> {
             }
             TExprKind::CallIndirect { callee, args } => {
                 self.eval(callee, state)?;
-                self.call_blind(args, &expr.ty, self.world.indirect_effects(), state)?
+                self.call_blind(args, None, &expr.ty, self.world.indirect_effects(), state)?
             }
             TExprKind::BuiltinPrint { args, .. } => {
                 for arg in args {
@@ -83,14 +83,14 @@ impl<'a> FnVerifier<'a> {
                 let base = self.eval(base, state)?;
                 let index = self.eval(index, state)?;
                 self.access(state, &base, &index, elem_ty, *is_slice, (span, Check::Load))?;
-                self.fresh("__elem".into(), &expr.ty, Origin::Lost)
+                self.place(state, &base, "__elem", &expr.ty)
             }
             TExprKind::FieldLoad { base, offset, field_ty } => {
                 let owner = self.eval(base, state)?;
                 self.check_not_null(&owner, span)?;
                 match owner {
                     SymVal::Obj(obj) => self.load_field(state, obj, *offset, field_ty),
-                    _ => self.fresh("__field".into(), field_ty, Origin::Lost),
+                    owner => self.place(state, &owner, "__field", field_ty),
                 }
             }
             TExprKind::SliceLen { slice } => {

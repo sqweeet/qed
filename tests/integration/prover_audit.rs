@@ -3,7 +3,7 @@
 use super::*;
 
 /// The program must print the same output with and without the optimizer.
-fn runs(name: &str, source: &str, expected: &str) {
+pub(super) fn runs(name: &str, source: &str, expected: &str) {
     let dir = TestDir(temp_test_dir(name));
     fs::write(dir.0.join("main.qed"), source).unwrap();
     for enabled in [false, true] {
@@ -13,14 +13,14 @@ fn runs(name: &str, source: &str, expected: &str) {
     }
 }
 
-fn verify(source: &str, mode: VerifyMode) -> Result<qed::prover::VerificationReport, qed::diagnostics::CompileError> {
+pub(super) fn verify(source: &str, mode: VerifyMode) -> Result<qed::prover::VerificationReport, qed::diagnostics::CompileError> {
     let dir = TestDir(temp_test_dir("prover_audit"));
     fs::write(dir.0.join("main.qed"), source).unwrap();
     qed::verify_file(&dir.0.join("main.qed"), mode, true)
 }
 
 /// Strict mode must not accept the program: one of its facts is false.
-fn refuses(name: &str, code: &str, source: &str) {
+pub(super) fn refuses(name: &str, code: &str, source: &str) {
     match verify(source, VerifyMode::Strict) {
         Ok(report) => panic!("{name} was accepted:\n{}", report.format_text(name)),
         Err(error) => assert_eq!(error.code, code, "{name}: {error}"),
@@ -28,14 +28,14 @@ fn refuses(name: &str, code: &str, source: &str) {
 }
 
 /// Strict mode accepts the program, and it prints what the proofs promise.
-fn proves(name: &str, source: &str, expected: &str) {
+pub(super) fn proves(name: &str, source: &str, expected: &str) {
     let report = verify(source, VerifyMode::Strict).unwrap_or_else(|e| panic!("{name}: {e}"));
     assert_eq!(report.runtime_count(), 0, "{name}");
     runs(name, source, expected);
 }
 
 /// The default mode compiles the program with a check that stops it.
-fn traps(name: &str, source: &str, before: &str) {
+pub(super) fn traps(name: &str, source: &str, before: &str) {
     let dir = TestDir(temp_test_dir(name));
     fs::write(dir.0.join("main.qed"), source).unwrap();
     for enabled in [false, true] {

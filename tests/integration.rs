@@ -5415,6 +5415,8 @@ mod solver_stability;
 
 #[path = "integration/prover_audit.rs"]
 mod prover_audit;
+#[path = "integration/prover_places.rs"]
+mod prover_places;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "integration/terminal_images.rs"]

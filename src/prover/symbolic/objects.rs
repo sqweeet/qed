@@ -96,6 +96,18 @@ impl FnVerifier<'_> {
                 && self.may_alias_root(state, a, b))
     }
 
+    /// What an element or a field of an object that is not tracked holds. An
+    /// inline struct is not copied by looking at it: it is a place in memory,
+    /// and any pointer that left the local variables can lead to it.
+    pub(super) fn place(&mut self, state: &mut SymState, base: &SymVal, name: &str, ty: &Type) -> SymVal {
+        let Some(id) = self.world.struct_id(ty) else {
+            return self.fresh(name.into(), ty, Origin::Lost);
+        };
+        // `p[0]` is the object `p` points to.
+        self.expose(state, base);
+        SymVal::Obj(self.new_object(id, Identity::Unknown { held: false }))
+    }
+
     /// The address is copied to a place that is not tracked.
     pub(super) fn expose(&self, state: &mut SymState, val: &SymVal) {
         if let SymVal::Obj(obj) = val {

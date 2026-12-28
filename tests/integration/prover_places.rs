@@ -1,0 +1,75 @@
+//! Which place in memory an expression means: receivers, inline elements, and
+//! slices that a later part of the same expression replaces.
+use super::prover_audit::{proves, refuses, traps};
+
+/// The array of the tests below. The prover followed only one name of a struct,
+/// so that 1000000 was a proven index of it.
+const ARR: &str = "[1, 2, 3, 4, 5, 6]";
+
+#[test]
+fn a_method_changes_the_struct_and_not_a_copy() {
+    let shared = "
+struct P { x: int; y: int; }
+struct H { p: P; n: int; }
+struct W { p: *P; }
+impl P {
+    fn set(self, v: int) { self.x = v; }
+    fn set_in_loop(self, v: int) { for i in 0..1 { self.x = v; } }
+    fn me(self) -> *P { return self; }
+    fn keep(self, w: *W) { w.p = self; }
+}
+";
+    let bodies = [
+        "let v = P { x: 0, y: 0 }; v.set(1000000); println(arr[v.x]);",
+        "let v = H { p: P { x: 0, y: 0 }, n: 1 }; v.p.set_in_loop(1000000); println(arr[v.p.x]);",
+        "let v = P { x: 0, y: 0 }; let p = v.me(); p.x = 1; v.x = 1000000; println(arr[p.x]);",
+        "let v = P { x: 0, y: 0 }; let w = new W { p: null }; v.keep(w); v.x = 1;
+         let q = w.p; if q != null { q.x = 1000000; } println(arr[v.x]);",
+    ];
+    for body in bodies {
+        let main = format!("fn main() {{ let arr = {ARR}; {body} }}");
+        refuses("receiver", "E0405", &format!("{shared}{main}"));
+    }
+    proves("receiver_facts", &format!("{shared}
+fn main() {{
+    let arr = {ARR};
+    let v = H {{ p: P {{ x: 9, y: 1 }}, n: 2 }};
+    v.p.set(3);
+    println(arr[v.p.x], arr[v.p.y], arr[v.n]);
+}}
+"), "4 2 3\n");
+}
+
+#[test]
+fn an_inline_element_is_a_place_that_pointers_can_share() {
+    let shared = "
+struct P { x: int; y: int; }
+struct H { p: P; n: int; }
+impl P { fn me(self) -> *P { return self; } fn set(self, v: int) { self.x = v; } }
+";
+    let bodies = [
+        ("a: P[], s: *P", "a[0].x = 1000000;", "let a = [P { x: 0, y: 0 }]; f(a, a.ptr"),
+        ("a: P[], s: *P", "a[0].set(1000000);", "let a = [P { x: 0, y: 0 }]; f(a, a.ptr"),
+        ("a: H[], s: *P", "a[0].p.x = 1000000;", "let a = [H { p: P { x: 0, y: 0 }, n: 1 }]; f(a, a[0].p.me()"),
+        ("a: *P, s: *P", "a[0].x = 1000000;", "let a = new P[3]; f(a, a"),
+        ("a: *H, s: *P", "a[0].p.x = 1000000;", "let a = new H { p: P { x: 0, y: 0 }, n: 0 }; f(a, a.p.me()"),
+    ];
+    for (params, write, call) in bodies {
+        let slice = if params.starts_with("a: *") { "" } else { "a.len > 0 && " };
+        let source = format!("{shared}
+fn f({params}, arr: int[]) requires {slice}arr.len > 5 {{ s.x = 1; {write} println(arr[s.x]); }}
+fn main() {{ {call}, {ARR}); }}
+");
+        refuses("shared_element", "E0405", &source);
+        traps("shared_element", &source, "");
+    }
+    refuses("element_pointer", "E0405", &format!("{shared}
+fn main() {{
+    let a = [P {{ x: 0, y: 0 }}, P {{ x: 0, y: 0 }}];
+    let p = a[0].me();
+    p.x = 1;
+    a[0].x = 1000000;
+    println({ARR}[p.x]);
+}}
+"));
+}
