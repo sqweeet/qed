@@ -584,14 +584,28 @@ impl<'a> FnChecker<'a> {
         }
     }
 
-    /// A second copy of an owning value would be freed twice. Methods of a
-    /// generic container are checked for every element type even when nobody
-    /// calls them, so there the copy becomes a trap; elsewhere it is an error.
-    fn refuse_copy(&self, ty: Type, span: Span) -> Result<TExpr, CompileError> {
+    /// Whether a plain copy of the value would be freed a second time.
+    fn has_one_owner(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Pointer(_) | Type::Slice(_) => true,
+            Type::Enum(key, _) => self.struct_layouts.get(key).is_some_and(|l| l.is_data_enum && !l.is_copyable),
+            _ => false,
+        }
+    }
+
+    /// Methods of a generic container are checked for every element type even
+    /// when nobody calls them, so there a copy with a second owner becomes a
+    /// trap; elsewhere it is an error. An enum has no trapping form. That is
+    /// safe because check_method_call refuses the methods that copy values.
+    fn refuse_copy(&self, value: TExpr, span: Span) -> Result<TExpr, CompileError> {
+        let ty = value.ty.clone();
         if self.lookup_var("self").is_none() {
             return Err(self
                 .err("E0406", span, format!("'{ty}' has one owner and cannot be copied out of a container"))
                 .with_hint("borrow the elements one by one instead"));
+        }
+        if matches!(value.ty, Type::Enum(..)) {
+            return Ok(value);
         }
         let none = self.local_helper_call("refuse_copy", Vec::new(), Type::Int, span)?;
         let kind = match &ty {
@@ -675,7 +689,7 @@ impl<'a> FnChecker<'a> {
                 let a = self.check_expr(&args[0])?;
                 match &a.ty {
                     Type::Str => self.local_helper_call("clone_str_val", vec![a], Type::Str, span),
-                    Type::Pointer(_) | Type::Slice(_) => self.refuse_copy(a.ty, span),
+                    ty if self.has_one_owner(ty) => self.refuse_copy(a, span),
                     _ => Ok(a),
                 }
             }
@@ -1467,9 +1481,9 @@ impl<'a> FnChecker<'a> {
 
         let key = format!("m{target_mod_id}::{struct_name}");
         if let Some((.., value)) = self.struct_layouts.get(&key).and_then(|l| l.map_drop.as_ref()) {
-            if name == "get" && matches!(value, Type::Pointer(_) | Type::Slice(_)) {
+            if matches!(name, "get" | "get_or") && self.has_one_owner(value) {
                 return Err(self
-                    .err("E0406", span, format!("Map.get copies the value, but '{value}' has one owner"))
+                    .err("E0406", span, format!("Map.{name} copies the value, but '{value}' has one owner"))
                     .with_hint("borrow it with `m.at(key)`, or with `m.value_at(i)` after `let i = m.find(key);`"));
             }
         }

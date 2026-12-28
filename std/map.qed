@@ -17,6 +17,7 @@ struct Map<K, V> {
     slots: int;         // power of two
     len: int;           // live entries
     used: int;          // entries in use, removed ones included
+    head: int;          // the first live entry, so taking from the front is fast
 }
 
 const MIN_SLOTS: int = 8;
@@ -96,7 +97,7 @@ fn map_with_slots<K, V>(slots: int) -> *Map<K, V> {
     let states = new u8[cap];
     let table = new int[slots];
     return new Map<K, V> {
-        keys: keys, vals: vals, states: states, table: table, cap: cap, slots: slots, len: 0, used: 0,
+        keys: keys, vals: vals, states: states, table: table, cap: cap, slots: slots, len: 0, used: 0, head: 0,
     };
 }
 
@@ -232,6 +233,7 @@ impl<K, V> Map<K, V> {
         self.cap = cap;
         self.slots = slots;
         self.used = to;
+        self.head = 0;
     }
 
     // The value under a key that must be there. It stays in the map: borrowed.
@@ -241,8 +243,9 @@ impl<K, V> Map<K, V> {
         return self.vals[i];
     }
 
-    // A copy of the value, or None. Values with one owner, such as *T, cannot
-    // be copied: use at, or find and value_at, for them.
+    // A copy of the value, or None. Values with one owner cannot be copied: *T,
+    // T[] and enums that hold them or text. get and get_or do not compile for
+    // them, so use at, or find and value_at.
     fn get(self, key: K) -> Option<V> {
         let i = self.find(key);
         if i < 0 {
@@ -273,7 +276,10 @@ impl<K, V> Map<K, V> {
     // The first position in insertion order, or -1. Removing entries inside
     // the loop is fine, inserting is not.
     fn first(self) -> int {
-        return self.next(-1);
+        if self.len == 0 {
+            return -1;
+        }
+        return self.head;
     }
 
     fn next(self, i: int) -> int {
@@ -328,12 +334,23 @@ impl<K, V> Map<K, V> {
         release_value<V>(self.vals[i]);
         self.states[i] = 0 as u8;
         self.len -= 1;
-        // Removed entries at the end can be used again at once.
+        if self.len == 0 {
+            self.head = 0;
+            self.used = 0;
+            return;
+        }
+        // Removed entries at the end can be used again at once, and those at
+        // the front must not be walked again by every first().
         let used = self.used;
-        while used > 0 && self.states[used - 1] != (1 as u8) {
+        while self.states[used - 1] != (1 as u8) {
             used -= 1;
         }
         self.used = used;
+        let head = self.head;
+        while self.states[head] != (1 as u8) {
+            head += 1;
+        }
+        self.head = head;
     }
 
     // Frees the place of an entry and moves later places of the same run back,
@@ -369,6 +386,7 @@ impl<K, V> Map<K, V> {
         memset(self.table as ptr, 0, self.slots * 8);
         self.len = 0;
         self.used = 0;
+        self.head = 0;
     }
 }
 

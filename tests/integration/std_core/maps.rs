@@ -161,19 +161,95 @@ fn main() -> int {
     assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
-/// get() copies. Handing out a second owner of a node freed it twice.
+/// first() walked over every removed entry again, so emptying a map of 100 000
+/// entries from the front took seconds, and so did an LRU cache.
+#[test]
+fn test_map_takes_entries_from_the_front_in_constant_time() {
+    let src = r#"import std.map { Map, new_map };
+import std.set { Set, new_set };
+fn main() -> int {
+    let n = 500000;
+    let m = new_map<int, int>();
+    let s = new_set<int>();
+    for i in 0..n { m.insert(i, i); s.insert(i); }
+    let ordered = true;
+    // Evict the oldest entry for every new one.
+    for i in 0..n {
+        let old = m.first();
+        if m.key_at(old) != i { ordered = false; }
+        m.remove_at(old);
+        m.insert(n + i, i);
+    }
+    println(ordered, m.len, m.key_at(m.first()));
+    let sum = 0;
+    while !m.is_empty() { let i = m.first(); sum += m.value_at(i); m.remove_at(i); s.remove_at(s.first()); }
+    println(sum, m.first(), s.first(), s.len);
+    // Both ends in turn, then the map starts again from nothing.
+    for i in 0..10 { m.insert(i, i); }
+    m.remove(0); m.remove(9); m.remove(1); m.remove(8); m.remove(5);
+    for (let i = m.first(); i >= 0; i = m.next(i)) { print(m.key_at(i), ""); }
+    m.insert(0, 0);
+    println(m.key_at(m.first()), m.len);
+    return 0;
+}
+"#;
+    let start = std::time::Instant::now();
+    assert_eq!(run_std("map_front", src), "true 500000 500000\n124999750000 -1 -1 0\n2 3 4 6 7 2 6\n");
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
+/// get() and get_or() copy. Handing out a second owner of a node, a slice or
+/// the text inside an enum freed it twice.
 #[test]
 fn test_map_get_rejects_values_with_one_owner() {
     let head = "import std.map { Map, new_map, values };\nimport std.option { Option };\nstruct Node { id: int; }\n";
-    for (body, code) in [
-        ("match m.get(1) { Option.Some(n) => { println(n.id); } Option.None => {} }", "E0406"),
-        ("let all = values<int, *Node>(m); println(all.len);", "E0406"),
+    let nodes = "let m = new_map<int, *Node>();\nm.insert(1, new Node { id: 1 });\n";
+    let slices = "let m = new_map<int, int[]>();\nm.insert(1, [1, 2]);\n";
+    let texts = "let m = new_map<int, Option<str>>();\nm.insert(1, Option.Some(f\"{1}\"));\n";
+    for body in [
+        format!("{nodes}match m.get(1) {{ Option.Some(n) => {{ println(n.id); }} Option.None => {{}} }}"),
+        format!("{nodes}let n = m.get_or(2, null); println(n == null);"),
+        format!("{nodes}let all = values<int, *Node>(m); println(all.len);"),
+        format!("{slices}let s = m.get_or(1, make int[0]); println(s.len);"),
+        format!("{texts}match m.get(1) {{ Option.Some(t) => {{ println(1); }} Option.None => {{}} }}"),
+        format!("{texts}let all = values<int, Option<str>>(m); println(all.len);"),
     ] {
         let dir = TestDir(temp_test_dir("map_get_owner"));
-        let src = format!("{head}fn main() {{\nlet m = new_map<int, *Node>();\nm.insert(1, new Node {{ id: 1 }});\n{body}\n}}\n");
-        fs::write(dir.0.join("main.qed"), src).unwrap();
+        fs::write(dir.0.join("main.qed"), format!("{head}fn main() {{\n{body}\n}}\n")).unwrap();
         let err = qed::compile_to_binary(&dir.0.join("main.qed"), &bin_path(&dir.0, "main"), &BuildOptions::default())
-            .expect_err("a copy of an owned pointer must not compile");
-        assert_eq!(err.code, code, "{err}");
+            .expect_err("a second owner must not compile");
+        assert_eq!(err.code, "E0406", "{body}\n{err}");
     }
+}
+
+/// The ways to reach such values, and enums without an owner, which do copy.
+#[test]
+fn test_map_borrows_values_with_one_owner() {
+    let src = r#"import std.map { Map, new_map };
+import std.option { Option };
+import std.vec { Vec, new_vec };
+struct Point { x: int; y: int; }
+fn main() -> int {
+    let texts = new_map<str, Option<str>>();
+    texts.insert("a", Option.Some(f"text {1}"));
+    texts.insert("b", Option.None);
+    for i in 0..3 {
+        match texts.at("a") { Option.Some(t) => { print(t, ""); } Option.None => { print("none "); } }
+    }
+    println(texts.len);
+    let lists = new_map<str, *Vec<int>>();
+    lists.insert("k", new_vec<int>());
+    lists.at("k").push(5);
+    lists.at("k").push(6);
+    println(lists.at("k").len);
+    let points = new_map<int, Point>();
+    points.insert(1, Point { x: 3, y: 4 });
+    println(points.at(1).y, points.get_or(2, Point { x: 0, y: 9 }).y);
+    let maybe = new_map<int, Option<int>>();
+    maybe.insert(1, Option.Some(7));
+    match maybe.get_or(1, Option.None) { Option.Some(n) => { println(n); } Option.None => { println("none"); } }
+    return 0;
+}
+"#;
+    assert_eq!(run_std("map_borrow", src), "text 1 text 1 text 1 2\n2\n4 9\n7\n");
 }
