@@ -147,7 +147,7 @@ impl Analyzer<'_> {
                 return Err(self.arena_release_error(sources[index], callee));
             }
             let except = Except { slot: direct_local(sources[index]), id: target.id };
-            self.release(&target, &effect.releases, Cause::Changed, span, except);
+            self.release(&target, None, &effect.releases, Cause::Changed, span, except);
             self.release_reached(&target, &effect.releases_via, span);
         }
         let vals: Vec<Rc<Val>> = self.pending.split_off(first);
@@ -269,7 +269,8 @@ impl Analyzer<'_> {
             } else if loan.reach == Reach::Via {
                 self.load_plain(object, None, loan.ty, out);
             } else {
-                out.add_loan(Loan { root: object.root, ..*loan });
+                let field = if object.reach == Reach::Whole { loan.field } else { object.field };
+                out.add_loan(Loan { root: object.root, field, ..*loan });
             }
         }
     }
@@ -296,10 +297,10 @@ impl Analyzer<'_> {
                 self.state.root(loan.root).held.iter().filter_map(|h| h.loan).collect();
             // The way back may lead to the argument itself, so it is not spared.
             if !self.state.root(loan.root).loops.is_empty() {
-                self.release_inside(loan.root, types, Cause::Changed, span, Except::default());
+                self.release_inside(loan.root, None, types, Cause::Changed, span, Except::default());
             }
             for object in held {
-                self.release_inside(object.root, types, Cause::Changed, span, Except::default());
+                self.release_inside(object.root, None, types, Cause::Changed, span, Except::default());
             }
         }
     }

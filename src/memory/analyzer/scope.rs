@@ -193,7 +193,7 @@ impl<'a> Analyzer<'a> {
         let mut val =
             Val { owns: Owns::No, text: false, gone: None, held: Vec::new(), ..(*known).clone() };
         val.lent |= self.ctx.types.is_data_enum(&self.slots.types[slot]);
-        val.add_loan(Loan { root: Root::Slot(slot), reach: Reach::Whole, ty });
+        val.add_loan(Loan { root: Root::Slot(slot), reach: Reach::Whole, ty, field: None });
         val
     }
 

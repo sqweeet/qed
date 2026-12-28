@@ -103,7 +103,7 @@ impl<'a> Analyzer<'a> {
         if !self.ctx.types.tracks(&value.ty) {
             return;
         }
-        let loan = Loan { root: Root::Slot(slot), reach: Reach::Whole, ty: self.ctx.types.id(&value.ty) };
+        let loan = Loan { root: Root::Slot(slot), reach: Reach::Whole, ty: self.ctx.types.id(&value.ty), field: None };
         self.state.set(slot, Val::borrowed(vec![loan]));
         if let Some(local) = source.and_then(direct_local) {
             if self.state.slot(local).gone.is_some_and(|g| g.span == span) {

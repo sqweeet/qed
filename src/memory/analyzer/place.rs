@@ -62,7 +62,8 @@ impl Analyzer<'_> {
                 self.load_plain(loan, None, id, &mut out);
             } else if owned && !self.is_arena(loan.root) {
                 let reach = if cells { Reach::Cells } else { Reach::Inside };
-                out.add_loan(Loan { root: loan.root, reach, ty: id });
+                let field = if loan.reach == Reach::Whole { Some(offset) } else { loan.field };
+                out.add_loan(Loan { root: loan.root, reach, ty: id, field });
             } else {
                 let offset = (loan.reach == Reach::Whole).then_some(offset);
                 self.load_plain(loan, offset, id, &mut out);
@@ -89,10 +90,10 @@ impl Analyzer<'_> {
                 Reach::Via => self.load_plain(loan, None, types.id(ty), &mut out),
                 Reach::Cells if types.has_drop(ty) => {
                     out.cell |= self.manages_cells;
-                    out.add_loan(Loan { root: loan.root, reach: Reach::Inside, ty: types.id(ty) });
+                    out.add_loan(Loan { reach: Reach::Inside, ty: types.id(ty), ..*loan });
                 }
                 Reach::Whole | Reach::Inside if types.is_str_slice(loan.ty) => {
-                    out.add_loan(Loan { root: loan.root, reach: Reach::Inside, ty: types.id(ty) });
+                    out.add_loan(Loan { reach: Reach::Inside, ty: types.id(ty), ..*loan });
                 }
                 _ => {
                     // The buffer is an `own *T` field, so its elements belong to
@@ -116,11 +117,11 @@ impl Analyzer<'_> {
     pub(super) fn load_plain(&self, object: &Loan, offset: Option<usize>, id: TyId, out: &mut Val) {
         let arena = self.is_arena(object.root);
         if !arena {
-            out.add_loan(Loan { root: object.root, reach: Reach::Via, ty: id });
+            out.add_loan(Loan { root: object.root, reach: Reach::Via, ty: id, field: None });
         }
         let known = self.load_held(object.root, offset, id, out);
         if arena && !known {
-            out.add_loan(Loan { root: object.root, reach: Reach::Inside, ty: id });
+            out.add_loan(Loan { root: object.root, reach: Reach::Inside, ty: id, field: None });
         }
     }
 
@@ -130,7 +131,7 @@ impl Analyzer<'_> {
         let holder = self.state.root(root);
         let mut known = holder.loops.iter().any(|&ty| self.related(ty, id));
         if known {
-            out.add_loan(Loan { root, reach: Reach::Inside, ty: id });
+            out.add_loan(Loan { root, reach: Reach::Inside, ty: id, field: None });
         }
         for entry in &holder.held {
             let same_field = offset.is_none() || entry.offset.is_none() || entry.offset == offset;

@@ -200,6 +200,7 @@ impl<'a> Analyzer<'a> {
                 root: Root::Param(index),
                 reach: Reach::Whole,
                 ty: self.ctx.types.id(ty),
+                field: None,
             };
             let lent = self.ctx.types.is_data_enum(ty);
             self.state.set(slot, Val { lent, ..Val::borrowed(vec![loan]) });

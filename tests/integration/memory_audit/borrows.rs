@@ -48,6 +48,30 @@ fn fields_die_with_their_object() {
 }
 
 #[test]
+fn fields_die_one_by_one() {
+    let head = "struct N { n: int; own next: *N; own s: str; }
+         fn mk(i: int) -> *N { return new N { n: i, next: null, s: f\"n{i}\" }; }
+         fn last(n: *N) -> str { let at = n; while at.next != null { at = at.next; } return at.s; }
+         ";
+    good(
+        "other_field_replaced",
+        &format!("{head}{}", r#"fn main() {
+             let a = mk(1); let s = a.s; a.next = mk(2); println(s);
+             let b = a.next; a.s = "new"; println(b.s, a.s);
+             let gone = move a.next; println(gone.s, a.s);
+         }"#),
+        "n1\nn2 new\nn2 new\n",
+    );
+    for (name, change) in [("same_field_replaced", "a.next = null;"), ("maybe_same_field_replaced", "a.s = \"k\";")] {
+        bad(
+            name,
+            &format!("{head}fn main() {{ let a = mk(1); a.next = mk(2); let c = last(a); {change} println(c); }}"),
+            &["'c' points to freed memory", "may release this part of 'a'"],
+        );
+    }
+}
+
+#[test]
 fn elements_die_with_their_container() {
     bad(
         "vec_in_field",

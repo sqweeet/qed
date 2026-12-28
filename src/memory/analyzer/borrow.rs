@@ -53,10 +53,11 @@ impl Analyzer<'_> {
     }
 
     /// Owned contents of these types were released in the object `target`
-    /// points to: borrows of them end.
+    /// points to: borrows of them end. `field` tells which field owned them.
     pub(super) fn release(
         &mut self,
         target: &Val,
+        field: Option<usize>,
         types: &[TyId],
         cause: Cause,
         span: Span,
@@ -71,7 +72,8 @@ impl Analyzer<'_> {
                     add_types(&mut self.summary.params[index].releases_via, types);
                 }
             } else {
-                self.release_inside(loan.root, types, cause, span, except);
+                let field = if loan.reach == Reach::Whole { field } else { loan.field };
+                self.release_inside(loan.root, field, types, cause, span, except);
             }
         }
     }
@@ -79,6 +81,7 @@ impl Analyzer<'_> {
     pub(super) fn release_inside(
         &mut self,
         root: Root,
+        field: Option<usize>,
         types: &[TyId],
         cause: Cause,
         span: Span,
@@ -92,6 +95,7 @@ impl Analyzer<'_> {
         let hit = |ty: TyId| types.binary_search(&ty).is_ok();
         let ends = |l: &Loan| {
             l.root == root
+                && (field.is_none() || l.field.is_none() || l.field == field)
                 && match l.reach {
                     Reach::Inside => hit(l.ty),
                     Reach::Cells => hit(l.ty) || table.element(l.ty).is_some_and(hit),

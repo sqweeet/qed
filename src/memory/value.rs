@@ -37,6 +37,9 @@ pub(super) struct Loan {
     pub root: Root,
     pub reach: Reach,
     pub ty: TyId,
+    /// Offset of the `own` field of the root's object that leads here, if it is
+    /// known. Releasing what another field owns does not end the loan.
+    pub field: Option<usize>,
 }
 
 /// A borrow kept in a plain field of an object. `offset` is known only for

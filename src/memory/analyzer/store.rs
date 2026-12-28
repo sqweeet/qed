@@ -84,7 +84,7 @@ impl Analyzer<'_> {
         out.push(store_field(target.clone(), offset, new));
 
         let except = Except { slot: direct_local(&target), id: object.id };
-        self.release(&object, &types.released_with(ty), Cause::Changed, span, except);
+        self.release(&object, Some(offset), &types.released_with(ty), Cause::Changed, span, except);
         self.add_loops(&object, &given.val.loops);
         for entry in given.val.held {
             self.hold_entry(&object, super::Held { offset: None, ..entry }, span)?;
@@ -229,7 +229,7 @@ impl Analyzer<'_> {
         let old = direct_local(&old).expect("a temporary");
         out.extend(self.drop_code(old));
         let text = [self.ctx.types.id(&Type::Str)];
-        self.release(&object, &text, Cause::Overwritten, span, Except::default());
+        self.release(&object, None, &text, Cause::Overwritten, span, Except::default());
         Ok(())
     }
 

@@ -57,7 +57,7 @@ impl Analyzer<'_> {
         if res.val.cell && !matches!(taker, Taker::Payload) {
             // Container code moves elements out of its own buffer.
             let types = self.ctx.types.released_with(&ty);
-            self.release(&res.val, &types, Cause::Taken, span, Except::default());
+            self.release(&res.val, None, &types, Cause::Taken, span, Except::default());
             return Ok(Res { expr: res.expr, val: Val::owned() });
         }
         if ty == Type::Str {
@@ -210,7 +210,7 @@ impl Analyzer<'_> {
             Some(slot) => Except { slot: Some(slot), id: self.state.slot(slot).id },
             None => Except::default(),
         };
-        self.release(&res.val, &types, Cause::Taken, span, except);
+        self.release(&res.val, None, &types, Cause::Taken, span, except);
         let mut val = Val { id: self.fresh_id(), ..Val::owned() };
         for entry in held.into_iter().filter(|h| h.offset.is_none()) {
             val.hold(entry);

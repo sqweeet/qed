@@ -26,7 +26,7 @@ impl Analyzer<'_> {
         match arena {
             Some(slot) => {
                 let ty = self.ctx.types.id(ty);
-                let loan = Loan { root: Root::Slot(slot), reach: Reach::Whole, ty };
+                let loan = Loan { root: Root::Slot(slot), reach: Reach::Whole, ty, field: None };
                 Val { id, ..Val::borrowed(vec![loan]) }
             }
             None => Val { id, ..Val::owned() },
