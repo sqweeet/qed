@@ -66,16 +66,14 @@ impl CGen<'_> {
             // A long `else if` chain stays flat: clang limits block depth.
             let outer = std::mem::take(&mut self.out);
             self.mark(span.line);
+            let marked = self.out.len();
             let c = self.expr(cond);
             let setup = std::mem::replace(&mut self.out, outer);
-            if setup.is_empty() {
-                self.line(&format!("}} else if ({}) {{", c.s));
-            } else {
-                self.line("} else {");
-                self.out.push_str(&setup);
-                self.line(&format!("if ({}) {{", c.s));
-                open += 1;
-            }
+            let flat = setup.len() == marked;
+            self.line(if flat { "} else" } else { "} else {" });
+            self.out.push_str(&setup);
+            self.line(&format!("if ({}) {{", c.s));
+            open += usize::from(!flat);
             self.stmts(then_body);
             rest = else_body.as_deref();
         }

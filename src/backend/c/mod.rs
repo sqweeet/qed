@@ -74,7 +74,7 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
         g.function(f, &mut protos);
     }
     if g.debug.is_some() {
-        g.line("#line 1 \"<qedc>\"");
+        g.out.push_str("\n#line 1 \"<qedc>\"\n");
     }
     if test_mode {
         g.test_main(tests);
@@ -98,9 +98,11 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
 }
 
 impl<'a> CGen<'a> {
+    /// Ends the text with a blank in debug builds: every line break would move
+    /// the rest of a statement to the next QED line.
     fn line(&mut self, text: &str) {
         self.out.push_str(text);
-        self.out.push('\n');
+        self.out.push(if self.debug.is_some() { ' ' } else { '\n' });
     }
 
     fn id(&mut self) -> usize {
@@ -208,16 +210,16 @@ impl<'a> CGen<'a> {
         for t in tests {
             let title = t.test_title.as_deref().unwrap_or(&t.name);
             let text = c_string(&format!("[PASS] {title}\n"));
-            self.line(&format!("{}();\nprintf(\"%s\", {text});", func_name(&t.sym_name)));
+            self.line(&format!("{}(); printf(\"%s\", {text});", func_name(&t.sym_name)));
         }
         let total = c_string(&format!("Q.E.D. Tests: {} passed, 0 failed.\n", tests.len()));
-        self.line(&format!("printf(\"%s\", {total});\nreturn 0;\n}}"));
+        self.line(&format!("printf(\"%s\", {total}); return 0; }}"));
     }
 
     /// Maps the C text that follows to a line of the QED source.
     fn mark(&mut self, line: usize) {
         if self.debug.is_some() && line > 0 {
-            self.line(&format!("#line {line} {}", self.file));
+            writeln!(self.out, "\n#line {line} {}", self.file).unwrap();
         }
     }
 }

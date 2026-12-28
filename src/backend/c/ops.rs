@@ -48,7 +48,7 @@ impl CGen<'_> {
         let not = if op == BinOp::And { "" } else { "!" };
         self.line(&format!("if ({not}{}) {{", t.s));
         self.out.push_str(&inner);
-        self.line(&format!("{} = {};\n}}", t.s, r.s));
+        self.line(&format!("{} = {}; }}", t.s, r.s));
         t
     }
 

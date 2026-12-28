@@ -87,4 +87,34 @@ fn main() { println(scale(21)); }
     for name in ["main.qed", "\"doubled\"", "\"amount\""] {
         assert!(text.contains(name), "missing {name}");
     }
+    // No code may claim a line after the last one of the program.
+    let dump = Command::new("dwarfdump").arg("--debug-line").arg(dir.0.join("prog.dSYM")).output().unwrap();
+    let text = String::from_utf8_lossy(&dump.stdout);
+    let ours = text.split("debug_line[").find(|t| t.contains("main.qed\"")).unwrap();
+    let rows = ours.lines().filter_map(|l| l.strip_prefix("0x")?.split_whitespace().nth(1));
+    let lines: Vec<u32> = rows.map(|line| line.parse().unwrap()).collect();
+    assert_eq!(lines.iter().max(), Some(&5), "{ours}");
+}
+
+/// Debug builds keep the names of locals, whatever they are.
+#[test]
+fn debug_builds_accept_every_name() {
+    let dir = TestDir(temp_test_dir("debug_names"));
+    fs::write(dir.0.join("main.qed"), "\
+extern fn abs(x: i32) -> i32;
+fn main() {
+    let a1 = 1; let a2 = 2; let a3 = 3; let a4 = 4;
+    println(a1, a2); println(a3, a4);
+    let ag16 = 2; let next1 = 3; let t1 = 4; let v1 = 5; let x1 = 6; let s1 = \"seven\"; let n1 = 8;
+    let int = 9; let i64 = 10; let errno = 11; let NULL = 12; let _v = 13; let end_p = 14; let qed = 15;
+    let abs = abs(-16);
+    println(a1, ag16, next1, t1, v1, x1, s1, n1);
+    println(f\"{int} {i64} {errno:3} {NULL} {_v} {end_p} {qed} {abs}\");
+}
+").unwrap();
+    for args in [&["run", "main.qed", "-g"][..], &["run", "main.qed", "-g", "--no-opt"]] {
+        let out = cli(&dir, args);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1 2\n3 4\n1 2 3 4 5 6 seven 8\n9 10  11 12 13 14 15 16\n");
+    }
 }
