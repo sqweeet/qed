@@ -431,7 +431,8 @@ Even without writing contracts, the prover automatically checks:
 
 - Prefer `for i in 0..arr.len`, `for x in arr`, `for x in vec` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8"` (bytes as `u8` up to the first NUL) — QED evaluates the source and length once, injects loop bounds invariants (preserving `arr.len` across element writes), and rejects mutating/moving/freeing a live Vec source via alias or mutating call with `E0410`.
 - The counter of `for i in start..end` stays in its range for any `start` and `end`, unless the body assigns the counter.
-- Constant-divisor integer division (`x / 2`), modulo (`x % 4`), and right-shifts (`x >> 1`) on non-negative expressions (`x >= 0`) are modeled as exact linear bounds — textbook binary search (`lo + (hi - lo) / 2`) proves directly in `--strict`.
+- A counter that starts at `>= 0` and is only increased by the last statement of a `while i < limit` body stays `>= 0` without an `invariant`, also with more conditions (`while i < a.len && a[i] == 0`), if the increase cannot overflow.
+- Constant-divisor integer division (`x / 2`), modulo (`x % 4`), and right-shifts (`x >> 1`) on non-negative expressions (`x >= 0`) are modeled as exact linear bounds, and a left shift by a constant (`1 << 16`, `x << 3`) as a multiplication — textbook binary search (`lo + (hi - lo) / 2`) proves directly in `--strict`.
 - `ensures result.len == arr.len + 1` works on slice-returning functions and propagates to callers (`let ps = prefix_sums(data);`).
 - `assert(cond, "msg");` injects `cond` into subsequent path facts for the prover.
 - Struct fields (`self.cap`) are unconstrained across method boundaries (no struct invariants yet); read into a local (`let cap = self.cap; if cap > 0 { ... }`) to refine with branch guards.

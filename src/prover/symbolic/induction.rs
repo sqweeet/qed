@@ -6,11 +6,12 @@ use crate::prover::walk::each_stmt;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
+use super::values::MAX_BYTES;
 use super::{FnVerifier, SymState, SymVal};
 
 /// The only write to the counter must be the last statement, i = i + stride.
-/// A continue before that statement leaves i unchanged. The bound and stride
-/// must be stable scalars, and even the largest permitted update must fit i64.
+/// A continue before that statement leaves i unchanged. The stride must be a
+/// stable scalar, and even the largest permitted update must fit i64.
 pub(super) fn nonnegative_counter(
     verifier: &mut FnVerifier,
     cond: &TExpr,
@@ -29,9 +30,11 @@ pub(super) fn nonnegative_counter(
         }
     });
 
-    let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind else { return None };
-    let TExprKind::LoadLocal(index) = lhs.kind else { return None };
-    if lhs.ty != Type::Int || written.contains(&index) {
+    // Every operand of `&&` holds when the body runs.
+    let TStmt::StoreLocal { slot: index, value, .. } = step else { return None };
+    let index = *index;
+    let (op, rhs) = limit_of(cond, index)?;
+    if written.contains(&index) {
         return None;
     }
     let max_sum = match op {
@@ -39,10 +42,9 @@ pub(super) fn nonnegative_counter(
         BinOp::Lte => i64::MAX as i128,
         _ => return None,
     };
-    let TStmt::StoreLocal { slot, value, .. } = step else { return None };
     let TExprKind::Binary { op: BinOp::Add, lhs: base, rhs: delta, .. } = &value.kind
     else { return None };
-    if *slot != index || !matches!(base.kind, TExprKind::LoadLocal(i) if i == index) {
+    if value.ty != Type::Int || !matches!(base.kind, TExprKind::LoadLocal(i) if i == index) {
         return None;
     }
 
@@ -55,16 +57,11 @@ pub(super) fn nonnegative_counter(
         },
         _ => None,
     };
+    // The limit may be any expression and may change in the loop: what counts is
+    // the largest value it can have.
     let limit = match &rhs.kind {
-        TExprKind::SliceLen { slice } => {
-            let TExprKind::LoadLocal(s) = slice.kind else { return None };
-            let SymVal::Slice(len) = state.env.get(&s)? else { return None };
-            if !stable(s) {
-                return None;
-            }
-            len.clone()
-        }
-        _ => scalar(rhs)?,
+        TExprKind::SliceLen { .. } | TExprKind::StrLen { .. } => LinExpr::constant(MAX_BYTES),
+        _ => scalar(rhs).unwrap_or(LinExpr::constant(i64::MAX as i128)),
     };
     let stride = scalar(delta)?;
     let Some(SymVal::Lin(first)) = state.env.get(&index) else { return None };
@@ -75,6 +72,16 @@ pub(super) fn nonnegative_counter(
         Form::le(&largest, &LinExpr::constant(max_sum)),
     ];
     premises.iter().all(|premise| verifier.proven(state, premise)).then_some(index)
+}
+
+/// The comparison `index < limit` or `index <= limit` in a loop condition.
+fn limit_of(cond: &TExpr, index: usize) -> Option<(BinOp, &TExpr)> {
+    let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind else { return None };
+    match (op, &lhs.kind) {
+        (BinOp::And, _) => limit_of(lhs, index).or_else(|| limit_of(rhs, index)),
+        (BinOp::Lt | BinOp::Lte, TExprKind::LoadLocal(slot)) if *slot == index => Some((*op, &**rhs)),
+        _ => None,
+    }
 }
 
 pub(super) fn assume_nonnegative(slot: usize, state: &mut SymState) {

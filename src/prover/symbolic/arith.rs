@@ -106,11 +106,26 @@ impl FnVerifier<'_> {
             BinOp::Div | BinOp::Mod | BinOp::Shr => self.quotient(ty, op, &lv, &rv, state),
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl => {
                 match (self.settle(&lv), self.settle(&rv)) {
-                    (Some(a), Some(b)) => self.wrapped(op, width_of(ty), a, b),
+                    (Some(a), Some(b)) => self.bits(ty, op, a, b, state),
                     _ => SymVal::Opaque,
                 }
             }
         }
+    }
+
+    /// Constants are folded, and a shift by a constant is a multiplication.
+    fn bits(&mut self, ty: &Type, op: BinOp, a: LinExpr, b: LinExpr, state: &SymState) -> SymVal {
+        let folded = match (op, a.as_const(), b.as_const()) {
+            (BinOp::Shl, _, Some(by @ 0..=63)) => {
+                let factor = SymVal::Lin(LinExpr::constant(1 << by));
+                return self.int_arith(ty, BinOp::Mul, SymVal::Lin(a), factor, state);
+            }
+            (BinOp::BitAnd, Some(x), Some(y)) => x & y,
+            (BinOp::BitOr, Some(x), Some(y)) => x | y,
+            (BinOp::BitXor, Some(x), Some(y)) => x ^ y,
+            _ => return self.wrapped(op, width_of(ty), a, b),
+        };
+        SymVal::Lin(LinExpr::constant(folded))
     }
 
     fn int_arith(

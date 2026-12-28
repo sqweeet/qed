@@ -162,3 +162,39 @@ fn main() {
 }
 "#, "1\n4\n");
 }
+
+#[test]
+fn shifts_by_constants_and_guarded_counters_are_proven() {
+    proves("constant_shift", r#"
+const SIZE: int = 1 << 16;
+fn main() {
+    let a = new u8[1 << 16];
+    a[5] = 1 as u8; a[SIZE - 1] = 2 as u8;
+    let b = make int[SIZE];
+    println(b.len, b[(1 << 4) | 3], a[5] as int, 5 << 62);
+}
+"#, "65536 0 1 4611686018427387904\n");
+    proves("guarded_counter", r#"
+fn count(s: str) -> int {
+    let b = s as *u8;
+    let i = 0; let n = 0;
+    while i < s.len && b[i] != (0 as u8) { if b[i] == (32 as u8) { n += 1; } i += 1; }
+    return n;
+}
+fn skip(a: int[], i: int) -> int requires i >= 0 {
+    while i < a.len && a[i] == 0 { i += 1; }
+    return i;
+}
+fn main() { println(count("a b c"), skip([0, 0, 3], 0)); }
+"#, "2 2\n");
+    // The counter overflows and is negative in the second round.
+    let wraps = "
+fn f(top: int, a: int[]) {
+    let i = 0; let n = 0;
+    while i <= top && n < 4 { if i < a.len { println(a[i]); } n += 1; i += 9000000000000000000; }
+}
+fn main() { f(9223372036854775807, make int[10]); }
+";
+    refuses("counter_overflow", "E0405", wraps);
+    traps("counter_overflow", wraps, "0\n");
+}
