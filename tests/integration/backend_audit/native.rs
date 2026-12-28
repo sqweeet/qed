@@ -24,8 +24,14 @@ impl Project {
     }
 
     fn run(&self, args: &[&str]) -> String {
+        self.run_with(args, &[])
+    }
+
+    fn run_with(&self, args: &[&str], vars: &[(&str, &str)]) -> String {
         let out = Command::new(env!("CARGO_BIN_EXE_qedc"))
             .current_dir(&self.dir.0)
+            .env_remove("CPATH")
+            .envs(vars.iter().copied())
             .env("QED_CACHE_DIR", self.dir.0.join("cache"))
             .arg("run")
             .args(args)
@@ -89,6 +95,24 @@ fn files_that_cannot_be_tracked_are_not_cached() {
     assert_eq!(p.run(&["main.qed", "value.c"]), "2");
     fs::remove_file(p.dir.0.join("extra.h")).unwrap();
     assert_eq!(p.run(&["main.qed", "value.c"]), "1");
+}
+
+#[test]
+fn search_path_variables_turn_the_cache_off() {
+    let p = Project::new("search_path", &[
+        ("main.qed", MAIN),
+        ("value.c", "#include <chosen.h>\nint value(void) { return CHOSEN; }"),
+        ("one/chosen.h", "#define CHOSEN 1"),
+        ("two/chosen.h", "#define CHOSEN 2"),
+    ]);
+    let run = |dir: &str| p.run_with(&["main.qed", "value.c"], &[("CPATH", dir)]);
+    assert_eq!(run("one"), "1");
+    assert_eq!(run("two"), "2");
+    assert_eq!(p.objects(), 0);
+    // make and python3 from Apple set this default for all their children.
+    p.write("value.c", "int value(void) { return 3; }");
+    assert_eq!(run("/usr/local/include"), "3");
+    assert!(p.objects() > 0);
 }
 
 #[test]

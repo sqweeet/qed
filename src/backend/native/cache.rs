@@ -20,7 +20,10 @@ const UNTRACKED: &[&str] = &[
     "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH",
     "COMPILER_PATH", "GCC_EXEC_PREFIX", "CCC_OVERRIDE_OPTIONS", "CCC_ADD_ARGS",
 ];
-const TRACKED: &[&str] = &["SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "DEVELOPER_DIR", "TOOLCHAINS", "SOURCE_DATE_EPOCH"];
+/// Tools started through Apple's `xcrun`, such as make and python3, set CPATH
+/// to this. It is where the compiler looks first anyway.
+const DEFAULT_CPATH: &str = "/usr/local/include";
+const TRACKED: &[&str] = &["CPATH", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "DEVELOPER_DIR", "TOOLCHAINS", "SOURCE_DATE_EPOCH"];
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
 pub(super) struct Cache {
@@ -74,7 +77,10 @@ fn directory() -> Option<PathBuf> {
 
 impl Cache {
     pub fn open(cc: &Toolchain) -> Option<Self> {
-        if UNTRACKED.iter().any(|name| std::env::var_os(name).is_some()) {
+        let changes_paths = |name: &&str| {
+            std::env::var_os(name).is_some_and(|v| *name != "CPATH" || v != DEFAULT_CPATH)
+        };
+        if UNTRACKED.iter().any(|name| changes_paths(&name)) {
             return None;
         }
         let dir = directory()?.join("objects");
