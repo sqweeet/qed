@@ -45,6 +45,12 @@ impl<T> Set<T> {
         return false;
     }
 
+    // Removes the item at a position from first or next.
+    fn remove_at(self, i: int) {
+        self.map.remove_at(i);
+        self.len = self.len - 1;
+    }
+
     fn is_empty(self) -> bool {
         return self.len == 0;
     }

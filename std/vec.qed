@@ -205,13 +205,12 @@ impl<T> Vec<T> {
     }
 
     fn reverse(self) {
-        let data = self.data;
         let lo = 0;
         let hi = self.len - 1;
         while lo < hi {
-            let held = take_elem<T>(data[lo]);
-            data[lo] = data[hi];
-            data[hi] = held;
+            let held = take_elem<T>(self.data[lo]);
+            self.data[lo] = self.data[hi];
+            self.data[hi] = held;
             lo += 1;
             hi -= 1;
         }

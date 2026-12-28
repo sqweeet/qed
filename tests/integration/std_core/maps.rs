@@ -24,7 +24,7 @@ fn main() -> int {
     for (let k = counts.first(); k >= 0; k = counts.next(k)) { print(f"[{counts.key_at(k)}]", counts.value_at(k), ""); }
     println("");
     // Removing the current entry inside the loop.
-    for (let k = counts.first(); k >= 0; k = counts.next(k)) { if counts.value_at(k) == 1 { counts.remove(counts.key_at(k)); } }
+    for (let k = counts.first(); k >= 0; k = counts.next(k)) { if counts.value_at(k) == 1 { counts.remove_at(k); } }
     println(counts.len, counts.get_or("cat", 0), counts.get_or("the", 0));
     let colors = new_map<Color, int>();
     colors.insert(Color.Blue, 3); colors.insert(Color.Red, 1);

@@ -315,7 +315,15 @@ impl<K, V> Map<K, V> {
         if i < 0 {
             return false;
         }
-        self.forget_place(__qed_hash(key), i + 1);
+        self.remove_at(i);
+        return true;
+    }
+
+    // Removes the entry at a position from find, first or next. A loop can go
+    // on with next(i).
+    fn remove_at(self, i: int) {
+        self.check_position(i);
+        self.forget_place(__qed_hash(self.keys[i]), i + 1);
         release_value<K>(self.keys[i]);
         release_value<V>(self.vals[i]);
         self.states[i] = 0 as u8;
@@ -326,7 +334,6 @@ impl<K, V> Map<K, V> {
             used -= 1;
         }
         self.used = used;
-        return true;
     }
 
     // Frees the place of an entry and moves later places of the same run back,
