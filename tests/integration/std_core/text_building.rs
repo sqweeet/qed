@@ -100,3 +100,22 @@ fn main() -> int {
     assert_eq!(run_std("strbuf_linear", src), "10888890\n10888890\n");
     assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
+
+#[test]
+fn test_url_components_and_parameters() {
+    let src = r##"import std.url;
+import std.result { Result };
+fn d(s: str) { match url.decode(s) { Result.Ok(t) => { println("ok", f"[{t}]"); } Result.Err(e) => { match e { url.DecodeError.Invalid => { println("invalid"); } url.DecodeError.Nul => { println("nul"); } url.DecodeError.InvalidUtf8 => { println("utf8"); } } } } }
+fn main() -> int {
+    let a = url.encode("a b/ж~%"); println(a); let z = url.encode(""); println(f"[{z}]");
+    d(a); d(""); d("a+b"); d("%"); d("%4"); d("%4z"); d("%00"); d("%ff"); d("%41%");
+    for b in ["http://h/p", "http://h/p?", "http://h/p?a=1", "http://h/p?a=1&", "http://h/p#f", "http://h/p?a=1#f?x", "#f", "", "http://h/#a?b"] { let u = url.param(b, "k y", "v&"); println(u); }
+    return 0;
+}
+"##;
+    let expected = "\
+a%20b%2F%D0%B6~%25\n[]\nok [a b/ж~%]\nok []\nok [a+b]\ninvalid\ninvalid\ninvalid\nnul\nutf8\ninvalid\n\
+http://h/p?k%20y=v%26\nhttp://h/p?k%20y=v%26\nhttp://h/p?a=1&k%20y=v%26\nhttp://h/p?a=1&k%20y=v%26\n\
+http://h/p?k%20y=v%26#f\nhttp://h/p?a=1&k%20y=v%26#f?x\n?k%20y=v%26#f\n?k%20y=v%26\nhttp://h/?k%20y=v%26#a?b\n";
+    assert_eq!(run_std("url_parts", src), expected);
+}
