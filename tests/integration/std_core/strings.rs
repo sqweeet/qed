@@ -54,6 +54,99 @@ fn main() -> int {
     assert!(start.elapsed().as_secs() < 60, "text processing is quadratic: {:?}", start.elapsed());
 }
 
+/// slice looked for the end of the text only near the start of the piece, so
+/// slice(short, 4000, 8000) copied memory behind the text or crashed.
+#[test]
+fn test_str_pieces_past_the_end_are_empty() {
+    let src = r#"import std.str as s;
+import std.strbuf { new_strbuf };
+fn main() -> int {
+    let around = s.repeat("S", 100000);
+    for n in [0, 5, 1023, 1024, 1025, 5000, 70000] {
+        let text = s.repeat("x", n);
+        let bad = 0;
+        for past in [0, 1, 1023, 1024, 1025, 4000, 100000, 1000000000, 100000000000] {
+            let b = new_strbuf();
+            b.append_slice(text, n + past, n + past + 8000);
+            let piece = s.slice(text, n + past, n + past + 8000);
+            if piece.len != 0 || b.len != 0 { bad += 1; }
+            if past > 0 && s.find_from(text, "x", n + past) != -1 { bad += 1; }
+        }
+        println(n, bad, s.slice(text, n - 1, n + 9000), s.find_from(text, "", n));
+    }
+    println(around.len);
+    return 0;
+}
+"#;
+    assert_eq!(run_std("str_past_end", src), "\
+0 0  0\n5 0 x 5\n1023 0 x 1023\n1024 0 x 1024\n1025 0 x 1025\n5000 0 x 5000\n70000 0 x 70000\n100000\n");
+}
+
+/// Texts come and go at the same addresses here, so nothing remembered about
+/// the last one may leak into the next.
+#[test]
+fn test_str_pieces_agree_with_a_plain_loop() {
+    let src = r#"import std.str as s;
+import std.random as r;
+import std.strbuf { new_strbuf };
+fn plain(p: *u8, n: int, a: int, b: int) -> str {
+    let out = new_strbuf();
+    for i in 0..n { if i >= a && i < b { out.append_byte(p[i]); } }
+    return out.finish();
+}
+fn main() -> int {
+    let bad = 0;
+    for round in 0..1000 {
+        let n = r.range(0, 6000);
+        if round % 3 == 0 { n = r.range(0, 1200); }
+        let buf = new_strbuf();
+        for i in 0..n { buf.append_byte(('a' + r.range(0, 5)) as u8); }
+        let text = buf.finish();
+        let p = text as *u8;
+        for k in 0..12 {
+            let a = r.range(-5, n + 5);
+            let b = a + r.range(-3, 3000);
+            let want = plain(p, n, a, b);
+            let got = s.slice(text, a, b);
+            let joined = new_strbuf();
+            joined.append_slice(text, a, b);
+            let same = joined.to_str();
+            if got != want || same != want { bad += 1; }
+            let at = a;
+            if at < 0 { at = 0; }
+            while at + 1 < n && (p[at] != ('a' as u8) || p[at + 1] != ('b' as u8)) { at += 1; }
+            if at + 1 >= n { at = -1; }
+            if s.find_from(text, "ab", a) != at { bad += 1; }
+        }
+    }
+    println("bad", bad);
+    return 0;
+}
+"#;
+    assert_eq!(run_std("str_pieces", src), "bad 0\n");
+}
+
+/// find_from measured the text on every call: 220 000 matches in 4 MB took 14 s.
+#[test]
+fn test_finding_every_match_is_linear() {
+    let src = r#"import std.str as s;
+fn count(text: str, needle: str) -> int {
+    let hits = 0;
+    let at = s.find_from(text, needle, 0);
+    while at >= 0 { hits += 1; at = s.find_from(text, needle, at + 1); }
+    return hits;
+}
+fn main() -> int {
+    let text = s.repeat("some words, 12345\n", 500000);
+    println(count(text, ","), count(text, "words"), count(text, "~"));
+    return 0;
+}
+"#;
+    let start = std::time::Instant::now();
+    assert_eq!(run_std("str_find_loop", src), "500000 500000 0\n");
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
 #[test]
 fn test_str_split_lines_words_and_join() {
     let src = r#"import std.str as s;

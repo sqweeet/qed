@@ -16,15 +16,17 @@ extern fn strncmp(a: str, b: str, n: int) -> i32;
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 extern fn memcmp(a: ptr, b: ptr, n: int) -> i32;
 extern fn memchr(p: ptr, byte: i32, n: int) -> ptr;
+extern fn strchr(s: str, byte: i32) -> ptr;
 extern fn strstr(haystack: str, needle: str) -> ptr;
+// Bytes of s[from, to) before the terminator, or -1 when s ends before `from`.
+extern "qed_str_piece" fn c_piece(s: str, from: int, to: int) -> int
+    ensures result >= -1 && result <= to - from;
 extern fn atoll(s: str) -> int;
 extern fn atof(s: str) -> float;
 extern fn strtod(s: str, end: ptr) -> float;
 
 const MAX_LEN: int = 9223372036854775806;
 const MAX_FLOAT: float = 1.7976931348623157e308;
-// How far before `start` slice() looks for the terminator.
-const SLICE_GUARD: int = 1024;
 
 // --- Building blocks ---
 
@@ -141,15 +143,18 @@ fn ends_with(s: str, suffix: str) -> bool {
     return m <= n && memcmp(__qed_offset(s, n - m), suffix as ptr, m) == 0;
 }
 
-fn contains(s: str, needle: str) -> bool {
-    return strstr(s, needle) != null;
-}
-
-// Offset of the first `needle`, or -1. An empty needle is found at 0.
-fn find(s: str, needle: str) -> int
+// Offset of the first `needle` at or after `from`, or -1. s must reach `from`.
+fn search(s: str, from: int, needle: str) -> int
     ensures result >= -1
 {
-    let hit = strstr(s, needle);
+    let rest = __qed_offset(s, from) as str;
+    let first = byte_at(needle, 0) as int;
+    let hit: ptr = null;
+    if first != 0 && byte_at(needle, 1) as int == 0 {
+        hit = strchr(rest, first);
+    } else {
+        hit = strstr(rest, needle);
+    }
     if hit == null {
         return -1;
     }
@@ -160,27 +165,31 @@ fn find(s: str, needle: str) -> int
     return at;
 }
 
-// Like find, but starts at offset `from`. A `from` past the end gives -1.
+fn contains(s: str, needle: str) -> bool {
+    return search(s, 0, needle) >= 0;
+}
+
+// Offset of the first `needle`, or -1. An empty needle is found at 0.
+fn find(s: str, needle: str) -> int
+    ensures result >= -1
+{
+    return search(s, 0, needle);
+}
+
+// Like find, but starts at offset `from`. A `from` past the end gives -1. The
+// cost depends on the distance to the match, so a loop over all matches is
+// linear.
 fn find_from(s: str, needle: str, from: int) -> int
     ensures result >= -1
 {
-    let n = strlen(s);
-    if from > n {
-        return -1;
-    }
     let start = from;
     if start < 0 {
         start = 0;
     }
-    let m = strlen(needle);
-    if m == 0 {
-        return start;
-    }
-    let at = next_match(s, start, n, needle, m);
-    if at == n {
+    if c_piece(s, start, start) < 0 {
         return -1;
     }
-    return at;
+    return search(s, start, needle);
 }
 
 // Offset of the last `needle`, or -1. An empty needle is found at the end.
@@ -236,10 +245,8 @@ fn concat(a: str, b: str) -> str {
     return buf as str;
 }
 
-// Copies the bytes [start, end), clamped to the string. The cost depends on
-// the piece, not on the whole text, so cutting a file into pieces is linear.
-// A start past the end gives "". That is checked up to SLICE_GUARD bytes past
-// the terminator; a start even further out is a caller bug.
+// Copies the bytes [start, end), clamped to the string: a start past the end
+// gives "". Cutting a text into pieces in any order reads it once.
 fn slice(s: str, start: int, end: int) -> str {
     let lo = start;
     if lo < 0 {
@@ -252,15 +259,11 @@ fn slice(s: str, start: int, end: int) -> str {
     if hi <= lo {
         return copy_bytes(s, 0, 0);
     }
-    let from = 0;
-    if lo > SLICE_GUARD {
-        from = lo - SLICE_GUARD;
-    }
-    let stop = next_byte(s, from, hi, 0);
-    if stop <= lo {
+    let n = c_piece(s, lo, hi);
+    if n <= 0 {
         return copy_bytes(s, 0, 0);
     }
-    return copy_bytes(s, lo, stop - lo);
+    return copy_bytes(s, lo, n);
 }
 
 // First and last offsets of s without surrounding spaces.
