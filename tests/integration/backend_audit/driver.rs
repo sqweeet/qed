@@ -118,3 +118,28 @@ fn main() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "1 2\n3 4\n1 2 3 4 5 6 seven 8\n9 10  11 12 13 14 15 16\n");
     }
 }
+
+#[test]
+fn runs_leave_no_temporary_files() {
+    let dir = TestDir(temp_test_dir("leftovers"));
+    let temp = dir.0.join("temp");
+    fs::create_dir(&temp).unwrap();
+    fs::write(dir.0.join("main.qed"), "fn main() { println(\"hi\"); } test \"t\" { assert(1 < 2); }").unwrap();
+    fs::write(dir.0.join("broken.c"), "int broken(void) { return missing_name; }").unwrap();
+    for args in [
+        &["run", "main.qed"][..],
+        &["run", "main.qed", "-g"],
+        &["test", "main.qed", "-g"],
+        &["run", "main.qed", "--safe"],
+        &["run", "main.qed", "broken.c"],
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_qedc"));
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            cmd.env(name, &temp);
+        }
+        let out = cmd.current_dir(&dir.0).args(args).output().unwrap();
+        assert_eq!(out.status.success(), !args.contains(&"broken.c"), "{args:?}: {out:?}");
+        let left: Vec<_> = fs::read_dir(&temp).unwrap().flatten().map(|f| f.file_name()).collect();
+        assert!(left.is_empty(), "{args:?}: {left:?}");
+    }
+}

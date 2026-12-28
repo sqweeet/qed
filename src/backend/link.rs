@@ -92,12 +92,17 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
     if cc.debug && job.target == Target::Arm64Macos {
         // The debug data stays in the object files, which go away with us.
         let mut cmd = Command::new("dsymutil");
-        let mut bundle = job.output.as_os_str().to_owned();
-        bundle.push(".dSYM");
-        cmd.arg(job.output).arg("-o").arg(bundle);
+        cmd.arg(job.output).arg("-o").arg(debug_bundle(job.output));
         cc.run(cmd)?;
     }
     Ok(())
+}
+
+/// Where macOS keeps the debug data of a program.
+pub(crate) fn debug_bundle(binary: &Path) -> PathBuf {
+    let mut path = binary.as_os_str().to_owned();
+    path.push(".dSYM");
+    path.into()
 }
 
 fn add_main(cmd: &mut Command, cc: &Toolchain, main: &Path) {

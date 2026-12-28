@@ -434,6 +434,9 @@ fn cmd_exec(args: &[String], is_test: bool) {
 
     let status = Command::new(&tmp_bin).args(&parsed.program_args).status();
     let _ = fs::remove_file(&tmp_bin);
+    if parsed.debug {
+        let _ = fs::remove_dir_all(crate::backend::link::debug_bundle(&tmp_bin));
+    }
 
     match status {
         Ok(s) => {
