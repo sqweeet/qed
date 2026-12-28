@@ -11,12 +11,14 @@ pub mod syntax;
 
 use std::path::{Path, PathBuf};
 
-use crate::backend::Target;
+use crate::backend::link::{Generated, LinkJob};
+use crate::backend::{Codegen, Target};
 use crate::diagnostics::CompileError;
 use crate::memory::MemoryConfig;
 use crate::opt::OptConfig;
 use crate::protect::ProtectConfig;
 use crate::prover::{VerificationReport, VerifyMode};
+use crate::sema::ir::CheckedProgram;
 
 #[derive(Debug, Clone, Default)]
 pub struct BuildOptions {
@@ -28,6 +30,9 @@ pub struct BuildOptions {
     pub extra_c_files: Vec<PathBuf>,
     pub link_flags: Vec<String>,
     pub keep_asm_path: Option<PathBuf>,
+    pub codegen: Codegen,
+    /// Line numbers and variable names for a debugger (`-g`).
+    pub debug: bool,
 }
 
 fn load_project_for_entry(entry_path: &Path) -> Result<pkg::ResolvedProject, CompileError> {
@@ -112,18 +117,25 @@ pub fn compile_to_asm_with_opt(
     on_compiler_stack(|| {
         let project = load_project_for_entry(entry_path)?;
         let program = syntax::loader::load_program_with_project(entry_path, &project)?;
-        emit_program(&program, target, mode, test_mode, opt_cfg, protect_cfg)
+        emit_asm(&program, target, mode, test_mode, opt_cfg, protect_cfg)
     })
 }
 
-fn emit_program(
+/// The text the C backend hands to the system C compiler.
+pub fn compile_to_c(entry_path: &Path, opts: &BuildOptions) -> Result<(String, VerificationReport), CompileError> {
+    on_compiler_stack(|| {
+        let project = load_project_for_entry(entry_path)?;
+        let program = syntax::loader::load_program_with_project(entry_path, &project)?;
+        emit_c(&program, opts)
+    })
+}
+
+fn check_program(
     program: &syntax::loader::Program,
-    target: Target,
     mode: VerifyMode,
     test_mode: bool,
-    opt_cfg: &OptConfig,
     protect_cfg: &ProtectConfig,
-) -> Result<(String, VerificationReport), CompileError> {
+) -> Result<(CheckedProgram, VerificationReport), CompileError> {
     let mut checked = sema::check_program(program, !test_mode)?;
     let report = prover::verify_program(&mut checked, mode)?;
     memory::analyze_and_lower(
@@ -132,6 +144,18 @@ fn emit_program(
             zeroize: protect_cfg.enabled,
         },
     )?;
+    Ok((checked, report))
+}
+
+fn emit_asm(
+    program: &syntax::loader::Program,
+    target: Target,
+    mode: VerifyMode,
+    test_mode: bool,
+    opt_cfg: &OptConfig,
+    protect_cfg: &ProtectConfig,
+) -> Result<(String, VerificationReport), CompileError> {
+    let (mut checked, report) = check_program(program, mode, test_mode, protect_cfg)?;
     opt::optimize_program(&mut checked, opt_cfg);
     protect::apply_protection(&mut checked, protect_cfg);
     let backend_opt = opt_cfg.enabled && !protect_cfg.enabled;
@@ -142,6 +166,19 @@ fn emit_program(
     Ok((asm, report))
 }
 
+fn emit_c(
+    program: &syntax::loader::Program,
+    opts: &BuildOptions,
+) -> Result<(String, VerificationReport), CompileError> {
+    let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
+    let (mut checked, report) = check_program(program, mode, opts.test_mode, &opts.protect)?;
+    if opts.opt.enabled {
+        opt::optimize_for_c(&mut checked);
+    }
+    let files = opts.debug.then(|| program.modules.iter().map(|m| m.path.as_path()).collect());
+    Ok((backend::c::emit_c(&checked, opts.test_mode, files), report))
+}
+
 pub fn compile_to_binary(
     entry_path: &Path,
     output_bin: &Path,
@@ -149,35 +186,46 @@ pub fn compile_to_binary(
 ) -> Result<VerificationReport, CompileError> {
     let target = opts.target.unwrap_or_else(Target::host);
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
-    let (asm, report, native, project) = on_compiler_stack(|| {
+    let usage = |message: String| CompileError::new("E0001", "command line", message);
+    let use_c = opts.codegen.uses_c(target, opts.protect.enabled).map_err(usage)?;
+    if opts.debug && !use_c {
+        return Err(usage("-g needs the C backend: it cannot be combined with --safe, --backend asm or another target".into()));
+    }
+    let (code, report, modules, project) = on_compiler_stack(|| {
         let project = load_project_for_entry(entry_path)?;
         let program = syntax::loader::load_program_with_project(entry_path, &project)?;
         backend::output::check_paths(&program, &project, output_bin, opts)?;
-        let (asm, report) = emit_program(
-            &program, target, mode, opts.test_mode, &opts.opt, &opts.protect,
-        )?;
-        Ok((asm, report, program.native, project))
+        let (code, report) = if use_c {
+            let (text, report) = emit_c(&program, opts)?;
+            (Generated::C(text), report)
+        } else {
+            let (text, report) = emit_asm(&program, target, mode, opts.test_mode, &opts.opt, &opts.protect)?;
+            (Generated::Assembly(text), report)
+        };
+        Ok((code, report, program.native, project))
     })?;
 
-    let mut all_c_files = opts.extra_c_files.clone();
+    let mut extra_files = opts.extra_c_files.clone();
     for cf in &project.dep_c_files {
-        if !all_c_files.contains(cf) {
-            all_c_files.push(cf.clone());
+        if !extra_files.contains(cf) {
+            extra_files.push(cf.clone());
         }
     }
-    let mut all_link_flags = opts.link_flags.clone();
-    all_link_flags.extend(project.dep_link_flags.iter().cloned());
+    let mut link_flags = opts.link_flags.clone();
+    link_flags.extend(project.dep_link_flags.iter().cloned());
 
-    backend::link_binary(
-        entry_path,
-        &asm,
+    backend::link::link_binary(&LinkJob {
+        entry: entry_path,
+        code: &code,
         target,
-        output_bin,
-        &all_c_files,
-        &all_link_flags,
-        opts.keep_asm_path.as_deref(),
-        opts.protect.enabled,
-        native,
-    )?;
+        output: output_bin,
+        extra_files: &extra_files,
+        link_flags: &link_flags,
+        emit_asm: opts.keep_asm_path.as_deref(),
+        strip: opts.protect.enabled,
+        debug: opts.debug,
+        optimize: opts.opt.enabled,
+        modules,
+    })?;
     Ok(report)
 }

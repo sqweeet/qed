@@ -1,4 +1,12 @@
 use super::*;
+use qed::backend::Codegen;
+
+#[path = "backend_audit/driver.rs"]
+mod driver;
+#[path = "backend_audit/native.rs"]
+mod native;
+#[path = "backend_audit/semantics.rs"]
+mod semantics;
 
 /// Compiles and runs one program in every code generation mode.
 fn check_all(name: &str, source: &str, expected: &str) {
@@ -12,9 +20,12 @@ fn check_all(name: &str, source: &str, expected: &str) {
 
 fn modes() -> Vec<(&'static str, BuildOptions)> {
     let base = BuildOptions::default;
+    let no_opt = || OptConfig { enabled: false };
     vec![
-        ("default", base()),
-        ("no-opt", BuildOptions { opt: OptConfig { enabled: false }, ..base() }),
+        ("c", BuildOptions { codegen: Codegen::C, ..base() }),
+        ("c no-opt", BuildOptions { codegen: Codegen::C, opt: no_opt(), ..base() }),
+        ("asm", BuildOptions { codegen: Codegen::Asm, ..base() }),
+        ("asm no-opt", BuildOptions { codegen: Codegen::Asm, opt: no_opt(), ..base() }),
         ("safe", BuildOptions { protect: ProtectConfig { enabled: true, seed: Some(7) }, ..base() }),
     ]
 }

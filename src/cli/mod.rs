@@ -9,7 +9,7 @@ use std::process::{self, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use crate::backend::Target;
+use crate::backend::{Codegen, Target};
 use crate::diagnostics::CompileError;
 use crate::opt::OptConfig;
 use crate::pkg::{self, ProjectManifest};
@@ -97,9 +97,9 @@ fn print_usage() {
     eprintln!("  qedc new    <name> [--lib]");
     eprintln!("  qedc init   [--lib]");
     eprintln!("  qedc verify [file.qed] [--strict] [--json]");
-    eprintln!("  qedc build  [file.qed] [extra.c ...] [-o <out>] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-L<dir>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--json]");
-    eprintln!("  qedc run    [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--json] [-- <program args...>]");
-    eprintln!("  qedc test   [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--json]");
+    eprintln!("  qedc build  [file.qed] [extra.c ...] [-o <out>] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-L<dir>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--backend c|asm] [-g] [--json]");
+    eprintln!("  qedc run    [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json] [-- <program args...>]");
+    eprintln!("  qedc test   [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json]");
     eprintln!("  qedc asm    [file.qed] [--target <t>] [--strict] [--safe] [--safe-seed <N>] [--no-opt]");
     eprintln!("  qedc spec   (prints compact LLM reference specification)");
     eprintln!();
@@ -278,6 +278,9 @@ fn cmd_verify(args: &[String]) {
 
 fn cmd_asm(args: &[String]) {
     let parsed = parse_or_exit(args);
+    if parsed.codegen == Codegen::C || parsed.debug {
+        cli_error("qedc asm prints assembly of qedc's own backend; for C use `qedc build --emit-asm`", parsed.json);
+    }
     let resolved = resolve_cli_project(&parsed);
     let mode = if resolved.strict {
         VerifyMode::Strict
@@ -350,6 +353,8 @@ fn cmd_build(args: &[String]) {
         extra_c_files: resolved.extra_c_files,
         link_flags: resolved.link_flags,
         keep_asm_path: parsed.emit_asm,
+        codegen: parsed.codegen,
+        debug: parsed.debug,
     };
     let t0 = Instant::now();
     match crate::compile_to_binary(&resolved.input, &out, &opts) {
@@ -403,6 +408,8 @@ fn cmd_exec(args: &[String], is_test: bool) {
         extra_c_files: resolved.extra_c_files,
         link_flags: resolved.link_flags,
         keep_asm_path: None,
+        codegen: parsed.codegen,
+        debug: parsed.debug,
     };
 
     let report = match crate::compile_to_binary(&resolved.input, &tmp_bin, &opts) {

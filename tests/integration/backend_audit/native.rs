@@ -1,0 +1,113 @@
+//! Native files: optimization and the object cache.
+use super::*;
+
+struct Project {
+    dir: TestDir,
+}
+
+impl Project {
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let project = Project { dir: TestDir(temp_test_dir(name)) };
+        for (file, text) in files {
+            project.write(file, text);
+        }
+        project
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let path = self.dir.0.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        // The cache skips files that change while a build runs.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+        fs::File::options().append(true).open(&path).unwrap().set_modified(old).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_qedc"))
+            .current_dir(&self.dir.0)
+            .env("QED_CACHE_DIR", self.dir.0.join("cache"))
+            .arg("run")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    fn objects(&self) -> usize {
+        let Ok(files) = fs::read_dir(self.dir.0.join("cache/objects")) else { return 0 };
+        files.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "o")).count()
+    }
+}
+
+const MAIN: &str = "extern fn value() -> i32; fn main() { println(value()); }";
+
+#[test]
+fn cached_objects_follow_every_input() {
+    let p = Project::new("object_cache", &[
+        ("main.qed", MAIN),
+        ("src/value.c", "#include \"a.h\"\n#include <limits.h>\nint value(void) { return A; }"),
+        ("src/a.h", "#include \"sub/b.h\"\n#define A (B + 1)"),
+        ("src/sub/b.h", "#define B 1"),
+    ]);
+    let run = || p.run(&["main.qed", "src/value.c"]);
+    assert_eq!(run(), "2");
+    let first = p.objects();
+    assert!(first >= 1);
+    assert_eq!(run(), "2");
+    assert_eq!(p.objects(), first, "an unchanged file was compiled again");
+
+    p.write("src/sub/b.h", "#define B 41");
+    assert_eq!(run(), "42", "stale after a change of a nested header");
+    p.write("src/value.c", "#include \"a.h\"\nint value(void) { return A * 2; }");
+    assert_eq!(run(), "84", "stale after a change of the source");
+    p.write("src/sub/b.h", "#define B 1");
+    assert_eq!(run(), "4");
+    assert_eq!(p.run(&["main.qed", "src/value.c", "--safe"]), "4");
+}
+
+#[test]
+fn a_new_header_can_take_the_place_of_a_system_header() {
+    let p = Project::new("shadowed_header", &[
+        ("main.qed", MAIN),
+        ("value.c", "#include \"limits.h\"\n#ifdef MINE\nint value(void) { return MINE; }\n#else\nint value(void) { return INT_MAX > 0; }\n#endif"),
+    ]);
+    assert_eq!(p.run(&["main.qed", "value.c"]), "1");
+    p.write("limits.h", "#define MINE 7");
+    assert_eq!(p.run(&["main.qed", "value.c"]), "7");
+}
+
+#[test]
+fn files_that_cannot_be_tracked_are_not_cached() {
+    let p = Project::new("untracked", &[
+        ("main.qed", MAIN),
+        ("value.c", "#if __has_include(\"extra.h\")\n#include \"extra.h\"\n#else\n#define V 1\n#endif\nint value(void) { return V; }"),
+    ]);
+    assert_eq!(p.run(&["main.qed", "value.c"]), "1");
+    p.write("extra.h", "#define V 2");
+    assert_eq!(p.run(&["main.qed", "value.c"]), "2");
+    fs::remove_file(p.dir.0.join("extra.h")).unwrap();
+    assert_eq!(p.run(&["main.qed", "value.c"]), "1");
+}
+
+#[test]
+fn native_files_are_optimized_and_errors_name_the_file() {
+    let p = Project::new("native_flags", &[
+        ("main.qed", MAIN),
+        ("value.c", "#ifndef __OPTIMIZE__\n#error not optimized\n#endif\nint value(void) { return 3; }"),
+        ("other file.c", "int other(void) { return 4; }"),
+        ("broken.c", "int broken(void) { return missing_name; }"),
+    ]);
+    assert_eq!(p.run(&["main.qed", "value.c", "other file.c"]), "3");
+    assert_eq!(p.run(&["main.qed", "value.c", "other file.c", "--safe"]), "3");
+    let out = Command::new(env!("CARGO_BIN_EXE_qedc"))
+        .current_dir(&p.dir.0)
+        .env("QED_CACHE_DIR", p.dir.0.join("cache"))
+        .args(["run", "main.qed", "value.c", "broken.c"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("E0502") && text.contains("broken.c") && text.contains("missing_name"), "{text}");
+}

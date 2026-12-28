@@ -1,0 +1,107 @@
+//! The system C compiler: its name and flags on each target.
+use std::process::{Command, Output};
+
+use crate::diagnostics::CompileError;
+
+use super::Target;
+
+/// Semantics that ISO C leaves open or lets the optimizer exploit. All of
+/// them exist in both gcc and clang.
+const C_SEMANTICS: &[&str] = &[
+    "-std=gnu11",
+    "-w",
+    // Integers and pointers wrap.
+    "-fwrapv",
+    "-fno-strict-overflow",
+    // A raw pointer may view memory as any type.
+    "-fno-strict-aliasing",
+    // No fused multiply-add: results equal the assembly backends.
+    "-ffp-contract=off",
+    "-fno-math-errno",
+    // A null dereference faults; it does not erase the checks around it.
+    "-fno-delete-null-pointer-checks",
+];
+
+/// macOS always has clang, whose float casts can saturate like `fcvtzs`.
+const CLANG_ONLY: &[&str] = &["-fno-strict-float-cast-overflow", "-DQED_SAT_F2I", "-fbracket-depth=1024"];
+
+#[derive(Clone, Copy)]
+pub(super) struct Toolchain {
+    pub target: Target,
+    /// Hide symbols and strip the result (`--safe`).
+    pub strip: bool,
+    pub debug: bool,
+    pub optimize: bool,
+}
+
+impl Toolchain {
+    pub fn program(&self) -> &'static str {
+        match self.target {
+            Target::Arm64Macos => "clang",
+            Target::X86_64Linux => "cc",
+            // MinGW-w64/UCRT gcc: assembles Intel syntax into COFF and links PE64.
+            Target::X86_64Windows => "gcc",
+        }
+    }
+
+    /// Flags for every invocation.
+    fn common_flags(&self) -> Vec<&'static str> {
+        let mut flags = Vec::new();
+        if self.target == Target::Arm64Macos {
+            flags.extend(["-arch", "arm64"]);
+        }
+        if self.strip && self.target != Target::X86_64Windows {
+            flags.push("-fvisibility=hidden");
+        }
+        if self.debug {
+            flags.push("-g");
+        }
+        flags
+    }
+
+    pub fn command(&self) -> Command {
+        let mut c = Command::new(self.program());
+        c.args(self.common_flags());
+        c
+    }
+
+    /// Flags for C that qedc generates.
+    pub fn generated_flags(&self) -> Vec<&'static str> {
+        let mut flags = vec![if self.optimize { "-O3" } else { "-O0" }];
+        flags.extend(C_SEMANTICS);
+        if self.target == Target::Arm64Macos {
+            flags.extend(CLANG_ONLY);
+        }
+        flags
+    }
+
+    /// Flags for native files of the user and of the standard library.
+    pub fn native_flags(&self) -> Vec<&'static str> {
+        let mut flags = self.common_flags();
+        flags.extend(["-O2", "-c"]);
+        flags
+    }
+
+    pub fn strip_flags(&self) -> &'static [&'static str] {
+        match self.target {
+            _ if !self.strip => &[],
+            Target::Arm64Macos => &["-Wl,-S,-x"],
+            _ => &["-s"],
+        }
+    }
+
+    pub fn run(&self, mut cmd: Command) -> Result<Output, CompileError> {
+        let output = cmd.output().map_err(|e| {
+            CompileError::new("E0501", "linker", format!("failed to invoke system C compiler/linker: {e}"))
+        })?;
+        if output.status.success() {
+            return Ok(output);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(CompileError::new(
+            "E0502",
+            "linker",
+            format!("linker failed for target {}:\n{}", self.target.name(), stderr),
+        ))
+    }
+}

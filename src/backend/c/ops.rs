@@ -1,0 +1,107 @@
+//! Operators and casts.
+use crate::sema::ir::{TExpr, TExprKind};
+use crate::syntax::ast::{BinOp, Type, UnaryOp};
+
+use super::value::Val;
+use super::CGen;
+
+impl CGen<'_> {
+    pub(super) fn unary(&mut self, op: UnaryOp, expr: &TExpr) -> Val {
+        let v = self.expr(expr);
+        let s = match op {
+            UnaryOp::Neg => format!("(-{})", v.s),
+            UnaryOp::Not => format!("(!{})", v.s),
+            UnaryOp::BitNot if expr.ty == Type::U8 => format!("((u8)~{})", v.s),
+            UnaryOp::BitNot => format!("(~{})", v.s),
+        };
+        Val::text(s, v.volatile)
+    }
+
+    pub(super) fn cast(&mut self, expr: &TExpr, from: &Type, to: &Type) -> Val {
+        let v = self.expr(expr);
+        let is_number = matches!(from, Type::Int | Type::U8 | Type::Bool | Type::Enum(_, _));
+        let s = match (from, to) {
+            _ if from == to => return v,
+            (Type::Float, Type::Int) => format!("qed_f2i({})", v.s),
+            (Type::Float, Type::U8) => format!("((u8)qed_f2i({}))", v.s),
+            (_, Type::Float) => format!("((double){})", v.s),
+            (_, Type::Bool) => format!("({} != 0)", v.s),
+            (_, Type::U8) => format!("((u8)(i64){})", v.s),
+            (_, Type::Int | Type::Enum(_, _)) => format!("((i64){})", v.s),
+            _ if is_number => format!("((void *)(i64){})", v.s),
+            _ => return v,
+        };
+        Val::text(s, v.volatile)
+    }
+
+    /// `&&` and `||`. The right side only runs when it decides the result.
+    fn short_circuit(&mut self, op: BinOp, lhs: &TExpr, rhs: &TExpr) -> Val {
+        let l = self.expr(lhs);
+        let outer = std::mem::take(&mut self.out);
+        let r = self.expr(rhs);
+        let inner = std::mem::replace(&mut self.out, outer);
+        if inner.is_empty() {
+            let c = if op == BinOp::And { "&&" } else { "||" };
+            return Val::text(format!("({} {c} {})", l.s, r.s), l.volatile || r.volatile);
+        }
+        let t = self.spill(&l, &Type::Bool);
+        let not = if op == BinOp::And { "" } else { "!" };
+        self.line(&format!("if ({not}{}) {{", t.s));
+        self.out.push_str(&inner);
+        self.line(&format!("{} = {};\n}}", t.s, r.s));
+        t
+    }
+
+    pub(super) fn binary(&mut self, op: BinOp, lhs: &TExpr, rhs: &TExpr, check_zero: bool) -> Val {
+        if matches!(op, BinOp::And | BinOp::Or) {
+            return self.short_circuit(op, lhs, rhs);
+        }
+        let mut v = self.seq(&[lhs, rhs]);
+        let (mut r, l) = (v.pop().unwrap(), v.pop().unwrap());
+        let volatile = l.volatile || r.volatile;
+        if check_zero && matches!(op, BinOp::Div | BinOp::Mod) && lhs.ty != Type::Float {
+            r = self.to_atom(r, &rhs.ty);
+            self.violation_unless(&format!("{} != 0", r.s), "division by zero");
+        }
+        let (l, r) = (l.s, r.s);
+        if lhs.ty == Type::Str && rhs.ty == Type::Str && matches!(op, BinOp::Eq | BinOp::Neq) {
+            let c = if op == BinOp::Eq { "==" } else { "!=" };
+            return Val::text(format!("(strcmp({l}, {r}) {c} 0)"), true);
+        }
+        let byte = lhs.ty == Type::U8;
+        // Only a divisor of -1 can overflow, and zero is checked above.
+        let safe_divisor = byte || matches!(rhs.kind, TExprKind::IntLit(k) if k != 0 && k != -1);
+        let s = match op {
+            BinOp::Div if !safe_divisor && lhs.ty != Type::Float => format!("qed_div({l}, {r})"),
+            BinOp::Mod if !safe_divisor => format!("qed_mod({l}, {r})"),
+            BinOp::Shl => format!("qed_shl({l}, {r})"),
+            BinOp::Shr => format!("qed_shr({l}, {r})"),
+            _ => format!("({l} {} {r})", operator(op)),
+        };
+        let comparison = matches!(op, BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte);
+        Val::text(if byte && !comparison { format!("((u8){s})") } else { s }, volatile)
+    }
+}
+
+fn operator(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Mod => "%",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        BinOp::Eq => "==",
+        BinOp::Neq => "!=",
+        BinOp::Lt => "<",
+        BinOp::Lte => "<=",
+        BinOp::Gt => ">",
+        BinOp::Gte => ">=",
+        BinOp::And => "&&",
+        BinOp::Or => "||",
+    }
+}

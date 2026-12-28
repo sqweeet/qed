@@ -1,15 +1,16 @@
-mod adapters;
-pub(crate) mod output;
 pub mod arm64;
+pub mod c;
+mod embedded;
+pub mod link;
+mod native;
+pub(crate) mod output;
+mod toolchain;
 pub mod x86_64;
 pub mod x86_64_win;
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use crate::diagnostics::CompileError;
-use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFunction, TStmt};
 use std::collections::HashMap;
+
+use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFunction, TStmt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -58,6 +59,42 @@ impl Target {
             Target::Arm64Macos => "arm64-macos",
             Target::X86_64Linux => "x86_64-linux",
             Target::X86_64Windows => "x86_64-windows",
+        }
+    }
+}
+
+/// Which code generator builds a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Codegen {
+    /// C on the machine's own target, assembly for `--safe` and other targets.
+    #[default]
+    Auto,
+    Asm,
+    C,
+}
+
+impl Codegen {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "asm" => Ok(Codegen::Asm),
+            "c" => Ok(Codegen::C),
+            other => Err(format!("unknown backend '{other}' (supported: c, asm)")),
+        }
+    }
+
+    /// True for C. Hardening lives in the assembly backends, and C for
+    /// another target could not be compiled here.
+    pub fn uses_c(self, target: Target, safe: bool) -> Result<bool, String> {
+        let native = target == Target::host();
+        match self {
+            Codegen::Asm => Ok(false),
+            Codegen::Auto => Ok(native && !safe),
+            Codegen::C if safe => Err("--safe needs the assembly backend; drop --backend c".into()),
+            Codegen::C if !native => Err(format!(
+                "--backend c builds for this machine ({}) only; use --backend asm for {}",
+                Target::host().name(), target.name(),
+            )),
+            Codegen::C => Ok(true),
         }
     }
 }
@@ -239,102 +276,4 @@ pub fn emit_asm(
         Target::X86_64Linux => x86_64::emit_x86_64_linux(program, test_mode, opt_enabled),
         Target::X86_64Windows => x86_64_win::emit_x86_64_windows(program, test_mode, opt_enabled),
     }
-}
-
-pub fn link_binary(
-    entry_path: &Path,
-    asm: &str,
-    target: Target,
-    output_bin: &Path,
-    extra_c_files: &[PathBuf],
-    link_flags: &[String],
-    keep_asm_path: Option<&Path>,
-    strip: bool,
-    native: crate::syntax::loader::NativeModules,
-) -> Result<(), CompileError> {
-    output::check_link_paths(entry_path, extra_c_files, output_bin, keep_asm_path)?;
-    // Give each invocation its own assembler input, even if several builds
-    // export assembly to the same path.
-    let assembly = output::Staged::new(&std::env::temp_dir(), "s", asm.as_bytes())?;
-    if let Some(path) = keep_asm_path {
-        let dir = path.parent().unwrap_or(Path::new("."));
-        output::Staged::new(dir, "s", asm.as_bytes())?.publish(path)?;
-    }
-    let dir = output_bin.parent().unwrap_or(Path::new("."));
-    let ext = if target == Target::X86_64Windows { "exe" } else { "bin" };
-    let binary = output::Staged::new(dir, ext, &[])?;
-    let adapters = adapters::sources(native)?;
-
-    let mut cmd = match target {
-        Target::Arm64Macos => {
-            let mut c = Command::new("clang");
-            c.arg("-arch").arg("arm64");
-            if strip {
-                c.arg("-fvisibility=hidden").arg("-Wl,-S,-x");
-            }
-            c
-        }
-        Target::X86_64Linux => {
-            let mut c = Command::new("cc");
-            if strip {
-                c.arg("-fvisibility=hidden").arg("-s");
-            }
-            c
-        }
-        Target::X86_64Windows => {
-            // MinGW-w64/UCRT gcc: assembles Intel-syntax .s into COFF and links PE64 .exe.
-            // `-lm` is valid on MinGW-w64 (libm is part of the CRT), so link flags pass through.
-            let mut c = Command::new("gcc");
-            if strip {
-                c.arg("-s");
-            }
-            c
-        }
-    };
-
-    cmd.arg(assembly.path());
-    cmd.args(&adapters);
-    for cfile in extra_c_files {
-        cmd.arg(cfile);
-    }
-    cmd.arg("-o").arg(binary.path());
-    // On Linux ELF, library flags like `-lm` must appear AFTER object/source files!
-    let mut has_curl_flag = false;
-    for flag in link_flags {
-        if flag == "-lcurl" {
-            has_curl_flag = true;
-        }
-        cmd.arg(flag);
-    }
-    if native.net && !has_curl_flag {
-        cmd.arg("-lcurl");
-    }
-
-    let output = cmd.output().map_err(|e| {
-        CompileError::new(
-            "E0501",
-            "linker",
-            format!("failed to invoke system C compiler/linker: {}", e),
-        )
-    })?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let err = CompileError::new(
-            "E0502",
-            "linker",
-            format!("linker failed for target {}:\n{}", target.name(), stderr),
-        );
-        if native.net {
-            let hint = match target {
-                Target::Arm64Macos => "std/net needs libcurl development headers and library from the macOS SDK/Xcode Command Line Tools (curl.h + libcurl); install them and retry",
-                Target::X86_64Linux => "std/net needs libcurl development headers and library; install libcurl4-openssl-dev (Debian/Ubuntu) or libcurl-devel (Fedora) and retry",
-                Target::X86_64Windows => "std/net needs MinGW-w64 libcurl headers and library (curl/curl.h + libcurl) available to gcc; install the matching MinGW libcurl package and retry",
-            };
-            return Err(err.with_hint(hint));
-        }
-        return Err(err);
-    }
-
-    binary.publish(output_bin)
 }

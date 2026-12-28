@@ -72,8 +72,10 @@ impl FnChecker<'_> {
     }
 
     /// Runs the value before the target path is read.
-    pub(super) fn settle_value(&mut self, mut value: TExpr, ty: &Type, setup: &mut Vec<TStmt>) -> TExpr {
-        if !has_effects(&value) {
+    pub(super) fn settle_value(&mut self, mut value: TExpr, place: &TExpr, ty: &Type, setup: &mut Vec<TStmt>) -> TExpr {
+        let runs = has_effects(&value);
+        let watched = has_effects(place) && !reads_only_locals(&value);
+        if !(runs && !self.has_fixed_address(place) || watched) {
             return value;
         }
         value.ty = ty.clone();
@@ -82,7 +84,7 @@ impl FnChecker<'_> {
 
     /// True if no memory is read to find the object: a local, or a value
     /// struct nested in one.
-    pub(super) fn has_fixed_address(&self, place: &TExpr) -> bool {
+    fn has_fixed_address(&self, place: &TExpr) -> bool {
         match &place.kind {
             TExprKind::LoadLocal(_) => true,
             TExprKind::FieldLoad { base, field_ty, .. } => {

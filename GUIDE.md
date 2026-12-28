@@ -507,7 +507,7 @@ extern "exit" fn c_exit(code: i32);
 
 - Every QED struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`) occupies an **8-byte slot** in declaration order (`int64_t`, `double`, pointers in C). Do not mirror QED slices (`T[]`) directly in C structs — pass `slice.ptr` and `slice.len` instead.
 - `i32` converts automatically to/from QED `int` (including proper sign extension on return).
-- Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
+- Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. They are compiled with `-O2` and [cached](#native-files-and-the-object-cache). Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
 
 ---
 
@@ -643,12 +643,26 @@ Run with `qedc test [file.qed] [--strict] [--safe]`. Test files do not require a
 - `--strict` — require 100% static proofs (no runtime fallback checks).
 - `--json` — output structured JSON diagnostics / verification report.
 - `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).
-- `--no-opt` — disable the optimization pipeline (constant folding, DCE, copy propagation, inlining, TCO, register allocation, loop rotation, peephole).
+- `--backend c|asm` — code generator. The default is `c`: `qedc` emits C and the system compiler optimizes it with `-O3`. `asm` is qedc's own assembly generator. It is always used for `--safe`, for another `--target` and for `qedc asm`. Both give the same results (see below).
+- `--no-opt` — no QED optimizer passes, and `-O0` with the C backend. The build is the fastest and the code maps directly to the source, which suits a debugger. Tail recursion is not turned into loops.
+- `-g` — debug data with QED file names, lines and variable names for `lldb` or `gdb`. Best together with `--no-opt`. On macOS it also writes `<out>.dSYM`. Needs the C backend.
 - `--safe` — enable binary hardening: Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR constant encoding, rolling-XOR runtime string encryption, internal symbol hiding + linker strip, stack frame zeroing on return, and heap zeroing before `free`.
 - `--safe-seed <u64>` — deterministic PRNG seed for `--safe` builds (implies `--safe`).
-- `--emit-asm <file.s>` — save generated assembly alongside `qedc build`.
+- `--emit-asm <file.s>` — save the assembly of the program alongside `qedc build`. With the C backend this is what the C compiler generated.
 - `-o <path>` — output binary path.
 - `-l<lib>`, `-L<dir>`, `-Wl,<arg>`, `-framework <Name>` — linker flags.
+
+### Code Generation
+
+The meaning of a program does not depend on the backend, the target or the optimization level: integers wrap, shift counts are taken modulo 64, a `float` cast to `int` saturates and turns NaN into 0, operands are evaluated from left to right, floating-point operations are never fused, and a loop without an exit runs forever. A raw pointer may view memory as any type. Reading through an unproven null pointer faults and never removes a check; only a load whose result nobody uses may disappear.
+
+The C backend works with clang and gcc. It uses `clang` on macOS, `cc` on Linux and `gcc` (MinGW-w64) on Windows.
+
+### Native Files and the Object Cache
+
+`.c`, `.m`, `.mm`, `.cc`, `.cpp` and `.cxx` files, and the C parts of the standard library, are compiled with `-O2` in parallel. Other files (`.o`, `.a`, `.s`) go to the linker. Objects are cached in the user's cache directory: `~/Library/Caches/qed` on macOS, `$XDG_CACHE_HOME/qed` or `~/.cache/qed` on Linux, `%LOCALAPPDATA%\qed\cache` on Windows. `QED_CACHE_DIR` selects another place.
+
+An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time. A file that includes headers through macros or `__has_include` is compiled every time, and so is everything while a variable like `CPATH` changes the search path. Objects unused for 30 days are removed. The directory can be deleted at any time.
 
 ---
 

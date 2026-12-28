@@ -162,15 +162,31 @@ fn main(argc: int, argv: *str) -> int {
 }
 "#).unwrap();
     let target = Target::host();
-    for enabled in [false, true] {
-        let (asm, _) = qed::compile_to_asm_with_opt(
-            &entry, target, VerifyMode::Hybrid, false,
-            &OptConfig { enabled }, &ProtectConfig::default(),
-        ).unwrap();
-        qed::backend::link_binary(
-            &entry, &asm.replace("calloc", "qed_mock_alloc"), target, &bin,
-            std::slice::from_ref(&mock), &[], None, false, Default::default(),
-        ).unwrap();
+    for (enabled, c) in [(false, false), (true, false), (false, true), (true, true)] {
+        use qed::backend::link::{link_binary, Generated, LinkJob};
+        let opt = OptConfig { enabled };
+        let code = if c {
+            let (text, _) = qed::compile_to_c(&entry, &BuildOptions { opt, ..Default::default() }).unwrap();
+            Generated::C(text.replace("calloc", "qed_mock_alloc"))
+        } else {
+            let (text, _) = qed::compile_to_asm_with_opt(
+                &entry, target, VerifyMode::Hybrid, false, &opt, &ProtectConfig::default(),
+            ).unwrap();
+            Generated::Assembly(text.replace("calloc", "qed_mock_alloc"))
+        };
+        link_binary(&LinkJob {
+            entry: &entry,
+            code: &code,
+            target,
+            output: &bin,
+            extra_files: std::slice::from_ref(&mock),
+            link_flags: &[],
+            emit_asm: None,
+            strip: false,
+            debug: false,
+            optimize: enabled,
+            modules: Default::default(),
+        }).unwrap();
         // The mock grants only one byte. Case 10 fails on the slice header.
         // Case 11 preserves zero-length semantics and the external C return.
         let output = Command::new(&bin).args(["x"; 10]).output().unwrap();
@@ -179,11 +195,11 @@ fn main(argc: int, argv: *str) -> int {
         for argc in 1..=10 {
             let output = Command::new(&bin).args(vec!["x"; argc - 1]).output().unwrap();
             let reason = if argc <= 4 { "allocation size overflow" } else { "allocation failed" };
-            assert_eq!(output.status.code(), Some(1), "argc={argc} opt={enabled}");
+            assert_eq!(output.status.code(), Some(1), "argc={argc} opt={enabled} c={c}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stdout).trim_end(),
                 format!("RUNTIME CONTRACT VIOLATION: {reason}"),
-                "argc={argc} opt={enabled}"
+                "argc={argc} opt={enabled} c={c}"
             );
         }
     }

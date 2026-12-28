@@ -732,10 +732,8 @@ impl<'a> FnChecker<'a> {
                     ty: elem_ty.clone(),
                     span,
                 };
-                let mut final_val = self.build_assign_value(cur_load, &elem_ty, op, rhs, span)?;
-                if !matches!(tbase.kind, TExprKind::LoadLocal(_)) {
-                    final_val = self.settle_value(final_val, &elem_ty, &mut setup);
-                }
+                let final_val = self.build_assign_value(cur_load, &elem_ty, op, rhs, span)?;
+                let final_val = self.settle_value(final_val, &tbase, &elem_ty, &mut setup);
                 let store = TStmt::StoreIndex {
                     base: tbase,
                     index: tidx,
@@ -764,10 +762,8 @@ impl<'a> FnChecker<'a> {
                     ty: field_ty.clone(),
                     span,
                 };
-                let mut final_val = self.build_assign_value(cur_load, &field_ty, op, rhs, span)?;
-                if !self.has_fixed_address(&tbase) {
-                    final_val = self.settle_value(final_val, &field_ty, &mut setup);
-                }
+                let final_val = self.build_assign_value(cur_load, &field_ty, op, rhs, span)?;
+                let final_val = self.settle_value(final_val, &tbase, &field_ty, &mut setup);
                 let store = TStmt::StoreField {
                     base: tbase,
                     offset,
