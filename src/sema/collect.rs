@@ -656,6 +656,7 @@ fn check_contracts(
             raw_text: c.raw_text.clone(),
             span: c.span,
             runtime_check: false,
+            counter: None,
         });
     }
 
@@ -681,6 +682,7 @@ fn check_contracts(
                 raw_text: c.raw_text.clone(),
                 span: c.span,
                 runtime_check: false,
+                counter: None,
             });
         }
     }

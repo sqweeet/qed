@@ -18,6 +18,7 @@ pub(super) struct Loop<'a> {
     span: Span,
     invariants: &'a [TContract],
     step: Option<&'a TStmt>,
+    body: &'a [TStmt],
     has_break: bool,
     /// Blocks deeper than this belong to the body.
     depth: usize,
@@ -35,7 +36,7 @@ impl<'a> FnVerifier<'a> {
             }
             _ => return Ok(()),
         };
-        let this = Loop { span, invariants, step, has_break: false, depth: self.defers.len() };
+        let this = Loop { span, invariants, step, body, has_break: false, depth: self.defers.len() };
         self.check_invariants(&this, "invariant (entry)", state)?;
 
         let counter = cond.and_then(|cond| induction::nonnegative_counter(self, cond, body, step, state));
@@ -83,6 +84,12 @@ impl<'a> FnVerifier<'a> {
         for (i, inv) in this.invariants.iter().enumerate() {
             let goal = self.contract(inv, state);
             let claim = Claim::Contract { code: "E0403", kind, text: &inv.raw_text };
+            if inv.counter.is_some_and(|slot| !assigns(this.body, slot)) {
+                // `for` runs only if start < end, starts there, and adds one
+                // while the counter is below the end.
+                self.given(state, goal, claim, inv.span, (this.span, Check::Invariant(i)));
+                continue;
+            }
             self.oblige(state, goal, claim, inv.span, (this.span, Check::Invariant(i)))?;
         }
         Ok(())
@@ -185,4 +192,12 @@ impl<'a> FnVerifier<'a> {
             }
         }
     }
+}
+
+fn assigns(body: &[TStmt], target: usize) -> bool {
+    let mut found = false;
+    each_stmt(body, &mut |stmt| {
+        found |= matches!(stmt, TStmt::StoreLocal { slot, .. } if *slot == target);
+    });
+    found
 }

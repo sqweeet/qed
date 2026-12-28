@@ -858,6 +858,7 @@ impl<'a> FnChecker<'a> {
                 raw_text: inv.raw_text.clone(),
                 span: inv.span,
                 runtime_check: false,
+                counter: None,
             });
         }
         Ok(out)
@@ -938,6 +939,7 @@ impl<'a> FnChecker<'a> {
             raw_text: format!("{} >= start && {} <= end", var, var),
             span,
             runtime_check: false,
+            counter: Some(var_slot),
         }];
         tinvs.extend(self.check_invariants(invariants)?);
 
@@ -1177,6 +1179,7 @@ impl<'a> FnChecker<'a> {
             raw_text: "0 <= __for_idx && __for_idx <= __for_len".to_string(),
             span,
             runtime_check: false,
+            counter: Some(idx_slot),
         }];
         tinvs.extend(self.check_invariants(invariants)?);
 

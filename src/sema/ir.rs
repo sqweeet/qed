@@ -85,6 +85,9 @@ pub struct TContract {
     pub raw_text: String,
     pub span: Span,
     pub runtime_check: bool,
+    /// Set only on the range invariant that `for` adds itself: the slot of its
+    /// counter. The loop keeps it true unless the body assigns the counter.
+    pub counter: Option<usize>,
 }
 
 #[derive(Debug, Clone)]

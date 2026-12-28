@@ -137,6 +137,22 @@ impl FnVerifier<'_> {
         Ok(())
     }
 
+    /// Records a goal that holds by the way the compiler built the code.
+    pub(super) fn given(
+        &mut self,
+        state: &mut SymState,
+        goal: Form,
+        claim: Claim,
+        span: Span,
+        site: (Span, Check),
+    ) {
+        if self.exits.is_none() {
+            self.checks.visit(site.0, site.1, true);
+            self.record(&claim, span, ObligationStatus::Proven, None);
+        }
+        state.assume(goal);
+    }
+
     /// Strict mode has to reject any counterexample. Hybrid mode has a runtime
     /// check to fall back on where the counterexample may never happen.
     fn refutes(

@@ -604,3 +604,26 @@ fn definite_violations_of_an_allocation_are_errors() {
         assert_eq!(error.code, "E0405", "{name}: {error}");
     }
 }
+
+#[test]
+fn a_range_loop_keeps_its_counter_in_range() {
+    // The bounds of the range can be anything, even an overflowed product.
+    proves("range_forms", r#"
+fn count(w: int, a: int[]) -> int {
+    let n = 0;
+    for i in 0..w - 1 { if i == 3 { continue; } n += 1; }
+    for i in 1..w * 2 { n += 1; }
+    for i in 0..w / 2 { for j in i..w - 1 { n += 1; } }
+    for i in 0..a.len / 2 { n += a[i]; }
+    return n;
+}
+fn main() { println(count(6, [1, 2, 3, 4])); }
+"#, "30\n");
+    // A body that assigns the counter gives up the guarantee.
+    refuses("range_assigned", "E0403", r#"
+fn main() { let s = 0; for i in 0..10 { s += i; i = i + 100; } println(s); }
+"#);
+    refuses("range_assigned_in_defer", "E0403", r#"
+fn main() { for i in 0..10 { defer i = i + 100; if i == 2 { continue; } } }
+"#);
+}
