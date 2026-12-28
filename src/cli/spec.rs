@@ -95,11 +95,15 @@ let nums = [10, 20, 30];       // int[], nums.len == 3 — auto-freed on scope e
 let buf = make float[16];      // zeroed float[], buf.ptr is *float for C FFI — auto-freed!
 let raw = new u8[64];          // raw *u8 (1-byte elements, calloc) — auto-freed!
 let moved = move nums;         // transfers ownership (using `nums` after move is E0406!)
+let node = move list.head;     // takes the value of an `own` field and leaves null there
 ```
 - **Zero-GC Lexical Ownership (RAII):** heap values (`T[]`, `new T[n]`, `new Struct`) are automatically freed on every scope exit, early `return`, `break`, and `continue` (no manual `free()` needed; manual `free()` is still supported and statically checked!).
 - **Borrow by default, `own` to consume:** function params borrow by default; mark `fn take(own x: int[])` to transfer ownership.
 - **Struct field ownership (`own` vs raw `*T`):** `T[]` slice fields and `own field: *T` / `own field: str` fields are **owning** — QED recursively auto-drops them on struct destruction AND drops the old value whenever overwritten (`s.field = new_val`). Plain `field: *T` or `field: str` (without `own`) is non-owning. Functions storing a param into an owning struct field or pointer array (`Vec.push`) automatically consume/transfer ownership.
-- **String semantics:** `str == str` compares string contents (`strcmp`); `str == null` / `str != null` compare pointers safely. `f"..."`, `a + b`, `str.concat`, `str.slice`, `str.trim` produce heap-owned strings (auto-freed via RAII); storing a static `"lit"` into an `own str` field is `E0406`.
+- **String semantics:** `str == str` compares string contents (`strcmp`); `str == null` / `str != null` compare pointers safely. `f"..."`, `a + b`, `str.concat`, `str.slice`, `str.trim` produce heap-owned strings (auto-freed via RAII). A literal or borrowed string is copied where an owner needs it (`own str` field or parameter, enum payload, `str[]` element); a function that returns a built string on some path always returns an owned one.
+- **Borrows are tracked without annotations** through calls, fields, enums, loops and element reads: a value read from an owner (`b.data`, `v.get(i)`, `larger(x, y)`) cannot be used after that owner frees, replaces or moves it (`E0406`). An enum with a borrowed payload is a borrow and is not dropped. Temporaries and ignored results are freed.
+- **Linked structures:** use `own next: *Node`; push with `next: move self.head`, pop with `let n = move self.head; self.head = move n.next;`. Dropping a long list does not recurse.
+- **Not freed:** an owned value stored in a plain `*T`/`str` field or in a `*T[]` element. Mark the field `own`.
 - **`defer <stmt>` / `defer { ... }`:** deterministic LIFO cleanup for OS/C resources (`defer fclose(f);`).
 - **`arena [name] { ... }`:** lexically scoped O(1) bump-pointer region allocator (auto-grows in 64KB chunks, freed in bulk on exit; returning or escaping an arena pointer is `E0408`).
 - **Static Memory Safety Proofs:** Use-After-Free / Use-After-Move (`E0406`), Double-Free / Free-of-Arena (`E0407`), Arena Escape (`E0408`). Under `--safe`, dropped slices/structs/arenas are zeroed before `free`.
