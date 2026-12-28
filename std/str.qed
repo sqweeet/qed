@@ -2,7 +2,8 @@
 //
 // `str` is a pointer to zero-terminated bytes without a stored length, so
 // `s.len` walks the whole text. Every function here walks its input once at
-// most. Offsets are byte offsets. Case and whitespace rules cover ASCII only
+// most. A loop that cuts a large text at its own offsets needs a StrBuf, which
+// knows its length. Offsets are byte offsets. Case and whitespace rules cover ASCII only
 // and copy all other UTF-8 bytes unchanged. Returned strings are owned.
 
 import std.result { Result };
@@ -18,9 +19,6 @@ extern fn memcmp(a: ptr, b: ptr, n: int) -> i32;
 extern fn memchr(p: ptr, byte: i32, n: int) -> ptr;
 extern fn strchr(s: str, byte: i32) -> ptr;
 extern fn strstr(haystack: str, needle: str) -> ptr;
-// Bytes of s[from, to) before the terminator, or -1 when s ends before `from`.
-extern "qed_str_piece" fn c_piece(s: str, from: int, to: int) -> int
-    ensures result >= -1 && result <= to - from;
 extern fn atoll(s: str) -> int;
 extern fn atof(s: str) -> float;
 extern fn strtod(s: str, end: ptr) -> float;
@@ -176,9 +174,8 @@ fn find(s: str, needle: str) -> int
     return search(s, 0, needle);
 }
 
-// Like find, but starts at offset `from`. A `from` past the end gives -1. The
-// cost depends on the distance to the match, so a loop over all matches is
-// linear.
+// Like find, but starts at offset `from`. A `from` past the end gives -1. That
+// takes a look at every byte before `from`, see slice.
 fn find_from(s: str, needle: str, from: int) -> int
     ensures result >= -1
 {
@@ -186,7 +183,7 @@ fn find_from(s: str, needle: str, from: int) -> int
     if start < 0 {
         start = 0;
     }
-    if c_piece(s, start, start) < 0 {
+    if next_byte(s, 0, start, 0) < start {
         return -1;
     }
     return search(s, start, needle);
@@ -246,7 +243,9 @@ fn concat(a: str, b: str) -> str {
 }
 
 // Copies the bytes [start, end), clamped to the string: a start past the end
-// gives "". Cutting a text into pieces in any order reads it once.
+// gives "". Only the bytes before `end` can tell whether the text gets that far,
+// so the cost grows with `end`. Do not remember the answer for the next call:
+// the same address may hold a shorter text by then.
 fn slice(s: str, start: int, end: int) -> str {
     let lo = start;
     if lo < 0 {
@@ -259,11 +258,11 @@ fn slice(s: str, start: int, end: int) -> str {
     if hi <= lo {
         return copy_bytes(s, 0, 0);
     }
-    let n = c_piece(s, lo, hi);
-    if n <= 0 {
+    let stop = next_byte(s, 0, hi, 0);
+    if stop <= lo {
         return copy_bytes(s, 0, 0);
     }
-    return copy_bytes(s, lo, n);
+    return copy_bytes(s, lo, stop - lo);
 }
 
 // First and last offsets of s without surrounding spaces.

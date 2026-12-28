@@ -18,15 +18,18 @@ fn main() -> int {
         "el lo he []\n[] [] [] []\nhello []\nПр ивет\n56789 [] [] 1000\n");
 }
 
-/// audit app-speed/strlen-quadratic-text: str.slice measured the whole text on
-/// every call, so 4 MB of lines took 10 s and this input would take minutes.
+/// audit app-speed/strlen-quadratic-text: str.slice reads the text up to its end
+/// offset, so 4 MB of lines took 10 s. A StrBuf knows its length.
 #[test]
 fn test_cutting_a_large_text_into_lines_is_linear() {
     let src = r#"import std.str as s;
 import std.vec { Vec };
+import std.strbuf { new_strbuf };
 fn at(v: *Vec<str>, i: int) -> str { assert(i >= 0 && i < v.len); return f"{v.get(i)}"; }
 fn main() -> int {
     let text = s.repeat("some words, 12345\n", 700000);
+    let known = new_strbuf();
+    known.append(text);
     let p = text as *u8;
     let n = text.len;
     let start = 0;
@@ -34,7 +37,7 @@ fn main() -> int {
     let bytes = 0;
     for i in 0..n {
         if p[i] == ('\n' as u8) {
-            let line = s.slice(text, start, i);
+            let line = known.slice(start, i);
             bytes += line.len;
             cut += 1;
             start = i + 1;
@@ -53,7 +56,6 @@ fn main() -> int {
         "700000 11900000\n700000 some words, 12345 700001 12345\nsome words\n9800000 700000\n");
     assert!(start.elapsed().as_secs() < 60, "text processing is quadratic: {:?}", start.elapsed());
 }
-
 /// slice looked for the end of the text only near the start of the piece, so
 /// slice(short, 4000, 8000) copied memory behind the text or crashed.
 #[test]
@@ -70,6 +72,11 @@ fn main() -> int {
             b.append_slice(text, n + past, n + past + 8000);
             let piece = s.slice(text, n + past, n + past + 8000);
             if piece.len != 0 || b.len != 0 { bad += 1; }
+            let known = new_strbuf();
+            known.append(text);
+            let rest = known.slice(n + past, n + past + 8000);
+            if rest.len != 0 { bad += 1; }
+            if past > 0 && known.find("x", n + past) != -1 { bad += 1; }
             if past > 0 && s.find_from(text, "x", n + past) != -1 { bad += 1; }
         }
         println(n, bad, s.slice(text, n - 1, n + 9000), s.find_from(text, "", n));
@@ -82,8 +89,35 @@ fn main() -> int {
 0 0  0\n5 0 x 5\n1023 0 x 1023\n1024 0 x 1024\n1025 0 x 1025\n5000 0 x 5000\n70000 0 x 70000\n100000\n");
 }
 
-/// Texts come and go at the same addresses here, so nothing remembered about
-/// the last one may leak into the next.
+/// The short text often gets the address of the long one that was just freed.
+/// A slice that remembers the long one reads behind the short one.
+#[test]
+fn test_slice_does_not_trust_a_freed_text() {
+    let src = r#"import std.str as s;
+fn piece(n: int, at: int) -> int {
+    let text = s.repeat("x", n);
+    let found = s.find_from(text, "x", at);
+    let part = s.slice(text, at, at + 10);
+    if found >= 0 { return part.len + 100; }
+    return part.len;
+}
+fn main() -> int {
+    let bad = 0;
+    for round in 0..20 {
+        for small in [3000, 9000, 30000, 100000, 300000, 700000] {
+            for big in [small + 1500, small * 2, 4000000] {
+                if piece(big, big - 20) != 110 { bad += 1; }
+                if piece(small, big - 20) != 0 { bad += 1; }
+            }
+        }
+    }
+    println("bad", bad);
+    return 0;
+}
+"#;
+    assert_eq!(run_std("str_freed", src), "bad 0\n");
+}
+
 #[test]
 fn test_str_pieces_agree_with_a_plain_loop() {
     let src = r#"import std.str as s;
@@ -111,12 +145,15 @@ fn main() -> int {
             let joined = new_strbuf();
             joined.append_slice(text, a, b);
             let same = joined.to_str();
-            if got != want || same != want { bad += 1; }
+            let known = new_strbuf();
+            known.append(text);
+            let part = known.slice(a, b);
+            if got != want || same != want || part != want { bad += 1; }
             let at = a;
             if at < 0 { at = 0; }
             while at + 1 < n && (p[at] != ('a' as u8) || p[at + 1] != ('b' as u8)) { at += 1; }
             if at + 1 >= n { at = -1; }
-            if s.find_from(text, "ab", a) != at { bad += 1; }
+            if s.find_from(text, "ab", a) != at || known.find("ab", a) != at { bad += 1; }
         }
     }
     println("bad", bad);
@@ -126,24 +163,28 @@ fn main() -> int {
     assert_eq!(run_std("str_pieces", src), "bad 0\n");
 }
 
-/// find_from measured the text on every call: 220 000 matches in 4 MB took 14 s.
+/// str.find_from reads the text before its offset: 220 000 matches in 4 MB took
+/// 14 s. StrBuf.find starts at the offset.
 #[test]
 fn test_finding_every_match_is_linear() {
     let src = r#"import std.str as s;
-fn count(text: str, needle: str) -> int {
+import std.strbuf { StrBuf, new_strbuf };
+fn count(text: *StrBuf, needle: str) -> int {
     let hits = 0;
-    let at = s.find_from(text, needle, 0);
-    while at >= 0 { hits += 1; at = s.find_from(text, needle, at + 1); }
+    let at = text.find(needle, 0);
+    while at >= 0 { hits += 1; at = text.find(needle, at + 1); }
     return hits;
 }
 fn main() -> int {
-    let text = s.repeat("some words, 12345\n", 500000);
+    let text = new_strbuf();
+    text.append(s.repeat("some words, 12345\n", 500000));
+    println(text.find("", 3), text.find("", 9000000), text.find("", 9000001), text.find("345\nq", 0), new_strbuf().find("a", 0));
     println(count(text, ","), count(text, "words"), count(text, "~"));
     return 0;
 }
 "#;
     let start = std::time::Instant::now();
-    assert_eq!(run_std("str_find_loop", src), "500000 500000 0\n");
+    assert_eq!(run_std("str_find_loop", src), "3 9000000 -1 -1 -1\n500000 500000 0\n");
     assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
