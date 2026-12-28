@@ -260,8 +260,8 @@ impl FnVerifier<'_> {
                     Form::and(a.negate(), b.negate()),
                 );
                 match op {
-                    BinOp::Eq => same,
-                    BinOp::Neq => same.negate(),
+                    BinOp::Eq => same.bounded(),
+                    BinOp::Neq => same.negate().bounded(),
                     _ => Form::Opaque,
                 }
             }

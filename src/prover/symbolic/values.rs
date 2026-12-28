@@ -13,6 +13,9 @@ pub(super) const MAX_BYTES: i128 = 1 << 47;
 
 /// Pointer fields of a parameter are followed this deep before the body runs.
 const PARAM_DEPTH: usize = 2;
+/// And not beyond this many objects: with twenty pointers in each struct even
+/// two steps lead to thousands.
+const PARAM_OBJECTS: usize = 200;
 
 impl FnVerifier<'_> {
     pub(super) fn symbol(&mut self, name: String, range: (i128, i128), origin: Origin) -> LinExpr {
@@ -62,7 +65,12 @@ impl FnVerifier<'_> {
         origin: Origin,
     ) -> SymVal {
         let (target, inline) = match ty {
-            Type::Pointer(inner) if depth <= PARAM_DEPTH => (&**inner, false),
+            Type::Pointer(inner) if depth == 0 => (&**inner, false),
+            Type::Pointer(inner)
+                if depth <= PARAM_DEPTH && self.entry_objects.len() < PARAM_OBJECTS =>
+            {
+                (&**inner, false)
+            }
             _ => (ty, true),
         };
         let Some(id) = self.world.struct_id(target) else {

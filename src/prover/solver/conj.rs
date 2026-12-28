@@ -13,18 +13,29 @@ pub(super) enum Verdict {
     Unknown,
 }
 
+static CONTRADICTION: Form = Form::False;
+
 /// Drops formulas until the rest expands to at most `MAX_CLAUSES` clauses. The
-/// first one, the negated goal, always stays. The flag says that nothing was
-/// dropped; otherwise only a contradiction means anything.
+/// first one, the negated goal, stays unless it is too large alone. The flag
+/// says that nothing was dropped; otherwise only a contradiction means anything.
 pub(super) fn affordable<'a>(forms: &[&'a Form]) -> (Vec<&'a Form>, bool) {
     let counts: Vec<usize> = forms.iter().map(|f| count_clauses(f)).collect();
+    if counts.contains(&0) {
+        // `x > 0 && false` has no alternative left. The product below would be
+        // zero as well, and the others would be expanded without any limit.
+        return (vec![&CONTRADICTION], true);
+    }
     if counts.iter().fold(1usize, |n, &c| n.saturating_mul(c)) <= MAX_CLAUSES {
         return (forms.to_vec(), true);
     }
     // Plain facts cost nothing. Of the alternatives, the latest joins say the
     // most about the current values.
-    let mut keep: Vec<bool> = counts.iter().enumerate().map(|(i, &c)| i == 0 || c <= 1).collect();
-    let mut total = counts.first().copied().unwrap_or(1);
+    let mut keep: Vec<bool> = counts.iter().map(|&c| c == 1).collect();
+    let mut total = 1usize;
+    if counts[0] <= MAX_CLAUSES {
+        total = counts[0];
+        keep[0] = true;
+    }
     for i in (1..forms.len()).rev().filter(|&i| counts[i] > 1) {
         if total.saturating_mul(counts[i]) > MAX_CLAUSES {
             break;

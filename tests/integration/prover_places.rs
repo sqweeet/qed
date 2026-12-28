@@ -1,6 +1,7 @@
 //! Which place in memory an expression means: receivers, inline elements, and
 //! slices that a later part of the same expression replaces.
-use super::prover_audit::{proves, refuses, runs, traps};
+use super::prover_audit::{proves, refuses, runs, traps, verify};
+use super::VerifyMode;
 
 /// The array of the tests below. The prover followed only one name of a struct,
 /// so that 1000000 was a proven index of it.
@@ -197,4 +198,43 @@ fn main() { f(9223372036854775807, make int[10]); }
 ";
     refuses("counter_overflow", "E0405", wraps);
     traps("counter_overflow", wraps, "0\n");
+}
+
+/// Conditions that once took minutes or gigabytes. The work is limited by
+/// counts and not by time, so the test only has to end.
+#[test]
+fn large_conditions_cost_little() {
+    let list = |n: usize, item: &dyn Fn(usize) -> String, sep: &str| {
+        (0..n).map(item).collect::<Vec<_>>().join(sep)
+    };
+    let never = format!("
+const DEBUG: bool = false;
+fn f(x: int, y: int) -> int {{
+    {}
+    if DEBUG && (x > y || x < 3) {{ println(x); }}
+    return x;
+}}
+fn main() {{ println(f(100, 1)); }}
+", list(40, &|i| format!("if x == {} {{ return {i}; }}", i * 3), "\n"));
+    let chain = format!("
+fn f(x: int) -> bool {{ let p = x > 0; {} if p {{ return x > 3; }} return p; }}
+fn main() {{ println(f(3)); }}
+", list(40, &|i| format!("p = p == (x > {i});"), " "));
+    let wide = format!("
+fn f(x: int, y: int) -> int {{
+    if {} {{ return 2; }}
+    if {} {{ return 1; }}
+    return 0;
+}}
+fn main() {{ println(f(1, 2)); }}
+", list(12, &|i| format!("(x != {i} || y != {i})"), " && "), list(40, &|i| format!("(x == {i} && y == {i})"), " || "));
+    let pointers = format!("
+struct A {{ {} x: int; }}
+fn f(a: *A, b: *A, c: *A) {{ a.x = 1; b.x = 2; c.x = 3; }}
+fn g(a: *A, b: *A) {{ f(a, b, a); }}
+fn main() {{ println(1); }}
+", list(20, &|i| format!("p{i}: *A;"), " "));
+    for source in [never, chain, wide, pointers] {
+        verify(&source, VerifyMode::Hybrid).unwrap_or_else(|e| panic!("{e}"));
+    }
 }

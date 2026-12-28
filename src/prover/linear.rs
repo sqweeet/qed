@@ -229,6 +229,22 @@ impl Form {
         }
     }
 
+    /// The formula, or `Opaque` if it has grown too large. Comparing two boolean
+    /// values repeats both of them, so a chain of such comparisons doubles in
+    /// size with every step.
+    pub fn bounded(self) -> Form {
+        fn fits(form: &Form, left: &mut usize) -> bool {
+            *left > 0 && {
+                *left -= 1;
+                match form {
+                    Form::And(a, b) | Form::Or(a, b) => fits(a, left) && fits(b, left),
+                    _ => true,
+                }
+            }
+        }
+        if fits(&self, &mut 2048) { self } else { Form::Opaque }
+    }
+
     pub fn has_opaque(&self) -> bool {
         match self {
             Form::Opaque => true,

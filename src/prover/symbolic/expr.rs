@@ -158,7 +158,7 @@ impl<'a> FnVerifier<'a> {
                 Form::True if !is_and => left,
                 _ => {
                     let right = self.eval(rhs, state)?.form();
-                    if is_and { Form::and(left, right) } else { Form::or(left, right) }
+                    if is_and { Form::and(left, right) } else { Form::or(left, right) }.bounded()
                 }
             });
         }
@@ -173,10 +173,10 @@ impl<'a> FnVerifier<'a> {
         };
         if is_and {
             self.join(state, &left, run, skip);
-            Ok(Form::and(left, right))
+            Ok(Form::and(left, right).bounded())
         } else {
             self.join(state, &left, skip, run);
-            Ok(Form::or(left, right))
+            Ok(Form::or(left, right).bounded())
         }
     }
 
