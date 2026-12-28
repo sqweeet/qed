@@ -23,9 +23,10 @@ pub struct ProofObligation {
 #[derive(Debug, Clone)]
 pub struct VerificationReport {
     pub obligations: Vec<ProofObligation>,
-    /// Reads and writes through raw pointers whose allocation is not known,
-    /// by function and source position. Nothing checks them.
-    pub raw_accesses: HashSet<(String, usize)>,
+    /// Reads and writes through raw pointers whose allocation is not known:
+    /// function, position in the source, and whether it writes. Nothing checks
+    /// them, so the report has to say how many there are.
+    pub raw_accesses: HashSet<(String, usize, usize, bool)>,
 }
 
 impl VerificationReport {
@@ -57,6 +58,15 @@ impl VerificationReport {
             .count()
     }
 
+    /// The number of unchecked accesses for the end of a summary, if any.
+    pub fn unchecked_note(&self) -> String {
+        match self.raw_accesses.len() {
+            0 => String::new(),
+            1 => ", 1 unchecked raw access".into(),
+            n => format!(", {n} unchecked raw accesses"),
+        }
+    }
+
     pub fn format_text(&self, title: &str) -> String {
         let mut out = String::new();
         out.push_str(&format!("Q.E.D. Verification Report ({}):\n", title));
@@ -83,10 +93,11 @@ impl VerificationReport {
             "FAILED"
         };
         out.push_str(&format!(
-            "Summary: {} proven, {} runtime-checked, {} disproven — {}\n",
+            "Summary: {} proven, {} runtime-checked, {} disproven{} — {}\n",
             self.proven_count(),
             self.runtime_count(),
             self.disproven_count(),
+            self.unchecked_note(),
             status_tail
         ));
         out
@@ -125,11 +136,12 @@ impl VerificationReport {
             })
             .collect();
         format!(
-            "{{\"ok\":{},\"proven\":{},\"runtime_checked\":{},\"disproven\":{},\"obligations\":[{}]}}",
+            "{{\"ok\":{},\"proven\":{},\"runtime_checked\":{},\"disproven\":{},\"unchecked_raw_accesses\":{},\"obligations\":[{}]}}",
             self.disproven_count() == 0,
             self.proven_count(),
             self.runtime_count(),
             self.disproven_count(),
+            self.raw_accesses.len(),
             items.join(",")
         )
     }

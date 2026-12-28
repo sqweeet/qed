@@ -20,11 +20,14 @@ impl FnVerifier<'_> {
     ) -> Result<(), CompileError> {
         self.check_not_null(base, site.0)?;
         if self.in_contract {
+            if !is_slice {
+                self.count_raw(site);
+            }
             return Ok(());
         }
         let index = self.settle(index);
         if !is_slice {
-            return self.raw_access(state, base, index, elem, site.0);
+            return self.raw_access(state, base, index, elem, site);
         }
         let goal = match (base, index) {
             (SymVal::Slice(len), Some(index)) => {
@@ -44,11 +47,12 @@ impl FnVerifier<'_> {
         base: &SymVal,
         index: Option<LinExpr>,
         elem: &Type,
-        span: Span,
+        site: (Span, Check),
     ) -> Result<(), CompileError> {
         if self.exits.is_some() {
             return Ok(());
         }
+        let span = site.0;
         let stride = self.elem_bytes(elem);
         if let (SymVal::Raw { bytes, exact }, Some(index)) = (base, index) {
             let end = index.scale(stride).and_then(|start| start.offset(stride));
@@ -67,7 +71,12 @@ impl FnVerifier<'_> {
                     .with_hint("keep the index in 0..n for `new T[n]`, or use a slice `new [T; n]`"));
             }
         }
-        self.report.raw_accesses.insert((self.func.key.clone(), span.start));
+        self.count_raw(site);
         Ok(())
+    }
+
+    fn count_raw(&mut self, (span, check): (Span, Check)) {
+        let writes = check == Check::Store;
+        self.report.raw_accesses.insert((self.func.key.clone(), span.start, span.end, writes));
     }
 }

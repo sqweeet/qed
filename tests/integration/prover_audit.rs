@@ -553,3 +553,54 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn raw_accesses_are_proven_or_counted() {
+    let unchecked = |source: &str| {
+        let report = verify(source, VerifyMode::Strict).unwrap_or_else(|e| panic!("{e}"));
+        (report.raw_accesses.len(), report.to_json(), report.format_text("main.qed"))
+    };
+    let (count, json, text) = unchecked(r#"
+fn main() {
+    let n = 5;
+    let p = new int[n];
+    for i in 0..n { p[i] = i; }
+    let bytes = p as *u8;
+    bytes[39] = 1 as u8;
+    println(p[0], p[n - 1]);
+}
+"#);
+    assert_eq!(count, 0, "{text}");
+    assert!(json.contains("\"unchecked_raw_accesses\":0"), "{json}");
+    assert!(text.ends_with("0 disproven — Q.E.D.\n"), "{text}");
+
+    // Nothing here says how large the allocations are. An update reads and
+    // writes.
+    let (count, json, text) = unchecked(r#"
+struct S { p: *int; }
+fn get(p: *int, i: int) -> int { return p[i]; }
+fn add(s: *S) { s.p[1] += 1; }
+fn last(names: *str, n: int) -> str { return names[n]; }
+fn main() { println("ok"); }
+"#);
+    assert_eq!(count, 4, "{text}");
+    assert!(json.contains("\"unchecked_raw_accesses\":4"), "{json}");
+    assert!(text.ends_with("0 disproven, 4 unchecked raw accesses — Q.E.D.\n"), "{text}");
+}
+
+#[test]
+fn definite_violations_of_an_allocation_are_errors() {
+    for (name, body) in [
+        ("raw_end", "let p = new int[4]; p[4] = 1;"),
+        ("raw_negative", "let p = new int[4]; println(p[-1]);"),
+        ("raw_loop", "let p = new int[4]; for i in 0..3 { p[i + 4] = i; }"),
+        ("raw_bytes", "let p = new u8[8]; let q = p as *int; q[1] = 5;"),
+        ("raw_slice", "let a = make int[3]; let p = a.ptr; println(p[3]);"),
+        ("raw_smaller", "let p = new int[9]; if p != null { p = new int[2]; } p[2] = 1;"),
+    ] {
+        let source = format!("fn main() {{ {body} }}");
+        refuses(name, "E0405", &source);
+        let error = verify(&source, VerifyMode::Hybrid).expect_err(name);
+        assert_eq!(error.code, "E0405", "{name}: {error}");
+    }
+}
