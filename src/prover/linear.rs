@@ -44,6 +44,9 @@ impl Rat {
     }
 
     pub fn add(self, o: Self) -> Option<Self> {
+        if self.den == 1 && o.den == 1 {
+            return Some(Self { num: self.num.checked_add(o.num)?, den: 1 });
+        }
         let num = self
             .num
             .checked_mul(o.den)?
@@ -53,6 +56,9 @@ impl Rat {
     }
 
     pub fn mul(self, o: Self) -> Option<Self> {
+        if self.den == 1 && o.den == 1 {
+            return Some(Self { num: self.num.checked_mul(o.num)?, den: 1 });
+        }
         Self::new(self.num.checked_mul(o.num)?, self.den.checked_mul(o.den)?)
     }
 
@@ -97,76 +103,69 @@ fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
     a
 }
 
-/// Linear integer expression: `constant + sum(coeff * var)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Linear integer expression: `constant + sum(coeff * var)`. The terms are
+/// sorted by variable and never have a zero coefficient.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LinExpr {
     pub constant: i128,
-    pub terms: BTreeMap<usize, i128>,
+    pub terms: Vec<(usize, i128)>,
 }
 
 impl LinExpr {
     pub fn constant(c: i128) -> Self {
-        Self {
-            constant: c,
-            terms: BTreeMap::new(),
-        }
+        Self { constant: c, terms: Vec::new() }
     }
 
     pub fn var(v: usize) -> Self {
-        let mut terms = BTreeMap::new();
-        terms.insert(v, 1);
-        Self { constant: 0, terms }
+        Self { constant: 0, terms: vec![(v, 1)] }
     }
 
     pub fn add(&self, o: &Self) -> Option<Self> {
-        let constant = self.constant.checked_add(o.constant)?;
-        let mut terms = self.terms.clone();
-        for (&v, &c) in &o.terms {
-            let new_c = terms.get(&v).copied().unwrap_or(0).checked_add(c)?;
-            if new_c == 0 {
-                terms.remove(&v);
-            } else {
-                terms.insert(v, new_c);
-            }
-        }
-        Some(Self { constant, terms })
+        self.add_scaled(o, 1)
     }
 
     pub fn sub(&self, o: &Self) -> Option<Self> {
-        let neg = o.scale(-1)?;
-        self.add(&neg)
+        self.add_scaled(o, -1)
     }
 
-    pub fn scale(&self, factor: i128) -> Option<Self> {
-        if factor == 0 {
-            return Some(Self::constant(0));
-        }
-        let constant = self.constant.checked_mul(factor)?;
-        let mut terms = BTreeMap::new();
-        for (&v, &c) in &self.terms {
-            let nc = c.checked_mul(factor)?;
-            if nc != 0 {
-                terms.insert(v, nc);
+    /// `self + o * factor`
+    pub fn add_scaled(&self, o: &Self, factor: i128) -> Option<Self> {
+        let constant = self.constant.checked_add(o.constant.checked_mul(factor)?)?;
+        let mut terms = Vec::with_capacity(self.terms.len() + o.terms.len());
+        let mut mine = self.terms.iter().copied().peekable();
+        for &(v, c) in &o.terms {
+            while let Some(t) = mine.next_if(|t| t.0 < v) {
+                terms.push(t);
+            }
+            let mut c = c.checked_mul(factor)?;
+            if let Some(t) = mine.next_if(|t| t.0 == v) {
+                c = c.checked_add(t.1)?;
+            }
+            if c != 0 {
+                terms.push((v, c));
             }
         }
+        terms.extend(mine);
         Some(Self { constant, terms })
     }
 
+    pub fn scale(&self, factor: i128) -> Option<Self> {
+        Self::constant(0).add_scaled(self, factor)
+    }
+
+    pub fn offset(&self, by: i128) -> Option<Self> {
+        Some(Self { constant: self.constant.checked_add(by)?, terms: self.terms.clone() })
+    }
+
     pub fn as_const(&self) -> Option<i128> {
-        if self.terms.is_empty() {
-            Some(self.constant)
-        } else {
-            None
-        }
+        self.terms.is_empty().then_some(self.constant)
     }
 
     pub fn eval(&self, model: &BTreeMap<usize, i64>) -> Option<i128> {
-        let mut sum = self.constant;
-        for (&v, &c) in &self.terms {
-            let val = *model.get(&v).unwrap_or(&0) as i128;
-            sum = sum.checked_add(c.checked_mul(val)?)?;
-        }
-        Some(sum)
+        self.terms.iter().try_fold(self.constant, |sum, &(v, c)| {
+            let value = *model.get(&v).unwrap_or(&0);
+            sum.checked_add(c.checked_mul(value.into())?)
+        })
     }
 }
 
@@ -187,18 +186,45 @@ pub enum Form {
 }
 
 impl Form {
+    pub fn and(a: Form, b: Form) -> Form {
+        Form::And(Box::new(a), Box::new(b))
+    }
+
+    pub fn or(a: Form, b: Form) -> Form {
+        Form::Or(Box::new(a), Box::new(b))
+    }
+
+    /// `a <= b`
+    pub fn le(a: &LinExpr, b: &LinExpr) -> Form {
+        a.sub(b).map_or(Form::Opaque, |expr| Form::Le(LinIneq { expr }))
+    }
+
+    /// `a < b`
+    pub fn lt(a: &LinExpr, b: &LinExpr) -> Form {
+        a.sub(b).and_then(|d| d.offset(1)).map_or(Form::Opaque, |expr| Form::Le(LinIneq { expr }))
+    }
+
+    /// `a == b`
+    pub fn eq(a: &LinExpr, b: &LinExpr) -> Form {
+        Form::and(Form::le(a, b), Form::le(b, a))
+    }
+
+    /// `a != b`
+    pub fn ne(a: &LinExpr, b: &LinExpr) -> Form {
+        Form::or(Form::lt(a, b), Form::lt(b, a))
+    }
+
+    pub fn non_negative(e: &LinExpr) -> Form {
+        Form::le(&LinExpr::constant(0), e)
+    }
+
     pub fn negate(&self) -> Form {
         match self {
             Form::True => Form::False,
             Form::False => Form::True,
-            Form::Le(ineq) => ineq
-                .expr
-                .scale(-1)
-                .and_then(|e| e.add(&LinExpr::constant(1)))
-                .map(|expr| Form::Le(LinIneq { expr }))
-                .unwrap_or(Form::Opaque),
-            Form::And(a, b) => Form::Or(Box::new(a.negate()), Box::new(b.negate())),
-            Form::Or(a, b) => Form::And(Box::new(a.negate()), Box::new(b.negate())),
+            Form::Le(row) => Form::lt(&LinExpr::constant(0), &row.expr),
+            Form::And(a, b) => Form::or(a.negate(), b.negate()),
+            Form::Or(a, b) => Form::and(a.negate(), b.negate()),
             Form::Opaque => Form::Opaque,
         }
     }
@@ -212,93 +238,12 @@ impl Form {
     }
 }
 
-pub fn lin_neq_zero(e: &LinExpr) -> Form {
-    let neg = e.scale(-1);
-    match (
-        e.add(&LinExpr::constant(1)),
-        neg.and_then(|n| n.add(&LinExpr::constant(1))),
-    ) {
-        (Some(d1), Some(d2)) => Form::Or(
-            Box::new(Form::Le(LinIneq { expr: d1 })),
-            Box::new(Form::Le(LinIneq { expr: d2 })),
-        ),
-        _ => Form::Opaque,
-    }
-}
-
-pub fn lin_eq_zero(e: &LinExpr) -> Form {
-    match e.scale(-1) {
-        Some(neg) => Form::And(
-            Box::new(Form::Le(LinIneq { expr: e.clone() })),
-            Box::new(Form::Le(LinIneq { expr: neg })),
-        ),
-        None => Form::Opaque,
-    }
-}
-
-/// The number of clauses `to_dnf` would produce, or `None` past the limit.
-/// Counting first avoids expanding most of a formula only to give up on it.
-fn count_clauses(form: &Form, max_clauses: usize) -> Option<usize> {
+/// The number of alternatives a formula expands to, saturating.
+pub fn count_clauses(form: &Form) -> usize {
     match form {
-        Form::True | Form::Opaque | Form::Le(_) => Some(1),
-        Form::False => Some(0),
-        Form::And(a, b) => {
-            let n = count_clauses(a, max_clauses)?
-                .saturating_mul(count_clauses(b, max_clauses)?);
-            (n <= max_clauses).then_some(n)
-        }
-        Form::Or(a, b) => {
-            let n = count_clauses(a, max_clauses)? + count_clauses(b, max_clauses)?;
-            (n <= max_clauses).then_some(n)
-        }
-    }
-}
-
-/// Convert a formula into DNF: list of conjunctions of `LinIneq`.
-/// Returns `(clauses, dropped_opaque)`.
-pub fn to_dnf(form: &Form, max_clauses: usize) -> Option<(Vec<Vec<LinIneq>>, bool)> {
-    count_clauses(form, max_clauses)?;
-    expand_dnf(form, max_clauses)
-}
-
-fn expand_dnf(form: &Form, max_clauses: usize) -> Option<(Vec<Vec<LinIneq>>, bool)> {
-    match form {
-        Form::True => Some((vec![vec![]], false)),
-        Form::False => Some((vec![], false)),
-        Form::Opaque => Some((vec![vec![]], true)),
-        Form::Le(ineq) => Some((vec![vec![ineq.clone()]], false)),
-        Form::And(a, b) => {
-            let (ca, oa) = expand_dnf(a, max_clauses)?;
-            let (cb, ob) = expand_dnf(b, max_clauses)?;
-            if ca.is_empty() || cb.is_empty() {
-                return Some((vec![], oa || ob));
-            }
-            if ca.len().saturating_mul(cb.len()) > max_clauses {
-                return None;
-            }
-            let mut out = Vec::with_capacity(ca.len() * cb.len());
-            // Path conditions are long chains of single clauses. Reusing the
-            // left side keeps those linear instead of copying every prefix.
-            let (last, rest) = cb.split_last().expect("checked above");
-            for mut x in ca {
-                for y in rest {
-                    let mut combined = x.clone();
-                    combined.extend(y.iter().cloned());
-                    out.push(combined);
-                }
-                x.extend(last.iter().cloned());
-                out.push(x);
-            }
-            Some((out, oa || ob))
-        }
-        Form::Or(a, b) => {
-            let (mut ca, oa) = expand_dnf(a, max_clauses)?;
-            let (cb, ob) = expand_dnf(b, max_clauses)?;
-            if ca.len() + cb.len() > max_clauses {
-                return None;
-            }
-            ca.extend(cb);
-            Some((ca, oa || ob))
-        }
+        Form::False => 0,
+        Form::True | Form::Opaque | Form::Le(_) => 1,
+        Form::And(a, b) => count_clauses(a).saturating_mul(count_clauses(b)),
+        Form::Or(a, b) => count_clauses(a).saturating_add(count_clauses(b)),
     }
 }

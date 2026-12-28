@@ -1,7 +1,7 @@
 //! Compare a potentially wrapping subtraction without treating its
 //! mathematical sign as the sign of its machine result.
 
-use crate::prover::linear::{lin_eq_zero, lin_neq_zero, Form, LinExpr, LinIneq};
+use crate::prover::linear::{Form, LinExpr};
 use crate::syntax::ast::BinOp;
 
 use super::{FnVerifier, SymVal};
@@ -41,14 +41,14 @@ impl FnVerifier<'_> {
         // less than the modulus. Only a zero difference wraps to zero.
         if other.as_const() == Some(0) {
             match op {
-                BinOp::Eq => return SymVal::Bool(lin_eq_zero(raw)),
-                BinOp::Neq => return SymVal::Bool(lin_neq_zero(raw)),
+                BinOp::Eq => return SymVal::Bool(Form::eq(raw, other)),
+                BinOp::Neq => return SymVal::Bool(Form::ne(raw, other)),
                 _ => {}
             }
         }
 
         let compare = |offset| {
-            let Some(value) = raw.add(&LinExpr::constant(offset)) else {
+            let Some(value) = raw.offset(offset) else {
                 return Form::Opaque;
             };
             let a = SymVal::Lin(value);
@@ -67,16 +67,9 @@ impl FnVerifier<'_> {
         // The three disjoint cases cover every possible difference.
         let (min, max) = width.bounds();
         let modulus = max - min + 1;
-        let Some(low) = raw.sub(&LinExpr::constant(min - 1)) else {
-            return SymVal::Opaque;
-        };
-        let Some(high) = LinExpr::constant(max + 1).sub(raw) else {
-            return SymVal::Opaque;
-        };
-        let under = Form::Le(LinIneq { expr: low });
-        let over = Form::Le(LinIneq { expr: high });
-        let and = |a, b| Form::And(Box::new(a), Box::new(b));
-        let or = |a, b| Form::Or(Box::new(a), Box::new(b));
+        let under = Form::lt(raw, &LinExpr::constant(min));
+        let over = Form::lt(&LinExpr::constant(max), raw);
+        let (and, or) = (Form::and, Form::or);
         let fits = and(under.negate(), over.negate());
         SymVal::Bool(or(
             and(fits, compare(0)),

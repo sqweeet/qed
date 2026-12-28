@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use crate::prover::hash::HashSet;
 
 use crate::diagnostics::CompileError;
 use crate::prover::linear::Form;
 use crate::prover::report::ObligationStatus;
-use crate::prover::solver::{is_path_unsat, prove_implication, ProveOutcome};
+use crate::prover::solver::ProveOutcome;
 use crate::prover::VerifyMode;
 use crate::sema::ir::{TContract, TExpr, TStmt};
 use crate::syntax::ast::Type;
@@ -70,7 +70,7 @@ impl<'a> FnVerifier<'a> {
                 if args.iter().any(|a| a.ty.is_data_enum_with(self.layouts) || self.expr_may_mutate_fields(a)) {
                     return true;
                 }
-                if let Some(summary) = self.summaries.get(callee_key) {
+                if let Some(summary) = self.summary(callee_key) {
                     summary.changes_fields
                 } else if let Some(callee) = self.registry.get(callee_key) {
                     callee.param_types.iter().any(|t| {
@@ -199,7 +199,7 @@ impl<'a> FnVerifier<'a> {
                         state.terminated = true;
                     } else {
                         state.assume(f);
-                        if is_path_unsat(&state.path_conds) {
+                        if self.unreachable(state) {
                             state.terminated = true;
                         }
                     }
@@ -217,13 +217,13 @@ impl<'a> FnVerifier<'a> {
                     SymVal::Bool(f) => f,
                     _ => Form::Opaque,
                 };
-                match prove_implication(&state.path_conds, state.has_opaque_assumption, &goal) {
+                match self.prove(state, &goal) {
                     ProveOutcome::Proven => {
                         self.record("prove", raw_text, *span, ObligationStatus::Proven, None);
                         state.assume(goal);
                     }
                     ProveOutcome::Disproven(model) => {
-                        let ce = self.format_model(&model);
+                        let ce = self.format_model(&model, state);
                         self.record(
                             "prove",
                             raw_text,
@@ -284,7 +284,7 @@ impl<'a> FnVerifier<'a> {
                 let mut then_state = state.clone();
                 then_state.assume(cond_form.clone());
                 apply_null_branch_facts(cond, true, &mut then_state);
-                if !is_path_unsat(&then_state.path_conds) {
+                if !self.unreachable(&then_state) {
                     self.verify_stmts(then_body, &mut then_state)?;
                 } else {
                     then_state.terminated = true;
@@ -294,7 +294,7 @@ impl<'a> FnVerifier<'a> {
                 else_state.assume(cond_form.negate());
                 apply_null_branch_facts(cond, false, &mut else_state);
                 if let Some(ebody) = else_body {
-                    if !is_path_unsat(&else_state.path_conds) {
+                    if !self.unreachable(&else_state) {
                         self.verify_stmts(ebody, &mut else_state)?;
                     } else {
                         else_state.terminated = true;
@@ -317,11 +317,11 @@ impl<'a> FnVerifier<'a> {
                     )?;
                 }
 
-                let mut modified = HashSet::new();
+                let mut modified = HashSet::default();
                 let counter = body.split_last().and_then(|(step, prefix)| {
                     collect_modified_slots(prefix, &mut modified);
                     let counter = super::induction::nonnegative_counter(
-                        cond, step, &modified, previous, state,
+                        self.solver, cond, step, &modified, previous, state,
                     );
                     collect_modified_slots_stmt(step, &mut modified);
                     counter
@@ -346,7 +346,7 @@ impl<'a> FnVerifier<'a> {
                     )?;
                 }
 
-                let mut modified = HashSet::new();
+                let mut modified = HashSet::default();
                 collect_modified_slots(body, &mut modified);
                 if let Some(step_stmt) = step {
                     collect_modified_slots_stmt(step_stmt, &mut modified);

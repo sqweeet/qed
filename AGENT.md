@@ -67,8 +67,14 @@ src/
 ├── prover/
 │   ├── mod.rs                 # Точка входа verify_program, VerifyMode (Hybrid / Strict)
 │   ├── report.rs              # ProofObligation, VerificationReport (текст + JSON)
-│   ├── linear.rs              # Точные дроби Rat, LinExpr, LinIneq, Form, DNF
-│   ├── solver.rs              # SMT-солвер: Fourier-Motzkin + integer branch-and-bound
+│   ├── hash.rs                # Быстрые хеш-таблицы для внутренних целых ключей
+│   ├── linear.rs              # Точные дроби Rat, LinExpr, LinIneq, Form
+│   ├── solver/
+│   │   ├── mod.rs             # Solver: импликация и достижимость пути, кеши вердиктов
+│   │   ├── symbols.rs         # Неизвестные функции: имя, машинный диапазон, происхождение
+│   │   ├── path.rs            # Cond (условие пути) и независимые группы условий
+│   │   ├── conj.rs            # Раскрытие в DNF и решение по связным группам строк
+│   │   └── eliminate.rs       # Fourier-Motzkin + integer branch-and-bound
 │   └── symbolic/
 │       ├── mod.rs             # SymState, FnVerifier, merge/havoc, обязательства
 │       ├── stmt.rs            # Символьное исполнение инструкций и индукция Хоара
@@ -144,7 +150,7 @@ src/
 6. **Расширение `.exe`:** временные и выходные бинарники на Windows обязаны заканчиваться на `.exe` (`src/cli/mod.rs`, `tests/integration.rs`); stdout Windows CRT в text mode переводит `\n` в `\r\n` — сравнения вывода в тестах нормализуются.
 
 ### Математический верификатор (Soundness)
-1. **Никаких ложных `PROVEN`:** `Proven` возвращается только когда отрицание цели в DNF даёт `Unsat` на каждой конъюнкции.
+1. **Никаких ложных `PROVEN`:** `Proven` возвращается только когда отрицание цели в DNF даёт `Unsat` на каждой конъюнкции. Если вариантов больше `MAX_CLAUSES`, солвер отбрасывает часть посылок: тогда `Unsat` ещё годится, а модель уже нет.
 2. **Никаких ложных контрпримеров (`DISPROVEN`):**
    - Если в посылках были отброшены `Opaque`/нелинейные условия, при найденной модели солвер обязан вернуть `Unknown`, а не `Disproven`.
    - Найденная целочисленная модель всегда перепроверяется подстановкой во все исходные целочисленные неравенства.

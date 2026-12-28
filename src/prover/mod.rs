@@ -1,3 +1,4 @@
+mod hash;
 pub mod linear;
 pub mod report;
 pub mod solver;
@@ -20,14 +21,15 @@ pub fn verify_program(
 ) -> Result<VerificationReport, CompileError> {
     let registry = program.func_registry.clone();
     let layouts = program.struct_layouts.clone();
-    let summaries = symbolic::compute_summaries(program, &registry, &layouts);
+    let mut solver = solver::Solver::default();
+    let summaries = symbolic::compute_summaries(program, &registry, &layouts, &mut solver);
     let mut report = VerificationReport::new();
 
     for func in &mut program.functions {
-        symbolic::verify_function(func, &registry, &layouts, &summaries, mode, &mut report)?;
+        symbolic::verify_function(func, &registry, &layouts, &summaries, mode, &mut solver, &mut report)?;
     }
     for test_fn in &mut program.tests {
-        symbolic::verify_function(test_fn, &registry, &layouts, &summaries, mode, &mut report)?;
+        symbolic::verify_function(test_fn, &registry, &layouts, &summaries, mode, &mut solver, &mut report)?;
     }
 
     Ok(report)

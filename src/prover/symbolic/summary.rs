@@ -1,7 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap as Table;
+
+use crate::prover::hash::{HashMap, HashSet};
 
 use crate::prover::linear::LinExpr;
 use crate::prover::report::VerificationReport;
+use crate::prover::solver::Solver;
 use crate::prover::VerifyMode;
 use crate::sema::ir::{StructLayout, TFuncRef, TFunction};
 use crate::syntax::ast::Type;
@@ -67,17 +70,29 @@ pub(crate) struct CallScenario {
 
 pub(super) fn compute_summaries(
     program: &crate::sema::ir::CheckedProgram,
-    registry: &HashMap<String, TFuncRef>,
-    layouts: &HashMap<String, StructLayout>,
+    registry: &Table<String, TFuncRef>,
+    layouts: &Table<String, StructLayout>,
+    solver: &mut Solver,
 ) -> HashMap<String, FnSymSummary> {
     let max_iters = (program.functions.len().saturating_mul(2).max(16)).min(256);
-    let mut current: HashMap<String, FnSymSummary> = HashMap::new();
+    let mut current: HashMap<String, FnSymSummary> = HashMap::default();
+    // Summaries each function read last time. A function is analysed again only
+    // when one of them changed, so the result equals a full recomputation.
+    let mut reads: HashMap<String, HashSet<String>> = HashMap::default();
+    let mut changed: HashSet<String> = HashSet::default();
     for _ in 0..max_iters {
-        let mut next: HashMap<String, FnSymSummary> = HashMap::new();
+        let mut next: HashMap<String, FnSymSummary> = HashMap::default();
         for func in &program.functions {
             if !has_struct_interest(func) {
                 continue;
             }
+            if let (Some(old), Some(read)) = (current.get(&func.key), reads.get(&func.key)) {
+                if read.is_disjoint(&changed) {
+                    next.insert(func.key.clone(), old.clone());
+                    continue;
+                }
+            }
+            let mut read = HashSet::default();
             let struct_params: Vec<usize> = func
                 .params
                 .iter()
@@ -107,11 +122,14 @@ pub(super) fn compute_summaries(
                     &current,
                     &partition,
                     &struct_params,
+                    solver,
+                    &mut read,
                 ) {
                     scenarios.push(scenario);
                     changes_fields |= changes;
                 }
             }
+            reads.insert(func.key.clone(), read);
             scenarios.sort_by(|a, b| a.partition.cmp(&b.partition));
             next.insert(
                 func.key.clone(),
@@ -125,6 +143,11 @@ pub(super) fn compute_summaries(
         if next == current {
             break;
         }
+        changed = next
+            .iter()
+            .filter(|(key, summary)| current.get(*key) != Some(*summary))
+            .map(|(key, _)| key.clone())
+            .collect();
         current = next;
     }
     current
@@ -198,19 +221,22 @@ fn collect_paths(
         }
     }
     let mut out = Vec::new();
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     dfs(root, &[], fields, &mut visited, &mut out);
     out
 }
 
 fn extract_scenario(
     func: &mut TFunction,
-    registry: &HashMap<String, TFuncRef>,
-    layouts: &HashMap<String, StructLayout>,
+    registry: &Table<String, TFuncRef>,
+    layouts: &Table<String, StructLayout>,
     known: &HashMap<String, FnSymSummary>,
     partition: &[usize],
     struct_params: &[usize],
+    solver: &mut Solver,
+    read: &mut HashSet<String>,
 ) -> Option<(CallScenario, bool)> {
+    solver.start_function();
     let mut report = VerificationReport::new();
     let mut verifier = FnVerifier {
         fn_name: func.name.clone(),
@@ -223,17 +249,17 @@ fn extract_scenario(
         registry,
         layouts,
         summaries: known,
+        read_summaries: Default::default(),
         mode: VerifyMode::Hybrid,
         report: &mut report,
-        next_sym: 0,
-        sym_names: HashMap::new(),
+        solver,
         loop_stack: Vec::new(),
         summary_mode: true,
         summary_exits: Vec::new(),
     };
 
     let mut state = SymState::new();
-    let mut block_objs: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut block_objs: HashMap<usize, (usize, usize)> = HashMap::default();
     for (idx, (pname, slot, pty)) in func.params.iter().enumerate() {
         if let Some(pos) = struct_params.iter().position(|&p| p == idx) {
             let block = partition[pos];
@@ -267,7 +293,7 @@ fn extract_scenario(
     }
 
     let mut param_objs: Vec<Option<usize>> = vec![None; func.params.len()];
-    let mut rep_for_obj: HashMap<usize, usize> = HashMap::new();
+    let mut rep_for_obj: HashMap<usize, usize> = HashMap::default();
     let mut roots: Vec<(usize, usize)> = Vec::new();
     for (idx, (_, slot, _)) in func.params.iter().enumerate() {
         if let Some(SymVal::Obj(obj)) = state.env.get(slot) {
@@ -279,13 +305,13 @@ fn extract_scenario(
         }
     }
 
-    let mut root_paths: HashMap<usize, Vec<(Vec<usize>, usize)>> = HashMap::new();
+    let mut root_paths: HashMap<usize, Vec<(Vec<usize>, usize)>> = HashMap::default();
     for &(pidx, obj) in &roots {
         root_paths.insert(pidx, collect_paths(&state.fields, obj));
     }
 
-    let mut translate: HashMap<usize, usize> = HashMap::new();
-    let mut inputs: HashMap<usize, EffectInput> = HashMap::new();
+    let mut translate: HashMap<usize, usize> = HashMap::default();
+    let mut inputs: HashMap<usize, EffectInput> = HashMap::default();
     let mut next_input = 1usize;
     let register_input = |var: usize,
                               src: EffectInput,
@@ -349,7 +375,9 @@ fn extract_scenario(
     }
     let initial_fields = state.fields.clone();
 
-    if verifier.verify_stmts(&mut func.body, &mut state).is_err() {
+    let verified = verifier.verify_stmts(&mut func.body, &mut state);
+    read.extend(verifier.read_summaries.take());
+    if verified.is_err() {
         return None;
     }
 
@@ -362,7 +390,7 @@ fn extract_scenario(
     }
 
     let invalidate_reachable = exits.iter().any(|(ex, _)| ex.deep_mutation);
-    let mut objects: HashMap<usize, HashMap<Vec<usize>, ObjectEffects>> = HashMap::new();
+    let mut objects: HashMap<usize, HashMap<Vec<usize>, ObjectEffects>> = HashMap::default();
     let mut changes = invalidate_reachable;
     for &(pidx, _) in &roots {
         let paths = root_paths.get(&pidx).cloned().unwrap_or_default();
@@ -466,7 +494,7 @@ fn extract_scenario(
             unreachable!();
         };
         let key = FnVerifier::struct_layout_key(inner).unwrap_or_default();
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         if let Some(layout) = layouts.get(&key) {
             for (_, _, off) in &layout.fields {
                 let mut common: Option<LinExpr> = None;
@@ -522,7 +550,7 @@ fn single_var(l: &LinExpr) -> Option<usize> {
     if l.constant != 0 || l.terms.len() != 1 {
         return None;
     }
-    let (&v, &c) = l.terms.iter().next()?;
+    let &(v, c) = l.terms.first()?;
     (c == 1).then_some(v)
 }
 
@@ -531,7 +559,7 @@ fn translate_lin(val: &SymVal, translate: &HashMap<usize, usize>) -> Option<LinE
         return None;
     };
     let mut out = LinExpr::constant(l.constant);
-    for (&v, &c) in &l.terms {
+    for &(v, c) in &l.terms {
         let mapped = *translate.get(&v)?;
         let term = LinExpr::var(mapped).scale(c)?;
         out = out.add(&term)?;
@@ -586,7 +614,7 @@ fn substitute_effect(
     arg_vals: &[SymVal],
 ) -> Option<LinExpr> {
     let mut out = LinExpr::constant(expr.constant);
-    for (&v, &c) in &expr.terms {
+    for &(v, c) in &expr.terms {
         let rep = match inputs.get(&v)? {
             EffectInput::Scalar(pidx) => match arg_vals.get(*pidx) {
                 Some(SymVal::Lin(l)) => l.clone(),
@@ -642,7 +670,7 @@ pub(super) fn apply_call_effects(
         }
     }
 
-    let mut pending: HashMap<(usize, usize), FieldEffect> = HashMap::new();
+    let mut pending: HashMap<(usize, usize), FieldEffect> = HashMap::default();
     for pidx in block_reps {
         let Some(SymVal::Obj(root_obj)) = arg_vals.get(pidx) else {
             continue;
@@ -709,7 +737,7 @@ pub(super) fn apply_call_effects(
         pending.insert(key, FieldEffect::Unknown);
     }
 
-    let mut to_set: HashMap<(usize, usize), SymVal> = HashMap::new();
+    let mut to_set: HashMap<(usize, usize), SymVal> = HashMap::default();
     for (&(obj, off), eff) in &pending {
         let val = match eff {
             FieldEffect::Set(expr) => SymVal::Lin(expr.clone()),
@@ -728,7 +756,7 @@ pub(super) fn apply_call_effects(
 }
 
 pub(super) fn invalidate_call_args(state: &mut SymState, arg_vals: &[SymVal]) {
-    let mut visited: HashSet<usize> = HashSet::new();
+    let mut visited: HashSet<usize> = HashSet::default();
     let mut work: Vec<usize> = arg_vals
         .iter()
         .filter_map(|av| match av {

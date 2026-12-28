@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use crate::prover::hash::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
-use crate::prover::linear::{lin_eq_zero, lin_neq_zero, Form, LinExpr, LinIneq};
+use crate::prover::linear::{Form, LinExpr, LinIneq};
 use crate::prover::report::ObligationStatus;
-use crate::prover::solver::{is_path_unsat, prove_implication, ProveOutcome};
+use crate::prover::solver::ProveOutcome;
 use crate::prover::VerifyMode;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
@@ -55,26 +55,13 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
-    fn proven_in(&self, state: &SymState, goal: &Form) -> bool {
-        matches!(
-            prove_implication(&state.path_conds, state.has_opaque_assumption, goal),
-            ProveOutcome::Proven
-        )
-    }
-
-    fn in_range(&self, e: &LinExpr, state: &SymState, width: MachineInt) -> bool {
+    fn in_range(&mut self, e: &LinExpr, state: &SymState, width: MachineInt) -> bool {
         let (min, max) = width.bounds();
-        let Some(hi) = e.sub(&LinExpr::constant(max)) else {
-            return false;
-        };
-        let Some(lo) = LinExpr::constant(min).sub(e) else {
-            return false;
-        };
-        self.proven_in(state, &Form::Le(LinIneq { expr: hi }))
-            && self.proven_in(state, &Form::Le(LinIneq { expr: lo }))
+        self.proven(state, &Form::le(e, &LinExpr::constant(max)))
+            && self.proven(state, &Form::le(&LinExpr::constant(min), e))
     }
 
-    fn int_neg(&self, v: SymVal, state: &SymState) -> SymVal {
+    fn int_neg(&mut self, v: SymVal, state: &SymState) -> SymVal {
         match v {
             SymVal::Lin(l) => {
                 let key = val_key(&SymVal::Lin(l.clone()));
@@ -96,7 +83,7 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn int_arith(
-        &self,
+        &mut self,
         ty: &Type,
         op: BinOp,
         lv: SymVal,
@@ -317,7 +304,7 @@ impl<'a> FnVerifier<'a> {
                     left_form.negate()
                 });
                 super::stmt::apply_null_branch_facts(lhs, is_and, &mut rhs_state);
-                let rhs_reachable = !is_path_unsat(&rhs_state.path_conds);
+                let rhs_reachable = !self.unreachable(&rhs_state);
 
                 // Branch where the left-hand side short-circuits the whole expression.
                 let mut skip_state = state.clone();
@@ -327,7 +314,7 @@ impl<'a> FnVerifier<'a> {
                     left_form.clone()
                 });
                 super::stmt::apply_null_branch_facts(lhs, !is_and, &mut skip_state);
-                let skip_reachable = !is_path_unsat(&skip_state.path_conds);
+                let skip_reachable = !self.unreachable(&skip_state);
 
                 let rhs_form = if rhs_reachable {
                     let rv = self.eval_expr(rhs, &mut rhs_state)?;
@@ -392,19 +379,9 @@ impl<'a> FnVerifier<'a> {
                                         .scale(-1)
                                         .map(|neg| Form::Le(LinIneq { expr: neg }))
                                         .unwrap_or(Form::Opaque);
-                                    if matches!(
-                                        prove_implication(
-                                            &state.path_conds,
-                                            state.has_opaque_assumption,
-                                            &non_neg,
-                                        ),
-                                        ProveOutcome::Proven
-                                    ) {
-                                        let q = self.fresh_sym("__div_q".to_string());
+                                    if self.proven(state, &non_neg) {
+                                        let q = self.fresh_sym("__div_q".into(), (0, I64_MAX));
                                         let q_expr = LinExpr::var(q);
-                                        if let Some(neg_q) = q_expr.scale(-1) {
-                                            state.assume(Form::Le(LinIneq { expr: neg_q }));
-                                        }
                                         if let Some(kq) = q_expr.scale(k) {
                                             // k*q <= a  <=>  k*q - a <= 0
                                             if let Some(lb) = kq.sub(a) {
@@ -514,14 +491,7 @@ impl<'a> FnVerifier<'a> {
                 match sv {
                     SymVal::Slice(len_expr) => Ok(SymVal::Lin(len_expr)),
                     _ => {
-                        let s = self.fresh_sym("__slice_field_len".to_string());
-                        let l = LinExpr::var(s);
-                        if let Some(neg_l) = l.scale(-1) {
-                            state.assume(Form::Le(LinIneq { expr: neg_l }));
-                        }
-                        if let Some(ub) = l.sub(&LinExpr::constant(I64_MAX)) {
-                            state.assume(Form::Le(LinIneq { expr: ub }));
-                        }
+                        let l = LinExpr::var(self.fresh_sym("__slice_field_len".into(), (0, I64_MAX)));
                         Ok(SymVal::Lin(l))
                     }
                 }
@@ -533,14 +503,7 @@ impl<'a> FnVerifier<'a> {
             }
             TExprKind::StrLen { expr: inner } => {
                 self.eval_expr(inner, state)?;
-                let s = self.fresh_sym("__str_len".to_string());
-                let l = LinExpr::var(s);
-                if let Some(neg_l) = l.scale(-1) {
-                    state.assume(Form::Le(LinIneq { expr: neg_l }));
-                }
-                if let Some(ub) = l.sub(&LinExpr::constant(I64_MAX)) {
-                    state.assume(Form::Le(LinIneq { expr: ub }));
-                }
+                let l = LinExpr::var(self.fresh_sym("__str_len".into(), (0, I64_MAX)));
                 Ok(SymVal::Lin(l))
             }
             TExprKind::StrBuild { parts, .. } => {
@@ -568,14 +531,7 @@ impl<'a> FnVerifier<'a> {
                 match lv {
                     SymVal::Lin(l) => Ok(SymVal::Slice(l)),
                     _ => {
-                        let s = self.fresh_sym("__slice_len".to_string());
-                        let l = LinExpr::var(s);
-                        if let Some(neg_l) = l.scale(-1) {
-                            state.assume(Form::Le(LinIneq { expr: neg_l }));
-                        }
-                        if let Some(ub) = l.sub(&LinExpr::constant(I64_MAX)) {
-                            state.assume(Form::Le(LinIneq { expr: ub }));
-                        }
+                        let l = LinExpr::var(self.fresh_sym("__slice_len".into(), (0, I64_MAX)));
                         Ok(SymVal::Slice(l))
                     }
                 }
@@ -596,7 +552,7 @@ impl<'a> FnVerifier<'a> {
                 Ok(SymVal::Opaque)
             }
             TExprKind::NewStruct { field_inits, .. } => {
-                let obj = self.fresh_sym("__obj_new".to_string());
+                let obj = self.fresh_obj("__obj_new".into());
                 state.fresh_objs.insert(obj);
                 for (offset, _, fexpr) in field_inits.iter_mut() {
                     let val = self.eval_expr(fexpr, state)?;
@@ -646,7 +602,7 @@ impl<'a> FnVerifier<'a> {
                 .unwrap_or(Form::Opaque),
             _ => Form::Opaque,
         };
-        match prove_implication(&state.path_conds, state.has_opaque_assumption, &goal) {
+        match self.prove(state, &goal) {
             ProveOutcome::Proven => {
                 *check_non_neg = false;
                 self.record(
@@ -658,15 +614,8 @@ impl<'a> FnVerifier<'a> {
                 );
             }
             ProveOutcome::Disproven(model) => {
-                let ce = self.format_model(&model);
-                let definitely_neg = matches!(
-                    prove_implication(
-                        &state.path_conds,
-                        state.has_opaque_assumption,
-                        &goal.negate(),
-                    ),
-                    ProveOutcome::Proven
-                );
+                let ce = self.format_model(&model, state);
+                let definitely_neg = self.proven(state, &goal.negate());
                 if definitely_neg || self.mode == VerifyMode::Strict {
                     self.record(
                         "allocation size",
@@ -740,7 +689,7 @@ impl<'a> FnVerifier<'a> {
             _ => Form::Opaque,
         };
 
-        match prove_implication(&state.path_conds, state.has_opaque_assumption, &goal) {
+        match self.prove(state, &goal) {
             ProveOutcome::Proven => {
                 *check_bounds = false;
                 self.record(
@@ -752,15 +701,8 @@ impl<'a> FnVerifier<'a> {
                 );
             }
             ProveOutcome::Disproven(model) => {
-                let ce = self.format_model(&model);
-                let definitely_oob = matches!(
-                    prove_implication(
-                        &state.path_conds,
-                        state.has_opaque_assumption,
-                        &goal.negate(),
-                    ),
-                    ProveOutcome::Proven
-                );
+                let ce = self.format_model(&model, state);
+                let definitely_oob = self.proven(state, &goal.negate());
                 if definitely_oob || self.mode == VerifyMode::Strict {
                     self.record(
                         "array bounds",
@@ -820,10 +762,10 @@ impl<'a> FnVerifier<'a> {
         check_div_zero: &mut bool,
     ) -> Result<(), CompileError> {
         let goal = match rv {
-            SymVal::Lin(r) | SymVal::Diff(r, _) => lin_neq_zero(r),
+            SymVal::Lin(r) | SymVal::Diff(r, _) => Form::ne(r, &LinExpr::constant(0)),
             _ => Form::Opaque,
         };
-        match prove_implication(&state.path_conds, state.has_opaque_assumption, &goal) {
+        match self.prove(state, &goal) {
             ProveOutcome::Proven => {
                 *check_div_zero = false;
                 self.record(
@@ -835,16 +777,9 @@ impl<'a> FnVerifier<'a> {
                 );
             }
             ProveOutcome::Disproven(model) => {
-                let ce = self.format_model(&model);
+                let ce = self.format_model(&model, state);
                 let is_definitely_zero = match rv {
-                    SymVal::Lin(r) | SymVal::Diff(r, _) => matches!(
-                        prove_implication(
-                            &state.path_conds,
-                            state.has_opaque_assumption,
-                            &lin_eq_zero(r),
-                        ),
-                        ProveOutcome::Proven
-                    ),
+                    SymVal::Lin(r) | SymVal::Diff(r, _) => self.proven(state, &Form::eq(r, &LinExpr::constant(0))),
                     _ => false,
                 };
                 if is_definitely_zero || self.mode == VerifyMode::Strict {
@@ -902,7 +837,7 @@ impl<'a> FnVerifier<'a> {
     // before get(0). A payload is not a new allocation. Its initial fields are
     // unknown and it may alias anything already reachable by the caller.
     fn payload_object(&mut self, state: &mut SymState) -> SymVal {
-        let obj = self.fresh_sym("__payload".into());
+        let obj = self.fresh_obj("__payload".into());
         for other in super::collect_entry_objs(state) {
             state.add_may_alias(obj, other);
         }
@@ -923,13 +858,13 @@ impl<'a> FnVerifier<'a> {
         for a in args.iter_mut() {
             arg_vals.push(self.eval_expr(a, state)?);
         }
-        let summary = self.summaries.get(callee_key).cloned();
+        let summary = self.summary(callee_key).cloned();
         let Some(callee) = self.registry.get(callee_key).cloned() else {
             super::summary::invalidate_call_args(state, &arg_vals);
             return Ok(SymVal::Opaque);
         };
 
-        let mut call_env = HashMap::new();
+        let mut call_env = HashMap::default();
         for (idx, av) in arg_vals.iter().enumerate() {
             call_env.insert(idx, av.clone());
         }
@@ -938,8 +873,8 @@ impl<'a> FnVerifier<'a> {
             path_conds: state.path_conds.clone(),
             has_opaque_assumption: state.has_opaque_assumption,
             terminated: false,
-            known_null: HashSet::new(),
-            non_null: HashSet::new(),
+            known_null: HashSet::default(),
+            non_null: HashSet::default(),
             fields: state.fields.clone(),
             aliases: state.aliases.clone(),
             fresh_objs: state.fresh_objs.clone(),
@@ -998,7 +933,7 @@ impl<'a> FnVerifier<'a> {
                         _ => SymVal::Opaque,
                     }
                 } else if let Some(fields) = &scenario.return_fields {
-                    let obj = self.fresh_sym(format!("__obj_ret_{}", callee.display_name));
+                    let obj = self.fresh_obj(format!("__obj_ret_{}", callee.display_name));
                     state.fresh_objs.insert(obj);
                     super::summary::initialize_return_fields(
                         fields,
@@ -1121,69 +1056,21 @@ impl<'a> FnVerifier<'a> {
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                 SymVal::Opaque
             }
-            BinOp::Lt => match (lv, rv) {
-                (SymVal::Lin(a), SymVal::Lin(b)) => a
-                    .sub(&b)
-                    .and_then(|d| d.add(&LinExpr::constant(1)))
-                    .map(|expr| SymVal::Bool(Form::Le(LinIneq { expr })))
-                    .unwrap_or(SymVal::Bool(Form::Opaque)),
-                _ => SymVal::Bool(Form::Opaque),
-            },
-            BinOp::Lte => match (lv, rv) {
-                (SymVal::Lin(a), SymVal::Lin(b)) => a
-                    .sub(&b)
-                    .map(|expr| SymVal::Bool(Form::Le(LinIneq { expr })))
-                    .unwrap_or(SymVal::Bool(Form::Opaque)),
-                _ => SymVal::Bool(Form::Opaque),
-            },
-            BinOp::Gt => match (lv, rv) {
-                (SymVal::Lin(a), SymVal::Lin(b)) => b
-                    .sub(&a)
-                    .and_then(|d| d.add(&LinExpr::constant(1)))
-                    .map(|expr| SymVal::Bool(Form::Le(LinIneq { expr })))
-                    .unwrap_or(SymVal::Bool(Form::Opaque)),
-                _ => SymVal::Bool(Form::Opaque),
-            },
-            BinOp::Gte => match (lv, rv) {
-                (SymVal::Lin(a), SymVal::Lin(b)) => b
-                    .sub(&a)
-                    .map(|expr| SymVal::Bool(Form::Le(LinIneq { expr })))
-                    .unwrap_or(SymVal::Bool(Form::Opaque)),
-                _ => SymVal::Bool(Form::Opaque),
-            },
-            BinOp::Eq => match (lv, rv) {
-                (SymVal::Lin(a), SymVal::Lin(b)) => match (a.sub(&b), b.sub(&a)) {
-                    (Some(d1), Some(d2)) => SymVal::Bool(Form::And(
-                        Box::new(Form::Le(LinIneq { expr: d1 })),
-                        Box::new(Form::Le(LinIneq { expr: d2 })),
-                    )),
-                    _ => SymVal::Bool(Form::Opaque),
-                },
-                (SymVal::Term(a), SymVal::Term(b)) => SymVal::Bool(if a == b {
-                    Form::True
-                } else {
-                    Form::Opaque
-                }),
-                _ => SymVal::Bool(Form::Opaque),
-            },
-            BinOp::Neq => match (lv, rv) {
-                (SymVal::Lin(a), SymVal::Lin(b)) => match (
-                    a.sub(&b).and_then(|d| d.add(&LinExpr::constant(1))),
-                    b.sub(&a).and_then(|d| d.add(&LinExpr::constant(1))),
-                ) {
-                    (Some(d1), Some(d2)) => SymVal::Bool(Form::Or(
-                        Box::new(Form::Le(LinIneq { expr: d1 })),
-                        Box::new(Form::Le(LinIneq { expr: d2 })),
-                    )),
-                    _ => SymVal::Bool(Form::Opaque),
-                },
-                (SymVal::Term(a), SymVal::Term(b)) => SymVal::Bool(if a == b {
-                    Form::False
-                } else {
-                    Form::Opaque
-                }),
-                _ => SymVal::Bool(Form::Opaque),
-            },
+            BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte | BinOp::Eq | BinOp::Neq => {
+                SymVal::Bool(match (&lv, &rv) {
+                    (SymVal::Lin(a), SymVal::Lin(b)) => match op {
+                        BinOp::Lt => Form::lt(a, b),
+                        BinOp::Lte => Form::le(a, b),
+                        BinOp::Gt => Form::lt(b, a),
+                        BinOp::Gte => Form::le(b, a),
+                        BinOp::Eq => Form::eq(a, b),
+                        _ => Form::ne(a, b),
+                    },
+                    (SymVal::Term(a), SymVal::Term(b)) if a == b && op == BinOp::Eq => Form::True,
+                    (SymVal::Term(a), SymVal::Term(b)) if a == b && op == BinOp::Neq => Form::False,
+                    _ => Form::Opaque,
+                })
+            }
             BinOp::And => match (lv, rv) {
                 (SymVal::Bool(a), SymVal::Bool(b)) => {
                     SymVal::Bool(Form::And(Box::new(a), Box::new(b)))

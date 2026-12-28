@@ -1,26 +1,21 @@
 //! Infer a nonnegative index at the head of a counted while loop.
 //! Failure to prove any premise leaves the usual bounds obligation intact.
-use std::collections::HashSet;
+use crate::prover::hash::HashSet;
 
-use crate::prover::linear::{Form, LinExpr, LinIneq};
-use crate::prover::solver::{prove_implication, ProveOutcome};
+use crate::prover::linear::{Form, LinExpr};
+use crate::prover::solver::Solver;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::{SymState, SymVal};
 
-fn le(state: &SymState, lhs: &LinExpr, rhs: &LinExpr) -> bool {
-    let Some(expr) = lhs.sub(rhs) else { return false };
-    let goal = Form::Le(LinIneq { expr });
-    matches!(
-        prove_implication(&state.path_conds, state.has_opaque_assumption, &goal),
-        ProveOutcome::Proven
-    )
+fn le(solver: &mut Solver, state: &SymState, lhs: &LinExpr, rhs: &LinExpr) -> bool {
+    solver.proven(&state.path_conds, &Form::le(lhs, rhs))
 }
 
-fn nonnegative_entry(slot: usize, previous: Option<&TStmt>, state: &SymState) -> bool {
+fn nonnegative_entry(solver: &mut Solver, slot: usize, previous: Option<&TStmt>, state: &SymState) -> bool {
     if let Some(SymVal::Lin(index)) = state.env.get(&slot) {
-        return le(state, &LinExpr::constant(0), index);
+        return le(solver, state, &LinExpr::constant(0), index);
     }
 
     // Nonlinear terms have no linear value. For an immediately preceding
@@ -34,13 +29,14 @@ fn nonnegative_entry(slot: usize, previous: Option<&TStmt>, state: &SymState) ->
     }
     let Some(SymVal::Lin(input)) = state.env.get(a) else { return false };
     let max = i64::MAX.isqrt() as i128;
-    le(state, &LinExpr::constant(-max), input) && le(state, input, &LinExpr::constant(max))
+    le(solver, state, &LinExpr::constant(-max), input) && le(solver, state, input, &LinExpr::constant(max))
 }
 
 /// The only write to the counter must be the last statement, i = i + stride.
 /// A continue before that statement leaves i unchanged. The bound and stride
 /// must be stable scalars, and even the largest permitted update must fit i64.
 pub(super) fn nonnegative_counter(
+    solver: &mut Solver,
     cond: &TExpr,
     step: &TStmt,
     earlier_writes: &HashSet<usize>,
@@ -85,9 +81,9 @@ pub(super) fn nonnegative_counter(
         _ => scalar(rhs)?,
     };
     let stride = scalar(delta)?;
-    if nonnegative_entry(index, previous, state)
-        && le(state, &LinExpr::constant(0), &stride)
-        && le(state, &limit.add(&stride)?, &LinExpr::constant(max_sum))
+    if nonnegative_entry(solver, index, previous, state)
+        && le(solver, state, &LinExpr::constant(0), &stride)
+        && le(solver, state, &limit.add(&stride)?, &LinExpr::constant(max_sum))
     {
         Some(index)
     } else {
@@ -97,8 +93,7 @@ pub(super) fn nonnegative_counter(
 
 pub(super) fn assume_nonnegative(slot: usize, state: &mut SymState) {
     if let Some(SymVal::Lin(index)) = state.env.get(&slot) {
-        if let Some(expr) = index.scale(-1) {
-            state.assume(Form::Le(LinIneq { expr }));
-        }
+        let form = Form::non_negative(index);
+        state.assume(form);
     }
 }
