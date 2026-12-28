@@ -178,6 +178,11 @@ impl<'a> Analyzer<'a> {
             let dead = Rc::new(Dead { owner: self.root_name(root), cause: Cause::Replaced, span });
             let ends = |l: &super::Loan| l.root == root && l.reach != Reach::Via;
             super::super::state::end_loans_of(&mut val, &ends, &dead, false);
+            if val.dead.is_some() && ty == Type::Str {
+                // `s = longer(s, t)`: the new string may be the old one.
+                expr = self.copy_string(expr);
+                val = Rc::new(Val::owned());
+            }
             if val.dead.is_some() || val.held.iter().any(|h| h.dead.is_some()) {
                 return Err(self.replaced_owner_error(slot, value, span));
             }

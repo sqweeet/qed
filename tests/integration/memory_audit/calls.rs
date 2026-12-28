@@ -44,6 +44,12 @@ fn results_borrow_from_arguments() {
         "7 7\n",
     );
     good(
+        "string_replaced_by_itself",
+        r#"fn longer(a: str, b: str) -> str { if a.len > b.len { return a; } return b; }
+         fn main() { let best = f"a{0}"; for i in 0..4 { let cur = f"b{i * 50}"; best = longer(best, cur); } let k = best; best = k; println(best); }"#,
+        "b150\n",
+    );
+    good(
         "own_or_new",
         "fn next(own a: *G) -> *G { if a.n > 5 { return new G { n: 0 }; } a.n += 1; return a; }
          fn main() { let a = g(4); for i in 0..4 { a = next(move a); print(a.n, \"\"); } println(); }",

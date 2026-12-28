@@ -410,7 +410,7 @@ impl Stack {
 
 ### `defer`
 
-Executes single statements (`defer fclose(f);`) or multi-statement blocks (`defer { cleanup(); log(); }`) in strict **LIFO** order on every exit path of the enclosing block (`return`, `break`, `continue`, or normal fallthrough). Return values of non-`void` calls in `defer` are safely ignored.
+Executes single statements (`defer fclose(f);`) or multi-statement blocks (`defer { cleanup(); log(); }`) in strict **LIFO** order on every exit path of the enclosing block (`return`, `break`, `continue`, or normal fallthrough). Return values of non-`void` calls in `defer` are freed. All `defer` statements of a block run before the block frees its variables, so they may use every value that is still alive there.
 
 ### `arena`
 
