@@ -1,0 +1,416 @@
+// QED Standard Library: sorting and searching.
+//
+// sort<T> orders int, float and u8 values in linear time. sort_by<T> takes a
+// comparator that returns a negative, zero or positive int. It is stable and
+// makes O(n log n) calls at worst. Both use a buffer of n elements.
+// Functions ending in _vec do the same for a Vec.
+
+import std.vec { Vec };
+
+extern fn strcmp(a: str, b: str) -> i32;
+extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
+
+const MAX_ITEMS: int = 1152921504606846975;
+const SHORT_RUN: int = 12;
+// Below this length the counting tables cost more than comparisons.
+const RADIX_MIN: int = 400;
+
+// --- Numbers ---
+
+// Sorts in ascending order. Floats follow a total order: -0.0 before 0.0 and
+// NaN after every number.
+fn sort<T>(items: T[]) {
+    sort_numbers<T>(items.ptr, items.len);
+}
+
+fn sort_vec<T>(v: *Vec<T>) {
+    sort_numbers<T>(v.data, v.len);
+}
+
+// The casts tell the element types apart and fold to constants: only a float
+// keeps the half and only a u8 loses the 256.
+fn sort_numbers<T>(p: *T, n: int) {
+    if (0.5 as T) as float > 0.0 {
+        let keys = p as ptr as *int;
+        flip_float_order(keys, n);
+        sort_ints(keys, n);
+        flip_float_order(keys, n);
+    } else if (256 as T) as int == 0 {
+        sort_bytes(p as ptr as *u8, n);
+    } else {
+        sort_ints(p as ptr as *int, n);
+    }
+}
+
+// Bit patterns of floats order like ints, except that negative ones run
+// backwards. Flipping their other bits fixes that, and doing it twice undoes it.
+fn flip_float_order(p: *int, n: int) {
+    for i in 0..n {
+        let x = p[i];
+        p[i] = x ^ ((x >> 63) & 9223372036854775807);
+    }
+}
+
+fn sort_bytes(p: *u8, n: int) {
+    let counts = new int[256];
+    for i in 0..n {
+        counts[p[i] as int] += 1;
+    }
+    let at = 0;
+    for b in 0..256 {
+        for k in 0..counts[b] {
+            p[at] = b as u8;
+            at += 1;
+        }
+    }
+}
+
+fn sort_ints(p: *int, n: int) {
+    let i = 1;
+    while i < n && p[i - 1] <= p[i] {
+        i += 1;
+    }
+    if i >= n {
+        return;
+    }
+    if i == 1 {
+        while i < n && p[i - 1] > p[i] {
+            i += 1;
+        }
+        if i == n {
+            reverse_raw<int>(p, n);
+            return;
+        }
+    }
+    if n <= SHORT_RUN * 2 {
+        insert_ints(p, 0, n);
+    } else if n < RADIX_MIN {
+        merge_sort_ints(p, n);
+    } else {
+        radix_sort(p, n);
+    }
+}
+
+fn insert_ints(p: *int, lo: int, hi: int) {
+    for i in lo..hi {
+        let x = p[i];
+        let j = i;
+        while j > lo && p[j - 1] > x {
+            p[j] = p[j - 1];
+            j -= 1;
+        }
+        p[j] = x;
+    }
+}
+
+fn merge_sort_ints(p: *int, n: int) {
+    assert(n >= 0 && n < MAX_ITEMS);
+    let start = 0;
+    while start < n {
+        insert_ints(p, start, at_most(start + SHORT_RUN, n));
+        start += SHORT_RUN;
+    }
+    let spare = new int[n];
+    let width = SHORT_RUN;
+    while width < n {
+        let lo = 0;
+        while lo < n {
+            let mid = at_most(lo + width, n);
+            merge_ints(p, spare, lo, mid, at_most(mid + width, n));
+            lo += width * 2;
+        }
+        width = width * 2;
+    }
+}
+
+// Merges the sorted ranges [lo, mid) and [mid, hi). Only the left one moves out.
+fn merge_ints(p: *int, spare: *int, lo: int, mid: int, hi: int) {
+    if mid >= hi || p[mid - 1] <= p[mid] {
+        return;
+    }
+    assert(lo >= 0 && lo <= mid && mid < MAX_ITEMS);
+    let count = mid - lo;
+    for i in 0..count {
+        spare[i] = p[lo + i];
+    }
+    let i = 0;
+    let j = mid;
+    let at = lo;
+    while i < count && j < hi {
+        if p[j] < spare[i] {
+            p[at] = p[j];
+            j += 1;
+        } else {
+            p[at] = spare[i];
+            i += 1;
+        }
+        at += 1;
+    }
+    while i < count {
+        p[at] = spare[i];
+        i += 1;
+        at += 1;
+    }
+}
+
+// One byte per pass from the lowest up, each pass stable. One scan counts all
+// eight bytes, and a byte that is the same everywhere needs no pass.
+fn radix_sort(p: *int, n: int) {
+    assert(n >= 0 && n < MAX_ITEMS);
+    let counts = new int[2048];
+    count_bytes(p, n, counts);
+    let spare = new int[n];
+    let moved = false;
+    for pass in 0..8 {
+        let shift = pass * 8;
+        let table = pass * 256;
+        if counts[table + ((p[0] >> shift) & 255)] != n {
+            // The top byte holds the sign: 128..255 are the negative values.
+            let first = 0;
+            if pass == 7 {
+                first = 128;
+            }
+            start_offsets(counts, table, first);
+            if moved {
+                scatter(spare, p, n, counts, table, shift);
+            } else {
+                scatter(p, spare, n, counts, table, shift);
+            }
+            moved = !moved;
+        }
+    }
+    if moved {
+        memcpy(p as ptr, spare as ptr, n * 8);
+    }
+}
+
+fn count_bytes(p: *int, n: int, counts: *int) {
+    for i in 0..n {
+        let x = p[i];
+        counts[x & 255] += 1;
+        counts[256 + ((x >> 8) & 255)] += 1;
+        counts[512 + ((x >> 16) & 255)] += 1;
+        counts[768 + ((x >> 24) & 255)] += 1;
+        counts[1024 + ((x >> 32) & 255)] += 1;
+        counts[1280 + ((x >> 40) & 255)] += 1;
+        counts[1536 + ((x >> 48) & 255)] += 1;
+        counts[1792 + ((x >> 56) & 255)] += 1;
+    }
+}
+
+// Turns the counts of one byte into the places where its groups start.
+fn start_offsets(counts: *int, table: int, first: int) {
+    let at = 0;
+    for b in 0..256 {
+        let slot = table + (b ^ first);
+        let count = counts[slot];
+        counts[slot] = at;
+        at += count;
+    }
+}
+
+fn scatter(src: *int, dst: *int, n: int, counts: *int, table: int, shift: int) {
+    for i in 0..n {
+        let x = src[i];
+        let slot = table + ((x >> shift) & 255);
+        let at = counts[slot];
+        dst[at] = x;
+        counts[slot] = at + 1;
+    }
+}
+
+// --- Any type with a comparator ---
+
+fn sort_by<T>(items: T[], compare: fn(T, T) -> int) {
+    sort_raw<T>(items.ptr, items.len, compare);
+}
+
+fn sort_vec_by<T>(v: *Vec<T>, compare: fn(T, T) -> int) {
+    sort_raw<T>(v.data, v.len, compare);
+}
+
+// Byte order, the same as str.compare.
+fn sort_strings(v: *Vec<str>) {
+    sort_raw<str>(v.data, v.len, compare_strings);
+}
+
+fn compare_strings(a: str, b: str) -> int {
+    return strcmp(a, b);
+}
+
+fn at_most(n: int, limit: int) -> int
+    ensures result <= n && result <= limit
+{
+    if n < limit {
+        return n;
+    }
+    return limit;
+}
+
+fn sort_raw<T>(p: *T, n: int, compare: fn(T, T) -> int) {
+    if n < 2 {
+        return;
+    }
+    assert(n < MAX_ITEMS);
+    let start = 0;
+    while start < n {
+        insert_run<T>(p, start, at_most(start + SHORT_RUN, n), compare);
+        start += SHORT_RUN;
+    }
+    if n <= SHORT_RUN {
+        return;
+    }
+    let spare = new T[n];
+    let width = SHORT_RUN;
+    while width < n {
+        let lo = 0;
+        while lo < n {
+            let mid = at_most(lo + width, n);
+            merge<T>(p, spare, lo, mid, at_most(mid + width, n), compare);
+            lo += width * 2;
+        }
+        width = width * 2;
+    }
+}
+
+fn insert_run<T>(p: *T, lo: int, hi: int, compare: fn(T, T) -> int) {
+    for i in lo..hi {
+        let x = p[i];
+        let j = i;
+        while j > lo && compare(p[j - 1], x) > 0 {
+            p[j] = p[j - 1];
+            j -= 1;
+        }
+        p[j] = x;
+    }
+}
+
+fn merge<T>(p: *T, spare: *T, lo: int, mid: int, hi: int, compare: fn(T, T) -> int) {
+    if mid >= hi || compare(p[mid - 1], p[mid]) <= 0 {
+        return;
+    }
+    assert(lo >= 0 && lo <= mid && mid < MAX_ITEMS);
+    let count = mid - lo;
+    for i in 0..count {
+        spare[i] = p[lo + i];
+    }
+    let i = 0;
+    let j = mid;
+    let at = lo;
+    // Equal elements come from the left range first, which keeps the sort stable.
+    while i < count && j < hi {
+        if compare(p[j], spare[i]) < 0 {
+            p[at] = p[j];
+            j += 1;
+        } else {
+            p[at] = spare[i];
+            i += 1;
+        }
+        at += 1;
+    }
+    while i < count {
+        p[at] = spare[i];
+        i += 1;
+        at += 1;
+    }
+}
+
+// --- Searching a sorted sequence ---
+
+// First position whose element is not less than x, or the length.
+fn lower_bound<T>(items: T[], x: T) -> int
+    ensures result >= 0 && result <= items.len
+{
+    return lower_bound_raw<T>(items.ptr, items.len, x);
+}
+
+fn lower_bound_vec<T>(v: *Vec<T>, x: T) -> int {
+    return lower_bound_raw<T>(v.data, v.len, x);
+}
+
+// Position of an element equal to x (the first one), or -1.
+fn binary_search<T>(items: T[], x: T) -> int
+    ensures result >= -1 && result < items.len
+{
+    let at = lower_bound_raw<T>(items.ptr, items.len, x);
+    if at < items.len && items[at] == x {
+        return at;
+    }
+    return -1;
+}
+
+fn binary_search_vec<T>(v: *Vec<T>, x: T) -> int {
+    let n = v.len;
+    let at = lower_bound_raw<T>(v.data, n, x);
+    if at < n && v.data[at] == x {
+        return at;
+    }
+    return -1;
+}
+
+fn lower_bound_raw<T>(p: *T, n: int, x: T) -> int
+    ensures result >= 0 && (n < 0 || result <= n)
+{
+    let lo = 0;
+    let hi = n;
+    while lo < hi invariant lo >= 0 && (n < 0 || (lo <= hi && hi <= n)) {
+        let mid = lo + (hi - lo) / 2;
+        if p[mid] < x {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+// --- Whole sequences ---
+
+fn is_sorted<T>(items: T[]) -> bool {
+    for i in 1..items.len {
+        if items[i] < items[i - 1] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn reverse<T>(items: T[]) {
+    reverse_raw<T>(items.ptr, items.len);
+}
+
+fn reverse_raw<T>(p: *T, n: int) {
+    let lo = 0;
+    let hi = n - 1;
+    while lo < hi {
+        let x = p[lo];
+        p[lo] = p[hi];
+        p[hi] = x;
+        lo += 1;
+        hi -= 1;
+    }
+}
+
+fn min<T>(items: T[]) -> T
+    requires items.len > 0
+{
+    let best = items[0];
+    for x in items {
+        if x < best {
+            best = x;
+        }
+    }
+    return best;
+}
+
+fn max<T>(items: T[]) -> T
+    requires items.len > 0
+{
+    let best = items[0];
+    for x in items {
+        if x > best {
+            best = x;
+        }
+    }
+    return best;
+}
