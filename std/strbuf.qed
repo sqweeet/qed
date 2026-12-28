@@ -1,0 +1,149 @@
+// QED Standard Library: string builder.
+// `s = s + piece` copies everything written so far on every step. StrBuf keeps
+// spare room, so a text built from n pieces costs time proportional to its size.
+
+import std.fmt { put_int, put_number };
+
+struct StrBuf {
+    own data: *u8;
+    len: int;
+    cap: int;
+}
+
+extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
+extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
+extern fn memset(p: ptr, byte: i32, n: int) -> ptr;
+
+const MIN_ROOM: int = 32;
+const MAX_ROOM: int = 1152921504606846976;
+// The longest int or float text with a spare byte.
+const NUMBER_ROOM: int = 40;
+
+fn new_strbuf() -> *StrBuf {
+    return strbuf_with_capacity(MIN_ROOM);
+}
+
+// An empty builder that takes `bytes` bytes before its first copy.
+fn strbuf_with_capacity(bytes: int) -> *StrBuf {
+    let room = grown_room(0, 0, bytes);
+    let buf = new u8[room];
+    return new StrBuf { data: buf, len: 0, cap: room };
+}
+
+// Room for `extra` more bytes and the terminator.
+fn grown_room(cap: int, len: int, extra: int) -> int
+    ensures result >= MIN_ROOM
+{
+    assert(len >= 0 && len < MAX_ROOM && extra < MAX_ROOM - len && cap <= MAX_ROOM,
+        "StrBuf capacity overflow");
+    let room = MIN_ROOM;
+    if cap >= MIN_ROOM {
+        room = cap * 2;
+    }
+    if room <= len + extra {
+        return len + extra + 1;
+    }
+    return room;
+}
+
+fn adopt(own p: *u8) -> str {
+    return p as str;
+}
+
+impl StrBuf {
+    fn append(self, s: str) {
+        self.append_raw(s as ptr, strlen(s));
+    }
+
+    fn append_byte(self, b: u8) {
+        if self.len + 1 >= self.cap {
+            self.grow(1);
+        }
+        self.data[self.len] = b;
+        self.len += 1;
+    }
+
+    fn append_int(self, n: int) {
+        self.reserve(NUMBER_ROOM);
+        let len = self.len;
+        self.len = len + put_int(__qed_offset(self.data, len) as *u8, n);
+    }
+
+    // The shortest text that reads back to x. Use fmt.fixed for a set width.
+    fn append_float(self, x: float) {
+        self.reserve(NUMBER_ROOM);
+        let len = self.len;
+        self.len = len + put_number(__qed_offset(self.data, len) as *u8, x);
+    }
+
+    fn append_bytes(self, bytes: u8[]) {
+        self.append_raw(bytes.ptr, bytes.len);
+    }
+
+    // Bytes [start, end) of s, which must lie inside it.
+    fn append_slice(self, s: str, start: int, end: int)
+        requires start >= 0 && start <= end
+    {
+        self.append_raw(__qed_offset(s, start), end - start);
+    }
+
+    // n bytes from p. p must not point into this builder.
+    fn append_raw(self, p: ptr, n: int)
+        requires n >= 0
+    {
+        self.reserve(n);
+        memcpy(__qed_offset(self.data, self.len), p, n);
+        self.len += n;
+    }
+
+    // Makes room for `extra` more bytes, so adding them does not move the text.
+    fn reserve(self, extra: int) {
+        if extra >= self.cap - self.len {
+            self.grow(extra);
+        }
+    }
+
+    fn grow(self, extra: int) {
+        let room = grown_room(self.cap, self.len, extra);
+        let buf = new u8[room];
+        memcpy(buf as ptr, self.data as ptr, self.len);
+        self.data = buf;
+        self.cap = room;
+    }
+
+    fn is_empty(self) -> bool {
+        return self.len == 0;
+    }
+
+    // Forgets the text and keeps the room.
+    fn clear(self) {
+        self.len = 0;
+    }
+
+    // Drops bytes from the end down to `len`.
+    fn truncate(self, len: int) {
+        if len >= 0 && len < self.len {
+            self.len = len;
+        }
+    }
+
+    // A copy of the text so far.
+    fn to_str(self) -> str {
+        let n = self.len;
+        assert(n >= 0 && n < MAX_ROOM);
+        let buf = new u8[n + 1];
+        memcpy(buf as ptr, self.data as ptr, n);
+        buf[n] = 0 as u8;
+        return buf as str;
+    }
+
+    // Turns the builder into its text without a copy.
+    fn finish(own self) -> str {
+        self.data[self.len] = 0 as u8;
+        let text = __qed_offset(self.data, 0) as *u8;
+        // The buffer now belongs to the caller. `data` is the first field, and
+        // clearing it here keeps the drop of the builder from freeing the text.
+        memset(self as ptr, 0, 8);
+        return adopt(text);
+    }
+}

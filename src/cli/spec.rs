@@ -50,6 +50,8 @@ import std.str as s;                    // all returned text is owned; offsets a
 // s.slice(s,start,end) (clamps), concat, repeat(s,n), replace(s,old,new), trim, trim_start, trim_end, upper, lower
 // s.split(s,sep)->*Vec<str> (keeps empty pieces), lines(s) (drops \n and \r\n), words(s), join(*Vec<str>,sep), join_slice(str[],sep)
 // s.to_int, s.to_float (lenient), s.parse_int(s)->Result<int,ParseError>, s.parse_float(s)->Result<float,ParseError>
+import std.strbuf { StrBuf, new_strbuf }; // linear text building: strbuf_with_capacity(n), b.append(str), append_byte(u8), append_int, append_float (shortest), append_bytes(u8[]), append_slice(s,start,end), len, clear(), truncate(n), to_str() copy, b.finish()->str (takes b, no copy)
+import std.fmt as fmt;                  // number(float)->str (shortest text that reads back), fixed(x,decimals), hex(n), binary(n), thousands(n), zero_pad(n,width), pad_left(s,width,fill_byte), pad_right (width in characters)
 import std/option { Option };           // enum Option<T> { None, Some(T) }
 import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }
 import std/map { Map, new_map };        // generic open-addressing Map<K,V>: new_map<K,V>(), len, insert(own k, own v)->bool, get(k)->Option<V>, contains(k), remove(k)->bool, clear()

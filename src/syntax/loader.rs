@@ -27,6 +27,7 @@ pub struct NativeModules {
     pub fs: bool,
     pub time: bool,
     pub random: bool,
+    pub fmt: bool,
 }
 
 impl NativeModules {
@@ -36,6 +37,7 @@ impl NativeModules {
             "fs" => self.fs = true,
             "time" => self.time = true,
             "random" => self.random = true,
+            "fmt" => self.fmt = true,
             _ => {}
         }
     }

@@ -5,6 +5,8 @@ use super::*;
 
 #[path = "std_core/strings.rs"]
 mod strings;
+#[path = "std_core/text_building.rs"]
+mod text_building;
 #[path = "std_core/vectors.rs"]
 mod vectors;
 
