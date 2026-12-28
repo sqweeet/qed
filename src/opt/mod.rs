@@ -74,9 +74,7 @@ fn simplify(program: &mut CheckedProgram) {
     for func in &mut program.functions {
         fold::fold_stmts(&mut func.body);
         dce::eliminate_dead_code(&mut func.body);
-        if !func.involves_value_aggregate(&program.struct_layouts) {
-            tco::eliminate_tail_recursion(func);
-        }
+        tco::eliminate_tail_recursion(func);
     }
     for tfn in &mut program.tests {
         fold::fold_stmts(&mut tfn.body);

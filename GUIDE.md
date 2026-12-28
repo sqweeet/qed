@@ -699,6 +699,8 @@ Run with `qedc test [file.qed] [--strict] [--safe]`. Test files do not require a
 
 The meaning of a program does not depend on the backend, the target or the optimization level: integers wrap, shift counts are taken modulo 64, a `float` cast to `int` saturates and turns NaN into 0, operands are evaluated from left to right, floating-point operations are never fused, and a loop without an exit runs forever. A raw pointer may view memory as any type. Reading through an unproven null pointer faults and never removes a check; only a load whose result nobody uses may disappear.
 
+Unless `--no-opt` is given, a function that ends in a call of itself (also `n + f(...)` and `n * f(...)` for `int`) runs as a loop and does not use up the stack, whatever its parameters are. Two functions that call each other may use a frame per call.
+
 The C backend works with clang and gcc. It uses `clang` on macOS, `cc` on Linux and `gcc` (MinGW-w64) on Windows.
 
 ### Native Files and the Object Cache

@@ -167,3 +167,43 @@ fn main() {
         assert!(!out.contains("\n12"), "{mode}: {out}");
     }
 }
+
+#[test]
+fn tail_calls_with_structs_do_not_grow_the_stack() {
+    let source = r#"
+struct P { x: int; y: int; }
+struct Big { a: int; p: P; f: float; }
+enum E { A(int), B(P), C }
+fn swap(n: int, a: P, b: P) -> P { if n == 0 { return a; } return swap(n - 1, b, a); }
+fn rot(n: int, a: P, b: P) -> P { if n == 0 { return a; } return rot(n - 1, P { x: b.y, y: a.x }, P { x: a.y, y: b.x }); }
+fn walk(n: int, b: Big) -> Big {
+    if n <= 0 { return b; }
+    if n % 3 == 0 { let t = Big { a: b.a + n, p: b.p, f: b.f + 0.5 }; return walk(n - 1, t); }
+    return walk(n - 1, Big { a: b.a, p: P { x: b.p.y, y: b.p.x + 1 }, f: b.f });
+}
+fn en(n: int, e: E) -> E {
+    if n == 0 { return e; }
+    match e {
+        E.A(v) => { return en(n - 1, E.B(P { x: v, y: v + 1 })); }
+        E.B(p) => { return en(n - 1, E.A(p.x + p.y)); }
+        E.C => { return e; }
+    }
+}
+fn sum(n: int, p: P) -> int { if n == 0 { return p.x; } return n + sum(n - 1, P { x: p.y, y: p.x }); }
+fn main() {
+    let n = 300000;
+    let a = swap(n + 1, P { x: 1, y: 2 }, P { x: 3, y: 4 }); println(a.x, a.y);
+    let r = rot(n + 1, P { x: 1, y: 2 }, P { x: 3, y: 4 }); println(r.x, r.y);
+    let w = walk(n, Big { a: 0, p: P { x: 5, y: 6 }, f: 0.0 }); println(w.a, w.p.x, w.p.y, w.f);
+    match en(20, E.A(1)) { E.A(v) => { println("A", v); } E.B(p) => { println("B", p.x, p.y); } E.C => { println("C"); } }
+    println(sum(n, P { x: 7, y: 8 }));
+}
+"#;
+    let expected = "3 4\n4 1\n15000150000 100005 100006 50000\nA 2047\n45000150007\n";
+    let dir = TestDir(temp_test_dir("struct_tail"));
+    fs::write(dir.0.join("main.qed"), source).unwrap();
+    // Without the optimizer every call has a frame, as in C.
+    for (mode, opts) in modes().into_iter().filter(|(_, o)| o.opt.enabled) {
+        assert_eq!(compile_and_run(&dir.0, "main.qed", opts), (0, expected.into()), "{mode}");
+    }
+}
