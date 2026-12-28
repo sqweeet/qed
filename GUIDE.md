@@ -415,6 +415,7 @@ Even without writing contracts, the prover automatically checks:
 - A pointer that is also used with another type (`s as *int`, or `*T` passed as `ptr`) may change every field of the types involved.
 - An `extern fn` may write whatever its pointer parameters lead to. One without pointer parameters is assumed to leave the memory of the program alone, unless some `extern fn` takes a callback.
 - `place = value` runs the calls and the index inside of `place` first, left to right, then `value`. If one of them replaces a pointer or slice that leads to the place, the store and its bounds check use the new one.
+- `slice[index]` and call arguments are read left to right. If the index or a later argument may replace a slice or string that was read before it (`p.buf[p.grow()]`, `sum(p.buf, p.grow())`), its length is unknown and `--strict` rejects the proof. Put the result of the call in a local variable first.
 - A method works on the struct itself, not on a copy, also when the receiver is a value struct in a local variable, a field or an element (`v.set(1)`, `h.p.set(1)`, `a[i].set(1)`).
 - When a later argument of a call changes a struct that an earlier argument passes by value, the callee may get the old or the new fields. The prover assumes neither.
 

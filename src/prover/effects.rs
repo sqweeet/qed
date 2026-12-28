@@ -45,6 +45,8 @@ pub(super) struct Effects {
     pub fields: FieldSet,
     /// The bytes of a string may change, and with them its length.
     pub text: bool,
+    /// An element that is a pointer or a slice may be replaced.
+    pub links: bool,
     /// C code may call back, and it can keep any pointer it was ever given.
     pub foreign: bool,
 }
@@ -57,6 +59,7 @@ impl Effects {
     fn extend(&mut self, other: &Self) {
         self.fields.extend(&other.fields);
         self.text |= other.text;
+        self.links |= other.links;
         self.foreign |= other.foreign;
     }
 }
@@ -126,7 +129,7 @@ impl<'a> World<'a> {
             ids: keys.into_iter().cloned().zip(0..).collect(),
             punned_elems: HashSet::default(),
             effects: HashMap::default(),
-            anything: Effects { fields: FieldSet(vec![u64::MAX; first / 64 + 1]), text: true, foreign: true },
+            anything: Effects { fields: FieldSet(vec![u64::MAX; first / 64 + 1]), text: true, links: true, foreign: true },
             indirect: Effects::default(),
         };
         world.find_puns(functions, tests);
@@ -222,6 +225,7 @@ impl<'a> World<'a> {
     pub(super) fn store_elem(&self, elem: &Type, eff: &mut Effects) {
         eff.text |= *elem == Type::U8;
         let id = self.struct_id(elem);
+        eff.links |= id.is_none() && !elem.is_numeric() && *elem != Type::Bool;
         if let Some(id) = id {
             self.all_fields(id, &mut eff.fields);
         }
@@ -279,6 +283,7 @@ impl<'a> World<'a> {
                 self.all_fields(id, &mut eff.fields);
             }
             if matches!(ty, Type::Ptr | Type::Pointer(_) | Type::Slice(_)) {
+                eff.links = true;
                 self.punned_store(&mut eff);
             }
         }

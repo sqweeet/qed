@@ -70,6 +70,7 @@ impl World<'_> {
     /// A write through a pointer that is also used with another type.
     pub(super) fn punned_store(&self, eff: &mut Effects) {
         eff.text = true;
+        eff.links = true;
         for id in (0..self.structs.len()).filter(|&id| self.structs[id].punned) {
             self.all_fields(id, &mut eff.fields);
         }

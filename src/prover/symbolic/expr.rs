@@ -2,6 +2,7 @@
 use crate::diagnostics::CompileError;
 use crate::prover::checks::Check;
 use crate::prover::linear::{Form, LinExpr};
+use crate::prover::prepare::is_replaced;
 use crate::prover::solver::Origin;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{BinOp, Type};
@@ -80,10 +81,13 @@ impl<'a> FnVerifier<'a> {
                 SymVal::Opaque
             }
             TExprKind::IndexLoad { base, index, elem_ty, is_slice, .. } => {
-                let base = self.eval(base, state)?;
-                let index = self.eval(index, state)?;
-                self.access(state, &base, &index, elem_ty, *is_slice, (span, Check::Load))?;
-                self.place(state, &base, "__elem", &expr.ty)
+                let mut from = self.eval(base, state)?;
+                let at = self.eval(index, state)?;
+                if is_replaced(self.world, base, std::slice::from_ref(index)) {
+                    from = SymVal::Opaque;
+                }
+                self.access(state, &from, &at, elem_ty, *is_slice, (span, Check::Load))?;
+                self.place(state, &from, "__elem", &expr.ty)
             }
             TExprKind::FieldLoad { base, offset, field_ty } => {
                 let owner = self.eval(base, state)?;

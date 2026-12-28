@@ -121,6 +121,14 @@ pub(super) fn order_stores(func: &mut TFunction, world: &World) {
     });
 }
 
+/// The index of a load or a later argument can replace a slice in the same way.
+/// Its address was taken before, so nothing is known about the length it has now.
+pub(super) fn is_replaced(world: &World, slice: &TExpr, by: &[TExpr]) -> bool {
+    let mut later = Later::default();
+    by.iter().for_each(|expr| later.add(world, expr));
+    later.may_replace(world, slice)
+}
+
 /// What runs between the loads of a place and the store.
 #[derive(Default)]
 struct Later {
@@ -145,9 +153,10 @@ impl Later {
                     || self.may_replace(world, base)
             }
             // An inline element is only an address. Otherwise it is a pointer or
-            // slice, and effects do not say which elements are written.
+            // slice.
             TExprKind::IndexLoad { base, elem_ty, .. } => {
-                self.calls && !elem_ty.is_value_aggregate(world.layouts) || self.may_replace(world, base)
+                self.effects.links && !elem_ty.is_value_aggregate(world.layouts)
+                    || self.may_replace(world, base)
             }
             TExprKind::SlicePtr { slice: inner } | TExprKind::Cast { expr: inner, .. } => {
                 self.may_replace(world, inner)

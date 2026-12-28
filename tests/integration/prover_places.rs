@@ -116,3 +116,49 @@ fn main(argc: int, argv: *str) -> int {
 }
 "#, "");
 }
+
+#[test]
+fn a_slice_that_the_same_expression_replaces_has_no_known_length() {
+    let shared = "
+struct K { b: int[]; s: str; }
+fn shrink(p: *K) -> int ensures result == 300000 { p.b = [77]; return 300000; }
+fn at(a: int[], i: int) -> int requires i >= 0 && i < a.len { return a[i]; }
+fn cut(p: *K) -> int { p.s = f\"{p.b.len}\"; return 1; }
+fn need(s: str, i: int) -> int requires s.len == 5 { return i; }
+fn renew(g: int[][]) -> int ensures result == 300000 { if g.len > 0 { g[0] = [5]; } return 300000; }
+";
+    let cases = [
+        ("E0405", "println(p.b[shrink(p)]);"),
+        ("E0402", "println(at(p.b, shrink(p)));"),
+        ("E0402", "println(need(p.s, cut(p)));"),
+        ("E0405", "let g = make int[][1]; g[0] = make int[400000]; if g[0].len > 300000 { println(g[0][renew(g)]); }"),
+    ];
+    for (code, body) in cases {
+        refuses("replaced_slice", code, &format!("{shared}
+fn main() {{ let p = new K {{ b: make int[400000], s: \"abcde\" }}; {body} }}
+"));
+    }
+}
+
+#[test]
+fn an_index_with_a_call_is_proven_when_the_slice_stays() {
+    proves("index_calls", r#"
+struct P { toks: int[]; pos: int; }
+impl P {
+    fn next(self) -> int
+        requires self.pos >= 0 && self.pos < self.toks.len
+        ensures result >= 0 && result < self.toks.len
+    { let at = self.pos; self.pos = (self.pos + 1) % self.toks.len; return at; }
+}
+fn clamp(x: int, n: int) -> int
+    requires n > 0
+    ensures result >= 0 && result < n
+{ if x < 0 { return 0; } if x >= n { return n - 1; } return x; }
+fn main() {
+    let p = new P { toks: [1, 2, 3], pos: 0 };
+    println(p.toks[p.next()]);
+    let g = [1, 2, 3, 4];
+    println(g[clamp(9, g.len)]);
+}
+"#, "1\n4\n");
+}

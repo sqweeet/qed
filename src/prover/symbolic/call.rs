@@ -5,6 +5,7 @@ use crate::prover::checks::Check;
 use crate::prover::effects::Effects;
 use crate::prover::hash::HashMap;
 use crate::prover::linear::Form;
+use crate::prover::prepare::is_replaced;
 use crate::prover::solver::Origin;
 use crate::sema::ir::{TContract, TExpr};
 use crate::syntax::ast::Type;
@@ -92,6 +93,10 @@ impl<'a> FnVerifier<'a> {
                     copies.push((copy, source));
                 }
                 val = SymVal::Obj(copy);
+            } else if matches!(arg.ty, Type::Slice(_) | Type::Str)
+                && is_replaced(self.world, arg, &args[i + 1..])
+            {
+                val = self.fresh("__arg".into(), &arg.ty, Origin::Lost);
             }
             vals.push(val);
         }
