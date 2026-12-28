@@ -12,9 +12,20 @@ use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFuncRef, TFunction, TSt
 use crate::sema::visit::exprs_mut;
 use crate::syntax::ast::{BinOp, Type};
 
+/// Function keys start with their module: `m3::name`.
+fn module(key: &str) -> &str {
+    key.split("::").next().unwrap_or(key)
+}
+
 pub fn add_adapters(program: &mut CheckedProgram) {
-    let mut adapters = Adapters { registry: &program.func_registry, made: HashMap::new(), functions: Vec::new() };
+    let mut adapters = Adapters {
+        registry: &program.func_registry,
+        module: String::new(),
+        made: HashMap::new(),
+        functions: Vec::new(),
+    };
     for f in program.functions.iter_mut().chain(&mut program.tests) {
+        adapters.module = module(&f.key).to_string();
         exprs_mut(&mut f.body, &mut |e| adapters.expr(e));
     }
     program.functions.append(&mut adapters.functions);
@@ -22,12 +33,14 @@ pub fn add_adapters(program: &mut CheckedProgram) {
 
 struct Adapters<'a> {
     registry: &'a HashMap<String, TFuncRef>,
+    /// The module of the function at hand.
+    module: String,
     /// Adapter symbols by target and declared parameter types.
-    made: HashMap<(String, Vec<Type>), String>,
+    made: HashMap<(&'a str, Vec<Type>), String>,
     functions: Vec<TFunction>,
 }
 
-impl Adapters<'_> {
+impl<'a> Adapters<'a> {
     fn expr(&mut self, e: &mut TExpr) {
         match &mut e.kind {
             TExprKind::Call { callee_key, args, .. } => {
@@ -51,14 +64,17 @@ impl Adapters<'_> {
         }
     }
 
-    fn target(&self, sym: &str) -> Option<(&String, &TFuncRef)> {
-        self.registry.iter().find(|(_, f)| f.target_sym == sym)
+    /// Modules may declare one C function differently. Each gets what it
+    /// declared; the order of the map must not decide.
+    fn target(&self, sym: &str) -> Option<(&'a String, &'a TFuncRef)> {
+        let same = self.registry.iter().filter(|(_, f)| f.target_sym == sym);
+        same.min_by_key(|(key, _)| (module(key) != self.module, *key))
     }
 
     /// `declared` holds the C parameter types, or nothing when QED is the caller.
     fn adapter(&mut self, sym: &str, declared: &[Type]) -> String {
         let Some((key, target)) = self.target(sym) else { return sym.to_string() };
-        let id = (sym.to_string(), declared.to_vec());
+        let id = (key.as_str(), declared.to_vec());
         if let Some(made) = self.made.get(&id) {
             return made.clone();
         }

@@ -90,6 +90,30 @@ fn main() {
     "9 7 3 1\n-2 5 false 1.5 1099511627776\n-3\ncalled\ntrue false\n-5\n");
 }
 
+/// Each module gets the result width that it declared, in every build: the
+/// choice once followed the random order of a hash map.
+#[test]
+fn modules_may_declare_a_c_function_differently() {
+    let dir = TestDir(temp_test_dir("ffi_two_declarations"));
+    let module = |ty: &str| format!("\
+extern fn far(x: {ty}) -> {ty};
+fn apply(f: fn(int) -> int) -> int {{ return f(-1); }}
+fn direct() -> int {{ return far(-1); }}
+fn indirect() -> int {{ return apply(far); }}");
+    fs::write(dir.0.join("short.qed"), module("i32")).unwrap();
+    fs::write(dir.0.join("long.qed"), module("int")).unwrap();
+    fs::write(dir.0.join("main.qed"), "import short; import long;
+fn main() { println(short.direct(), short.indirect(), long.direct(), long.indirect()); }").unwrap();
+    fs::write(dir.0.join("far.c"), "long long far(long long x) { return (int)x + 5000000000LL; }").unwrap();
+    for (mode, opts) in modes() {
+        for _ in 0..3 {
+            let opts = BuildOptions { extra_c_files: vec![dir.0.join("far.c")], ..opts.clone() };
+            let actual = compile_and_run(&dir.0, "main.qed", opts);
+            assert_eq!(actual, (0, "705032703 705032703 4999999999 4999999999\n".into()), "{mode}");
+        }
+    }
+}
+
 #[test]
 fn foreign_declarations_that_cannot_work_are_rejected() {
     let cases = [

@@ -117,9 +117,10 @@ impl CGen<'_> {
     }
 
     fn func_ref(&mut self, target_sym: &str) -> Val {
-        let ext = self.registry.values().find(|f| f.is_extern && f.target_sym == target_sym);
-        let name = match ext {
-            Some(f) => self.extern_name(f),
+        let same = self.registry.iter().filter(|(_, f)| f.is_extern && f.target_sym == target_sym);
+        // Only the address counts, but the text must not change between builds.
+        let name = match same.min_by_key(|(key, _)| *key) {
+            Some((_, f)) => self.extern_name(f),
             None => func_name(target_sym),
         };
         Val::atom(format!("((void *){name})"))
