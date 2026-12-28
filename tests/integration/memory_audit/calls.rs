@@ -1,0 +1,122 @@
+//! What a call does to its arguments and what its result borrows from.
+
+use super::{rejected, runs};
+
+const HEAD: &str = r#"
+import std/vec { Vec, new_vec };
+struct G { n: int; }
+fn g(n: int) -> *G { return new G { n: n }; }
+"#;
+
+fn bad(name: &str, body: &str, parts: &[&str]) {
+    rejected(name, &format!("{HEAD}{body}"), "E0406", parts);
+}
+
+fn good(name: &str, body: &str, expected: &str) {
+    runs(name, &format!("{HEAD}{body}"), expected);
+}
+
+#[test]
+#[ignore = "fails until the ownership analysis is rebuilt"]
+fn results_borrow_from_arguments() {
+    bad(
+        "one_of_two_arguments",
+        "fn larger(a: *G, b: *G) -> *G { if a.n > b.n { return a; } return b; }
+         fn main() { let x = g(1); let y = g(2); let m = larger(x, y); free(y); println(m.n); }",
+        &["'m' points to freed memory", "'y' was freed"],
+    );
+    bad(
+        "wrapper_of_get",
+        r#"fn first(v: *Vec<str>) -> str { if v.len > 0 { return v.get(0); } return ""; }
+         fn main() { let v = new_vec<str>(); v.push("item"); let f = first(v); v.clear(); println(f); }"#,
+        &["'f' points to freed memory", "'v'"],
+    );
+    bad(
+        "second_argument",
+        r#"struct U { own name: str; }
+         fn field(kind: int, u: *U) -> str { return u.name; }
+         fn main() { let u = new U { name: "bob" }; let n = field(1, u); free(u); println(n); }"#,
+        &["'n' points to freed memory", "'u' was freed"],
+    );
+    good(
+        "larger_in_scope",
+        "fn larger(a: *G, b: *G) -> *G { if a.n > b.n { return a; } return b; }
+         fn main() { let x = g(1); let y = g(2); let m = larger(x, y); m.n += 5; println(m.n, y.n); }",
+        "7 7\n",
+    );
+    good(
+        "own_or_new",
+        "fn next(own a: *G) -> *G { if a.n > 5 { return new G { n: 0 }; } a.n += 1; return a; }
+         fn main() { let a = g(4); for i in 0..4 { a = next(move a); print(a.n, \"\"); } println(); }",
+        "5 6 0 1 \n",
+    );
+}
+
+#[test]
+#[ignore = "fails until the ownership analysis is rebuilt"]
+fn every_argument_may_be_changed() {
+    bad(
+        "container_passed_second",
+        "fn wipe(kind: int, v: *Vec<*G>) { v.clear(); }
+         fn main() { let v = new_vec<*G>(); v.push(g(41)); if v.len > 0 { let x = v.get(0); wipe(1, v); println(x.n); } }",
+        &["'x' points to freed memory", "'v'"],
+    );
+    bad(
+        "consumed_in_condition",
+        "import std/map { Map, new_map };
+         fn add(m: *Map<int, *G>, k: int, x: *G) { if m.insert(k, x) { println(\"new\"); } }
+         fn main() { let m = new_map<int, *G>(); let b = g(1); add(m, 1, b); println(b.n); }",
+        &["use of moved value 'b'"],
+    );
+    good(
+        "only_own_locals_change",
+        "struct Acc { total: int; }
+         fn score(x: *G) -> int { let a = new Acc { total: x.n }; let v = new_vec<int>(); v.push(a.total); a.total += v.len; return a.total; }
+         impl G { fn bump(self) { self.n += 1; } }
+         fn main() { let v = new_vec<*G>(); v.push(g(1)); let x = v.get(0); println(score(x)); x.bump(); println(x.n); for y in v { y.bump(); } println(x.n); }",
+        "2\n2\n3\n",
+    );
+}
+
+#[test]
+#[ignore = "fails until the ownership analysis is rebuilt"]
+fn frees_through_parameters() {
+    rejected(
+        "free_of_alias",
+        "struct B { x: int; }\nfn kill(p: *B) { let q = p; free(q); }\nfn main() { let b = new B { x: 1 }; kill(b); println(b.x); }",
+        "E0407",
+        &["cannot free 'q'", "borrowed from 'p'"],
+    );
+    good(
+        "freed_on_one_path",
+        "fn maybe(p: *G, c: bool) { if c { free(p); } }
+         fn main() { for i in 0..4 { let b = g(i); maybe(b, i == 0); } println(\"done\"); }",
+        "done\n",
+    );
+    good(
+        "function_values",
+        r#"fn label(i: int) -> str { if i == 0 { return "zero"; } return f"n-{i}"; }
+         fn fixed(i: int) -> str { return "fixed"; }
+         fn show(f: fn(int) -> str, i: int) { println(f(i)); f(i); }
+         fn main() { show(label, 0); show(label, 1); show(fixed, 2); let f = label; for i in 0..2 { println(f(i)); } }"#,
+        "zero\nn-1\nfixed\nzero\nn-1\n",
+    );
+}
+
+#[test]
+#[ignore = "fails until the ownership analysis is rebuilt"]
+fn postconditions_read_values_that_are_alive() {
+    good(
+        "postcondition_of_owned_parameter",
+        r#"fn total(own v: *Vec<int>) -> int ensures result * result >= v.len { let t = 0; for x in v { t += x; } return t; }
+         fn text(n: int) -> str ensures f"{result}{n}".len * n >= n { return f"n{n}"; }
+         fn main() { let v = new_vec<int>(); v.push(3); v.push(4); println(total(move v), text(3)); }"#,
+        "7 n3\n",
+    );
+    bad(
+        "postcondition_of_freed_parameter",
+        "fn kill(p: *G) -> int ensures p.n * p.n >= result { let r = p.n; free(p); return r; }
+         fn main() { println(kill(g(3))); }",
+        &["use after free of 'p'"],
+    );
+}

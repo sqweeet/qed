@@ -5413,6 +5413,9 @@ mod frontend_stability;
 #[path = "integration/solver_stability.rs"]
 mod solver_stability;
 
+#[path = "integration/memory_audit.rs"]
+mod memory_audit;
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "integration/terminal_images.rs"]
 mod terminal_images;
