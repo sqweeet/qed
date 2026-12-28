@@ -144,8 +144,11 @@ impl Later {
                 field.is_none_or(|field| self.effects.fields.contains(field)) && self.calls
                     || self.may_replace(world, base)
             }
-            // Effects do not say which elements are written.
-            TExprKind::IndexLoad { .. } => self.calls,
+            // An inline element is only an address. Otherwise it is a pointer or
+            // slice, and effects do not say which elements are written.
+            TExprKind::IndexLoad { base, elem_ty, .. } => {
+                self.calls && !elem_ty.is_value_aggregate(world.layouts) || self.may_replace(world, base)
+            }
             TExprKind::SlicePtr { slice: inner } | TExprKind::Cast { expr: inner, .. } => {
                 self.may_replace(world, inner)
             }

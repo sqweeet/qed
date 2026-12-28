@@ -268,6 +268,20 @@ fn main() {
     println(d.a[4], d.o.d[5], d.o.x);
 }
 "#), "123 5 3\n0 0 3\n");
+    // Rows of a grid are replaced as well, inline structs stay where they are.
+    runs("store_rows", r#"
+struct P { x: int; y: int; }
+fn renew(g: int[][], n: int) -> int { g[1] = make int[n]; return n; }
+fn bump(p: P[], n: int) -> int { p[1].x = 5; return n; }
+fn main() {
+    let g = make int[][2];
+    g[1] = make int[1];
+    g[1][6] = renew(g, 7);
+    let p = [P { x: 0, y: 0 }, P { x: 0, y: 0 }];
+    p[1].y = bump(p, 3);
+    println(g[1].len, g[1][6], p[1].x, p[1].y);
+}
+"#, "7 7 5 3\n");
 }
 
 const NODE: &str = "struct N { x: int; next: *N; }\n";
