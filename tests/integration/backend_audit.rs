@@ -80,14 +80,15 @@ fn main() {
 }
 "#, "8 77 0\n77\n2 5\n");
 
-    // The bounds check sees the buffer the value left behind.
+    // The bounds check sees the buffer the value left behind. Its length is
+    // unknown at compile time, or the prover would refuse the program.
     let dir = TestDir(temp_test_dir("store_order_bounds"));
     fs::write(dir.0.join("main.qed"), r#"
 struct Buf { data: int[]; }
-fn shrink(b: *Buf) -> int { b.data = make int[2]; return 5; }
-fn main() {
+fn shrink(b: *Buf, n: int) -> int { b.data = make int[n]; return 5; }
+fn main(argc: int, argv: *str) {
     let b = new Buf { data: make int[8] };
-    b.data[6] = shrink(b);
+    b.data[6] = shrink(b, argc + 1);
     println("unreachable");
 }
 "#).unwrap();
