@@ -101,6 +101,35 @@ fn frees_through_parameters() {
 }
 
 #[test]
+fn pointers_in_plain_fields() {
+    let head = "struct N { n: int; own next: *N; peer: *N; }
+         fn node(n: int) -> *N { return new N { n: n, next: null, peer: null }; }
+         fn peer(x: *N) -> *N { return x.peer; }
+         fn adopt(a: *N, b: *N) { a.next = b.peer; }";
+    rejected(
+        "taken_from_a_plain_field",
+        &format!("{head}
+         fn main() {{ let x = node(1); let b = node(2); let y = x; b.peer = y; let a = node(3); adopt(a, b); println(a.next.n); }}"),
+        "E0406",
+        &["'adopt' frees or gives away a pointer stored in 'b'", "belongs to 'x'"],
+    );
+    rejected(
+        "returned_from_a_plain_field",
+        &format!("{head}
+         fn main() {{ let x = node(1); let b = node(2); let y = x; b.peer = y; let p = peer(b); free(x); println(p.n); }}"),
+        "E0406",
+        &["'p' points to freed memory", "'x' was freed"],
+    );
+    good(
+        "literal_in_a_freed_object",
+        r#"struct T { tag: str; }
+         fn tag(own t: *T) -> str { return t.tag; }
+         fn main() { let s = f"s{0}"; s = tag(new T { tag: "u" }); if s.len > 4 { s = s + "y"; } println(s); }"#,
+        "u\n",
+    );
+}
+
+#[test]
 fn postconditions_read_values_that_are_alive() {
     good(
         "postcondition_of_owned_parameter",

@@ -8,6 +8,7 @@ use crate::syntax::ast::Type;
 
 use super::super::state::Except;
 use super::super::summary::{add_types, param_of, Summary};
+use super::super::types::TyId;
 use super::super::value::{Cause, Held, Loan, Owns, Reach, Root, Val};
 use super::super::walk::{direct_local, substitute};
 use super::store::Holder;
@@ -138,6 +139,7 @@ impl Analyzer<'_> {
             if effect.fills {
                 self.lend_strings(sources[index], &target, callee)?;
             }
+            self.give_reached(sources[index], &target, &effect.takes_via, callee)?;
             if effect.releases.is_empty() && effect.releases_via.is_empty() {
                 continue;
             }
@@ -188,6 +190,24 @@ impl Analyzer<'_> {
             return Ok(Val::none());
         }
         Ok(self.call_result(summary, &vals, inside, &whole.ty))
+    }
+
+    /// The callee gives pointers from plain fields of `target` to an owner.
+    fn give_reached(&mut self, source: &TExpr, target: &Val, types: &[TyId], callee: &str) -> Result<(), CompileError> {
+        for loan in &target.loans {
+            for &ty in types {
+                let mut found = Val::none();
+                self.load_held(loan.root, None, ty, &mut found);
+                let owner = found.tied().next().copied();
+                if let Some(owner) = owner {
+                    return Err(self.reached_take_error(source, &owner, callee));
+                }
+            }
+            if let Root::Param(index) = loan.root {
+                add_types(&mut self.summary.params[index].takes_via, types);
+            }
+        }
+        Ok(())
     }
 
     /// The callee stores strings it does not own through this pointer.
@@ -266,7 +286,7 @@ impl Analyzer<'_> {
 
     /// The callee released contents of objects that `target` refers to through
     /// plain pointers.
-    fn release_reached(&mut self, target: &Val, types: &[super::super::types::TyId], span: Span) {
+    fn release_reached(&mut self, target: &Val, types: &[TyId], span: Span) {
         if types.is_empty() {
             return;
         }

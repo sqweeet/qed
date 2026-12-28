@@ -19,6 +19,9 @@ pub(super) struct ParamEffect {
     pub releases: Vec<TyId>,
     /// The same for objects reached through plain pointers stored in it.
     pub releases_via: Vec<TyId>,
+    /// Pointers of these types were read from plain fields and given to an
+    /// owner or freed. That is wrong if the caller knows who owns them.
+    pub takes_via: Vec<TyId>,
     /// Element buffers of containers that were changed. Loops over them must
     /// not go on, even when nothing was released.
     pub changes: Vec<TyId>,
@@ -65,6 +68,7 @@ impl Summary {
             add_types(&mut mine.releases, &theirs.releases);
             add_types(&mut mine.releases_via, &theirs.releases_via);
             add_types(&mut mine.changes, &theirs.changes);
+            add_types(&mut mine.takes_via, &theirs.takes_via);
         }
         self.result = join_results(&self.result, &other.result);
         for store in &other.stores {

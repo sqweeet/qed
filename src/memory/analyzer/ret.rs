@@ -232,7 +232,11 @@ impl<'a> Analyzer<'a> {
                 None => r.val,
             });
         }
-        let result = result.unwrap_or_else(Val::none);
+        let mut result = result.unwrap_or_else(Val::none);
+        // Pointers read from plain fields of a local that is gone now.
+        let known = result.loans.len();
+        result.loans.retain(|l| matches!(l.root, Root::Param(_)));
+        result.raw |= result.loans.len() < known;
         let held = result.held.into_iter().map(|h| Held { dead: None, ..h }).collect();
         self.summary.result = Val { held, gone: None, dead: None, cell: false, id: 0, ..result };
         Ok(())

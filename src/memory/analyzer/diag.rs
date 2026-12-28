@@ -296,6 +296,17 @@ impl Analyzer<'_> {
         )
     }
 
+    pub(super) fn reached_take_error(&self, source: &TExpr, loan: &Loan, callee: &str) -> CompileError {
+        let place = self.quoted_place(source);
+        let owner = self.root_name(loan.root);
+        self.error(
+            "E0406",
+            source.span,
+            format!("'{callee}' frees or gives away a pointer stored in {place}, but the value belongs to {owner}"),
+            format!("store a copy in {place}, or do not let '{callee}' take ownership"),
+        )
+    }
+
     pub(super) fn arena_release_error(&self, source: &TExpr, callee: &str) -> CompileError {
         let place = self.quoted_place(source);
         self.error(

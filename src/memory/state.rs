@@ -91,13 +91,7 @@ impl State {
     /// `root` holds another object now. Pointers found through the old one
     /// are plain pointers from here on.
     pub fn unroot(&mut self, root: Root) {
-        for val in &mut self.slots {
-            if val.loans.iter().any(|l| l.root == root) {
-                let val = Rc::make_mut(val);
-                val.loans.retain(|l| l.root != root);
-                val.raw = true;
-            }
-        }
+        self.slots.iter_mut().for_each(|val| unroot(val, root));
     }
 
     pub fn end_loans(&mut self, ends: &dyn Fn(&Loan) -> bool, dead: &Rc<Dead>, except: Except) {
@@ -141,6 +135,14 @@ impl State {
                 *mine = Rc::new(mine.join(theirs));
             }
         }
+    }
+}
+
+pub(super) fn unroot(val: &mut Rc<Val>, root: Root) {
+    if val.loans.iter().any(|l| l.root == root) {
+        let val = Rc::make_mut(val);
+        val.loans.retain(|l| l.root != root);
+        val.raw = true;
     }
 }
 

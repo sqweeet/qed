@@ -182,7 +182,7 @@ impl<'a> Analyzer<'a> {
                 return Err(self.replaced_owner_error(slot, value, span));
             }
             self.end_loans(&ends, &dead, Except::default());
-            self.state.unroot(root);
+            self.unroot(root);
             if !is_constant(&expr) {
                 expr = self.spill(expr, out);
             }

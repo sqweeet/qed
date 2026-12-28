@@ -111,15 +111,26 @@ impl Analyzer<'_> {
     }
 
     /// A pointer stored without ownership: whatever the analysis saw being
-    /// stored there, or a pointer it knows nothing about.
+    /// stored there, or a pointer it knows nothing about. Without an offset it
+    /// may be any plain field of the object.
     pub(super) fn load_plain(&self, object: &Loan, offset: Option<usize>, id: TyId, out: &mut Val) {
         let arena = self.is_arena(object.root);
         if !arena {
             out.add_loan(Loan { root: object.root, reach: Reach::Via, ty: id });
         }
+        let known = self.load_held(object.root, offset, id, out);
+        // A plain pointer may lead back into the object that holds it.
+        if (arena && !known) || self.state.root(object.root).looped {
+            out.add_loan(Loan { root: object.root, reach: Reach::Inside, ty: id });
+        }
+    }
+
+    /// The borrows seen being stored in the object. False if there are none.
+    pub(super) fn load_held(&self, root: Root, offset: Option<usize>, id: TyId, out: &mut Val) -> bool {
         let mut known = false;
-        for entry in &self.state.root(object.root).held {
-            if self.related(entry.ty, id) && (entry.offset.is_none() || entry.offset == offset) {
+        for entry in &self.state.root(root).held {
+            let same_field = offset.is_none() || entry.offset.is_none() || entry.offset == offset;
+            if same_field && self.related(entry.ty, id) {
                 known = true;
                 if let Some(loan) = entry.loan {
                     out.add_loan(loan);
@@ -129,10 +140,7 @@ impl Analyzer<'_> {
                 }
             }
         }
-        // A plain pointer may lead back into the object that holds it.
-        if (arena && !known) || self.state.root(object.root).looped {
-            out.add_loan(Loan { root: object.root, reach: Reach::Inside, ty: id });
-        }
+        known
     }
 
     /// Can a value stored as one type be read as the other? Structs stored by

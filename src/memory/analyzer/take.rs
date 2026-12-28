@@ -6,6 +6,7 @@ use crate::syntax::ast::Type;
 
 use super::super::build::{empty_slice, field, not_null, null, store, store_field, when};
 use super::super::state::Except;
+use super::super::summary::add_types;
 use super::super::value::{Cause, Gone, Owns, Reach, Root, Val};
 use super::super::walk::{direct_field, direct_local};
 use super::{Analyzer, Res};
@@ -76,11 +77,21 @@ impl Analyzer<'_> {
             return Err(self.borrowed_take_error(source, &res.val, taker, span));
         }
         // Null, or a pointer the programmer vouches for.
+        self.note_raw_take(&res.val);
         if let Some(slot) = direct_local(source) {
             let gone = Gone { freed: false, span, always: true };
             self.state.slot_mut(slot).gone = Some(gone);
         }
         Ok(Res { expr: res.expr, val: Val::owned() })
+    }
+
+    /// The caller may know more about a pointer from a plain field.
+    fn note_raw_take(&mut self, val: &Val) {
+        for loan in val.loans.iter().filter(|l| l.reach == Reach::Via) {
+            if let Root::Param(index) = loan.root {
+                add_types(&mut self.summary.params[index].takes_via, &[loan.ty]);
+            }
+        }
     }
 
     /// A parameter given away as a whole becomes an owned parameter.
@@ -233,6 +244,9 @@ impl Analyzer<'_> {
             return self.free_local(slot, target, res, span, out);
         }
         if let Some(owned) = self.field_of(target) {
+            if !owned {
+                self.note_raw_take(&val);
+            }
             if owned || val.tied().next().is_none() {
                 return self.free_field(target, res, out);
             }
@@ -240,6 +254,7 @@ impl Analyzer<'_> {
         if val.literal || val.tied().next().is_some() {
             return Err(self.free_borrowed_error(target, &val, span));
         }
+        self.note_raw_take(&val);
         let expr = self.spill(res.expr, out);
         self.drop_loaded(&expr, out);
         Ok(())

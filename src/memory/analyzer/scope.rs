@@ -108,7 +108,12 @@ impl<'a> Analyzer<'a> {
         let root = Root::Slot(slot);
         let dead = Rc::new(Dead { owner: self.root_name(root), cause, span });
         self.end_loans(&|l| l.root == root && l.reach != Reach::Via, &dead, Except::default());
+        self.unroot(root);
+    }
+
+    pub(super) fn unroot(&mut self, root: Root) {
         self.state.unroot(root);
+        self.pending.iter_mut().for_each(|val| super::super::state::unroot(val, root));
     }
 
     pub(super) fn end_loans(&mut self, ends: &dyn Fn(&Loan) -> bool, dead: &Rc<Dead>, except: Except) {
