@@ -208,15 +208,26 @@ impl<'a> Analyzer<'a> {
         Ok(())
     }
 
-    /// Leaves only string payloads in the hidden owner of an enum.
+    /// Leaves only strings in the hidden owner of an enum.
     fn keep_text(&mut self, hidden: usize, span: Span) -> Vec<TStmt> {
         let whole = self.slots.load(hidden, span);
+        self.drop_nothing_but_text(&whole, hidden)
+    }
+
+    fn drop_nothing_but_text(&mut self, whole: &TExpr, hidden: usize) -> Vec<TStmt> {
+        let span = whole.span;
         let Type::Enum(key, _) = &whole.ty else { return Vec::new() };
         let mut out = Vec::new();
         for (tag, payload) in &self.ctx.types.layouts[key].enum_variants {
-            if payload.as_ref().is_some_and(|ty| *ty != Type::Str) {
+            let Some(ty) = payload.as_ref().filter(|ty| **ty != Type::Str) else { continue };
+            let inside = if self.ctx.types.is_data_enum(ty) {
+                self.drop_nothing_but_text(&field(whole.clone(), 8, ty.clone()), hidden)
+            } else {
+                vec![self.clear_slot(hidden, span)]
+            };
+            if !inside.is_empty() {
                 let active = compare(BinOp::Eq, field(whole.clone(), 0, Type::Int), int(*tag, span));
-                out.push(when(active, vec![self.clear_slot(hidden, span)], None));
+                out.push(when(active, inside, None));
             }
         }
         out
@@ -227,17 +238,24 @@ impl<'a> Analyzer<'a> {
         let TExprKind::FieldLoad { base, offset: 8, field_ty } = &value.kind else { return Ok(None) };
         let TExprKind::LoadLocal(matched) = base.kind else { return Ok(None) };
         let whole = self.state.slot(matched);
-        let owned = whole.owns == Owns::Yes || (whole.text && *field_ty == Type::Str);
+        let is_text = *field_ty == Type::Str;
+        let types = self.ctx.types;
+        let owned = whole.owns == Owns::Yes || whole.text && (is_text || types.is_data_enum(field_ty));
         if !owned
             || self.slots.names[matched] != "__match"
-            || !self.ctx.types.is_data_enum(&base.ty)
-            || !self.ctx.types.has_drop(field_ty)
+            || !types.is_data_enum(&base.ty)
+            || !types.has_drop(field_ty)
         {
             return Ok(None);
         }
         let expr = self.spill(value.clone(), out);
         out.push(store_field(self.slots.load(matched, value.span), 0, int(-1, value.span)));
-        let val = Val { held: whole.held.clone(), ..Val::owned() };
+        let val = if whole.owns == Owns::Yes || is_text {
+            Val { held: whole.held.clone(), ..Val::owned() }
+        } else {
+            // The inner enum owns its strings and borrows its pointers as well.
+            Val { gone: None, id: 0, ..Val::clone(&whole) }
+        };
         let gone = Gone { freed: false, span: value.span, always: true };
         self.state.set(matched, Val { gone: Some(gone), ..Val::none() });
         Ok(Some(Res { expr, val }))

@@ -9,6 +9,15 @@ use crate::syntax::ast::Type;
 
 pub(super) type TyId = u32;
 
+/// Adds types to a sorted set.
+pub(super) fn add_types(set: &mut Vec<TyId>, more: &[TyId]) {
+    for ty in more {
+        if let Err(at) = set.binary_search(ty) {
+            set.insert(at, *ty);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DropKind {
     Ptr { zero_bytes: Option<usize> },

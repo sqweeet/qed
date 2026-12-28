@@ -276,6 +276,15 @@ impl Analyzer<'_> {
         )
     }
 
+    pub(super) fn maybe_arena_error(&self, object: &TExpr) -> CompileError {
+        self.error(
+            "E0407",
+            object.span,
+            format!("cannot take a field out of {}: only some paths allocate it in an arena", self.quoted_place(object)),
+            "use separate variables for the arena object and the other one".to_string(),
+        )
+    }
+
     pub(super) fn arena_take_error(&self, taker: Taker, span: Span) -> CompileError {
         let Taker::Argument(callee) = taker else { return self.arena_store_error(span) };
         self.error(

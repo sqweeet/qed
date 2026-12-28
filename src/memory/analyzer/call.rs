@@ -7,8 +7,8 @@ use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
 use super::super::state::Except;
-use super::super::summary::{add_types, param_of, Summary};
-use super::super::types::TyId;
+use super::super::summary::{param_of, Summary};
+use super::super::types::{add_types, TyId};
 use super::super::value::{Cause, Held, Loan, Owns, Reach, Root, Val};
 use super::super::walk::{direct_local, substitute};
 use super::store::Holder;
@@ -182,9 +182,7 @@ impl Analyzer<'_> {
                 }
                 inside.push(entry);
             }
-            if val.looped {
-                vals.iter().for_each(|object| self.mark_looped(object));
-            }
+            vals.iter().for_each(|object| self.add_loops(object, &val.loops));
         }
         if !tracked {
             return Ok(Val::none());
@@ -236,7 +234,7 @@ impl Analyzer<'_> {
         }
         out.owns = result.owns;
         out.text = result.text;
-        out.looped = result.looped;
+        out.loops = result.loops.clone();
         if out.owns == Owns::Yes {
             inside.into_iter().for_each(|entry| out.hold(entry));
             if !self.ctx.types.has_drop(ty) {
@@ -297,7 +295,7 @@ impl Analyzer<'_> {
             let held: Vec<Loan> =
                 self.state.root(loan.root).held.iter().filter_map(|h| h.loan).collect();
             // The way back may lead to the argument itself, so it is not spared.
-            if self.state.root(loan.root).looped {
+            if !self.state.root(loan.root).loops.is_empty() {
                 self.release_inside(loan.root, types, Cause::Changed, span, Except::default());
             }
             for object in held {

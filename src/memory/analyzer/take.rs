@@ -6,7 +6,7 @@ use crate::syntax::ast::Type;
 
 use super::super::build::{empty_slice, field, not_null, null, store, store_field, when};
 use super::super::state::Except;
-use super::super::summary::add_types;
+use super::super::types::add_types;
 use super::super::value::{Cause, Gone, Owns, Reach, Root, Val};
 use super::super::walk::{direct_field, direct_local};
 use super::{Analyzer, Res};
@@ -187,6 +187,7 @@ impl Analyzer<'_> {
         }
         let TExprKind::FieldLoad { base, offset, field_ty } = &place.kind else { return Ok(res) };
         let holder = direct_local(base);
+        let shared = self.in_arena(base)?;
         let object = self.reusable((**base).clone(), out);
         let (offset, field_ty) = (*offset, field_ty.clone());
         let taken = self.spill(field(object.clone(), offset, field_ty.clone()), out);
@@ -197,6 +198,10 @@ impl Analyzer<'_> {
             _ => null(field_ty.clone(), span),
         };
         out.push(store_field(object, offset, nothing));
+        if shared {
+            // The field of an arena object only refers to its value.
+            return Ok(Res { expr, val: Val { id: self.fresh_id(), ..res.val } });
+        }
 
         let types = self.ctx.types.released_with(&field_ty);
         let held = res.val.tied().flat_map(|l| self.state.root(l.root).held.clone()).collect::<Vec<_>>();
@@ -211,6 +216,28 @@ impl Analyzer<'_> {
             val.hold(entry);
         }
         Ok(Res { expr, val })
+    }
+
+    /// True if the object behind these plain loads is in an arena.
+    fn in_arena(&mut self, object: &TExpr) -> Result<bool, CompileError> {
+        let val = self.peek(object)?;
+        let count = val.loans.iter().filter(|l| self.is_arena(l.root)).count();
+        if count > 0 && (count < val.loans.len() || val.raw) {
+            return Err(self.maybe_arena_error(object));
+        }
+        Ok(count > 0)
+    }
+
+    fn peek(&mut self, object: &TExpr) -> Result<Val, CompileError> {
+        match &object.kind {
+            TExprKind::LoadLocal(slot) => Ok(self.load_local(*slot, object)?.val),
+            TExprKind::FieldLoad { base, offset, field_ty } => {
+                let base = Res { expr: (**base).clone(), val: self.peek(base)? };
+                self.load_field(&base, *offset, field_ty, object.span)
+            }
+            TExprKind::Cast { expr, .. } => self.peek(expr),
+            _ => Ok(Val::none()),
+        }
     }
 
     /// A load that can be repeated without repeating the work.
@@ -247,6 +274,9 @@ impl Analyzer<'_> {
             if !owned {
                 self.note_raw_take(&val);
             }
+            if owned && self.object_in_arena(target)? {
+                return Err(self.arena_free_error(target, span));
+            }
             if owned || val.tied().next().is_none() {
                 return self.free_field(target, res, out);
             }
@@ -268,6 +298,14 @@ impl Analyzer<'_> {
             }
             TExprKind::Cast { expr, .. } => self.field_of(expr),
             _ => None,
+        }
+    }
+
+    fn object_in_arena(&mut self, field: &TExpr) -> Result<bool, CompileError> {
+        match &field.kind {
+            TExprKind::FieldLoad { base, .. } => self.in_arena(base),
+            TExprKind::Cast { expr, .. } => self.object_in_arena(expr),
+            _ => Ok(false),
         }
     }
 

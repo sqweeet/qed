@@ -107,6 +107,47 @@ fn pointer_payloads_are_owned_or_borrowed() {
 }
 
 #[test]
+fn enums_inside_enums() {
+    let head = r#"enum Item { Nil, Num(float), Text(str), Ref(*User) }
+         fn lend(i: int, u: *User) -> Option<Item> { if i == 0 { return Option.Some(Item.Ref(u)); } if i == 1 { return Option.None; } return Option.Some(Item.Text(f"t{i}")); }
+         fn tell(v: Item) { match v { Item.Nil => { println("nil"); } Item.Num(x) => { println(x); } Item.Text(t) => { println(t); } Item.Ref(u) => { println(u.name); } } }
+         "#;
+    good(
+        "nested_payloads",
+        &format!("{head}{}", r#"fn main() {
+             let u = user(7);
+             for i in 0..3 {
+                 lend(i, u);
+                 match lend(i, u) { Option.Some(v) => { tell(v); } Option.None => { println("none"); } }
+                 let keep = Item.Nil;
+                 let got = lend(i, u);
+                 match move got { Option.Some(v) => { keep = move v; } Option.None => {} }
+                 tell(keep);
+             }
+             println(u.age);
+         }"#),
+        "user-7\nuser-7\nnone\nnil\nt2\nt2\n7\n",
+    );
+    good(
+        "nested_payload_of_a_recursive_call",
+        r#"struct Failure { own message: str; at: int; }
+         enum Item { Nil, Text(str) }
+         fn fail(at: int, own message: str) -> *Failure { return new Failure { message: message, at: at }; }
+         fn eval(n: int) -> Result<Item, *Failure> {
+             if n == 0 { return Result.Ok(Item.Text(f"t{n}")); }
+             if n > 9 { return Result.Err(fail(n, f"big {n}")); }
+             let first = eval(n - 1);
+             let v: Item = Item.Nil;
+             match move first { Result.Ok(got) => { v = move got; } Result.Err(e) => { return Result.Err(e); } }
+             if n == 2 { return Result.Err(fail(n, "stop")); }
+             return Result.Ok(v);
+         }
+         fn main() { for i in 1..4 { match eval(i) { Result.Ok(v) => { match v { Item.Text(t) => { println(t); } _ => {} } } Result.Err(e) => { println(e.message, e.at); } } } }"#,
+        "t0\nstop 2\nstop 2\n",
+    );
+}
+
+#[test]
 fn payloads_do_not_outlive_their_owner() {
     bad(
         "found_then_cleared",
@@ -183,5 +224,29 @@ fn arenas_free_only_their_own_memory() {
          fn main() { arena { let h = new H { name: f"x{1}", x: 0 }; h.rename(3); println(h.name); } }"#,
         "E0407",
         &["'H.rename'", "'h'"],
+    );
+}
+
+#[test]
+fn objects_in_an_arena_do_not_own_their_fields() {
+    let head = r#"struct N { n: int; own next: *N; }
+         fn mk(i: int) -> *N { return new N { n: i, next: null }; }
+         fn eat(own n: *N) -> int { return n.n; }
+         "#;
+    good(
+        "move_out_of_an_arena_object",
+        &format!("{head}fn main() {{ arena {{ let v = new N {{ n: 1, next: mk(2) }}; let w = move v.next; println(w.n, v.next == null); }} }}"),
+        "2 true\n",
+    );
+    bad(
+        "give_away_from_an_arena_object",
+        &format!("{head}fn main() {{ arena {{ let v = new N {{ n: 1, next: mk(2) }}; println(eat(move v.next)); }} }}"),
+        &["cannot be given to 'eat'"],
+    );
+    rejected(
+        "free_in_an_arena_object",
+        &format!("{HEAD}{head}fn main() {{ arena {{ let v = new N {{ n: 1, next: mk(2) }}; free(v.next); println(v.n); }} }}"),
+        "E0407",
+        &["cannot free 'v.next'"],
     );
 }

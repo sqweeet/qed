@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::sema::ir::{CheckedProgram, TExprKind, TFunction};
 use crate::syntax::ast::Type;
 
-use super::types::TyId;
+use super::types::{add_types, TyId};
 use super::value::{Held, Loan, Owns, Val};
 use super::walk::each_expr_in;
 
@@ -75,15 +75,6 @@ impl Summary {
             if !self.stores.contains(store) {
                 self.stores.push(store.clone());
             }
-        }
-    }
-}
-
-/// Adds sorted types to a sorted set. Returns true if it grew.
-pub(super) fn add_types(set: &mut Vec<TyId>, more: &[TyId]) {
-    for ty in more {
-        if let Err(at) = set.binary_search(ty) {
-            set.insert(at, *ty);
         }
     }
 }

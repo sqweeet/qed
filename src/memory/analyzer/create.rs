@@ -4,6 +4,7 @@ use crate::diagnostics::CompileError;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
+use super::super::types::add_types;
 use super::super::value::{Held, Loan, Owns, Reach, Root, Val};
 use super::super::walk::direct_local;
 use super::store::Holder;
@@ -78,7 +79,7 @@ impl Analyzer<'_> {
             None => into,
         };
         ties.into_iter().for_each(|entry| into.hold(entry));
-        into.looped |= part.looped;
+        add_types(&mut into.loops, &part.loops);
         for entry in &part.held {
             into.hold(Held { offset: None, ..entry.clone() });
         }

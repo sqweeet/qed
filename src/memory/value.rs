@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::diagnostics::Span;
 
-use super::types::TyId;
+use super::types::{add_types, TyId};
 
 /// Something that owns memory: a local slot, or the object behind a borrowed
 /// parameter (which belongs to the caller and outlives the call).
@@ -99,8 +99,8 @@ pub(super) struct Val {
     pub text: bool,
     /// An enum read from a place that owns its strings.
     pub lent: bool,
-    /// Some plain pointer inside the object leads back into the object.
-    pub looped: bool,
+    /// Types of plain fields inside the object that lead back into the object.
+    pub loops: Vec<TyId>,
     /// A pointer of unknown ownership: `extern` results, casts from `ptr`,
     /// plain fields. The programmer may free it or hand it to an owner.
     pub raw: bool,
@@ -125,7 +125,7 @@ impl Val {
             owns: Owns::No,
             text: false,
             lent: false,
-            looped: false,
+            loops: Vec::new(),
             raw: false,
             literal: false,
             cell: false,
@@ -151,6 +151,12 @@ impl Val {
 
     pub fn borrowed(loans: Vec<Loan>) -> Self {
         Self { loans, ..Self::none() }
+    }
+
+    /// Null, an empty variant, or the result of a recursive call that is not
+    /// known yet. Parts of such a value are nothing as well.
+    pub fn is_nothing(&self) -> bool {
+        !self.is_owned() && !self.may_be_foreign()
     }
 
     /// True if the holder of this value has something to free.
@@ -199,7 +205,7 @@ impl Val {
             owns,
             text: self.text || other.text,
             lent: self.lent || other.lent,
-            looped: self.looped || other.looped,
+            loops: self.loops.clone(),
             raw: self.raw || other.raw,
             literal: self.literal || other.literal,
             cell: self.cell || other.cell,
@@ -213,6 +219,7 @@ impl Val {
             dead: self.dead.clone().or_else(|| other.dead.clone()),
             id: if self.id == other.id { self.id } else { 0 },
         };
+        add_types(&mut out.loops, &other.loops);
         for loan in &other.loans {
             out.add_loan(*loan);
         }

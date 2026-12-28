@@ -28,6 +28,7 @@ import std/result { Result };
 import std/map { Map, new_map };
 struct Node { val: int; own name: str; own next: *Node; tag: str; peer: *Node; }
 struct View { s: str; n: *Node; }
+enum Item { Nil, Text(str), Ref(*Node), Num(int) }
 struct Box { own node: *Node; own texts: *Vec<str>; words: str[]; }
 fn mk(i: int) -> *Node { return new Node { val: i, name: f"n{i}", next: null, tag: "t", peer: null }; }
 fn box(i: int) -> *Box { return new Box { node: mk(i), texts: new_vec<str>(), words: ["w", f"w{i}"] }; }
@@ -49,6 +50,11 @@ fn peer(n: *Node) -> *Node { if n == null { return null; } return n.peer; }
 fn adopt(a: *Node, b: *Node) { if a != null && b != null { a.next = b.peer; } }
 fn view(s: str, n: *Node) -> View { return View { s: s, n: n }; }
 fn use(v: View) { println(v.s); show(v.n); }
+fn item(i: int) -> Item { if i == 0 { return Item.Nil; } if i == 1 { return Item.Num(i); } return Item.Text(f"i{i}"); }
+fn lend(i: int, n: *Node) -> Item { if i % 2 == 0 { return Item.Ref(n); } return Item.Text(label(i)); }
+fn wrap(i: int, n: *Node) -> Option<Item> { if i == 0 { return Option.None; } if i == 1 { return Option.Some(Item.Ref(n)); } return Option.Some(item(i)); }
+fn read(i: int) -> Result<Item, *Node> { if i % 3 == 0 { return Result.Err(mk(i)); } if i > 3 { return read(i - 2); } return Result.Ok(item(i)); }
+fn tell(v: Item) { match v { Item.Nil => { println("nil"); } Item.Text(t) => { println(t); } Item.Ref(n) => { show(n); } Item.Num(i) => { println(i); } } }
 fn apply(f: fn(str, str) -> str, a: str) -> str { return f(a, "-"); }
 fn twice(a: str, b: str) -> str { return a + b + a; }
 fn total(own v: *Vec<*Node>) -> int ensures result * result >= v.len * 0 { let t = 0; for n in v { t += n.val; } return t; }
@@ -63,6 +69,7 @@ VALUES = {
     '*Vec<*Node>': 'new_vec<*Node>()', '*Box': 'box(1)', 'str[]': '["p", "q"]',
     'Option<str>': 'word(1)', 'Option<*Node>': 'maybe(1)', 'Result<int, str>': 'check(1)',
     '*Map<int, str>': 'new_map<int, str>()', '*Map<str, *Node>': 'new_map<str, *Node>()',
+    'Item': 'Item.Nil', 'Option<Item>': 'wrap(0, null)', 'Result<Item, *Node>': 'read(1)',
     'peer': 'null', 'View': 'view("v", null)', '*Vec<*Vec<str>>': 'new_vec<*Vec<str>>()', 'fn(str, str) -> str': 'pick',
 }
 
@@ -163,6 +170,12 @@ class Program:
             options += [f'Option.Some({sub("*Node")})', f'maybe({i})'] + ([f'find({nodes}, {i})'] * 2 if nodes else [])
         if ty == 'Result<int, str>':
             options += [f'Result.Err({sub("str")})', f'check({i})', f'Result.Ok({i})']
+        if ty == 'Item':
+            options += [f'item({i})', f'Item.Text({sub("str")})', f'Item.Ref({sub("*Node")})', f'lend({i}, {sub("*Node")})']
+        if ty == 'Option<Item>':
+            options += [f'Option.Some({sub("Item")})', f'wrap({i}, {sub("*Node")})']
+        if ty == 'Result<Item, *Node>':
+            options += [f'Result.Ok({sub("Item")})', f'Result.Err({sub("*Node")})', f'read({i})']
         if ty == 'str[]':
             options += [f'[{sub("str")}, {sub("str")}]', 'make str[2]'] + ([f'{box}.words', f'move {box}.words'] if box else [])
         if ty == '*Vec<str>':
@@ -212,7 +225,8 @@ class Program:
             '*Node': [f'show({name});', f'show({name});', f'{name} = {node()};', f'if {name} != null {{ {name}.name = {text()}; }}',
                       f'if {name} != null {{ {name}.next = {node()}; }}', f'relabel({name}, {text()});', f'free({name});',
                       f'if {name} != null {{ {name}.tag = "z"; {name}.val += 1; }}', f'{name} = move {name}.next;', f'eat(move {name});',
-                      f'defer show({name});', f'if {name} != null {{ let t = move {name}.name; {name}.name = t + "m"; }}']
+                      f'defer show({name});', f'if {name} != null {{ let t = move {name}.name; {name}.name = t + "m"; }}',
+                      f'if {name} != null {{ let t = move {name}.next; show(t); {name}.next = {node()}; }}', f'if {name} != null {{ free({name}.next); }}']
                      + ([f'linked({name}, {lent});', f'adopt({name}, {lent});'] if lent else []),
             '*Vec<str>': [f'{name}.push({text()});', f'{name}.push({text()});', f'if {name}.len > 0 {{ {name}.set(0, {text()}); }}',
                           f'if {name}.len > 0 {{ println({name}.get(0)); }}', f'if {name}.len > 0 {{ {name}.pop(); }}', f'{name}.clear();',
@@ -225,6 +239,7 @@ class Program:
                      f'{name}.texts = new_vec<str>();', f'println({name}.words[1], {name}.texts.len);'],
             'peer': [f'show({name});', f'{name} = {self.value(ty, scope, 1)};', f'if {name} != null {{ {name}.name = {text()}; }}']
                     + ([f'linked({lent}, {name});'] * 2 if lent else []),
+            'Item': [f'tell({name});', f'tell({name});', f'{name} = {self.value(ty, scope, 1)};', f'tell(move {name});'],
             'View': [f'use({name});', f'println({name}.s);', f'{name} = {self.value(ty, scope, 1)};', f'show({name}.n);'],
             '*Vec<*Vec<str>>': [f'{name}.push({self.value("*Vec<str>", scope, 1)});', f'if {name}.len > 0 {{ {name}.get(0).push({text()}); }}',
                                 f'{name}.clear();', f'for row in {name} {{ for cell in row {{ print(cell, ""); }} }}'],
@@ -234,8 +249,9 @@ class Program:
             '*Map<int, str>': [f'{name}.insert({i}, {text()});', f'{name}.remove({i});', f'println({name}.contains({i}));', f'{name}.clear();',
                                f'match {name}.get({i}) {{ Option.Some(m) => {{ println(m); }} Option.None => {{ println("no"); }} }}'],
         }.get(ty, [f'{name} = {self.value(ty, scope, 1)};'])
-        if rng.random() < 0.06:
-            return f'defer {self.simple(name, "str" if ty == "str" else ty, scope)}' if ty in ('str', '*Vec<str>') else options[0]
+        if rng.random() < 0.06 and ty in ('str', '*Vec<str>'):
+            # No calls with `requires` here: this test is not about the prover.
+            return 'defer ' + rng.choice(options[:4] if ty == 'str' else options[:2] + [f'{name}.clear();', f'println({name}.len);'])
         return rng.choice(options)
 
     def compound(self, scope, depth, loop):
@@ -261,9 +277,9 @@ class Program:
             item = '*Node' if 'Node' in kind else 'str'
             return Block(f'for {x} in {name} {{', [(inner([(x, item)], True), '}')])
         first, second = ('Result.Ok', 'Result.Err') if kind.startswith('Result') else ('Option.Some', 'Option.None')
-        payload = {'Option<str>': 'str', 'Option<*Node>': '*Node'}.get(kind, 'int')
-        other = [(x, 'str')] if kind.startswith('Result') else []
-        source = name if rng.random() < 0.6 else self.value(kind, scope, 1)
+        payload = {'Option<str>': 'str', 'Option<*Node>': '*Node', 'Option<Item>': 'Item', 'Result<Item, *Node>': 'Item'}.get(kind, 'int')
+        other = [(x, '*Node' if 'Node' in kind else 'str')] if kind.startswith('Result') else []
+        source = rng.choice([name, name, f'move {name}', self.value(kind, scope, 1)])
         arms = [(inner([(x, payload)]), f'}} {second}{f"({x})" if other else ""} => {{'), (inner(other), '} }')]
         return Block(f'match {source} {{ {first}({x}) => {{', arms)
 

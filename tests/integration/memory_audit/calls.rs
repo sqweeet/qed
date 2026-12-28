@@ -120,6 +120,13 @@ fn pointers_in_plain_fields() {
         "E0406",
         &["'p' points to freed memory", "'x' was freed"],
     );
+    rejected(
+        "taken_from_itself",
+        &format!("{head}
+         fn main() {{ let a = node(1); let b = a; a.peer = b; adopt(a, a); println(a.n); }}"),
+        "E0406",
+        &["'adopt' frees or gives away a pointer stored in 'a'"],
+    );
     good(
         "literal_in_a_freed_object",
         r#"struct T { tag: str; }

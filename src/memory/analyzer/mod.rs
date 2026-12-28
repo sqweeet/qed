@@ -30,8 +30,8 @@ use crate::syntax::ast::Type;
 use super::build::{null, Slots};
 use super::drops::DropGlue;
 use super::state::State;
-use super::summary::{add_types, IndirectCalls, Summary};
-use super::types::{TyId, Types};
+use super::summary::{IndirectCalls, Summary};
+use super::types::{add_types, TyId, Types};
 use super::value::{Cause, Dead, Held, Loan, Reach, Root, Val};
 use super::walk::each_expr;
 

@@ -6,7 +6,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::Type;
 
 use super::super::state::Except;
-use super::super::summary::add_types;
+use super::super::types::add_types;
 use super::super::types::TyId;
 use super::super::value::{Cause, Dead, Held, Loan, Reach, Root, Val};
 use super::Analyzer;
@@ -69,11 +69,9 @@ impl Analyzer<'_> {
                 if let Root::Param(index) = loan.root {
                     add_types(&mut self.summary.params[index].releases_via, types);
                 }
-                if !self.state.root(loan.root).looped {
-                    continue;
-                }
+            } else {
+                self.release_inside(loan.root, types, cause, span, except);
             }
-            self.release_inside(loan.root, types, cause, span, except);
         }
     }
 
@@ -161,7 +159,7 @@ impl Analyzer<'_> {
         }
         for target in object.loans.clone() {
             if target.root == loan.root {
-                self.state.root_mut(target.root).looped = true;
+                add_types(&mut self.state.root_mut(target.root).loops, &[entry.ty]);
                 if let Root::Param(into) = target.root {
                     let store = (into, Held { offset: None, ..entry.clone() });
                     if !self.summary.stores.contains(&store) {
@@ -187,9 +185,14 @@ impl Analyzer<'_> {
         Ok(())
     }
 
-    pub(super) fn mark_looped(&mut self, object: &Val) {
+    /// The object gets a part whose plain fields of these types lead back
+    /// into it.
+    pub(super) fn add_loops(&mut self, object: &Val, types: &[TyId]) {
+        if types.is_empty() {
+            return;
+        }
         for loan in object.tied() {
-            self.state.root_mut(loan.root).looped = true;
+            add_types(&mut self.state.root_mut(loan.root).loops, types);
         }
     }
 

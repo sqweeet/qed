@@ -85,9 +85,7 @@ impl Analyzer<'_> {
 
         let except = Except { slot: direct_local(&target), id: object.id };
         self.release(&object, &types.released_with(ty), Cause::Changed, span, except);
-        if given.val.looped {
-            self.mark_looped(&object);
-        }
+        self.add_loops(&object, &given.val.loops);
         for entry in given.val.held {
             self.hold_entry(&object, super::Held { offset: None, ..entry }, span)?;
         }

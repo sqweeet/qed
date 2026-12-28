@@ -31,7 +31,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Result<Val, CompileError> {
         let types = self.ctx.types;
-        if !types.tracks(ty) {
+        if !types.tracks(ty) || base.val.is_nothing() {
             return Ok(Val::none());
         }
         let base_ty = &base.expr.ty;
@@ -59,7 +59,7 @@ impl Analyzer<'_> {
         let cells = types.is_cell_buffer(base_ty, offset);
         for loan in &base.val.loans {
             if loan.reach == Reach::Via {
-                out.add_loan(Loan { ty: id, ..*loan });
+                self.load_plain(loan, None, id, &mut out);
             } else if owned && !self.is_arena(loan.root) {
                 let reach = if cells { Reach::Cells } else { Reach::Inside };
                 out.add_loan(Loan { root: loan.root, reach, ty: id });
@@ -79,14 +79,14 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Result<Val, CompileError> {
         let types = self.ctx.types;
-        if !types.tracks(ty) {
+        if !types.tracks(ty) || base.val.is_nothing() {
             return Ok(Val::none());
         }
         let mut out =
             Val { raw: base.val.raw, lent: types.is_data_enum(ty), id: self.fresh_id(), ..Val::none() };
         for loan in &base.val.loans {
             match loan.reach {
-                Reach::Via => out.add_loan(Loan { ty: types.id(ty), ..*loan }),
+                Reach::Via => self.load_plain(loan, None, types.id(ty), &mut out),
                 Reach::Cells if types.has_drop(ty) => {
                     out.cell |= self.manages_cells;
                     out.add_loan(Loan { root: loan.root, reach: Reach::Inside, ty: types.id(ty) });
@@ -119,16 +119,20 @@ impl Analyzer<'_> {
             out.add_loan(Loan { root: object.root, reach: Reach::Via, ty: id });
         }
         let known = self.load_held(object.root, offset, id, out);
-        // A plain pointer may lead back into the object that holds it.
-        if (arena && !known) || self.state.root(object.root).looped {
+        if arena && !known {
             out.add_loan(Loan { root: object.root, reach: Reach::Inside, ty: id });
         }
     }
 
-    /// The borrows seen being stored in the object. False if there are none.
+    /// The borrows seen being stored in the object, also those that lead back
+    /// into it. False if there are none.
     pub(super) fn load_held(&self, root: Root, offset: Option<usize>, id: TyId, out: &mut Val) -> bool {
-        let mut known = false;
-        for entry in &self.state.root(root).held {
+        let holder = self.state.root(root);
+        let mut known = holder.loops.iter().any(|&ty| self.related(ty, id));
+        if known {
+            out.add_loan(Loan { root, reach: Reach::Inside, ty: id });
+        }
+        for entry in &holder.held {
             let same_field = offset.is_none() || entry.offset.is_none() || entry.offset == offset;
             if same_field && self.related(entry.ty, id) {
                 known = true;
