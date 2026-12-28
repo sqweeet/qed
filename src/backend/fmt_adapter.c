@@ -42,3 +42,27 @@ int64_t qed_fmt_fixed(double value, int64_t digits, char *out, int64_t room) {
     if (isnan(value) || isinf(value)) return qed_fmt_number(value, out);
     return qed_fmt_dot(out, length);
 }
+
+/* The nearest double to the decimal number at the start of `text`, which uses
+ * a dot whatever the locale says. */
+double qed_fmt_parse(const char *text) {
+    const char *point = localeconv()->decimal_point;
+    if (point[0] == '.' && !point[1]) return strtod(text, NULL);
+    size_t length = strspn(text, "+-.0123456789eE");
+    size_t width = strlen(point);
+    char *copy = (char *)malloc(length + width + 1);
+    if (!copy) abort();
+    size_t whole = strcspn(text, ".");
+    if (whole >= length) {
+        memcpy(copy, text, length);
+        copy[length] = 0;
+    } else {
+        memcpy(copy, text, whole);
+        memcpy(copy + whole, point, width);
+        memcpy(copy + whole + width, text + whole + 1, length - whole - 1);
+        copy[length - 1 + width] = 0;
+    }
+    double value = strtod(copy, NULL);
+    free(copy);
+    return value;
+}

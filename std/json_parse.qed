@@ -1,0 +1,383 @@
+// QED Standard Library: the parser behind std/json. It turns a text into a flat
+// list of tokens in document order. A container comes before its children, and
+// a member's key comes right before its value.
+
+import std.utf8;
+import std.set { Set, new_set };
+import std.json_text { skip_space, string_end, number_end, word_end, decoded, same_text };
+
+const MAX_DEPTH: int = 64;
+
+const KIND_NULL: int = 0;
+const KIND_FALSE: int = 1;
+const KIND_TRUE: int = 2;
+const KIND_NUMBER: int = 3;
+const KIND_STRING: int = 4;
+const KIND_ARRAY: int = 5;
+const KIND_OBJECT: int = 6;
+
+// Flags of a token beside its kind.
+const LAST: int = 8;      // the last child of its container
+const MEMBER: int = 16;   // the value of an object member
+const START_SHIFT: int = 5;
+const LOW_32: int = 4294967295;
+// Token numbers take 32 bits and every token takes at least one byte.
+const MAX_TEXT: int = 4294967294;
+
+struct Tokens {
+    own text: str;
+    own heads: *int;    // start << 5 | flags | kind
+    own links: *int;    // container: child count << 32 | token after it; others: end
+    cap: int;
+    count: int;
+    pos: int;           // byte the parser stopped at
+    error: str;         // "" while everything is fine
+}
+
+extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
+extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
+
+fn copied(s: str, n: int) -> str
+    requires n >= 0 && n < 9223372036854775807
+{
+    let buf = new u8[n + 1];
+    memcpy(buf as ptr, s as ptr, n);
+    return buf as str;
+}
+
+// Tokens of the whole text. After a failure `error` is set and `count` is 0.
+fn tokenize(text: str) -> *Tokens {
+    let n = 0;
+    if text != null {
+        n = strlen(text);
+    }
+    if n > MAX_TEXT {
+        return new Tokens {
+            text: copied("", 0), heads: new int[1], links: new int[1], cap: 1, count: 0, pos: 0, error: "too_large",
+        };
+    }
+    // Most documents have more than eight bytes per token.
+    let cap = n / 8 + 16;
+    let t = new Tokens {
+        text: copied(text, n), heads: new int[cap], links: new int[cap], cap: cap, count: 0, pos: 0, error: "",
+    };
+    if !utf8.is_valid(t.text as *u8, n) {
+        t.error = "invalid_utf8";
+        return t;
+    }
+    if read_document(t) {
+        t.pos = skip_space(t.text as *u8, t.pos);
+        if t.pos != n {
+            t.error = "invalid_json";
+        }
+    }
+    if t.error != "" {
+        t.count = 0;
+    }
+    return t;
+}
+
+fn stop(t: *Tokens, at: int, error: str) -> bool {
+    t.pos = at;
+    t.error = error;
+    return false;
+}
+
+fn add_token(t: *Tokens, head: int, link: int) -> int {
+    if t.count >= t.cap {
+        let cap = t.cap;
+        assert(cap > 0 && cap <= MAX_TEXT);
+        let heads = new int[cap * 2];
+        let links = new int[cap * 2];
+        memcpy(heads as ptr, t.heads as ptr, cap * 8);
+        memcpy(links as ptr, t.links as ptr, cap * 8);
+        t.heads = heads;
+        t.links = links;
+        t.cap = cap * 2;
+    }
+    let i = t.count;
+    t.heads[i] = head;
+    t.links[i] = link;
+    t.count = i + 1;
+    return i;
+}
+
+// Reads one value with everything inside it. `open` holds the containers that
+// are not closed yet and `last` the latest child of each.
+fn read_document(t: *Tokens) -> bool {
+    let p = t.text as *u8;
+    let open = new int[MAX_DEPTH];
+    let last = new int[MAX_DEPTH];
+    let counts = new int[MAX_DEPTH];
+    let depth = 0;
+    let member = 0;
+    let at = 0;
+    while true {
+        at = skip_space(p, at);
+        let c = p[at] as int;
+        let value = t.count;
+        if c == '{' || c == '[' {
+            if depth >= MAX_DEPTH {
+                return stop(t, at, "too_deep");
+            }
+            let kind = KIND_ARRAY;
+            if c == '{' {
+                kind = KIND_OBJECT;
+            }
+            add_token(t, (at << START_SHIFT) | member | kind, 0);
+            open[depth] = value;
+            last[depth] = -1;
+            counts[depth] = 0;
+            depth += 1;
+            at = skip_space(p, at + 1);
+            // '{' and '}', like '[' and ']', are two apart.
+            if p[at] as int != c + 2 {
+                member = 0;
+                if kind == KIND_OBJECT {
+                    at = read_key(t, at);
+                    if at < 0 {
+                        return false;
+                    }
+                    member = MEMBER;
+                }
+                continue;
+            }
+        } else {
+            at = read_scalar(t, at, c, member);
+            if at < 0 {
+                return false;
+            }
+            if depth == 0 {
+                t.pos = at;
+                return true;
+            }
+            counts[depth - 1] += 1;
+            last[depth - 1] = value;
+            at = skip_space(p, at);
+        }
+        // Close every container that ends here, then step over one comma.
+        while p[at] as int != ',' {
+            let top = depth - 1;
+            let node = open[top];
+            let kind = t.heads[node] & 7;
+            if p[at] as int != closing_byte(kind) {
+                return stop(t, at, "invalid_json");
+            }
+            if last[top] >= 0 {
+                t.heads[last[top]] = t.heads[last[top]] | LAST;
+            }
+            t.links[node] = (counts[top] << 32) | t.count;
+            if kind == KIND_OBJECT && has_equal_keys(t, node) {
+                return stop(t, at, "duplicate_key");
+            }
+            at += 1;
+            depth -= 1;
+            if depth == 0 {
+                t.pos = at;
+                return true;
+            }
+            counts[depth - 1] += 1;
+            last[depth - 1] = node;
+            at = skip_space(p, at);
+        }
+        at = skip_space(p, at + 1);
+        member = 0;
+        if (t.heads[open[depth - 1]] & 7) == KIND_OBJECT {
+            at = read_key(t, at);
+            if at < 0 {
+                return false;
+            }
+            member = MEMBER;
+        }
+    }
+    return false;
+}
+
+fn closing_byte(kind: int) -> int {
+    if kind == KIND_OBJECT {
+        return '}';
+    }
+    return ']';
+}
+
+// Reads "key" : and returns the position after the colon, or -1.
+fn read_key(t: *Tokens, at: int) -> int {
+    let p = t.text as *u8;
+    let end = -1;
+    if p[at] as int == '"' {
+        end = string_end(p, at);
+    }
+    if end < 0 {
+        stop(t, at, "invalid_json");
+        return -1;
+    }
+    add_token(t, (at << START_SHIFT) | KIND_STRING, end);
+    let colon = skip_space(p, end);
+    if p[colon] as int != ':' {
+        stop(t, colon, "invalid_json");
+        return -1;
+    }
+    return colon + 1;
+}
+
+// Reads a string, number or word that starts with c and returns the position
+// after it, or -1.
+fn read_scalar(t: *Tokens, at: int, c: int, member: int) -> int {
+    let p = t.text as *u8;
+    let end = -1;
+    let kind = KIND_NUMBER;
+    if c == '"' {
+        kind = KIND_STRING;
+        end = string_end(p, at);
+    } else if c == 't' {
+        kind = KIND_TRUE;
+        end = word_end(p, at, "true");
+    } else if c == 'f' {
+        kind = KIND_FALSE;
+        end = word_end(p, at, "false");
+    } else if c == 'n' {
+        kind = KIND_NULL;
+        end = word_end(p, at, "null");
+    } else {
+        end = number_end(p, at);
+    }
+    if end < 0 {
+        stop(t, at, "invalid_json");
+        return -1;
+    }
+    add_token(t, (at << START_SHIFT) | member | kind, end);
+    return end;
+}
+
+// --- Reading the token list ---
+
+fn kind_of(t: *Tokens, node: int) -> int {
+    return t.heads[node] & 7;
+}
+
+fn start_of(t: *Tokens, node: int) -> int {
+    return t.heads[node] >> START_SHIFT;
+}
+
+// Token after a value and everything inside it.
+fn token_after(t: *Tokens, node: int) -> int {
+    if kind_of(t, node) >= KIND_ARRAY {
+        return t.links[node] & LOW_32;
+    }
+    return node + 1;
+}
+
+fn child_count(t: *Tokens, node: int) -> int {
+    return t.links[node] >> 32;
+}
+
+// First child value of a container, or -1.
+fn first_child(t: *Tokens, node: int) -> int {
+    if child_count(t, node) == 0 {
+        return -1;
+    }
+    if kind_of(t, node) == KIND_OBJECT {
+        return node + 2;
+    }
+    return node + 1;
+}
+
+// The next value in the same container, or -1.
+fn next_sibling(t: *Tokens, node: int) -> int {
+    let head = t.heads[node];
+    if (head & LAST) != 0 {
+        return -1;
+    }
+    let next = token_after(t, node);
+    if (head & MEMBER) != 0 {
+        return next + 1;
+    }
+    return next;
+}
+
+fn is_member(t: *Tokens, node: int) -> bool {
+    return (t.heads[node] & MEMBER) != 0;
+}
+
+// A string token spans both quotes. Its text lies between these positions.
+fn after_quote(t: *Tokens, node: int) -> int {
+    return start_of(t, node) + 1;
+}
+
+fn closing_quote(t: *Tokens, node: int) -> int {
+    return t.links[node] - 1;
+}
+
+// The decoded text of a string token.
+fn text_of(t: *Tokens, node: int) -> str {
+    let from = after_quote(t, node);
+    let end = closing_quote(t, node);
+    assert(from >= 0 && from <= end && end <= MAX_TEXT);
+    return decoded(t.text as *u8, from, end);
+}
+
+fn text_equals(t: *Tokens, node: int, name: str) -> bool {
+    let from = after_quote(t, node);
+    let end = closing_quote(t, node);
+    assert(from >= 0 && from <= end && end <= MAX_TEXT);
+    return same_text(t.text as *u8, from, end, name);
+}
+
+// Value of the member `name`, or -1.
+fn find_member(t: *Tokens, object: int, name: str) -> int {
+    let node = first_child(t, object);
+    while node >= 0 {
+        if text_equals(t, node - 1, name) {
+            return node;
+        }
+        node = next_sibling(t, node);
+    }
+    return -1;
+}
+
+// Short objects compare their keys in pairs, long ones use a set.
+fn has_equal_keys(t: *Tokens, object: int) -> bool {
+    if child_count(t, object) > 8 {
+        return has_equal_keys_in_set(t, object);
+    }
+    let node = first_child(t, object);
+    while node >= 0 {
+        let other = next_sibling(t, node);
+        while other >= 0 {
+            if keys_equal(t, node - 1, other - 1) {
+                return true;
+            }
+            other = next_sibling(t, other);
+        }
+        node = next_sibling(t, node);
+    }
+    return false;
+}
+
+fn keys_equal(t: *Tokens, a: int, b: int) -> bool {
+    let p = t.text as *u8;
+    let i = start_of(t, a) + 1;
+    let j = start_of(t, b) + 1;
+    // Most keys differ early. Equal texts reach both closing quotes together.
+    while p[i] == p[j] && p[i] as int != '"' && p[i] as int != '\\' {
+        i += 1;
+        j += 1;
+    }
+    if p[i] as int != '\\' && p[j] as int != '\\' {
+        return p[i] == p[j];
+    }
+    let name = text_of(t, a);
+    return text_equals(t, b, name);
+}
+
+fn has_equal_keys_in_set(t: *Tokens, object: int) -> bool {
+    let seen = new_set<str>();
+    let node = first_child(t, object);
+    while node >= 0 {
+        if !seen.insert(text_of(t, node - 1)) {
+            return true;
+        }
+        node = next_sibling(t, node);
+    }
+    return false;
+}

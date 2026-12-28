@@ -1,1096 +1,88 @@
-// QED Standard Library: strict RFC 8259 JSON parser and JSON Pointer reader.
+// QED Standard Library: strict RFC 8259 JSON. Reads documents by JSON Pointer
+// path or node by node, and writes JSON text.
 
-import std.utf8;
-import std.set { Set, new_set };
+import std.strbuf { StrBuf, strbuf_with_capacity };
+import std.json_text { float_value, int_value, quoted_size, put_quoted };
+import std.json_parse {
+    Tokens, tokenize, kind_of, start_of, token_after, child_count, first_child, next_sibling, is_member,
+    text_of, text_equals, find_member, KIND_NULL, KIND_FALSE, KIND_TRUE, KIND_NUMBER, KIND_STRING, KIND_ARRAY, KIND_OBJECT
+};
 
-const JSON_TEXT_LIMIT: int = 4194304;
-const JSON_MAX_DEPTH: int = 64;
+extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
+extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 
-const KIND_NULL: int = 0;
-const KIND_FALSE: int = 1;
-const KIND_TRUE: int = 2;
-const KIND_NUMBER: int = 3;
-const KIND_STRING: int = 4;
-const KIND_ARRAY: int = 5;
-const KIND_OBJECT: int = 6;
-
+// A node is a value of the document: an int that stays valid as long as the
+// document. -1 stands for a missing value, and every getter accepts it.
 struct Document {
     valid: bool;
-    error: str;
-    own text: str;
-    own kinds: *int;
-    own starts: *int;
-    own lens: *int;
-    own children: *int;
-    own nexts: *int;
-    cap: int;
-    count: int;
+    error: str;     // "", "invalid_json", "invalid_utf8", "duplicate_key", "too_deep" or "too_large"
     root: int;
-    text_len: int;
-    pos: int;
-    depth: int;
+    own tokens: *Tokens;
+    // Where the last item call ended, so that a loop over indexes takes one
+    // step per item.
+    near_array: int;
+    near_index: int;
+    near_node: int;
 }
 
-fn fresh_empty() -> str {
-    let b = new u8[1];
-    b[0] = 0 as u8;
-    return b as str;
-}
-
-fn clone_str(s: str) -> str {
-    if s == null {
-        return fresh_empty();
-    }
-    let n = s.len;
-    if n < 0 {
-        return fresh_empty();
-    }
-    let b = new u8[n + 1];
-    let p = s as *u8;
-    let i = 0;
-    while i < n {
-        b[i] = p[i];
-        i += 1;
-    }
-    b[n] = 0 as u8;
-    return b as str;
-}
-
-fn error_doc(msg: str) -> *Document {
-    return new Document {
-        valid: false,
-        error: msg,
-        text: fresh_empty(),
-        kinds: new int[1],
-        starts: new int[1],
-        lens: new int[1],
-        children: new int[1],
-        nexts: new int[1],
-        cap: 1,
-        count: 0,
-        root: -1,
-        text_len: 0,
-        pos: 0,
-        depth: 0
-    };
-}
-
-fn fail(doc: *Document, msg: str) {
-    if doc.valid {
-        doc.valid = false;
-        doc.error = msg;
-    }
-}
-
-fn grow_ints(old: *int, oldcap: int, newcap: int) -> *int {
-    let arr = new int[newcap];
-    let i = 0;
-    while i < oldcap {
-        arr[i] = old[i];
-        i += 1;
-    }
-    return arr;
-}
-
-fn push_token(doc: *Document, kind: int, start: int, len: int) -> int {
-    if doc.count >= doc.cap {
-        let oldcap = doc.cap;
-        if oldcap <= 0 || oldcap > 4611686018427387903 {
-            fail(doc, "too_large");
-            return -1;
-        }
-        let newcap = oldcap * 2;
-        let nk = grow_ints(doc.kinds, oldcap, newcap);
-        doc.kinds = nk;
-        let ns = grow_ints(doc.starts, oldcap, newcap);
-        doc.starts = ns;
-        let nl = grow_ints(doc.lens, oldcap, newcap);
-        doc.lens = nl;
-        let nc = grow_ints(doc.children, oldcap, newcap);
-        doc.children = nc;
-        let nn = grow_ints(doc.nexts, oldcap, newcap);
-        doc.nexts = nn;
-        doc.cap = newcap;
-    }
-    let idx = doc.count;
-    doc.kinds[idx] = kind;
-    doc.starts[idx] = start;
-    doc.lens[idx] = len;
-    doc.children[idx] = 0;
-    doc.nexts[idx] = idx + 1;
-    doc.count = idx + 1;
-    return idx;
-}
-
-fn hex_digit(c: int) -> int {
-    if c >= '0' && c <= '9' {
-        return c - '0';
-    }
-    if c >= 'a' && c <= 'f' {
-        return c - 'a' + 10;
-    }
-    if c >= 'A' && c <= 'F' {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-
-fn hex4(doc: *Document, pos: int) -> int {
-    if doc.text_len < 4 || pos < 0 || pos > doc.text_len - 4 {
-        return -1;
-    }
-    let p = doc.text as *u8;
-    let a = hex_digit(p[pos] as int);
-    let b = hex_digit(p[pos + 1] as int);
-    let c = hex_digit(p[pos + 2] as int);
-    let d = hex_digit(p[pos + 3] as int);
-    if a < 0 || b < 0 || c < 0 || d < 0 {
-        return -1;
-    }
-    return a * 4096 + b * 256 + c * 16 + d;
-}
-
-fn skip_ws(doc: *Document) {
-    let p = doc.text as *u8;
-    let n = doc.text_len;
-    let pos = doc.pos;
-    while pos < n {
-        let c = p[pos] as int;
-        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
-            pos += 1;
-        } else {
-            break;
-        }
-    }
-    doc.pos = pos;
-}
-
-fn parse_string(doc: *Document) -> int {
-    let p = doc.text as *u8;
-    let n = doc.text_len;
-    let start = doc.pos;
-    if start >= n || p[start] as int != '"' {
-        fail(doc, "invalid_json");
-        return -1;
-    }
-    let pos = start + 1;
-    while pos < n {
-        let c = p[pos] as int;
-        if c == '"' {
-            pos += 1;
-            doc.pos = pos;
-            return pos - start;
-        }
-        if c < 0x20 {
-            fail(doc, "invalid_json");
-            return -1;
-        }
-        if c == '\\' {
-            pos += 1;
-            if pos >= n {
-                fail(doc, "invalid_json");
-                return -1;
-            }
-            let e = p[pos] as int;
-            pos += 1;
-            if e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' {
-                continue;
-            }
-            if e != 'u' {
-                fail(doc, "invalid_json");
-                return -1;
-            }
-            let u = hex4(doc, pos);
-            if u < 0 || u == 0 {
-                fail(doc, "invalid_json");
-                return -1;
-            }
-            pos += 4;
-            if u >= 0xD800 && u <= 0xDBFF {
-                if n - pos < 6 || p[pos] as int != '\\' || p[pos + 1] as int != 'u' {
-                    fail(doc, "invalid_json");
-                    return -1;
-                }
-                let lo = hex4(doc, pos + 2);
-                if lo < 0xDC00 || lo > 0xDFFF {
-                    fail(doc, "invalid_json");
-                    return -1;
-                }
-                pos += 6;
-            } else if u >= 0xDC00 && u <= 0xDFFF {
-                fail(doc, "invalid_json");
-                return -1;
-            }
-            continue;
-        }
-        pos += 1;
-    }
-    fail(doc, "invalid_json");
-    return -1;
-}
-
-fn parse_number(doc: *Document) {
-    let p = doc.text as *u8;
-    let n = doc.text_len;
-    let pos = doc.pos;
-    if pos < n && p[pos] as int == '-' {
-        pos += 1;
-    }
-    if pos >= n {
-        fail(doc, "invalid_json");
-        return;
-    }
-    let c = p[pos] as int;
-    if c == '0' {
-        pos += 1;
-        if pos < n {
-            let nx = p[pos] as int;
-            if nx >= '0' && nx <= '9' {
-                fail(doc, "invalid_json");
-                return;
-            }
-        }
-    } else if c >= '1' && c <= '9' {
-        pos += 1;
-        while pos < n && p[pos] as int >= '0' && p[pos] as int <= '9' {
-            pos += 1;
-        }
-    } else {
-        fail(doc, "invalid_json");
-        return;
-    }
-    if pos < n && p[pos] as int == '.' {
-        pos += 1;
-        if pos >= n || p[pos] as int < '0' || p[pos] as int > '9' {
-            fail(doc, "invalid_json");
-            return;
-        }
-        while pos < n && p[pos] as int >= '0' && p[pos] as int <= '9' {
-            pos += 1;
-        }
-    }
-    if pos < n && (p[pos] as int == 'e' || p[pos] as int == 'E') {
-        pos += 1;
-        if pos < n && (p[pos] as int == '+' || p[pos] as int == '-') {
-            pos += 1;
-        }
-        if pos >= n || p[pos] as int < '0' || p[pos] as int > '9' {
-            fail(doc, "invalid_json");
-            return;
-        }
-        while pos < n && p[pos] as int >= '0' && p[pos] as int <= '9' {
-            pos += 1;
-        }
-    }
-    doc.pos = pos;
-}
-
-fn match_literal(doc: *Document, lit: str) -> bool {
-    if lit == null {
-        return false;
-    }
-    let n = lit.len;
-    if doc.pos + n > doc.text_len {
-        return false;
-    }
-    let p = doc.text as *u8;
-    let lp = lit as *u8;
-    let i = 0;
-    while i < n {
-        if p[doc.pos + i] != lp[i] {
-            return false;
-        }
-        i += 1;
-    }
-    doc.pos += n;
-    return true;
-}
-
-fn parse_value(doc: *Document) -> int {
-    skip_ws(doc);
-    if doc.pos >= doc.text_len {
-        fail(doc, "invalid_json");
-        return -1;
-    }
-    let p = doc.text as *u8;
-    let c = p[doc.pos] as int;
-    if c == '{' {
-        return parse_object(doc);
-    }
-    if c == '[' {
-        return parse_array(doc);
-    }
-    if c == '"' {
-        let start = doc.pos;
-        let len = parse_string(doc);
-        if !doc.valid {
-            return -1;
-        }
-        return push_token(doc, KIND_STRING, start, len);
-    }
-    if c == '-' || (c >= '0' && c <= '9') {
-        let start = doc.pos;
-        parse_number(doc);
-        if !doc.valid {
-            return -1;
-        }
-        return push_token(doc, KIND_NUMBER, start, doc.pos - start);
-    }
-    if c == 't' {
-        let start = doc.pos;
-        if !match_literal(doc, "true") {
-            fail(doc, "invalid_json");
-            return -1;
-        }
-        return push_token(doc, KIND_TRUE, start, 4);
-    }
-    if c == 'f' {
-        let start = doc.pos;
-        if !match_literal(doc, "false") {
-            fail(doc, "invalid_json");
-            return -1;
-        }
-        return push_token(doc, KIND_FALSE, start, 5);
-    }
-    if c == 'n' {
-        let start = doc.pos;
-        if !match_literal(doc, "null") {
-            fail(doc, "invalid_json");
-            return -1;
-        }
-        return push_token(doc, KIND_NULL, start, 4);
-    }
-    fail(doc, "invalid_json");
-    return -1;
-}
-
-fn parse_array(doc: *Document) -> int {
-    if doc.depth >= JSON_MAX_DEPTH {
-        fail(doc, "too_deep");
-        return -1;
-    }
-    let start = doc.pos;
-    let idx = push_token(doc, KIND_ARRAY, start, 0);
-    if !doc.valid {
-        return -1;
-    }
-    doc.depth += 1;
-    doc.pos += 1;
-    skip_ws(doc);
-    let p = doc.text as *u8;
-    if doc.pos < doc.text_len && p[doc.pos] as int == ']' {
-        doc.pos += 1;
-        doc.children[idx] = 0;
-        doc.nexts[idx] = doc.count;
-        doc.depth -= 1;
-        return idx;
-    }
-    let count = 0;
-    while true {
-        let child = parse_value(doc);
-        if !doc.valid {
-            return -1;
-        }
-        count += 1;
-        skip_ws(doc);
-        if doc.pos >= doc.text_len {
-            fail(doc, "invalid_json");
-            return -1;
-        }
-        let c = p[doc.pos] as int;
-        if c == ',' {
-            doc.pos += 1;
-            skip_ws(doc);
-            if doc.pos < doc.text_len && p[doc.pos] as int == ']' {
-                fail(doc, "invalid_json");
-                return -1;
-            }
-            continue;
-        }
-        if c == ']' {
-            doc.pos += 1;
-            doc.children[idx] = count;
-            doc.nexts[idx] = doc.count;
-            doc.depth -= 1;
-            return idx;
-        }
-        fail(doc, "invalid_json");
-        return -1;
-    }
-    return -1;
-}
-
-fn parse_object(doc: *Document) -> int {
-    if doc.depth >= JSON_MAX_DEPTH {
-        fail(doc, "too_deep");
-        return -1;
-    }
-    let start = doc.pos;
-    let idx = push_token(doc, KIND_OBJECT, start, 0);
-    if !doc.valid {
-        return -1;
-    }
-    doc.depth += 1;
-    doc.pos += 1;
-    skip_ws(doc);
-    let p = doc.text as *u8;
-    if doc.pos < doc.text_len && p[doc.pos] as int == '}' {
-        doc.pos += 1;
-        doc.children[idx] = 0;
-        doc.nexts[idx] = doc.count;
-        doc.depth -= 1;
-        return idx;
-    }
-    let seen = new_set<str>();
-    let count = 0;
-    while true {
-        skip_ws(doc);
-        if doc.pos >= doc.text_len || p[doc.pos] as int != '"' {
-            fail(doc, "invalid_json");
-            return -1;
-        }
-        let kstart = doc.pos;
-        let klen = parse_string(doc);
-        if !doc.valid {
-            return -1;
-        }
-        let ktok = push_token(doc, KIND_STRING, kstart, klen);
-        if !doc.valid {
-            return -1;
-        }
-        let key = decode_token(doc, ktok);
-        if seen.contains(key) {
-            fail(doc, "duplicate_key");
-            return -1;
-        }
-        seen.insert(key);
-        skip_ws(doc);
-        if doc.pos >= doc.text_len || p[doc.pos] as int != ':' {
-            fail(doc, "invalid_json");
-            return -1;
-        }
-        doc.pos += 1;
-        let val = parse_value(doc);
-        if !doc.valid {
-            return -1;
-        }
-        count += 1;
-        skip_ws(doc);
-        if doc.pos >= doc.text_len {
-            fail(doc, "invalid_json");
-            return -1;
-        }
-        let c = p[doc.pos] as int;
-        if c == ',' {
-            doc.pos += 1;
-            skip_ws(doc);
-            if doc.pos < doc.text_len && p[doc.pos] as int == '}' {
-                fail(doc, "invalid_json");
-                return -1;
-            }
-            continue;
-        }
-        if c == '}' {
-            doc.pos += 1;
-            doc.children[idx] = count;
-            doc.nexts[idx] = doc.count;
-            doc.depth -= 1;
-            return idx;
-        }
-        fail(doc, "invalid_json");
-        return -1;
-    }
-    return -1;
-}
-
-fn write_utf8(buf: *u8, pos: int, cp: int) -> int {
-    if cp < 0x80 {
-        buf[pos] = cp as u8;
-        return pos + 1;
-    }
-    if cp < 0x800 {
-        buf[pos] = (0xC0 | (cp >> 6)) as u8;
-        buf[pos + 1] = (0x80 | (cp & 0x3F)) as u8;
-        return pos + 2;
-    }
-    if cp < 0x10000 {
-        buf[pos] = (0xE0 | (cp >> 12)) as u8;
-        buf[pos + 1] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
-        buf[pos + 2] = (0x80 | (cp & 0x3F)) as u8;
-        return pos + 3;
-    }
-    buf[pos] = (0xF0 | (cp >> 18)) as u8;
-    buf[pos + 1] = (0x80 | ((cp >> 12) & 0x3F)) as u8;
-    buf[pos + 2] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
-    buf[pos + 3] = (0x80 | (cp & 0x3F)) as u8;
-    return pos + 4;
-}
-
-fn decode_token(doc: *Document, tok: int) -> str {
-    let start = doc.starts[tok];
-    let tlen = doc.lens[tok];
-    if tlen < 2 {
-        return fresh_empty();
-    }
-    let buf = new u8[tlen + 1];
-    let p = doc.text as *u8;
-    let end = start + tlen - 1;
-    let pos = start + 1;
-    let out = 0;
-    while pos < end {
-        let c = p[pos] as int;
-        if c != '\\' {
-            buf[out] = c as u8;
-            out += 1;
-            pos += 1;
-            continue;
-        }
-        pos += 1;
-        let e = p[pos] as int;
-        pos += 1;
-        if e == '"' || e == '\\' || e == '/' {
-            buf[out] = e as u8;
-            out += 1;
-        } else if e == 'b' {
-            buf[out] = 8 as u8;
-            out += 1;
-        } else if e == 'f' {
-            buf[out] = 12 as u8;
-            out += 1;
-        } else if e == 'n' {
-            buf[out] = 10 as u8;
-            out += 1;
-        } else if e == 'r' {
-            buf[out] = 13 as u8;
-            out += 1;
-        } else if e == 't' {
-            buf[out] = 9 as u8;
-            out += 1;
-        } else {
-            let a = hex_digit(p[pos] as int);
-            let b = hex_digit(p[pos + 1] as int);
-            let d = hex_digit(p[pos + 2] as int);
-            let f = hex_digit(p[pos + 3] as int);
-            pos += 4;
-            let cp0 = a * 4096 + b * 256 + d * 16 + f;
-            let cp = cp0;
-            if cp0 >= 0xD800 && cp0 <= 0xDBFF {
-                let lo1 = hex_digit(p[pos + 2] as int);
-                let lo2 = hex_digit(p[pos + 3] as int);
-                let lo3 = hex_digit(p[pos + 4] as int);
-                let lo4 = hex_digit(p[pos + 5] as int);
-                pos += 6;
-                cp = 0x10000 + ((cp0 - 0xD800) << 10) + ((lo1 * 4096 + lo2 * 256 + lo3 * 16 + lo4) - 0xDC00);
-            }
-            out = write_utf8(buf, out, cp);
-        }
-    }
-    buf[out] = 0 as u8;
-    return buf as str;
-}
-
+// Copies the text, so the document does not depend on it.
 fn parse(text: str) -> *Document {
-    if text == null {
-        return error_doc("invalid_json");
+    let tokens = tokenize(text);
+    let error = tokens.error;
+    let root = -1;
+    if tokens.count > 0 {
+        root = 0;
     }
-    let n = text.len;
-    if n < 0 {
-        return error_doc("invalid_json");
-    }
-    if n > JSON_TEXT_LIMIT {
-        return error_doc("too_large");
-    }
-    let src = text as *u8;
-    let tbuf = new u8[n + 1];
-    let i = 0;
-    while i < n {
-        tbuf[i] = src[i];
-        i += 1;
-    }
-    tbuf[n] = 0 as u8;
-    if n > 0 && !utf8.is_valid(tbuf, n) {
-        return error_doc("invalid_utf8");
-    }
-    let doc = new Document {
-        valid: true,
-        error: "",
-        text: tbuf as str,
-        kinds: new int[32],
-        starts: new int[32],
-        lens: new int[32],
-        children: new int[32],
-        nexts: new int[32],
-        cap: 32,
-        count: 0,
-        root: -1,
-        text_len: n,
-        pos: 0,
-        depth: 0
+    return new Document {
+        valid: root == 0, error: error, root: root, tokens: tokens, near_array: -1, near_index: 0, near_node: 0,
     };
-    let rt = parse_value(doc);
-    if !doc.valid {
-        doc.count = 0;
-        return doc;
-    }
-    skip_ws(doc);
-    if doc.pos != doc.text_len {
-        fail(doc, "invalid_json");
-        doc.count = 0;
-        return doc;
-    }
-    doc.root = rt;
-    return doc;
 }
 
-fn pointer_segment_valid(p: *u8, start: int, end: int) -> bool {
-    let i = start;
-    while i < end {
-        if p[i] as int == '~' {
-            if i + 1 >= end {
-                return false;
-            }
-            let nx = p[i + 1] as int;
-            if nx != '0' && nx != '1' {
-                return false;
-            }
-            i += 2;
-        } else {
-            i += 1;
-        }
+// null counts as "".
+fn copy_of(s: str) -> str {
+    let n = 0;
+    if s != null {
+        n = strlen(s);
     }
-    return true;
-}
-
-fn pointer_segment_copy(p: *u8, start: int, end: int) -> str {
-    let raw_len = end - start;
-    let buf = new u8[raw_len + 1];
-    let i = start;
-    let o = 0;
-    while i < end {
-        if p[i] as int == '~' {
-            let nx = p[i + 1] as int;
-            if nx == '0' {
-                buf[o] = '~' as u8;
-            } else {
-                buf[o] = '/' as u8;
-            }
-            o += 1;
-            i += 2;
-        } else {
-            buf[o] = p[i];
-            o += 1;
-            i += 1;
-        }
-    }
-    buf[o] = 0 as u8;
+    let buf = new u8[n + 1];
+    memcpy(buf as ptr, s as ptr, n);
     return buf as str;
 }
 
-fn parse_index(seg: str) -> int {
-    if seg == null || seg.len <= 0 {
+// The index written as p[from..end) without leading zeros, or -1.
+fn index_value(p: *u8, from: int, end: int) -> int {
+    if from >= end || p[from] as int == '-' || (p[from] as int == '0' && end > from + 1) {
         return -1;
     }
-    let p = seg as *u8;
-    let n = seg.len;
-    if n > 1 && p[0] as int == '0' {
-        return -1;
-    }
-    let val = 0;
-    let i = 0;
-    while i < n {
-        let c = p[i] as int;
-        if c < '0' || c > '9' {
-            return -1;
-        }
-        let d = c - '0';
-        if val > 922337203685477580 {
-            return -1;
-        }
-        if val == 922337203685477580 && d > 7 {
-            return -1;
-        }
-        val = val * 10 + d;
-        i += 1;
-    }
-    return val;
+    return int_value(p, from, end, -1);
 }
 
-fn find_member(doc: *Document, obj: int, seg: str) -> int {
-    let cur = obj + 1;
-    let entries = doc.children[obj];
-    let i = 0;
-    while i < entries {
-        let key = cur;
-        let val = doc.nexts[key];
-        let ks = decode_token(doc, key);
-        if ks == seg {
-            return val;
-        }
-        cur = doc.nexts[val];
-        i += 1;
-    }
-    return -1;
-}
+// p[from..end) with ~1 read as / and ~0 as ~. `valid` tells whether every ~
+// starts one of the two.
+struct Segment { own text: str; valid: bool; }
 
-fn find_path(doc: *Document, path: str) -> int {
-    if !doc.valid || doc.root < 0 || path == null {
-        return -1;
-    }
-    let n = path.len;
-    if n < 0 {
-        return -1;
-    }
-    if n == 0 {
-        return doc.root;
-    }
-    let p = path as *u8;
-    if p[0] as int != '/' {
-        return -1;
-    }
-    let cur = doc.root;
-    let pos = 1;
-    while pos <= n {
-        let start = pos;
-        let end = pos;
-        while end < n && p[end] as int != '/' {
-            end += 1;
-        }
-        if !pointer_segment_valid(p, start, end) {
-            return -1;
-        }
-        let seg = pointer_segment_copy(p, start, end);
-        let kind = doc.kinds[cur];
-        if kind == KIND_ARRAY {
-            let idx = parse_index(seg);
-            if idx < 0 || idx >= doc.children[cur] {
-                return -1;
-            }
-            let child = cur + 1;
-            let j = 0;
-            while j < idx {
-                child = doc.nexts[child];
-                j += 1;
-            }
-            cur = child;
-        } else if kind == KIND_OBJECT {
-            let found = find_member(doc, cur, seg);
-            if found < 0 {
-                return -1;
-            }
-            cur = found;
-        } else {
-            return -1;
-        }
-        if end == n {
-            break;
-        }
-        pos = end + 1;
-    }
-    return cur;
-}
-
-fn parse_float_token(doc: *Document, tok: int, fallback: float) -> float {
-    let start = doc.starts[tok];
-    let tlen = doc.lens[tok];
-    if tlen <= 0 {
-        return fallback;
-    }
-    let p = doc.text as *u8;
-    let end = start + tlen;
-    let pos = start;
-    let neg = false;
-    if pos < end && p[pos] as int == '-' {
-        neg = true;
-        pos += 1;
-    }
-    let int_digits = 0;
-    let first_nonzero = -1;
-    let digit_index = 0;
-    let mant_int = 0;
-    let sig_count = 0;
-    let seen_dot = false;
-    while pos < end {
-        let c = p[pos] as int;
-        if c >= '0' && c <= '9' {
-            let d = c - '0';
-            if first_nonzero < 0 && d != 0 {
-                first_nonzero = digit_index;
-            }
-            if first_nonzero >= 0 && sig_count < 18 {
-                mant_int = mant_int * 10 + d;
-                sig_count += 1;
-            }
-            digit_index += 1;
-            if !seen_dot {
-                int_digits += 1;
-            }
-            pos += 1;
-        } else if c == '.' && !seen_dot {
-            seen_dot = true;
-            pos += 1;
-        } else {
-            break;
-        }
-    }
-    let exp_neg = false;
-    let exp_val = 0;
-    if pos < end && (p[pos] as int == 'e' || p[pos] as int == 'E') {
-        pos += 1;
-        if pos < end && (p[pos] as int == '+' || p[pos] as int == '-') {
-            if p[pos] as int == '-' {
-                exp_neg = true;
-            }
-            pos += 1;
-        }
-        if pos >= end {
-            return fallback;
-        }
-        while pos < end {
-            let c = p[pos] as int;
-            if c < '0' || c > '9' {
-                return fallback;
-            }
-            if exp_val < 1000000 {
-                exp_val = exp_val * 10 + (c - '0');
-                if exp_val > 1000000 {
-                    exp_val = 1000001;
-                }
-            }
-            pos += 1;
-        }
-    }
-    if pos != end {
-        return fallback;
-    }
-    if first_nonzero < 0 || mant_int == 0 {
-        return 0.0;
-    }
-    let e = int_digits - 1 - first_nonzero - (sig_count - 1);
-    if exp_neg {
-        e = e - exp_val;
-    } else {
-        e = e + exp_val;
-    }
-    let x = mant_int as float;
-    while x >= 100000000.0 {
-        x = x / 100000000.0;
-        e = e + 8;
-    }
-    while x >= 10.0 {
-        x = x / 10.0;
-        e = e + 1;
-    }
-    if e > 308 {
-        return fallback;
-    }
-    if e < -324 {
-        return 0.0;
-    }
-    if e > 0 {
-        let p = 1.0;
-        if (e & 1) != 0 {
-            p = p * 10.0;
-        }
-        if (e & 2) != 0 {
-            p = p * 100.0;
-        }
-        if (e & 4) != 0 {
-            p = p * 1.0e4;
-        }
-        if (e & 8) != 0 {
-            p = p * 1.0e8;
-        }
-        if (e & 16) != 0 {
-            p = p * 1.0e16;
-        }
-        if (e & 32) != 0 {
-            p = p * 1.0e32;
-        }
-        if (e & 64) != 0 {
-            p = p * 1.0e64;
-        }
-        if (e & 128) != 0 {
-            p = p * 1.0e128;
-        }
-        if (e & 256) != 0 {
-            p = p * 1.0e256;
-        }
-        x = x * p;
-        if x > 1.7976931348623157e308 {
-            return fallback;
-        }
-    } else if e < 0 {
-        let rem = -e;
-        if (rem & 1) != 0 {
-            x = x * 1.0e-1;
-        }
-        if (rem & 2) != 0 {
-            x = x * 1.0e-2;
-        }
-        if (rem & 4) != 0 {
-            x = x * 1.0e-4;
-        }
-        if (rem & 8) != 0 {
-            x = x * 1.0e-8;
-        }
-        if (rem & 16) != 0 {
-            x = x * 1.0e-16;
-        }
-        if (rem & 32) != 0 {
-            x = x * 1.0e-32;
-        }
-        if (rem & 64) != 0 {
-            x = x * 1.0e-64;
-        }
-        if (rem & 128) != 0 {
-            x = x * 1.0e-128;
-        }
-        if (rem & 256) != 0 {
-            x = x * 1.0e-256;
-        }
-    }
-    if neg {
-        return -x;
-    }
-    return x;
-}
-
-fn integer_token(doc: *Document, tok: int, fallback: int) -> int {
-    let start = doc.starts[tok];
-    let tlen = doc.lens[tok];
-    if tlen <= 0 {
-        return fallback;
-    }
-    let p = doc.text as *u8;
-    let end = start + tlen;
-    let i = start;
-    while i < end {
-        let c = p[i] as int;
-        if c == '.' || c == 'e' || c == 'E' {
-            return fallback;
-        }
-        i += 1;
-    }
-    let pos = start;
-    let neg = false;
-    if p[pos] as int == '-' {
-        neg = true;
-        pos += 1;
-    }
-    if pos >= end {
-        return fallback;
-    }
-    if neg {
-        let acc = 0;
-        while pos < end {
-            let c = p[pos] as int;
-            if c < '0' || c > '9' {
-                return fallback;
-            }
-            let d = c - '0';
-            if acc < -922337203685477580 {
-                return fallback;
-            }
-            if acc == -922337203685477580 && d > 8 {
-                return fallback;
-            }
-            acc = acc * 10 - d;
-            pos += 1;
-        }
-        return acc;
-    }
-    let acc = 0;
-    while pos < end {
-        let c = p[pos] as int;
-        if c < '0' || c > '9' {
-            return fallback;
-        }
-        let d = c - '0';
-        if acc > 922337203685477580 {
-            return fallback;
-        }
-        if acc == 922337203685477580 && d > 7 {
-            return fallback;
-        }
-        acc = acc * 10 + d;
-        pos += 1;
-    }
-    return acc;
-}
-
-fn quote(text: str) -> str {
-    if text == null {
-        return clone_str("\"\"");
-    }
-    let n = text.len;
-    if n < 0 || n > 1537228672809129301 {
-        return fresh_empty();
-    }
-    let cap = n * 6 + 3;
-    let buf = new u8[cap];
-    let src = text as *u8;
+fn path_segment(p: *u8, from: int, end: int) -> *Segment
+    requires from >= 0 && from <= end && end < 9223372036854775807
+{
+    let buf = new u8[end - from + 1];
+    let at = from;
     let out = 0;
-    buf[out] = '"' as u8;
-    out += 1;
-    let i = 0;
-    while i < n {
-        let b = src[i] as int;
-        if b == '"' {
-            buf[out] = '\\' as u8;
-            buf[out + 1] = '"' as u8;
-            out += 2;
-        } else if b == '\\' {
-            buf[out] = '\\' as u8;
-            buf[out + 1] = '\\' as u8;
-            out += 2;
-        } else if b == 8 {
-            buf[out] = '\\' as u8;
-            buf[out + 1] = 'b' as u8;
-            out += 2;
-        } else if b == 12 {
-            buf[out] = '\\' as u8;
-            buf[out + 1] = 'f' as u8;
-            out += 2;
-        } else if b == 10 {
-            buf[out] = '\\' as u8;
-            buf[out + 1] = 'n' as u8;
-            out += 2;
-        } else if b == 13 {
-            buf[out] = '\\' as u8;
-            buf[out + 1] = 'r' as u8;
-            out += 2;
-        } else if b == 9 {
-            buf[out] = '\\' as u8;
-            buf[out + 1] = 't' as u8;
-            out += 2;
-        } else if b < 0x20 {
-            buf[out] = '\\' as u8;
-            buf[out + 1] = 'u' as u8;
-            buf[out + 2] = '0' as u8;
-            buf[out + 3] = '0' as u8;
-            let hi = b / 16;
-            let lo = b % 16;
-            if hi < 10 {
-                buf[out + 4] = (48 + hi) as u8;
-            } else {
-                buf[out + 4] = (87 + hi) as u8;
+    let valid = true;
+    while at < end {
+        let c = p[at];
+        at += 1;
+        if c as int == '~' {
+            if p[at] as int == '1' {
+                c = '/' as u8;
+            } else if p[at] as int != '0' {
+                valid = false;
             }
-            if lo < 10 {
-                buf[out + 5] = (48 + lo) as u8;
-            } else {
-                buf[out + 5] = (87 + lo) as u8;
-            }
-            out += 6;
-        } else {
-            buf[out] = b as u8;
-            out += 1;
+            at += 1;
         }
-        i += 1;
+        buf[out] = c;
+        out += 1;
     }
-    buf[out] = '"' as u8;
-    out += 1;
-    buf[out] = 0 as u8;
-    return buf as str;
+    return new Segment { text: buf as str, valid: valid };
 }
 
 impl Document {
@@ -1098,66 +90,326 @@ impl Document {
         return self.valid;
     }
 
+    // --- Nodes ---
+
+    fn exists(self, node: int) -> bool
+        ensures !result || node >= 0
+    {
+        return node >= 0 && node < self.tokens.count;
+    }
+
+    fn has_kind(self, node: int, kind: int) -> bool {
+        return self.exists(node) && kind_of(self.tokens, node) == kind;
+    }
+
+    fn is_array(self, node: int) -> bool {
+        return self.has_kind(node, KIND_ARRAY);
+    }
+
+    fn is_object(self, node: int) -> bool {
+        return self.has_kind(node, KIND_OBJECT);
+    }
+
+    fn is_text(self, node: int) -> bool {
+        return self.has_kind(node, KIND_STRING);
+    }
+
+    fn is_number(self, node: int) -> bool {
+        return self.has_kind(node, KIND_NUMBER);
+    }
+
+    fn is_boolean(self, node: int) -> bool {
+        return self.has_kind(node, KIND_TRUE) || self.has_kind(node, KIND_FALSE);
+    }
+
+    fn is_null_at(self, node: int) -> bool {
+        return self.has_kind(node, KIND_NULL);
+    }
+
+    // Children of an array or object, or -1.
+    fn count(self, node: int) -> int {
+        if !self.exists(node) || kind_of(self.tokens, node) < KIND_ARRAY {
+            return -1;
+        }
+        return child_count(self.tokens, node);
+    }
+
+    // First child of an array or object, or -1. Walk the rest with next:
+    //   let row = doc.first(doc.root);
+    //   while row >= 0 { ...; row = doc.next(row); }
+    fn first(self, node: int) -> int {
+        if self.count(node) <= 0 {
+            return -1;
+        }
+        return first_child(self.tokens, node);
+    }
+
+    // The value after `node` in the same array or object, or -1.
+    fn next(self, node: int) -> int {
+        if !self.exists(node) {
+            return -1;
+        }
+        return next_sibling(self.tokens, node);
+    }
+
+    // Value of the object member `name`, or -1.
+    fn member(self, node: int, name: str) -> int {
+        if !self.is_object(node) {
+            return -1;
+        }
+        return find_member(self.tokens, node, name);
+    }
+
+    // Item number `index` of an array, or -1. Fast when indexes grow, and
+    // otherwise takes time in proportion to `index`.
+    fn item(self, node: int, index: int) -> int {
+        if !self.is_array(node) || index < 0 || index >= child_count(self.tokens, node) {
+            return -1;
+        }
+        let at = first_child(self.tokens, node);
+        let left = index;
+        if node == self.near_array && index >= self.near_index {
+            at = self.near_node;
+            left = index - self.near_index;
+        }
+        while left > 0 {
+            at = token_after(self.tokens, at);
+            left -= 1;
+        }
+        self.near_array = node;
+        self.near_index = index;
+        self.near_node = at;
+        return at;
+    }
+
+    // Name of an object member, "" for any other node.
+    fn key(self, node: int) -> str {
+        if !self.exists(node) || !is_member(self.tokens, node) {
+            return copy_of("");
+        }
+        return text_of(self.tokens, node - 1);
+    }
+
+    // The same as key(node) == name without building the key.
+    fn key_is(self, node: int, name: str) -> bool {
+        return self.exists(node) && is_member(self.tokens, node) && text_equals(self.tokens, node - 1, name);
+    }
+
+    fn text_at(self, node: int, fallback: str) -> str {
+        if !self.is_text(node) {
+            return copy_of(fallback);
+        }
+        return text_of(self.tokens, node);
+    }
+
+    // The same as comparing text_at without building the text.
+    fn text_is(self, node: int, text: str) -> bool {
+        return self.is_text(node) && text_equals(self.tokens, node, text);
+    }
+
+    // `fallback` also for numbers with a dot or exponent and beyond int.
+    fn integer_at(self, node: int, fallback: int) -> int {
+        if !self.is_number(node) {
+            return fallback;
+        }
+        let t = self.tokens;
+        return int_value(t.text as *u8, start_of(t, node), t.links[node], fallback);
+    }
+
+    // `fallback` also for numbers beyond float.
+    fn number_at(self, node: int, fallback: float) -> float {
+        if !self.is_number(node) {
+            return fallback;
+        }
+        let t = self.tokens;
+        let x = float_value(t.text as *u8, start_of(t, node), t.links[node]);
+        if x > 1.7976931348623157e308 || x < -1.7976931348623157e308 {
+            return fallback;
+        }
+        return x;
+    }
+
+    fn boolean_at(self, node: int, fallback: bool) -> bool {
+        if !self.is_boolean(node) {
+            return fallback;
+        }
+        return self.has_kind(node, KIND_TRUE);
+    }
+
+    // --- JSON Pointer paths ---
+
+    // The node at `path`, or -1. Each step searches its object or array from
+    // the start.
+    fn find(self, path: str) -> int {
+        let p = path as *u8;
+        let n = strlen(path);
+        let node = self.root;
+        let at = 0;
+        while node >= 0 && at < n {
+            if p[at] as int != '/' {
+                return -1;
+            }
+            let from = at + 1;
+            at = from;
+            while at < n && p[at] as int != '/' {
+                at += 1;
+            }
+            node = self.step(node, p, from, at);
+        }
+        return node;
+    }
+
+    fn step(self, node: int, p: *u8, from: int, end: int) -> int {
+        if self.is_array(node) {
+            return self.item(node, index_value(p, from, end));
+        }
+        assert(from >= 0 && from <= end && end < 9223372036854775807);
+        let segment = path_segment(p, from, end);
+        if !segment.valid {
+            return -1;
+        }
+        return self.member(node, segment.text);
+    }
+
     fn has(self, path: str) -> bool {
-        return find_path(self, path) >= 0;
+        return self.find(path) >= 0;
     }
 
     fn is_null(self, path: str) -> bool {
-        let idx = find_path(self, path);
-        if idx < 0 {
-            return false;
-        }
-        return self.kinds[idx] == KIND_NULL;
+        return self.is_null_at(self.find(path));
     }
 
     fn length(self, path: str) -> int {
-        let idx = find_path(self, path);
-        if idx < 0 {
-            return -1;
-        }
-        let k = self.kinds[idx];
-        if k == KIND_ARRAY || k == KIND_OBJECT {
-            return self.children[idx];
-        }
-        return -1;
+        return self.count(self.find(path));
     }
 
     fn text(self, path: str, fallback: str) -> str {
-        let idx = find_path(self, path);
-        if idx >= 0 && self.kinds[idx] == KIND_STRING {
-            return decode_token(self, idx);
-        }
-        return clone_str(fallback);
+        return self.text_at(self.find(path), fallback);
     }
 
     fn integer(self, path: str, fallback: int) -> int {
-        let idx = find_path(self, path);
-        if idx >= 0 && self.kinds[idx] == KIND_NUMBER {
-            return integer_token(self, idx, fallback);
-        }
-        return fallback;
+        return self.integer_at(self.find(path), fallback);
     }
 
     fn number(self, path: str, fallback: float) -> float {
-        let idx = find_path(self, path);
-        if idx >= 0 && self.kinds[idx] == KIND_NUMBER {
-            return parse_float_token(self, idx, fallback);
-        }
-        return fallback;
+        return self.number_at(self.find(path), fallback);
     }
 
     fn boolean(self, path: str, fallback: bool) -> bool {
-        let idx = find_path(self, path);
-        if idx < 0 {
-            return fallback;
+        return self.boolean_at(self.find(path), fallback);
+    }
+}
+
+// --- Writing ---
+
+fn quote(text: str) -> str {
+    if text == null {
+        return quote("");
+    }
+    let size = quoted_size(text);
+    let buf = new u8[size + 1];
+    put_quoted(buf, text, size);
+    return buf as str;
+}
+
+// Builds JSON text. It places the commas, the caller closes what it opens.
+struct Writer {
+    own out: *StrBuf;
+    comma: bool;    // whether the next key or value follows another one
+}
+
+fn new_writer() -> *Writer {
+    return new Writer { out: strbuf_with_capacity(256), comma: false };
+}
+
+impl Writer {
+    fn separate(self) {
+        if self.comma {
+            self.out.append_byte(',' as u8);
         }
-        let k = self.kinds[idx];
-        if k == KIND_TRUE {
-            return true;
+        self.comma = true;
+    }
+
+    fn put_text(self, s: str) {
+        let size = quoted_size(s);
+        self.out.reserve(size);
+        put_quoted(__qed_offset(self.out.data, self.out.len) as *u8, s, size);
+        self.out.len += size;
+    }
+
+    fn begin_object(self) {
+        self.separate();
+        self.out.append_byte('{' as u8);
+        self.comma = false;
+    }
+
+    fn end_object(self) {
+        self.out.append_byte('}' as u8);
+        self.comma = true;
+    }
+
+    fn begin_array(self) {
+        self.separate();
+        self.out.append_byte('[' as u8);
+        self.comma = false;
+    }
+
+    fn end_array(self) {
+        self.out.append_byte(']' as u8);
+        self.comma = true;
+    }
+
+    // Name of the next value in an object.
+    fn key(self, name: str) {
+        self.separate();
+        self.put_text(name);
+        self.out.append_byte(':' as u8);
+        self.comma = false;
+    }
+
+    fn text(self, s: str) {
+        self.separate();
+        self.put_text(s);
+    }
+
+    fn integer(self, n: int) {
+        self.separate();
+        self.out.append_int(n);
+    }
+
+    // The shortest text that reads back as x. JSON has no infinity and no NaN,
+    // so they become null.
+    fn number(self, x: float) {
+        self.separate();
+        if x - x == 0.0 {
+            self.out.append_float(x);
+        } else {
+            self.out.append("null");
         }
-        if k == KIND_FALSE {
-            return false;
+    }
+
+    fn boolean(self, b: bool) {
+        self.separate();
+        if b {
+            self.out.append("true");
+        } else {
+            self.out.append("false");
         }
-        return fallback;
+    }
+
+    fn null_value(self) {
+        self.separate();
+        self.out.append("null");
+    }
+
+    // JSON text that is already complete.
+    fn raw(self, json: str) {
+        self.separate();
+        self.out.append(json);
+    }
+
+    // The text so far.
+    fn to_str(self) -> str {
+        return self.out.to_str();
     }
 }

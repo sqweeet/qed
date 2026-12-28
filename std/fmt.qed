@@ -5,6 +5,8 @@ extern "qed_fmt_number" fn c_number(x: float, out: *u8) -> int
     ensures result > 0 && result < NUMBER_ROOM;
 extern "qed_fmt_fixed" fn c_fixed(x: float, digits: int, out: *u8, room: int) -> int
     ensures result > 0 && result < room;
+// Reads the decimal number at the start of a text that ends with a zero byte.
+extern "qed_fmt_parse" fn parse_decimal(text: *u8) -> float;
 extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 extern fn memset(p: ptr, byte: i32, n: int) -> ptr;

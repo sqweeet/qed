@@ -3,6 +3,8 @@
 //! without the optimizer, in strict mode unless a test says otherwise.
 use super::*;
 
+#[path = "std_core/json.rs"]
+mod json;
 #[path = "std_core/maps.rs"]
 mod maps;
 #[path = "std_core/sorting.rs"]

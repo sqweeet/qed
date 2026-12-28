@@ -531,7 +531,7 @@ extern "exit" fn c_exit(code: i32);
 | **`std/io`** | [Streams](#streams): `next_line() -> Option<str>`, `read_all() -> str`, `read_all_bytes() -> u8[]`, `read_line(max_len: int) -> str`, `write(s)`, `write_byte(b: u8)`, `flush() -> bool`, `eprint(s)`, `eprintln(s)`, `Reader` from `open(path)`, `Writer` from `stdout()`, `create(path)` and `append(path)`. |
 | **`std/url`** | `encode(s: str) -> str` (component encoding, uppercase `%HH` over UTF-8 bytes, unreserved `A-Za-z0-9-._~`), `decode(s: str) -> Result<str, DecodeError>` (strict percent/UTF-8/NUL/NUL-free checks, `+` stays plus), `param(base: str, name: str, value: str) -> str` (appends `name=value` before `#`, respecting existing `?`/`&`) |
 | **`std/utf8`** | internal shared validator: `is_valid(p: *u8, n: int) -> bool` (strict RFC 3629 UTF-8 validation) |
-| **`std/json`** | `parse(text: str) -> *Document` (borrows input and stores an owned copy; strict RFC 8259, one root value, max 4 MiB, max 64 open containers, duplicate decoded object keys rejected in linear expected time via `Set<str>`, optional `\u0000` rejected, strict UTF-8); `Document` methods `ok() -> bool`, fields `error: str`, `has(path) -> bool`, `is_null(path) -> bool`, `length(path) -> int`, `text(path, fallback) -> str` (owned independent string on both paths), `integer(path, fallback) -> int` (i64 decimal integer tokens only), `number(path, fallback) -> float` (finite numbers incl. exponent: long mantissas are normalized, normalized exponent is combined before scaling, f64 max boundaries round correctly including equivalent mantissa/exponent forms while true overflow returns fallback, subnormals/underflow handled, locale-independent pure arithmetic), `boolean(path, fallback) -> bool`. Paths use RFC 6901 JSON Pointer (`""` root, `~0` `~`, `~1` `/`, array indexes without leading zeros); invalid/missing/mismatched paths give false/-1/fallback. `quote(text: str) -> str` returns a valid quoted JSON string escaping control characters while keeping UTF-8 readable. Invalid documents keep error state and all getters safely fall back. |
+| **`std/json`** | [Reading and writing JSON](#json): `parse(text: str) -> *Document`, getters by JSON Pointer path or by node, `quote(text: str) -> str`, and `new_writer() -> *Writer`. |
 | **`std/net`** | [Binary HTTP and file transfers](#binary-http) plus text requests with `Response { status: int; own body: str; error: str; own headers: str; }` with `ok() -> bool` and `header(name: str) -> str` (case-insensitive, last value trimmed, missing => empty owned string); `get(url: str) -> *Response`, `post_json(url: str, body: str) -> *Response` (10 s timeout, `Content-Type: application/json`), `request(method: str, url: str, headers: str[], body: str, timeout_ms: int) -> *Response`. Methods: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`; HTTP/HTTPS only; no redirect following; 4 MiB in-memory response and 64 KiB header limits; stable error strings `invalid_argument`, `invalid_url`, `invalid_header`, `timeout`, `tls`, `too_large`, `invalid_text`, `network`. `invalid_url` covers malformed schemes/hosts/brackets and invalid ports (including libcurl `CURLE_URL_MALFORMAT`); TLS error classification uses named libcurl `CURLE_SSL*`/`CURLE_PEER_FAILED_VERIFICATION` constants. Uses the system libcurl through a small built-in C adapter; programs resolving the canonical `std/net` are linked with `-lcurl` automatically (no manual C file/flag). `QED_NET_CA_FILE` optionally selects a local CA file for TLS; certificate and hostname verification stay enabled. |
 | **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>()`, `with_capacity<T>(n)`, `from_slice<T>(items: T[])` *(copies strings)*, `extend_slice<T>(v, items)`, `index_of<T>(v, x) -> int`, `contains<T>(v, x) -> bool`. Methods: `push(own x)`, `get(i)`, `set(i, own x)`, `first()`, `last()`, `pop()`, `insert(i, own x)`, `remove(i)` *(keeps the order)*, `swap_remove(i)` *(O(1))*, `swap(i, j)`, `reverse()`, `extend(own other: *Vec<T>)`, `reserve(extra)`, `truncate(n)`, `is_empty()`, `clear()` |
 
@@ -570,6 +570,36 @@ for (let i = counts.first(); i >= 0; i = counts.next(i)) {
 - `at(k)`, `key_at(i)` and `value_at(i)` borrow from the map. `at` stops the program when the key is missing. `set_at(i, own v)` replaces a value.
 - `find(k)`, `first()` and `next(i)` return a position or `-1`. Iteration follows insertion order. `remove_at(i)` removes the entry at a position, also inside the loop. An insert may move entries, so take new positions after it.
 - Lookups, inserts and removals take constant time on average. Removed entries are reclaimed without growing the table. The hash has no secret seed, so do not index untrusted input that can be chosen to collide.
+
+### JSON
+
+`json.parse(text)` returns a `*Document` with its own copy of the text. It accepts strict RFC 8259 text of any size in UTF-8, with at most 64 open containers. When the text is not valid, `ok()` is `false`, `error` is `invalid_json`, `invalid_utf8`, `duplicate_key`, `too_deep` or `too_large` (4 GiB), and every getter returns its fallback.
+
+```qed
+import std.json;
+
+let doc = json.parse(text);
+let first_name = doc.text("/users/0/name", "?");
+
+let users = doc.member(doc.root, "users");
+for (let u = doc.first(users); u >= 0; u = doc.next(u)) {
+    total += doc.number_at(doc.member(u, "score"), 0.0);
+}
+
+let w = json.new_writer();
+w.begin_object();
+w.key("total");
+w.number(total);
+w.end_object();
+println(w.to_str());
+```
+
+- Path getters: `has(path)`, `is_null(path)`, `length(path) -> int` (`-1` for scalars), `text`, `integer`, `number` and `boolean` with `(path, fallback)`. Paths follow RFC 6901: `""` is the root, `~1` is `/` and `~0` is `~`. A loop over `f"/{i}/name"` with growing `i` takes one step per item.
+- A node is an `int` that names one value of the document. `-1` means missing, and every method accepts it. `root`, `find(path)`, `member(node, name)`, `item(node, index)`, `first(node)` and `next(node)` return nodes. `count(node)` is the number of children or `-1`.
+- Node getters: `text_at`, `integer_at`, `number_at` and `boolean_at` with `(node, fallback)`, `is_null_at(node)`, `key(node)`, `is_object`, `is_array`, `is_text`, `is_number` and `is_boolean`. `key_is(node, name)` and `text_is(node, text)` compare without building a string.
+- `text`, `text_at` and `key` return owned strings. `integer` accepts whole numbers that fit in `int`. `number` returns the nearest `float`, and the fallback when the value is too large. `\u0000` is refused, because `str` cannot hold it.
+- A `Writer` has `begin_object`, `end_object`, `begin_array`, `end_array`, `key(name)`, `text(s)`, `integer(n)`, `number(x)`, `boolean(b)`, `null_value()`, `raw(json)` and `to_str()`. It places the commas and escapes strings. Infinity and NaN become `null`. Closing what was opened is up to you.
+- `quote(text)` returns one string in quotes.
 
 ### Streams
 

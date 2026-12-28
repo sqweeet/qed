@@ -4791,14 +4791,15 @@ fn main() {
 #[test]
 fn test_std_json_limits_edges_and_truncated_prefixes() {
     let dir = temp_test_dir("std_json_edges");
+    // Documents used to be limited to 4 MiB. Now both sides of it are read.
     let big_ok = format!("\"{}\"", "x".repeat(4 * 1024 * 1024 - 2));
-    let big_bad = format!("\"{}\"", "x".repeat(4 * 1024 * 1024 - 1));
+    let big_over = format!("\"{}\"", "x".repeat(4 * 1024 * 1024 - 1));
     assert_eq!(big_ok.len(), 4 * 1024 * 1024);
-    assert_eq!(big_bad.len(), 4 * 1024 * 1024 + 1);
+    assert_eq!(big_over.len(), 4 * 1024 * 1024 + 1);
     let ok_path = dir.join("big_ok.json");
-    let bad_path = dir.join("big_bad.json");
+    let over_path = dir.join("big_over.json");
     fs::write(&ok_path, big_ok).unwrap();
-    fs::write(&bad_path, big_bad).unwrap();
+    fs::write(&over_path, big_over).unwrap();
     fs::write(
         dir.join("main.qed"),
         format!(
@@ -4810,7 +4811,7 @@ fn main() {{
     println(a.ok(), a.error.len);
     free(a);
 
-    let b = json.parse(fs.read_file({bad}));
+    let b = json.parse(fs.read_file({over}));
     println(b.ok(), b.error.len > 0, b.has(""), b.integer("", 5));
     free(b);
 
@@ -4844,7 +4845,7 @@ fn main() {{
 }}
 "#,
             ok = format!("{:?}", ok_path.to_string_lossy()),
-            bad = format!("{:?}", bad_path.to_string_lossy()),
+            over = format!("{:?}", over_path.to_string_lossy()),
         ),
     )
     .unwrap();
@@ -4852,7 +4853,7 @@ fn main() {{
     assert_eq!(code, 0);
     assert_eq!(
         out,
-        "true 0\nfalse true false 5\ntrue 1 2\ntrue 9223372036854775807 -9223372036854775808 99 99 -1 0\ntrue 6 6\n0\n"
+        "true 0\ntrue false true 5\ntrue 1 2\ntrue 9223372036854775807 -9223372036854775808 99 99 -1 0\ntrue 6 6\n0\n"
     );
     let _ = fs::remove_dir_all(&dir);
 }

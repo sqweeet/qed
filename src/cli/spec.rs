@@ -70,7 +70,10 @@ import net;                             // synchronous HTTP(S) via libcurl: Resp
 // net.get_bytes(url), post_bytes(url,data,content_type), request_bytes(method,url,headers,data,timeout_ms)
 // and upload_file(url,field,path) (multipart) return *ByteResponse with body:u8[] (4 MiB), ok(), header(name)
 // net.download(url,path)->*Response streams to disk, replaces on 2xx only, empty body. File transfers time out after 60 s.
-import json;                            // parse(text)->*Document (owned copy, strict RFC 8259, 4 MiB, depth 64), doc.ok()/error, has/is_null/length/text/integer/number/boolean with JSON Pointer paths; json.quote(str)->str
+import json;                            // json.parse(text)->*Document (own copy, strict RFC 8259, depth 64, exact numbers), doc.ok()/error, has/is_null/length/text/integer/number/boolean with
+// JSON Pointer paths: doc.text("/users/0/name", fallback). Fast walk by nodes (int, -1 = missing, accepted by every getter): doc.root, doc.find(path), member(node,name), item(node,i), first(node), next(node), count(node),
+// key(node), key_is(node,name), text_at/integer_at/number_at/boolean_at(node, fallback), text_is(node,s), is_object/is_array/is_text/is_number/is_boolean/is_null_at(node). for (let m = doc.first(n); m >= 0; m = doc.next(m)) {}
+// json.quote(str)->str. let w = json.new_writer(): w.begin_object/end_object/begin_array/end_array(), key(s), text(s), integer(n), number(x), boolean(b), null_value(), raw(json), to_str(); commas are placed for you
 import std/io;                          // next_line()->Option<str> (None at end of input, any length), read_all()->str, read_all_bytes()->u8[], read_line(max)->str, write(s), write_byte(b), flush()->bool, eprint(s)/eprintln(s) to stderr
 // io.open(p)->Result<*Reader,IoError>: r.next_line(), r.close(). Fast output: io.stdout()->*Writer, io.create(p)/io.append(p)->Result<*Writer,WriteError>:
 // w.write(s), write_line, write_byte, write_int, write_float, write_bytes, flush()->bool, close()->bool (call one at the end). Take w out with `let r = io.create(p); match move r { ... }`
