@@ -62,6 +62,8 @@ import std/map { Map, new_map };        // hash map in insertion order, keys int
 // map.add<K>(m, k, delta) counts into Map<K,int>; map.keys<K,V>(m), map.values<K,V>(m) -> *Vec of copies. Values *T and T[] have one owner: use at/value_at, get is E0406
 import std/set { Set, new_set };        // hash set in insertion order: new_set<T>(), set_with_capacity<T>(n), len, insert(own k)->bool, contains(k), remove(k)->bool, is_empty(), clear(), first()/next(i)/item_at(i)/remove_at(i) as in Map, set.items<T>(s)->*Vec<T>
 import std/math { clamp_i, PI };        // selective direct imports (functions, consts, structs, enums, generics)
+// std/math: libm sqrt cbrt hypot pow exp log log2 log10 sin cos tan asin acos atan atan2 sinh cosh tanh floor ceil trunc round fmod fabs; min_f max_f clamp_f sign_f lerp is_nan is_inf is_finite radians degrees;
+// ints: abs_i min_i max_i clamp_i sign_i floor_div floor_mod sqrt_i gcd lcm pow_i(base, exp) (stops on overflow); PI TAU E SQRT2 MAX_INT MIN_INT MAX_FLOAT
 import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), with_capacity<T>(n), from_slice<T>(T[]) (copies strings), extend_slice<T>(v,T[])
 // v.push(own x), v.get(i)/set(i, own x)/remove(i)/swap_remove(i)/swap(i,j) [require 0<=i<len], v.insert(i, own x) [requires 0<=i<=len], v.pop()/first()/last() [require len>0]
 // v.extend(own *Vec<T>), v.reverse(), v.reserve(extra), v.truncate(n), v.is_empty(), v.clear(); vec.index_of<T>(v,x)->int (-1 if absent), vec.contains<T>(v,x)->bool

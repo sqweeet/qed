@@ -1,17 +1,107 @@
-// QED Standard Library: Math (verified integer helpers + libm floats)
+// QED Standard Library: numbers. Float functions come from libm, so programs
+// that use them link with -lm on Linux.
 
 const PI: float = 3.141592653589793;
+const TAU: float = 6.283185307179586;
 const E: float = 2.718281828459045;
+const SQRT2: float = 1.4142135623730951;
+const MAX_INT: int = 9223372036854775807;
+const MIN_INT: int = -9223372036854775807 - 1;
+const MAX_FLOAT: float = 1.7976931348623157e308;
+
+// --- Floats ---
 
 extern fn sqrt(x: float) -> float;
+extern fn cbrt(x: float) -> float;
+extern fn hypot(x: float, y: float) -> float;
+extern fn pow(x: float, y: float) -> float;
+extern fn exp(x: float) -> float;
+extern fn exp2(x: float) -> float;
+extern fn expm1(x: float) -> float;
+extern fn log(x: float) -> float;
+extern fn log2(x: float) -> float;
+extern fn log10(x: float) -> float;
+extern fn log1p(x: float) -> float;
 extern fn sin(x: float) -> float;
 extern fn cos(x: float) -> float;
-extern fn exp(x: float) -> float;
-extern fn log(x: float) -> float;
-extern fn pow(x: float, y: float) -> float;
+extern fn tan(x: float) -> float;
+extern fn asin(x: float) -> float;
+extern fn acos(x: float) -> float;
+extern fn atan(x: float) -> float;
+extern fn atan2(y: float, x: float) -> float;
+extern fn sinh(x: float) -> float;
+extern fn cosh(x: float) -> float;
+extern fn tanh(x: float) -> float;
 extern fn fabs(x: float) -> float;
 extern fn floor(x: float) -> float;
 extern fn ceil(x: float) -> float;
+extern fn trunc(x: float) -> float;
+extern fn round(x: float) -> float;               // halves go away from zero
+extern fn fmod(x: float, y: float) -> float;      // has the sign of x
+extern fn copysign(x: float, sign: float) -> float;
+
+fn is_nan(x: float) -> bool {
+    return x != x;
+}
+
+fn is_finite(x: float) -> bool {
+    return x - x == 0.0;
+}
+
+fn is_inf(x: float) -> bool {
+    return x == x && x - x != 0.0;
+}
+
+// The smaller of two numbers. NaN counts as missing, as in C fmin.
+fn min_f(a: float, b: float) -> float {
+    if a < b || b != b {
+        return a;
+    }
+    return b;
+}
+
+fn max_f(a: float, b: float) -> float {
+    if a > b || b != b {
+        return a;
+    }
+    return b;
+}
+
+fn clamp_f(x: float, lo: float, hi: float) -> float {
+    if x < lo {
+        return lo;
+    }
+    if x > hi {
+        return hi;
+    }
+    return x;
+}
+
+// -1.0, 0.0 or 1.0.
+fn sign_f(x: float) -> float {
+    if x > 0.0 {
+        return 1.0;
+    }
+    if x < 0.0 {
+        return -1.0;
+    }
+    return 0.0;
+}
+
+// The point between a and b, a at t = 0 and b at t = 1.
+fn lerp(a: float, b: float, t: float) -> float {
+    return a * (1.0 - t) + b * t;
+}
+
+fn radians(degrees: float) -> float {
+    return degrees * (PI / 180.0);
+}
+
+fn degrees(radians: float) -> float {
+    return radians * (180.0 / PI);
+}
+
+// --- Integers ---
 
 fn abs_i(x: int) -> int
     requires x > (-9223372036854775807 - 1)
@@ -52,4 +142,115 @@ fn clamp_i(x: int, lo: int, hi: int) -> int
         return hi;
     }
     return x;
+}
+
+// -1, 0 or 1.
+fn sign_i(x: int) -> int
+    ensures result >= -1 && result <= 1
+{
+    if x > 0 {
+        return 1;
+    }
+    if x < 0 {
+        return -1;
+    }
+    return 0;
+}
+
+// Division that rounds down, where / rounds towards zero: -7 / 2 is -4.
+fn floor_div(a: int, b: int) -> int
+    requires b > 0
+{
+    let q = a / b;
+    if a % b < 0 {
+        return q - 1;
+    }
+    return q;
+}
+
+// The remainder of floor_div: always from 0 to b - 1. Fits wrapping an index.
+fn floor_mod(a: int, b: int) -> int
+    requires b > 0
+    ensures result >= 0 && result < b
+{
+    let r = a % b;
+    if r < 0 {
+        r += b;
+    }
+    assert(r >= 0 && r < b);
+    return r;
+}
+
+// base * base * ... `exponent` times. Stops the program on overflow.
+fn pow_i(base: int, exponent: int) -> int
+    requires exponent >= 0
+{
+    let result = 1;
+    let factor = base;
+    let left = exponent;
+    while left > 0 {
+        if (left & 1) == 1 {
+            result = checked_mul(result, factor);
+        }
+        left = left >> 1;
+        if left > 0 {
+            factor = checked_mul(factor, factor);
+        }
+    }
+    return result;
+}
+
+fn checked_mul(a: int, b: int) -> int {
+    let product = a * b;
+    // MIN_INT / -1 traps on x86-64, so it is ruled out before the division.
+    let fits = a == 0 || (!(a == -1 && b == MIN_INT) && product / a == b);
+    assert(fits, "integer overflow");
+    return product;
+}
+
+// The largest whole number whose square is at most n.
+fn sqrt_i(n: int) -> int
+    requires n >= 0
+{
+    let root = 0;
+    let bit = 1 << 62;
+    let rest = n;
+    while bit > rest {
+        bit = bit >> 2;
+    }
+    while bit != 0 {
+        if rest >= root + bit {
+            rest -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root = root >> 1;
+        }
+        bit = bit >> 2;
+    }
+    return root;
+}
+
+// Greatest common divisor, 0 only for two zeros. The sign is ignored.
+fn gcd(a: int, b: int) -> int
+    requires a > MIN_INT && b > MIN_INT
+{
+    let x = abs_i(a);
+    let y = abs_i(b);
+    while y != 0 {
+        let rest = x % y;
+        x = y;
+        y = rest;
+    }
+    return x;
+}
+
+// Least common multiple, 0 when one number is 0. Stops on overflow.
+fn lcm(a: int, b: int) -> int
+    requires a > MIN_INT && b > MIN_INT
+{
+    let shared = gcd(a, b);
+    if shared == 0 {
+        return 0;
+    }
+    return checked_mul(abs_i(a) / shared, abs_i(b));
 }

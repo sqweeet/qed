@@ -513,7 +513,7 @@ extern "exit" fn c_exit(code: i32);
 
 | Module | Exact Signatures & Constants |
 | :--- | :--- |
-| **`std/math`** | `PI: float`, `E: float`, `sqrt(x: float) -> float`, `sin`, `cos`, `exp`, `log`, `pow(x, y)`, `fabs`, `floor`, `ceil`, `abs_i(x: int) -> int`, `min_i(a: int, b: int) -> int`, `max_i(a: int, b: int) -> int`, `clamp_i(x: int, lo: int, hi: int) -> int` |
+| **`std/math`** | Constants `PI`, `TAU`, `E`, `SQRT2`, `MAX_INT`, `MIN_INT`, `MAX_FLOAT`. From libm: `sqrt`, `cbrt`, `hypot(x, y)`, `pow(x, y)`, `exp`, `exp2`, `expm1`, `log`, `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `fabs`, `floor`, `ceil`, `trunc`, `round`, `fmod(x, y)`, `copysign(x, sign)`. Floats: `min_f`, `max_f`, `clamp_f(x, lo, hi)`, `sign_f`, `lerp(a, b, t)`, `is_nan`, `is_inf`, `is_finite`, `radians`, `degrees`. Integers: `abs_i`, `min_i`, `max_i`, `clamp_i(x, lo, hi)`, `sign_i`, `floor_div(a, b)` and `floor_mod(a, b)` *(round down, `b > 0`)*, `sqrt_i(n)`, `gcd(a, b)`, `lcm(a, b)`, `pow_i(base, exponent)`. `lcm` and `pow_i` stop the program on overflow. |
 | **`std/option`** | `enum Option<T> { None, Some(T) }` |
 | **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` |
 | **`std/bytes`** | [Binary data](#binary-data) on `u8[]` with `from_str`, `to_str`, `from_hex`, `to_hex`, `slice`, `concat`, `equals`, `read_file` and `write_file`. |

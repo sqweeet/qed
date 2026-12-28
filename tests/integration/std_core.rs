@@ -7,6 +7,8 @@ use super::*;
 mod json;
 #[path = "std_core/maps.rs"]
 mod maps;
+#[path = "std_core/math.rs"]
+mod math;
 #[path = "std_core/sorting.rs"]
 mod sorting;
 #[path = "std_core/streams.rs"]
