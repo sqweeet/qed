@@ -78,9 +78,11 @@ fn main() -> int {
 }
 "#;
     let input = format!("abcdefghij\n\nabcd\nx\r\n{}", "y".repeat(700));
+    // Text mode on Windows drops the \r before the program sees it.
+    let cr = if cfg!(windows) { "" } else { "\r" };
     assert_eq!(
         run_std_with("io_read_line", src, VerifyMode::Strict, &[], &input),
-        "[abcd]\n[efgh]\n[ij]\n[]\n[abcd]\n[]\n[x\r]\n0 700 0\n"
+        format!("[abcd]\n[efgh]\n[ij]\n[]\n[abcd]\n[]\n[x{cr}]\n0 700 0\n")
     );
 }
 

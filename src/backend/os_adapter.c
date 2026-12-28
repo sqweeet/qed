@@ -178,7 +178,9 @@ typedef struct QedOsReader {
 static DWORD WINAPI qed_os_reader(LPVOID data) {
     QedOsReader *reader = data;
     DWORD got;
-    while (ReadFile(reader->pipe, qed_os_space(reader->text, 65536), 65536, &got, NULL) && got)
+    /* Zero bytes only mean that the child wrote nothing once. At the end of the
+     * pipe ReadFile fails. */
+    while (ReadFile(reader->pipe, qed_os_space(reader->text, 65536), 65536, &got, NULL))
         reader->text->length += got;
     return 0;
 }
