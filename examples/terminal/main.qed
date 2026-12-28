@@ -42,7 +42,8 @@ fn shot(file: str, command: str) -> int {
     v.load_font(c.family, c.size, 2.0, c.spacing, c.padding, c.padding_y);
     let t = tm.term(c.cols, c.rows, c.history, c.colors, links);
     defer tm.close(t);
-    let p = os.pty_open(c.cols, c.rows, command, "");
+    v.connect(t);
+    let p = os.pty_open(c.cols, c.rows, v.w, v.h, command, "");
     let chunk = make u8[65536];
     let start = time.monotonic_ms();
     while time.monotonic_ms() - start < 10000 {
@@ -79,7 +80,8 @@ fn save(file: str, w: int, h: int, pixels: u8[]) -> bool {
 fn main(argc: int, argv: *str) -> int {
     if argc == 1 { return run(""); }
     if argc == 3 && argv[1] == "-e" { return run(argv[2]); }
+    if argc == 3 && argv[1] == "--image" { return os.photo_print(argv[2]); }
     if argc == 4 && argv[1] == "--shot" { return shot(argv[2], argv[3]); }
-    println("Usage: lemma [-e COMMAND | --shot FILE.ppm COMMAND]");
+    println("Usage: lemma [-e COMMAND | --image FILE | --shot FILE.ppm COMMAND]");
     return 2;
 }

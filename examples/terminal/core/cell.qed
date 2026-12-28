@@ -16,6 +16,8 @@ const OVER = 0x80000000;
 const WIDE = 0x100000000;
 const TAIL = 0x200000000;
 const TINT_SHIFT = 34;
+// For a photo tile, b holds the serial, tile row and tile column instead of colors.
+const IMAGE = 0x1000000000000000;
 
 const COLOR = 0x3FFFFFF;
 const BG_SHIFT = 26;

@@ -5,6 +5,8 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+NSString *term_paste_text(NSPasteboard *board);
+
 enum { TEXT = 1, KEY, DOWN, UP, MOVE, WHEEL, RESIZE, FOCUS, CLOSE, COMMAND, PREEDIT, PASTE, QUIT };
 
 typedef struct {
@@ -73,7 +75,8 @@ static int64_t modifiers(NSEvent *e) {
         marked = [NSMutableAttributedString new];
         self.wantsLayer = YES;
         self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawNever;
-        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeString]];
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeString,
+                                       NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
         [self addTrackingArea:[[[NSTrackingArea alloc] initWithRect:NSZeroRect
             options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
             owner:self userInfo:nil] autorelease]];
@@ -201,15 +204,7 @@ static NSString *plain(id s) { return [s isKindOfClass:NSAttributedString.class]
 
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info { return NSDragOperationCopy; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
-    NSPasteboard *board = info.draggingPasteboard;
-    NSArray<NSURL *> *files = [board readObjectsForClasses:@[NSURL.class]
-        options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
-    NSMutableArray *parts = [NSMutableArray array];
-    for (NSURL *file in files) {
-        NSString *quoted = [file.path stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"];
-        [parts addObject:[NSString stringWithFormat:@"'%@' ", quoted]];
-    }
-    NSString *text = parts.count ? [parts componentsJoinedByString:@""] : [board stringForType:NSPasteboardTypeString];
+    NSString *text = term_paste_text(info.draggingPasteboard);
     if (text) push(PASTE, self.window, (Event){0}, text);
     return text != nil;
 }
@@ -448,24 +443,6 @@ int64_t term_confirm(NSWindow *w) {
         [alert addButtonWithTitle:@"Close"];
         [alert addButtonWithTitle:@"Cancel"];
         return [alert runModal] == NSAlertFirstButtonReturn;
-    }
-}
-
-void term_copy(const char *text) {
-    @autoreleasepool {
-        NSString *s = [NSString stringWithUTF8String:text ?: ""];
-        if (!s.length) return;
-        [NSPasteboard.generalPasteboard clearContents];
-        [NSPasteboard.generalPasteboard setString:s forType:NSPasteboardTypeString];
-    }
-}
-
-const char *term_clipboard(void) {
-    static char *last;
-    @autoreleasepool {
-        free(last);
-        last = strdup([NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString].UTF8String ?: "");
-        return last;
     }
 }
 

@@ -106,7 +106,7 @@ fn run(t: *Term, b: int) {
         }
         's' => { t.save(); }
         'u' => { t.restore(); }
-        't' => { if arg(t, 0) == 18 { t.out.esc("[8;"); pair(t, t.rows, t.cols); t.out.text("t"); } }
+        't' => { dimensions(t, arg(t, 0)); }
         _ => { }
     }
 }
@@ -135,6 +135,16 @@ fn pair(t: *Term, a: int, b: int) {
     t.out.num(a);
     t.out.text(";");
     t.out.num(b);
+}
+
+// Image clients can ask for the viewport or a single cell in pixels.
+fn dimensions(t: *Term, what: int) {
+    if what == 18 { t.out.esc("[8;"); pair(t, t.rows, t.cols); }
+    else if t.cell_w <= 0 || t.cell_h <= 0 { return; }
+    else if what == 14 { t.out.esc("[4;"); pair(t, t.rows * t.cell_h, t.cols * t.cell_w); }
+    else if what == 16 { t.out.esc("[6;"); pair(t, t.cell_h, t.cell_w); }
+    else { return; }
+    t.out.text("t");
 }
 
 fn erase(t: *Term, how: int) {

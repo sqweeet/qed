@@ -1,0 +1,66 @@
+// A lazy, shared ring of RGBA pixels. Absolute offsets let each tab detect
+// eviction without searching every cell in its scrollback.
+import gpu;
+import native.api as os;
+import core.photos { Photos };
+import core.cell { min, max, div };
+
+const CAPACITY = 16777216; // 64 MiB; every pixel offset fits in a Metal float
+
+struct Album {
+    device: *gpu.Device; buffer: gpu.Buffer; ready: bool; end: int; w: int; h: int;
+}
+
+fn album(d: *gpu.Device) -> *Album {
+    return new Album { device: d, buffer: d.zeros(1), ready: false, end: 0, w: 0, h: 0 };
+}
+
+fn cells(px: int, unit: int) -> int { return max(1, div(px + unit - 1, unit)); }
+
+// Fit unscaled photos into the viewport with room for a prompt. An explicit
+// single dimension preserves the aspect ratio; two request a fixed rectangle.
+fn layout(p: *Photos, width: int, height: int) {
+    let w = width;
+    let h = height;
+    if p.cols > 0 { w = min(p.cols, p.available) * p.w; h = div(w * height, width); }
+    if p.rows > 0 {
+        h = min(p.rows, p.lines) * p.h;
+        if p.cols == 0 { w = div(h * width, height); }
+    }
+    let lines = p.lines;
+    if p.rows == 0 && p.cols == 0 { lines = max(1, lines - 2); }
+    if w > p.available * p.w { w = p.available * p.w; h = div(w * height, width); }
+    if h > lines * p.h { h = lines * p.h; w = div(h * width, height); }
+    p.cols = cells(w, p.w);
+    p.rows = cells(h, p.h);
+}
+
+fn upload(p: *Photos) -> bool {
+    let a = p.target as *Album;
+    let data = p.data.data;
+    if a == null || p.data.len <= 0 || p.data.len > data.len { return false; }
+    let size = new int[2];
+    let image = os.photo_decode(data.ptr, p.data.len, p.format, p.width, p.height, p.compressed as int, size);
+    if image == null { return false; }
+    defer os.photo_close(image);
+    if p.action == 'q' { return true; }
+    let stretch = p.cols > 0 && p.rows > 0;
+    p.w = a.w;
+    p.h = a.h;
+    layout(p, size[0], size[1]);
+    let width = p.cols * p.w;
+    let height = p.rows * p.h;
+    let area = width * height;
+    if area <= 0 || area > CAPACITY || width > 32768 || height > 32768 { return false; }
+    let d = a.device;
+    if !a.ready { a.buffer = d.zeros(CAPACITY); a.ready = true; }
+    let buffer = d.lookup(a.buffer.key, gpu.Kind.Buffer);
+    let start = a.end;
+    if start % CAPACITY + area > CAPACITY { start += CAPACITY - start % CAPACITY; }
+    // A frame already queued on another tab may still sample these pixels.
+    if start >= CAPACITY && !d.wait() { return false; }
+    if os.photo_draw(image, buffer, start % CAPACITY, width, height, stretch as int) == 0 { return false; }
+    p.start = start;
+    a.end = start + area;
+    return true;
+}

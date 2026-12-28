@@ -48,7 +48,8 @@ float underline(uint kind, float2 p, constant Frame &f) {
 float4 over(float4 below, float3 ink, float a) { return float4(ink * a, a) + below * (1 - a); }
 
 fragment float4 screen(float4 at [[position]], device const Cell *cells [[buffer(0)]],
-                       constant Frame &f [[buffer(1)]], device const uchar4 *atlas [[buffer(2)]]) {
+                       constant Frame &f [[buffer(1)]], device const uchar4 *atlas [[buffer(2)]],
+                       device const uchar4 *photos [[buffer(3)]]) {
     float2 size = float2(f.cellW, f.cellH);
     float2 q = at.xy - float2(f.left, f.top);
     float2 id = floor(q / size);
@@ -57,6 +58,15 @@ fragment float4 screen(float4 at [[position]], device const Cell *cells [[buffer
         float2 p = q - id * size;
         Cell c = cells[uint(id.y) * uint(f.cols) + uint(id.x)];
         uint marks = uint(c.marks);
+        if (marks == 64) {
+            uint2 tile = uint2(c.ink, c.paper);
+            uint2 xy = min(uint2(p / size * float2(tile)), tile - 1);
+            uint offset = uint(c.glyph) + xy.y * uint(c.tint) + xy.x;
+            float4 photo = float4(photos[offset]) / 255.0f;
+            color = photo + color * (1 - photo.a);
+            c.glyph = 0;
+            c.paper = -1;
+        }
         float3 ink = rgb(c.ink);
         float3 tint = rgb(c.tint);
         if (c.paper >= 0) color = float4(rgb(c.paper), 1);

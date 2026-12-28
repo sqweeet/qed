@@ -55,10 +55,15 @@ extern "font_draw" fn font_draw(font: ptr, cps: *int, n: int, style: int, span: 
 extern "font_atlas" fn atlas(buffer: ptr) -> *u8;
 extern "term_shader" fn shader() -> str;
 
-extern "pty_open" fn pty_open(cols: int, rows: int, command: str, cwd: str) -> ptr;
+extern "photo_decode" fn photo_decode(data: *u8, count: int, format: int, w: int, h: int, compressed: int, size: *int) -> ptr;
+extern "photo_draw" fn photo_draw(image: ptr, buffer: ptr, offset: int, w: int, h: int, stretch: int) -> int;
+extern "photo_close" fn photo_close(image: ptr);
+extern "photo_print" fn photo_print(path: str) -> int;
+
+extern "pty_open" fn pty_open(cols: int, rows: int, w: int, h: int, command: str, cwd: str) -> ptr;
 extern "pty_read" fn pty_read(p: ptr, dst: *u8, n: int, wait_ms: int) -> int;
 extern "pty_write" fn pty_write(p: ptr, src: *u8, n: int);
-extern "pty_resize" fn pty_resize(p: ptr, cols: int, rows: int);
+extern "pty_resize" fn pty_resize(p: ptr, cols: int, rows: int, w: int, h: int);
 extern "pty_busy" fn pty_busy(p: ptr) -> int;
 extern "pty_cwd" fn pty_cwd(p: ptr) -> str;
 extern "pty_close" fn pty_close(p: ptr);

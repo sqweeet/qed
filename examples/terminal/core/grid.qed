@@ -1,6 +1,6 @@
 // A ring of rows. The screen is the last `rows` of them and `hist` rows of
 // scrollback precede it. Full-screen scrolling moves `head` and clears one row.
-import cell { WIDE, TAIL, min, max, size, get, set, copy };
+import cell { WIDE, TAIL, IMAGE, min, max, size, get, set, copy };
 
 struct Grid {
     cols: int; rows: int;
@@ -178,16 +178,22 @@ fn reflow(g: *Grid, cols: int, rows: int, history: int, cx: int, cy: int) -> *Gr
         if r == cy { end = max(end, min(cx + 1, g.cols)); }
         for c in 0..end {
             let a = g.a(r, c);
-            let need = 1;
-            if (a & WIDE) != 0 { need = 2; }
-            if col + need > n.cols {
-                n.mark(line, 1);
-                line = advance(n, line);
-                col = 0;
+            // Crop a photo at the right edge rather than rewrapping each
+            // strip of pixels onto a separate line like ordinary text.
+            if a == IMAGE && col >= n.cols {
+                if r == cy && c == cx { n.cx = n.cols - 1; n.cy = n.base + line; }
+            } else {
+                let need = 1;
+                if (a & WIDE) != 0 { need = 2; }
+                if col + need > n.cols {
+                    n.mark(line, 1);
+                    line = advance(n, line);
+                    col = 0;
+                }
+                n.store(n.index(line, col), a, g.b(r, c));
+                if r == cy && c == cx { n.cx = col; n.cy = n.base + line; }
+                col += 1;
             }
-            n.store(n.index(line, col), a, g.b(r, c));
-            if r == cy && c == cx { n.cx = col; n.cy = n.base + line; }
-            col += 1;
         }
         if !soft && r < last {
             line = advance(n, line);

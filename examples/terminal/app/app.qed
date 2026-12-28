@@ -87,7 +87,7 @@ impl App {
         let h = (c.rows * v.h) as float + v.pad_y * 2.0;
         let win = os.window(owner, as_tab as int, w, h);
         os.style(win, tint(c), c.opacity, c.option_alt as int);
-        let pty = os.pty_open(c.cols, c.rows, command, cwd);
+        let pty = os.pty_open(c.cols, c.rows, v.w, v.h, command, cwd);
         let surface = self.device.adopt(win);
         let t = new Tab {
             term: term(c.cols, c.rows, c.history, c.colors, self.links),
@@ -96,6 +96,7 @@ impl App {
             picking: false, col: 0, row: 0, wheel: 0.0,
             phase: true, bar_until: 0, sync_at: 0, drawn: 0, gap: 9
         };
+        v.connect(t.term);
         t.next = self.first;
         self.first = t;
         self.measure(self.first);
@@ -138,9 +139,12 @@ impl App {
         if i[2] != self.view.scale && t.visible { self.load_font(i[2]); }
         let cols = max(2, self.view.columns(t.width));
         let rows = max(1, self.view.lines(t.height));
-        if cols != t.term.cols || rows != t.term.rows {
+        let v = self.view;
+        if cols != t.term.cols || rows != t.term.rows || v.w != t.term.cell_w || v.h != t.term.cell_h {
             t.term.resize(cols, rows);
-            os.pty_resize(t.pty, t.term.cols, t.term.rows);
+            t.term.cell_w = v.w;
+            t.term.cell_h = v.h;
+            os.pty_resize(t.pty, t.term.cols, t.term.rows, v.w, v.h);
         }
         t.term.dirty = true;
     }

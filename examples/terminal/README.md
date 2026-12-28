@@ -1,6 +1,6 @@
 # Lemma
 
-A small GPU terminal for macOS, written from scratch in QED. The parser, screen, scrollback, colors, key encoding, selection and line-drawing shapes are QED code that passes strict verification. Objective-C covers what only the system can do: windows, fonts and the pseudo-terminal.
+A small GPU terminal for macOS, written from scratch in QED. The parser, screen, scrollback, colors, key encoding, selection and line-drawing shapes are QED code that passes strict verification. Objective-C covers windows, fonts, image decoding and the pseudo-terminal.
 
 ![Lemma showing colors, box drawing, emoji and text styles](preview.png)
 
@@ -21,8 +21,23 @@ If `qedc` is not on your PATH, pass its location to `bundle.sh`. The app opens y
 - Native tabs and windows, 10,000 lines of scrollback, and text that rewraps when the window is resized
 - Mouse reporting, bracketed paste, synchronized output, clipboard writes (OSC 52) and the disambiguation level of the kitty keyboard protocol
 - Ctrl shortcuts that work in any keyboard layout, plus dead keys and input methods
+- Inline photos, screenshot paste and file drag-and-drop
 
-It does not have splits, ligatures, inline images, search or OSC 8 hyperlinks.
+It does not have splits, ligatures, search or OSC 8 hyperlinks.
+
+## Photos
+
+In a Lemma shell, run the following from any directory. `$LEMMA` points to the running executable. The command prints an image to the terminal, not a new window.
+
+```sh
+"$LEMMA" --image ~/Pictures/photo.jpg
+```
+
+For a screenshot, type `"$LEMMA" --image `, press Cmd-V, then Return. Pasting or dropping a file inserts its quoted path. A clipboard image without a file is saved as a private temporary PNG so other CLI tools can use the path too. Lemma leaves that file in the macOS temporary directory after the tab closes.
+
+The sender uses macOS ImageIO (including PNG, JPEG and HEIC). Other programs can use Kitty direct transfers (`t=d`, PNG, RGB and RGBA, including zlib for raw pixels) or iTerm2 `OSC 1337;File=inline=1` with base64 data. Files and shared memory referenced by escape sequences are never opened. Kitty clients should use stream mode, not file transfer or Unicode placeholders.
+
+Photos occupy cells and scroll with them. Text can overwrite tiles. Narrowing the window crops images rather than wrapping pixels. Only static images are shown. The renderer caches up to 64 MiB of pixels across tabs, with 128 image records per tab. Kitty payloads are limited to 24 MiB of base64 and single OSC commands to 8 MiB.
 
 ## Controls
 
@@ -72,9 +87,9 @@ These Ghostty names also work: `palette`, `cursor-text`, `selection-background`,
 | `main.qed` | CLI, interactive loop and offscreen screenshots |
 | `app/` | Tabs, events, settings and color schemes |
 | `core/` | Terminal state, scrollback, packed cells, byte buffers and Unicode |
-| `protocol/` | VT byte stream, CSI control sequences and OSC commands |
+| `protocol/` | VT byte stream, CSI, OSC and Kitty graphics commands |
 | `input/` | Key and mouse encoding, selection and links |
-| `render/` | Cell buffer, glyph atlas and procedural symbols |
-| `native/` | QED bindings, AppKit, CoreText, Metal shader and pseudo-terminal |
+| `render/` | Cell buffer, glyph atlas, image cache and procedural symbols |
+| `native/` | QED bindings, AppKit, pasteboard, CoreText, ImageIO, Metal shader and pseudo-terminal |
 
 The core has no platform dependencies. [Its tests](../../tests/terminal.qed) run on Linux, macOS and Windows, including random input with random resizes.

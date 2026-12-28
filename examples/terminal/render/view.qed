@@ -4,8 +4,10 @@ import gpu;
 import native.api as os;
 import core.term as tm { Term };
 import core.cell { get, set, size, min, max, div, CP, BOLD, DIM, ITALIC, UNDER, UNDER_SHIFT, INVERSE, HIDDEN,
-              STRIKE, OVER, WIDE, TAIL, COLOR, BG_SHIFT, TINT_SHIFT, INDEXED, RGB };
+              STRIKE, OVER, WIDE, TAIL, COLOR, BG_SHIFT, TINT_SHIFT, INDEXED, RGB, IMAGE };
 import core.unicode as uni;
+import core.photos { LIMIT };
+import pictures;
 import sprite { Sprite, sprite };
 import input.select;
 import input.keys { decode };
@@ -24,6 +26,7 @@ struct View {
     metrics: float[];
     w: int; h: int; pad: float; pad_y: float; scale: float;
     own shapes: *Sprite;
+    own album: *pictures.Album;
     keys: int[]; vals: int[]; used: int; slots: int; full: bool;
     scratch: int[]; links: *uni.Clusters;
     ink: int; paper: int; plain: bool; // colors of the cell being built
@@ -34,7 +37,8 @@ fn view(d: *gpu.Device, links: *uni.Clusters) -> *View {
     let pipeline = d.render(lib, "cover", "screen");
     let data = make float[1];
     let frame = make float[24];
-    let buffers = [d.zeros(1), d.zeros(frame.len), d.zeros(ATLAS)];
+    let album = pictures.album(d);
+    let buffers = [d.zeros(1), d.zeros(frame.len), d.zeros(ATLAS), album.buffer];
     let metrics = make float[5];
     let shapes = sprite(8, 16, 1);
     let a = make int[TABLE];
@@ -43,7 +47,7 @@ fn view(d: *gpu.Device, links: *uni.Clusters) -> *View {
     return new View {
         device: d, pipeline: pipeline, buffers: buffers, data: data, frame: frame,
         font: null, metrics: metrics, w: 8, h: 16, pad: 0.0, pad_y: 0.0, scale: 1.0, shapes: shapes,
-        keys: a, vals: b, used: 0, slots: 1, full: false, scratch: scratch, links: links,
+        keys: a, vals: b, used: 0, slots: 1, full: false, scratch: scratch, links: links, album: album,
         ink: 0, paper: 0, plain: true
     };
 }
@@ -55,6 +59,13 @@ fn getf(p: float[], i: int) -> float { if i < 0 || i >= p.len { return 0.0; } re
 fn blend(a: int, b: int) -> int { return ((a & 0xFEFEFE) >> 1) + ((b & 0xFEFEFE) >> 1); }
 
 impl View {
+    fn connect(self, t: *Term) {
+        t.cell_w = self.w;
+        t.cell_h = self.h;
+        t.images.target = self.album as ptr;
+        t.images.upload = pictures.upload;
+    }
+
     fn load_font(self, family: str, points: float, scale: float, spacing: float, pad: float, pad_y: float) {
         self.device.wait();
         if self.font != null { os.font_close(self.font); }
@@ -62,6 +73,8 @@ impl View {
         self.font = os.font_open(family, points, scale, spacing, m.ptr);
         self.w = max(2, getf(m, 0) as int);
         self.h = max(4, getf(m, 1) as int);
+        self.album.w = self.w;
+        self.album.h = self.h;
         self.scale = scale;
         self.pad = pad * scale;
         self.pad_y = pad_y * scale;
@@ -195,6 +208,29 @@ impl View {
         putf(p, k + 4, tint as float);
     }
 
+    // A photo cell reuses the five floats as pixel offset, original cell
+    // dimensions, image flag and row stride. Zoom changes only the sampling.
+    fn tile(self, t: *Term, index: int, code: int, slot: int) -> bool {
+        let serial = code >> 32;
+        let items = t.images.items;
+        if slot < 0 || slot >= items.len { return false; }
+        let pic = items[slot];
+        if pic.serial != serial || pic.start < self.album.end - pictures.CAPACITY { return false; }
+        let x = code & 65535;
+        let y = (code >> 16) & 65535;
+        if x >= pic.cols || y >= pic.rows { return false; }
+        let stride = pic.w * pic.cols;
+        let offset = pic.start % pictures.CAPACITY + y * pic.h * stride + x * pic.w;
+        let p = self.data;
+        let k = index * STRIDE;
+        putf(p, k, offset as float);
+        putf(p, k + 1, pic.w as float);
+        putf(p, k + 2, pic.h as float);
+        putf(p, k + 3, 64.0);
+        putf(p, k + 4, stride as float);
+        return true;
+    }
+
     fn row(self, t: *Term, r: int) {
         let g = t.g;
         let line = r - t.view;
@@ -210,6 +246,10 @@ impl View {
         while c < t.cols {
             let a = g.a(line, c);
             let b = g.b(line, c);
+            if a == IMAGE {
+                if self.tile(t, r * t.cols + c, b, (b >> 32) % LIMIT) { c += 1; continue; }
+                b = 0;
+            }
             self.shade_cell(t, a, b, c >= lo && c <= hi);
             let id = a & CP;
             let half = 0;
@@ -263,7 +303,8 @@ impl View {
         let d = self.device;
         let need = size(t.cols * t.rows * STRIDE);
         let b = self.buffers;
-        if b.len < 3 { return false; }
+        if b.len < 4 { return false; }
+        b[3] = self.album.buffer;
         if self.data.len < need {
             // Grow in large steps: the device keeps old buffers until it closes.
             let room = size(need * 2);
@@ -281,6 +322,7 @@ impl View {
         if typing.len > 0 && t.view == 0 { cursor = self.compose(t, typing); }
         let a = g.a(t.cy, t.cx);
         let b2 = g.b(t.cy, t.cx);
+        if a == IMAGE { b2 = 0; }
         self.shade_cell(t, a, b2, false);
         let x = cursor;
         if (a & TAIL) != 0 && x > 0 { x -= 1; }

@@ -8,6 +8,7 @@ import "../examples/terminal/core/unicode.qed" as uni;
 import "../examples/terminal/core/cell.qed" as cell;
 import "../examples/terminal/app/theme.qed" as theme;
 import "../examples/terminal/core/buf.qed" as bufs;
+import "../examples/terminal/core/photos.qed" { Photos };
 import "../examples/terminal/app/config.qed" as config;
 
 struct Rig { t: *tm.Term; own links: *uni.Clusters; }
@@ -247,6 +248,64 @@ test "queries, palette, clipboard and synchronized output" {
     assert(r.sent(""), "the clipboard is never sent back");
     r.say("~]7;file://mac/tmp/a%20b~\\~[?2026h");
     assert(r.t.cwd == "/tmp/a b" && r.t.has(tm.SYNC), "directory");
+}
+
+// The GPU test checks real image decoding. Here only accept one red RGB pixel.
+fn red_pixel(p: *Photos) -> bool {
+    let data = p.data.string(0);
+    if data != "/wAA" { return false; }
+    p.w = 8;
+    p.h = 16;
+    if p.cols == 0 { p.cols = 1; }
+    if p.rows == 0 { p.rows = 1; }
+    return true;
+}
+
+test "Kitty chunks, query, placement, scrollback and deletion" {
+    let r = rig(8, 3);
+    defer r.close();
+    let t = r.t;
+    t.images.upload = red_pixel;
+    t.cell_w = 16;
+    t.cell_h = 34;
+    r.say("~[14t~[16t");
+    assert(r.sent("~[4;102;128t~[6;34;16t"), "viewport and cell sizes in pixels");
+    r.say("~_Gi=7,a=q,f=24,s=1,v=1;/wAA~\\");
+    assert(r.sent("~_Gi=7;OK~\\") && r.at(0, 0) && t.images.serial == 0, "query only");
+    r.say("~_Ga=T,f=24,i=5,s=1,v=1,c=2,r=2,m=1;/w~\\");
+    assert(r.sent("") && t.g.used(0) == 0, "nothing until the final chunk");
+    for b in "~_Gm=0;AA~\\" {
+        let v = b as int;
+        if v == '~' { v = 27; }
+        vt.step(t, v);
+    }
+    assert(r.sent("~_Gi=5;OK~\\") && r.at(1, 2), "one reply, cursor after last row");
+    assert(t.g.a(0, 0) == cell.IMAGE && t.g.b(1, 1) == 0x100010001, "tile coordinates");
+    r.say("\r\nnext\r\n");
+    assert(t.g.a(-1, 0) == cell.IMAGE && r.is(1, "next"), "scroll with text");
+    r.say("~[?1049h");
+    assert(t.g.used(0) == 0, "alternate screen");
+    r.say("~[?1049l~_Ga=d,d=I,i=5,q=2~\\");
+    assert(t.images.find(false, 5) < 0 && r.sent(""), "invalidate all tiles for id");
+}
+
+test "inline files, unsafe transports and interrupted graphics" {
+    let r = rig(8, 3);
+    defer r.close();
+    let t = r.t;
+    t.images.upload = red_pixel;
+    r.say("~]1337;File=inline=0:/wAA~\\~_Ga=T,i=6,t=f;/wAA~\\");
+    assert(t.images.serial == 0 && r.sent("~_Gi=6;EINVAL:invalid or unsupported image~\\"), "no files");
+    r.say("~_Ga=T,m=1;abc~\\~_Gm=0;bad");
+    vt.step(t, 0x18);
+    r.say("~]1337;File=name=eA==;width=3;inline=1:/wAA~\\ok");
+    assert(r.is(0, "   ok") && t.g.a(0, 2) == cell.IMAGE && r.at(0, 5), "image and text");
+    r.say("~[2J");
+    assert(t.g.used(0) == 0, "screen erased");
+    r.say("~[H~]1337;File=inline=1;width=6;height=2:/wAA~\\\r\nok");
+    t.resize(3, 3);
+    assert(t.g.a(0, 2) == cell.IMAGE && t.g.b(1, 0) == 0x200010000 && r.is(2, "ok"),
+        "crop tiles instead of wrapping a single image row onto two lines");
 }
 
 test "keys follow the modes programs set" {

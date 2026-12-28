@@ -1,0 +1,85 @@
+// One transfer at a time per terminal. Only the renderer knows how to decode
+// the bytes. A cell carries a serial, not a pointer into reusable GPU memory.
+import buf { Buf, buf };
+
+const LIMIT = 128;
+
+struct Photo {
+    serial: int; id: int; alt: bool;
+    start: int; cols: int; rows: int; w: int; h: int;
+}
+
+struct Photos {
+    items: Photo[]; serial: int;
+    target: ptr; upload: fn(*Photos) -> bool;
+    own data: *Buf;
+    pending: bool; invalid: bool; action: int; id: int; quiet: int;
+    format: int; compressed: bool; width: int; height: int;
+    cols: int; rows: int; fixed: bool; available: int; lines: int;
+    start: int; w: int; h: int;
+}
+
+fn unavailable(p: *Photos) -> bool { return false; }
+
+fn photos() -> *Photos {
+    let items = make Photo[LIMIT];
+    let data = buf();
+    return new Photos {
+        items: items, serial: 0, target: null, upload: unavailable, data: data,
+        pending: false, invalid: false, action: 't', id: 0, quiet: 0,
+        format: 32, compressed: false, width: 0, height: 0,
+        cols: 0, rows: 0, fixed: false, available: 0, lines: 0,
+        start: 0, w: 0, h: 0
+    };
+}
+
+impl Photos {
+    fn begin(self) {
+        self.pending = false;
+        self.invalid = false;
+        self.data.len = 0;
+        self.action = 't';
+        self.id = 0;
+        self.quiet = 0;
+        self.format = 32;
+        self.compressed = false;
+        self.width = 0;
+        self.height = 0;
+        self.cols = 0;
+        self.rows = 0;
+        self.fixed = false;
+    }
+
+    fn clear(self, alt: bool, id: int) {
+        let items = self.items;
+        for i in 0..items.len {
+            let pic = items[i];
+            if pic.alt == alt && (id == 0 || pic.id == id) {
+                pic.serial = 0;
+                items[i] = pic;
+            }
+        }
+    }
+
+    fn store(self, alt: bool) -> int {
+        if self.id != 0 { self.clear(alt, self.id); }
+        self.serial += 1;
+        let i = self.serial % LIMIT;
+        let items = self.items;
+        if i < 0 || i >= items.len { return -1; }
+        items[i] = Photo {
+            serial: self.serial, id: self.id, alt: alt, start: self.start,
+            cols: self.cols, rows: self.rows, w: self.w, h: self.h
+        };
+        return i;
+    }
+
+    fn find(self, alt: bool, id: int) -> int {
+        let items = self.items;
+        for i in 0..items.len {
+            let pic = items[i];
+            if pic.serial > 0 && pic.alt == alt && pic.id == id { return i; }
+        }
+        return -1;
+    }
+}

@@ -27,6 +27,8 @@ static char **environment(const char *shell) {
     env[@"COLORTERM"] = @"truecolor";
     env[@"TERM_PROGRAM"] = @"Lemma";
     env[@"TERM_PROGRAM_VERSION"] = @"0.1.0";
+    NSString *executable = NSBundle.mainBundle.executablePath;
+    if (executable) env[@"LEMMA"] = executable;
     env[@"SHELL"] = [NSString stringWithUTF8String:shell];
     for (NSString *key in @[@"TERM_SESSION_ID", @"TERMINFO", @"COLUMNS", @"LINES"]) [env removeObjectForKey:key];
     if (!env[@"LANG"] && !env[@"LC_ALL"]) env[@"LANG"] = @"en_US.UTF-8";
@@ -37,7 +39,12 @@ static char **environment(const char *shell) {
     return list;
 }
 
-Pty *pty_open(int64_t cols, int64_t rows, const char *command, const char *cwd) {
+static struct winsize dimensions(int64_t cols, int64_t rows, int64_t w, int64_t h) {
+    return (struct winsize){.ws_row = rows, .ws_col = cols,
+        .ws_xpixel = MIN(UINT16_MAX, cols * w), .ws_ypixel = MIN(UINT16_MAX, rows * h)};
+}
+
+Pty *pty_open(int64_t cols, int64_t rows, int64_t w, int64_t h, const char *command, const char *cwd) {
     @autoreleasepool {
         struct passwd *user = getpwuid(getuid());
         const char *shell = getenv("SHELL");
@@ -54,7 +61,7 @@ Pty *pty_open(int64_t cols, int64_t rows, const char *command, const char *cwd) 
         char *run[] = {login, "-c", (char *)command, NULL};
         char **argv = custom ? run : plain;
         char **env = environment(path);
-        struct winsize size = {.ws_row = rows, .ws_col = cols};
+        struct winsize size = dimensions(cols, rows, w, h);
         int fd = -1;
         pid_t pid = forkpty(&fd, NULL, NULL, &size);
         if (pid == 0) {
@@ -136,9 +143,9 @@ void pty_write(Pty *p, const uint8_t *src, int64_t n) {
     });
 }
 
-void pty_resize(Pty *p, int64_t cols, int64_t rows) {
+void pty_resize(Pty *p, int64_t cols, int64_t rows, int64_t w, int64_t h) {
     if (!p) return;
-    struct winsize size = {.ws_row = rows, .ws_col = cols};
+    struct winsize size = dimensions(cols, rows, w, h);
     ioctl(p->fd, TIOCSWINSZ, &size);
 }
 

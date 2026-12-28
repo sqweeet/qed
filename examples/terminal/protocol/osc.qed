@@ -2,6 +2,7 @@
 import "../core/term.qed" as tm { Term };
 import "../core/buf.qed" { Buf, buf };
 import "../core/cell.qed" { div };
+import graphics;
 
 fn run(t: *Term) {
     let s = t.osc;
@@ -17,6 +18,7 @@ fn run(t: *Term) {
     else if code == 4 { palette(t, i); }
     else if code >= 10 && code <= 12 { special(t, code, i); }
     else if code == 52 { clipboard(t, i); }
+    else if code == 1337 { graphics.iterm(t, i); }
     else if code == 104 {
         if i >= s.len { restore(t); }
         while i < s.len {

@@ -4,6 +4,7 @@ import "../core/term.qed" { Term, NEWLINE };
 import "../core/cell.qed" { get };
 import csi;
 import osc;
+import graphics;
 
 const GROUND = 0;
 const ESCAPE = 1;
@@ -13,6 +14,10 @@ const OSC = 4;
 const OSC_ESC = 5;
 const SKIP = 6;     // DCS, APC, PM and SOS bodies
 const SKIP_ESC = 7;
+const APC = 8;
+const KITTY = 9;
+const KITTY_ESC = 10;
+const DISCARD_OSC = 11;
 
 fn feed(t: *Term, p: *u8, n: int) {
     t.dirty = true;
@@ -29,6 +34,28 @@ fn feed(t: *Term, p: *u8, n: int) {
 fn step(t: *Term, b: int) {
     if t.state == GROUND { ground(t, b); return; }
     if t.state == OSC || t.state == OSC_ESC { string(t, b); return; }
+    if t.state == DISCARD_OSC {
+        if b == 7 || b == 0x18 || b == 0x1A { t.state = GROUND; }
+        else if b == 27 { t.state = SKIP_ESC; }
+        return;
+    }
+    if t.state == APC {
+        if b == 'G' { t.state = KITTY; t.osc.len = 0; return; }
+        t.state = SKIP;
+    }
+    if t.state == KITTY || t.state == KITTY_ESC {
+        if t.state == KITTY_ESC && b == '\\' {
+            t.state = GROUND;
+            graphics.kitty(t);
+        } else if t.state == KITTY_ESC || b == 0x18 || b == 0x1A {
+            t.images.pending = false;
+            t.state = GROUND;
+            if b != 0x18 && b != 0x1A { t.state = ESCAPE; t.inter = 0; step(t, b); }
+        } else if b == 27 { t.state = KITTY_ESC; }
+        else if t.osc.len < 8192 { t.osc.push(b); }
+        else { t.images.pending = false; t.state = SKIP; }
+        return;
+    }
     if t.state == SKIP || t.state == SKIP_ESC {
         if b == 0x18 || b == 0x1A { t.state = GROUND; }
         else if b == 27 { t.state = SKIP_ESC; }
@@ -122,7 +149,7 @@ fn escape(t: *Term, b: int) {
         'P' => { t.state = SKIP; }
         'X' => { t.state = SKIP; }
         '^' => { t.state = SKIP; }
-        '_' => { t.state = SKIP; }
+        '_' => { t.state = APC; }
         '7' => { t.save(); }
         '8' => { t.restore(); }
         'D' => { t.linefeed(); }
@@ -157,4 +184,5 @@ fn string(t: *Term, b: int) {
     else if b == 27 { t.state = OSC_ESC; }
     else if b == 0x18 || b == 0x1A { t.state = GROUND; }
     else if b >= 0x20 && t.osc.len < 8388608 { t.osc.push(b); }
+    else if b >= 0x20 { t.osc.len = 0; t.state = DISCARD_OSC; }
 }
