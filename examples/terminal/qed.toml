@@ -6,7 +6,7 @@ entry = "main.qed"
 [build]
 strict = true
 c_files = ["native/window.m", "native/font.m", "native/pty.m", "native/shader.m"]
-frameworks = ["AppKit", "CoreText", "CoreGraphics", "QuartzCore", "Metal"]
+frameworks = ["AppKit", "Carbon", "CoreText", "CoreGraphics", "QuartzCore", "Metal"]
 
 [dependencies]
 gpu = { path = "../../packages/gpu" }

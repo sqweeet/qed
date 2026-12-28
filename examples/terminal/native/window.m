@@ -1,6 +1,7 @@
 // Windows, tabs, menus and input. Everything becomes an Event for QED, which
 // decides what it means.
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -134,6 +135,17 @@ static int64_t modifiers(NSEvent *e) {
 }
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.IBeamCursor]; }
 
+// Keyboard layouts put the finished text in the event. Only composition needs
+// the input method, whose replies may never arrive in a loop AppKit does not run.
+static BOOL plainLayout(void) {
+    TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
+    if (!source) return YES;
+    CFStringRef type = TISGetInputSourceProperty(source, kTISPropertyInputSourceType);
+    BOOL plain = type && CFEqual(type, kTISTypeKeyboardLayout);
+    CFRelease(source);
+    return plain;
+}
+
 - (void)keyDown:(NSEvent *)e {
     int64_t mods = modifiers(e);
     NSString *bare = e.charactersIgnoringModifiers ?: @"";
@@ -143,6 +155,8 @@ static int64_t modifiers(NSEvent *e) {
     if (!bare.length) special = NO;
     if (!marked.length && (special || (mods & 12) || ((mods & 2) && optionAlt && bare.length)))
         push(KEY, self.window, (Event){.key = e.keyCode, .mods = mods}, bare);
+    else if (!marked.length && e.characters.length && plainLayout())
+        push(TEXT, self.window, (Event){0}, e.characters);
     else [self interpretKeyEvents:@[e]];
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
@@ -215,6 +229,12 @@ static NSString *plain(id s) { return [s isKindOfClass:NSAttributedString.class]
 @interface TermDelegate : NSObject <NSApplicationDelegate>
 @end
 @implementation TermDelegate
+// `run` completes the launch, then QED takes over the event loop.
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+    [NSApp stop:nil];
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+        modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:YES];
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a {
     push(QUIT, a.keyWindow, (Event){0}, nil);
     return NSTerminateCancel;
@@ -302,13 +322,32 @@ void term_start(App *a) {
         NSApp.delegate = [TermDelegate new];
         NSApp.applicationIconImage = icon();
         menus();
-        [NSApp finishLaunching];
+        [NSApp run];
         [NSApp activateIgnoringOtherApps:YES];
     }
 }
 
+// A binary started from another terminal is not brought forward by macOS, so
+// keys would keep going to that terminal. Ask until it takes, but only during
+// launch: later the user may have switched away on purpose.
+static BOOL claimFocus(void) {
+    static BOOL done;
+    static double start;
+    if (done) return NO;
+    double now = NSProcessInfo.processInfo.systemUptime;
+    if (!start) start = now;
+    if (NSApp.active || now - start > 2) { done = YES; return NO; }
+    ProcessSerialNumber me = {0, kCurrentProcess};
+    SetFrontProcessWithOptions(&me, kSetFrontProcessFrontWindowOnly);
+    [NSRunningApplication.currentApplication activateWithOptions:NSApplicationActivateAllWindows];
+    [NSApp activateIgnoringOtherApps:YES];
+    [NSApp.orderedWindows.firstObject makeKeyAndOrderFront:nil];
+    return YES;
+}
+
 void term_pump(int64_t ms) {
     @autoreleasepool {
+        if (claimFocus() && (ms < 0 || ms > 50)) ms = 50;
         NSDate *until = ms < 0 ? NSDate.distantFuture : [NSDate dateWithTimeIntervalSinceNow:ms / 1000.0];
         if (queue.count) until = NSDate.distantPast;
         NSEvent *e;
