@@ -78,8 +78,10 @@ if !d.draw(surface, mesh, bindings, COLUMNS * ROWS * 6) { break; }
 | `dispatch(pipeline, buffers, threads)` | Submit exactly `threads` invocations on a one-dimensional grid. |
 | `window(title, width, height)`, `poll(window)` | Create an AppKit window in points and pump events on the main thread. Poll returns false on close or error. |
 | `set_title(window, title)` | Update an open window's title. Returns false on error. |
+| `adopt(window)` | Draw into an `NSWindow` that the application created and handles itself. Its content view needs a `CAMetalLayer`. The device takes over one retain. |
+| `discard(surface)` | Release one surface before the device closes. |
 | `offscreen(width, height)`, `read_pixels(surface, rgba)` | Draw without a window. Read a rendered surface into a `u8[]` of exactly `width * height * 4` bytes in RGBA order, top row first. |
-| `clear_color(r, g, b, a)`, `draw(surface, pipeline, buffers, vertices)` | Clear the surface and draw a triangle list. A window presents automatically. The default clear color is opaque black. |
+| `clear_color(r, g, b, a)`, `draw(surface, pipeline, buffers, vertices)` | Clear the surface and draw a triangle list. A window presents automatically and skips the frame if it has nowhere to show it. The default clear color is opaque black. |
 
 The [Evolution example](../../examples/evolution/README.md) batches the water, fish, chart and text into one triangle list. It uses `render_alpha` to draw fins, highlights and glyph coverage over the background.
 

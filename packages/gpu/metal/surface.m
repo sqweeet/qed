@@ -141,10 +141,8 @@ int64_t qgpu_draw(QGPU *gpu, id target, QGPUPipeline *p, id<MTLBuffer> *buffers,
             NSWindow *window = target;
             CAMetalLayer *layer = (CAMetalLayer *)window.contentView.layer;
             drawable = [layer nextDrawable];
-            if (!drawable) {
-                qgpu_fail(gpu, "window has no drawable");
-                return 0;
-            }
+            // A hidden window or a sleeping display may have none. Skip the frame.
+            if (!drawable) return 1;
             texture = drawable.texture;
         }
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
