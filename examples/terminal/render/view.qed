@@ -1,14 +1,14 @@
 // Turns a terminal into one GPU draw: a cell buffer, a few uniforms and a
 // glyph atlas that fills up as characters appear.
 import gpu;
-import native as os;
-import term as tm { Term };
-import cell { get, set, size, min, max, div, CP, BOLD, DIM, ITALIC, UNDER, UNDER_SHIFT, INVERSE, HIDDEN,
+import native.api as os;
+import core.term as tm { Term };
+import core.cell { get, set, size, min, max, div, CP, BOLD, DIM, ITALIC, UNDER, UNDER_SHIFT, INVERSE, HIDDEN,
               STRIKE, OVER, WIDE, TAIL, COLOR, BG_SHIFT, TINT_SHIFT, INDEXED, RGB };
-import unicode as uni;
+import core.unicode as uni;
 import sprite { Sprite, sprite };
-import select;
-import keys { decode };
+import input.select;
+import input.keys { decode };
 
 const ATLAS = 4194304;  // pixels, four bytes each
 const TABLE = 65536;

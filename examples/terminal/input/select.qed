@@ -1,7 +1,7 @@
 // Text selection in absolute line numbers, so it survives scrolling.
-import term { Term };
-import cell { get, CP, TAIL, min, max };
-import buf { Buf, buf };
+import "../core/term.qed" { Term };
+import "../core/cell.qed" { get, CP, TAIL, min, max };
+import "../core/buf.qed" { Buf, buf };
 
 fn blank(cp: int) -> bool { return cp == 0 || cp == 32; }
 

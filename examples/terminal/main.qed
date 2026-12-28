@@ -1,13 +1,13 @@
 // Lemma, a small GPU terminal for macOS.
 import gpu;
-import app;
-import view;
-import vt;
-import native as os;
-import term as tm;
-import unicode as uni;
-import config as settings;
-import cell { size, set_byte };
+import app.app;
+import render.view;
+import protocol.vt;
+import native.api as os;
+import core.term as tm;
+import core.unicode as uni;
+import app.config as settings;
+import core.cell { size, set_byte };
 import std.bytes;
 import std.time;
 

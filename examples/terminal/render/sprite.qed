@@ -1,6 +1,6 @@
 // Box drawing, blocks, Braille and Powerline shapes computed for the exact
 // cell size. Fonts leave seams between rows, these always meet.
-import cell { min, max, get, div, set_byte };
+import core.cell { min, max, get, div, set_byte };
 import std.math;
 
 struct Sprite { px: u8[]; w: int; h: int; thin: int; }

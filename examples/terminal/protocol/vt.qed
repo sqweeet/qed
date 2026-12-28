@@ -1,7 +1,7 @@
 // The byte stream parser, after Paul Williams' VT500 state machine. Any byte
 // sequence is safe to feed, including one split at an arbitrary point.
-import term { Term, NEWLINE };
-import cell { get };
+import "../core/term.qed" { Term, NEWLINE };
+import "../core/cell.qed" { get };
 import csi;
 import osc;
 

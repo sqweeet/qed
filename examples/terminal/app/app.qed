@@ -1,16 +1,16 @@
 // Tabs and windows. Each step drains input, reads the shells and draws what
 // changed, then reports how long the loop may sleep.
 import gpu;
-import native as os;
-import term as tm { Term, term };
-import vt;
-import view { View, view };
+import native.api as os;
+import core.term as tm { Term, term };
+import protocol.vt;
+import render.view { View };
 import config { Config };
 import config as settings;
-import unicode as uni;
-import keys;
-import select;
-import cell { min, max, clamp, size };
+import core.unicode as uni;
+import input.keys;
+import input.select;
+import core.cell { min, max, clamp };
 import std.time;
 
 const BLINK_MS = 530;

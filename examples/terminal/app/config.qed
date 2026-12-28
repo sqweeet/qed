@@ -5,10 +5,10 @@ import std.os;
 import std.path as paths;
 import std.str as text;
 import theme;
-import term { FG, BG, CURSOR, SELECT, CURSOR_TEXT, SELECT_TEXT };
-import cell { set, clamp };
-import buf { Buf, buf };
-import osc { hex };
+import "../core/term.qed" { FG, BG, CURSOR, SELECT, CURSOR_TEXT, SELECT_TEXT };
+import "../core/cell.qed" { set, clamp };
+import "../core/buf.qed" { Buf, buf };
+import "../protocol/osc.qed" { hex };
 
 struct Config {
     colors: int[];

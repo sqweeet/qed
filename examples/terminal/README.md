@@ -69,11 +69,12 @@ These Ghostty names also work: `palette`, `cursor-text`, `selection-background`,
 
 | Files | Role |
 | --- | --- |
-| `vt.qed`, `csi.qed`, `osc.qed` | Parse the byte stream and act on escape sequences |
-| `term.qed`, `grid.qed`, `cell.qed`, `unicode.qed` | Terminal state, the ring of rows, packed cells, widths and clusters |
-| `keys.qed`, `select.qed` | Encode keys and mouse actions, select text |
-| `view.qed`, `sprite.qed`, `native/shader.m` | Fill the cell buffer and glyph atlas, then draw one triangle |
-| `app.qed`, `config.qed`, `theme.qed` | Tabs, events, settings and color schemes |
-| `native/` | AppKit, CoreText and the pseudo-terminal |
+| `main.qed` | CLI, interactive loop and offscreen screenshots |
+| `app/` | Tabs, events, settings and color schemes |
+| `core/` | Terminal state, scrollback, packed cells, byte buffers and Unicode |
+| `protocol/` | VT byte stream, CSI control sequences and OSC commands |
+| `input/` | Key and mouse encoding, selection and links |
+| `render/` | Cell buffer, glyph atlas and procedural symbols |
+| `native/` | QED bindings, AppKit, CoreText, Metal shader and pseudo-terminal |
 
 The core has no platform dependencies. [Its tests](../../tests/terminal.qed) run on Linux, macOS and Windows, including random input with random resizes.

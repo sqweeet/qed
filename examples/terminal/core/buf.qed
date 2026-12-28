@@ -1,4 +1,4 @@
-// A growable byte buffer for terminal replies, clipboard text and OSC strings.
+// A growable byte buffer for terminal replies, clipboard text and control strings.
 import cell { set_byte };
 
 struct Buf { data: u8[]; len: int; }

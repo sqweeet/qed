@@ -1,5 +1,5 @@
 // The macOS side: windows, fonts and processes. Structs passed here use
-// 8-byte fields, matching the declarations in native/.
+// 8-byte fields, matching the Objective-C declarations alongside this file.
 struct Event { kind: int; win: ptr; key: int; mods: int; clicks: int; x: float; y: float; }
 
 const TEXT = 1;

@@ -1,14 +1,14 @@
 // The terminal core runs without a window, a GPU or a shell, on every target.
 // `~` stands for ESC in these inputs.
-import "../examples/terminal/term.qed" as tm;
-import "../examples/terminal/vt.qed" as vt;
-import "../examples/terminal/keys.qed" as keys;
-import "../examples/terminal/select.qed" as select;
-import "../examples/terminal/unicode.qed" as uni;
-import "../examples/terminal/cell.qed" as cell;
-import "../examples/terminal/theme.qed" as theme;
-import "../examples/terminal/buf.qed" as bufs;
-import "../examples/terminal/config.qed" as config;
+import "../examples/terminal/core/term.qed" as tm;
+import "../examples/terminal/protocol/vt.qed" as vt;
+import "../examples/terminal/input/keys.qed" as keys;
+import "../examples/terminal/input/select.qed" as select;
+import "../examples/terminal/core/unicode.qed" as uni;
+import "../examples/terminal/core/cell.qed" as cell;
+import "../examples/terminal/app/theme.qed" as theme;
+import "../examples/terminal/core/buf.qed" as bufs;
+import "../examples/terminal/app/config.qed" as config;
 
 struct Rig { t: *tm.Term; own links: *uni.Clusters; }
 

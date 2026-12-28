@@ -1,6 +1,6 @@
 // Control sequences: cursor motion, editing, modes, colors and reports.
-import term as tm { Term };
-import cell { get, set, min, max, clamp, BOLD, DIM, ITALIC, UNDER, UNDER_SHIFT, BLINK, INVERSE, HIDDEN, STRIKE, OVER,
+import "../core/term.qed" as tm { Term };
+import "../core/cell.qed" { get, set, min, max, clamp, BOLD, DIM, ITALIC, UNDER, UNDER_SHIFT, BLINK, INVERSE, HIDDEN, STRIKE, OVER,
               COLOR, BG_SHIFT, TINT_SHIFT, INDEXED, RGB };
 
 fn begin(t: *Term) {
