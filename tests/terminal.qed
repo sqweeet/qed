@@ -8,6 +8,7 @@ import "../examples/terminal/unicode.qed" as uni;
 import "../examples/terminal/cell.qed" as cell;
 import "../examples/terminal/theme.qed" as theme;
 import "../examples/terminal/buf.qed" as bufs;
+import "../examples/terminal/config.qed" as config;
 
 struct Rig { t: *tm.Term; own links: *uni.Clusters; }
 
@@ -306,4 +307,25 @@ test "scrolling back holds the view while output arrives" {
     assert(r.t.view == 0, "back to the bottom");
     r.t.clean();
     assert(r.t.g.hist == 0 && r.at(0, 0), "clear keeps the prompt row");
+}
+
+test "Ghostty settings apply and bad values are ignored" {
+    let c = config.defaults();
+    let source = "# comment\ntheme = \"tokyo-night\"\nfont-family = \"Fira Code\"\nfont-size=16\n"
+        + "palette = 1=#ff5454\npalette = 999=#ffffff\nbackground = 080808\nselection-foreground = #abc\n"
+        + "window-padding-x = 4\nwindow-padding-y = 6\nbackground-opacity = 0.9\ncursor-style = bar\n"
+        + "cursor-style-blink = false\nmacos-option-as-alt = left\nadjust-cell-height = 20%\n"
+        + "font-size = huge\nforeground = nope\nkeybind = cmd+d=new_split:right\nwindow-width =\r\n";
+    c.read(source, true);
+    c.read(source, false);
+    assert(c.family == "Fira Code" && c.size == 16.0 && c.shape == 2 && !c.blink && c.option_alt, "values");
+    assert(c.padding == 4.0 && c.padding_y == 6.0 && c.opacity == 0.9 && c.cols == 100, "window");
+    assert(c.spacing > 1.19 && c.spacing < 1.21, "cell height");
+    assert(cell.get(c.colors, 1) == 0xFF5454 && cell.get(c.colors, tm.BG) == 0x080808, "overrides");
+    assert(cell.get(c.colors, 2) == 0x9ECE6A && cell.get(c.colors, tm.FG) == 0xC0CAF5, "theme");
+    assert(cell.get(c.colors, tm.SELECT_TEXT) == 0xAABBCC, "selection text");
+    let dark = config.variant("light:Paper, dark:Moonfly");
+    assert(dark == "Moonfly", "light and dark pair");
+    let file = config.resolve("?extra", "/a/b/config");
+    assert(file == "/a/b/extra", "relative include");
 }

@@ -40,7 +40,7 @@ It does not have splits, ligatures, inline images, search or OSC 8 hyperlinks.
 
 ## Settings
 
-Cmd-Comma opens `~/.config/lemma/config`, creating it first if needed. Cmd-Shift-Comma reloads it.
+Lemma reads your Ghostty config first, from `~/.config/ghostty/` and `~/Library/Application Support/com.mitchellh.ghostty/`, including `config-file` includes and Ghostty's own theme files. Its own file, `~/.config/lemma/config`, overrides those settings. Cmd-Comma opens it, creating it if needed. Cmd-Shift-Comma reloads everything.
 
 ```ini
 theme = tokyo-night
@@ -51,7 +51,7 @@ cursor-style = bar
 
 | Key | Default | Values |
 | --- | --- | --- |
-| `theme` | `lemma` | `lemma`, `ghostty`, `catppuccin`, `tokyo-night`, `paper` |
+| `theme` | `lemma` | `lemma`, `ghostty`, `catppuccin`, `tokyo-night`, `paper`, or a Ghostty theme such as `Moonfly` |
 | `background`, `foreground`, `cursor-color` | from the theme | `#rrggbb` |
 | `font-family` | JetBrains Mono if installed, otherwise the system monospaced font | A family name |
 | `font-size`, `line-height` | `14`, `1.1` | 6 to 72, 0.8 to 2 |
@@ -62,6 +62,8 @@ cursor-style = bar
 | `scrollback` | `10000` | Lines, for new tabs |
 | `columns`, `rows` | `100`, `30` | Size of new windows |
 | `command` | your shell | A command for new tabs and windows |
+
+These Ghostty names also work: `palette`, `cursor-text`, `selection-background`, `selection-foreground`, `background-opacity`, `cursor-style-blink`, `window-padding-x`, `window-padding-y`, `window-width`, `window-height`, `macos-option-as-alt`, `scrollback-limit` and `adjust-cell-height` with a percentage. For a `light:A,dark:B` theme Lemma uses the dark one. Other keys, including `keybind`, are ignored.
 
 ## Code
 

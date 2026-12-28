@@ -108,6 +108,8 @@ fn gpu_package_links_and_runs_without_a_window() {
     let shot = Command::new(env!("CARGO_BIN_EXE_qedc"))
         .args(["run", "examples/terminal/main.qed", "--strict", "--", "--shot"])
         .arg(&image)
+        .env("HOME", std::env::temp_dir()) // keep the developer's own theme out
+        .env_remove("XDG_CONFIG_HOME")
         .arg("printf '\\033[48;2;255;0;0m    \\033[0m \\342\\226\\210 ok'")
         .output()
         .expect("could not run qedc");

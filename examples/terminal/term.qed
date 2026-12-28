@@ -25,7 +25,9 @@ const FG = 256;
 const BG = 257;
 const CURSOR = 258;
 const SELECT = 259;
-const COLORS = 260;
+const CURSOR_TEXT = 260; // -1 uses the background
+const SELECT_TEXT = 261; // -1 keeps each cell's color
+const COLORS = 262;
 const SAVED = 16;
 
 struct Term {

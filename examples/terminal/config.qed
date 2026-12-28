@@ -2,16 +2,18 @@
 // values keep the defaults.
 import std.fs;
 import std.os;
+import std.path as paths;
 import std.str as text;
 import theme;
-import term { FG, BG, CURSOR };
+import term { FG, BG, CURSOR, SELECT, CURSOR_TEXT, SELECT_TEXT };
 import cell { set, clamp };
+import buf { Buf, buf };
 import osc { hex };
 
 struct Config {
     colors: int[];
     own family: str; own command: str;
-    size: float; spacing: float; opacity: float; padding: float;
+    size: float; spacing: float; opacity: float; padding: float; padding_y: float;
     shape: int; blink: bool; option_alt: bool; copy_select: bool;
     history: int; cols: int; rows: int;
 }
@@ -27,22 +29,25 @@ fn defaults() -> *Config {
     let command = f"";
     return new Config {
         colors: colors, family: family, command: command,
-        size: 14.0, spacing: 1.1, opacity: 1.0, padding: 14.0,
+        size: 14.0, spacing: 1.1, opacity: 1.0, padding: 14.0, padding_y: 14.0,
         shape: 1, blink: true, option_alt: true, copy_select: false,
         history: 10000, cols: 100, rows: 30
     };
 }
 
+// #rrggbb, #rgb, or either without the hash. -1 if it is something else.
 fn rgb(s: str) -> int {
     let p = s as *u8;
     let i = 0;
-    if s.len == 7 && p[0] as int == '#' { i = 1; }
-    if s.len - i != 6 { return -1; }
+    if s.len > 0 && p[0] as int == '#' { i = 1; }
+    let digits = s.len - i;
+    if digits != 6 && digits != 3 { return -1; }
     let v = 0;
     while i < s.len {
         let d = hex(p[i] as int);
         if d < 0 { return -1; }
         v = v * 16 + d;
+        if digits == 3 { v = v * 16 + d; }
         i += 1;
     }
     return v;
@@ -62,6 +67,8 @@ impl Config {
 
     fn apply(self, key: str, value: str) {
         let on = value == "true";
+        if value.len == 0 { return; }
+        self.ghostty(key, value);
         if key == "background" { self.tint(BG, value); }
         if key == "foreground" { self.tint(FG, value); }
         if key == "cursor-color" { self.tint(CURSOR, value); }
@@ -70,7 +77,7 @@ impl Config {
         if key == "font-size" { self.size = real(value, 6.0, 72.0, self.size); }
         if key == "line-height" { self.spacing = real(value, 0.8, 2.0, self.spacing); }
         if key == "opacity" { self.opacity = real(value, 0.1, 1.0, self.opacity); }
-        if key == "padding" { self.padding = real(value, 0.0, 100.0, self.padding); }
+        if key == "padding" { self.padding = real(value, 0.0, 100.0, self.padding); self.padding_y = self.padding; }
         if key == "cursor-blink" { self.blink = on; }
         if key == "option-as-alt" { self.option_alt = on; }
         if key == "copy-on-select" { self.copy_select = on; }
@@ -84,7 +91,35 @@ impl Config {
         }
     }
 
-    // The theme goes first so single colors can override it in any order.
+    // Names that only Ghostty uses. Shared names are handled by `apply`.
+    fn ghostty(self, key: str, value: str) {
+        if key == "selection-background" { self.tint(SELECT, value); }
+        if key == "selection-foreground" { self.tint(SELECT_TEXT, value); }
+        if key == "cursor-text" { self.tint(CURSOR_TEXT, value); }
+        if key == "palette" {
+            let eq = find(value, '=');
+            let color = text.slice(value, eq + 1, value.len);
+            let trimmed = text.trim(color);
+            let slot = text.to_int(value);
+            if eq > 0 && slot >= 0 && slot < 256 { self.tint(slot, trimmed); }
+        }
+        if key == "background-opacity" { self.opacity = real(value, 0.1, 1.0, self.opacity); }
+        if key == "cursor-style-blink" { self.blink = value == "true"; }
+        // A pair such as 4,8 sets each side. Lemma centers on the first.
+        if key == "window-padding-x" { self.padding = real(value, 0.0, 100.0, self.padding); }
+        if key == "window-padding-y" { self.padding_y = real(value, 0.0, 100.0, self.padding_y); }
+        if key == "window-width" { self.cols = clamp(text.to_int(value), 20, 500); }
+        if key == "window-height" { self.rows = clamp(text.to_int(value), 5, 200); }
+        if key == "macos-option-as-alt" { self.option_alt = value != "false"; }
+        if key == "copy-on-select" && value == "clipboard" { self.copy_select = true; }
+        // Ghostty limits scrollback in bytes. A 100-column row takes 1600 here.
+        if key == "scrollback-limit" { self.history = clamp(text.to_int(value) / 1600, 0, 1000000); }
+        if key == "adjust-cell-height" && find(value, '%') > 0 {
+            self.spacing = real(f"{1.0 + text.to_float(value) / 100.0}", 0.8, 2.0, self.spacing);
+        }
+    }
+
+    // Colors come first so single settings can override them in any order.
     fn read(self, source: str, themes: bool) {
         let p = source as *u8;
         let n = source.len;
@@ -100,23 +135,125 @@ impl Config {
                 let left = text.slice(source, i, eq);
                 let right = text.slice(source, eq + 1, end);
                 let key = text.trim(left);
-                let value = text.trim(right);
-                if themes { if key == "theme" { self.colors = theme.palette(value); } }
+                let value = unquote(right);
+                if themes { if key == "theme" { self.dress(value); } }
                 else { self.apply(key, value); }
             }
             i = end + 1;
         }
     }
+
+    // A built-in scheme or one of Ghostty's theme files.
+    fn dress(self, wanted: str) {
+        let name = variant(wanted);
+        if theme.known(name) { self.colors = theme.palette(name); return; }
+        let file = theme_file(name);
+        if file.len == 0 { return; }
+        self.colors = theme.palette("ghostty");
+        let source = fs.read_file(file);
+        self.read(source, false);
+    }
 }
 
+fn find(s: str, c: int) -> int {
+    let i = 0;
+    for b in s { if b as int == c { return i; } i += 1; }
+    return -1;
+}
+
+fn unquote(s: str) -> str {
+    let t = text.trim(s);
+    let p = t as *u8;
+    let n = t.len;
+    if n >= 2 && p[0] as int == '"' && p[n - 1] as int == '"' { return text.slice(t, 1, n - 1); }
+    return text.slice(t, 0, n);
+}
+
+// `light:A,dark:B` picks the dark one.
+fn variant(s: str) -> str {
+    if !text.contains(s, "dark:") { return text.trim(s); }
+    let i = 0;
+    let rest = text.slice(s, 0, s.len);
+    while i < s.len && !text.starts_with(rest, "dark:") { i += 1; rest = text.slice(s, i, s.len); }
+    rest = text.slice(s, i + 5, s.len);
+    let end = find(rest, ',');
+    if end < 0 { end = rest.len; }
+    let one = text.slice(rest, 0, end);
+    return text.trim(one);
+}
+
+fn theme_file(name: str) -> str {
+    let none = "";
+    if name.len == 0 { return f"{none}"; }
+    let p = name as *u8;
+    if p[0] as int == '/' { if fs.is_file(name) { return f"{name}"; } return f"{none}"; }
+    if find(name, '/') >= 0 { return f"{none}"; }
+    let home = os.getenv_or("HOME", "/");
+    let own_theme = f"{home}/.config/ghostty/themes/{name}";
+    if fs.is_file(own_theme) { return own_theme; }
+    let shared = f"/Applications/Ghostty.app/Contents/Resources/ghostty/themes/{name}";
+    if fs.is_file(shared) { return shared; }
+    let personal = f"{home}{shared}";
+    if fs.is_file(personal) { return personal; }
+    return f"{none}";
+}
+
+// Append a file, then the files it names with `config-file`, as Ghostty does.
+fn collect(out: *Buf, file: str, depth: int) {
+    if depth > 8 || !fs.is_file(file) { return; }
+    let source = fs.read_file(file);
+    out.text(source);
+    out.push(10);
+    let p = source as *u8;
+    let i = 0;
+    while i < source.len {
+        let end = i;
+        while end < source.len && p[end] as int != '\n' { end += 1; }
+        let line = text.slice(source, i, end);
+        let eq = find(line, '=');
+        if text.starts_with(line, "config-file") && eq > 0 {
+            let right = text.slice(line, eq + 1, line.len);
+            let name = unquote(right);
+            let target = resolve(name, file);
+            collect(out, target, depth + 1);
+        }
+        i = end + 1;
+    }
+}
+
+// Paths are relative to the including file. A leading `?` means optional.
+fn resolve(name: str, from: str) -> str {
+    let p = name as *u8;
+    let skip = 0;
+    if name.len > 0 && p[0] as int == '?' { skip = 1; }
+    let bare = text.slice(name, skip, name.len);
+    if text.starts_with(bare, "/") { return bare; }
+    if text.starts_with(bare, "~/") {
+        let home = os.getenv_or("HOME", "/");
+        let tail = text.slice(bare, 1, bare.len);
+        return f"{home}{tail}";
+    }
+    let dir = paths.dirname(from);
+    return f"{dir}/{bare}";
+}
+
+// Ghostty's settings apply first and Lemma's own file overrides them.
 fn load() -> *Config {
     let c = defaults();
-    let file = path();
-    if fs.exists(file) {
-        let source = fs.read_file(file);
-        c.read(source, true);
-        c.read(source, false);
-    }
+    let all = buf();
+    let home = os.getenv_or("HOME", "/");
+    let base = os.getenv_or("XDG_CONFIG_HOME", "");
+    let xdg = f"{base}/ghostty";
+    if base.len == 0 { xdg = f"{home}/.config/ghostty"; }
+    let mac = f"{home}/Library/Application Support/com.mitchellh.ghostty";
+    collect(all, f"{xdg}/config", 0);
+    collect(all, f"{xdg}/config.ghostty", 0);
+    collect(all, f"{mac}/config", 0);
+    collect(all, f"{mac}/config.ghostty", 0);
+    collect(all, path(), 0);
+    let source = all.string(0);
+    c.read(source, true);
+    c.read(source, false);
     return c;
 }
 
@@ -129,7 +266,7 @@ fn ensure() {
     if !fs.exists(base) { fs.mkdir(base); }
     let dir = f"{base}/lemma";
     if !fs.exists(dir) { fs.mkdir(dir); }
-    let sample = "# Lemma settings. Press Cmd-Shift-, to reload.\n"
+    let sample = "# Lemma settings, applied on top of your Ghostty config. Cmd-Shift-, reloads.\n"
         + "# theme = lemma          (ghostty, catppuccin, tokyo-night, paper)\n"
         + "# font-family = JetBrains Mono\n# font-size = 14\n# line-height = 1.1\n"
         + "# padding = 14\n# opacity = 1.0\n# cursor-style = block   (bar, underline)\n"

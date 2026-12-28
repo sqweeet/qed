@@ -37,9 +37,9 @@ fn shot(file: str, command: str) -> int {
     let d = gpu.device();
     defer d.close();
     let links = uni.clusters();
-    let c = settings.defaults();
+    let c = settings.load();
     let v = view.view(d, links);
-    v.load_font(c.family, c.size, 2.0, c.spacing, c.padding);
+    v.load_font(c.family, c.size, 2.0, c.spacing, c.padding, c.padding_y);
     let t = tm.term(c.cols, c.rows, c.history, c.colors, links);
     defer tm.close(t);
     let p = os.pty_open(c.cols, c.rows, command, "");
@@ -54,7 +54,7 @@ fn shot(file: str, command: str) -> int {
         if o.len > 0 { os.pty_write(p, reply.ptr, o.len); o.len = 0; }
     }
     let w = c.cols * v.w + v.left() * 2;
-    let h = c.rows * v.h + v.left() * 2;
+    let h = c.rows * v.h + v.top() * 2;
     let surface = d.offscreen(w, h);
     if w <= 0 || h <= 0 || w > 16384 || h > 16384 { return 1; }
     if !v.draw(t, surface, w as float, h as float, 1.0, 1, 0.0, "") { println(d.error()); return 1; }

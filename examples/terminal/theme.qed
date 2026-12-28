@@ -1,6 +1,6 @@
 // Built-in color schemes. Each is background, foreground, cursor, selection
 // and the sixteen ANSI colors, six hex digits apiece.
-import term { FG, BG, CURSOR, SELECT, COLORS };
+import term { FG, BG, CURSOR, SELECT, CURSOR_TEXT, SELECT_TEXT, COLORS };
 import cell { get, set };
 import osc { hex };
 
@@ -20,6 +20,10 @@ fn scheme(name: str) -> str {
     return "15171cd6d9e0f2b36b2f354223262eec6a748fc77ce5c07b6ea8fec58af95cc8c8c3c7d15a6070ff8b94a9dd97f5d59593c0ffd9aeff84e0def5f7fb";
 }
 
+fn known(name: str) -> bool {
+    return name == "lemma" || name == "ghostty" || name == "catppuccin" || name == "tokyo-night" || name == "paper";
+}
+
 fn entry(text: str, i: int) -> int {
     let p = text as *u8;
     let v = 0;
@@ -37,6 +41,8 @@ fn palette(name: str) -> int[] {
     set(c, FG, entry(s, 1));
     set(c, CURSOR, entry(s, 2));
     set(c, SELECT, entry(s, 3));
+    set(c, CURSOR_TEXT, -1);
+    set(c, SELECT_TEXT, -1);
     for i in 0..16 { set(c, i, entry(s, 4 + i)); }
     let steps = [0, 95, 135, 175, 215, 255];
     for i in 0..216 {

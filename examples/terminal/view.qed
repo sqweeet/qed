@@ -22,7 +22,7 @@ struct View {
     data: float[]; frame: float[];
     font: ptr;
     metrics: float[];
-    w: int; h: int; pad: float; scale: float;
+    w: int; h: int; pad: float; pad_y: float; scale: float;
     own shapes: *Sprite;
     keys: int[]; vals: int[]; used: int; slots: int; full: bool;
     scratch: int[]; links: *uni.Clusters;
@@ -42,7 +42,7 @@ fn view(d: *gpu.Device, links: *uni.Clusters) -> *View {
     let scratch = make int[32];
     return new View {
         device: d, pipeline: pipeline, buffers: buffers, data: data, frame: frame,
-        font: null, metrics: metrics, w: 8, h: 16, pad: 0.0, scale: 1.0, shapes: shapes,
+        font: null, metrics: metrics, w: 8, h: 16, pad: 0.0, pad_y: 0.0, scale: 1.0, shapes: shapes,
         keys: a, vals: b, used: 0, slots: 1, full: false, scratch: scratch, links: links,
         ink: 0, paper: 0, plain: true
     };
@@ -55,7 +55,7 @@ fn getf(p: float[], i: int) -> float { if i < 0 || i >= p.len { return 0.0; } re
 fn blend(a: int, b: int) -> int { return ((a & 0xFEFEFE) >> 1) + ((b & 0xFEFEFE) >> 1); }
 
 impl View {
-    fn load_font(self, family: str, points: float, scale: float, spacing: float, pad: float) {
+    fn load_font(self, family: str, points: float, scale: float, spacing: float, pad: float, pad_y: float) {
         self.device.wait();
         if self.font != null { os.font_close(self.font); }
         let m = self.metrics;
@@ -64,6 +64,7 @@ impl View {
         self.h = max(4, getf(m, 1) as int);
         self.scale = scale;
         self.pad = pad * scale;
+        self.pad_y = pad_y * scale;
         let s = sprite(self.w, self.h, getf(m, 3) as int);
         self.shapes = s;
         self.slots = div(ATLAS, self.w * self.h);
@@ -79,8 +80,9 @@ impl View {
     }
 
     fn columns(self, pixels: float) -> int { return div((pixels - self.pad * 2.0) as int, self.w); }
-    fn lines(self, pixels: float) -> int { return div((pixels - self.pad * 2.0) as int, self.h); }
+    fn lines(self, pixels: float) -> int { return div((pixels - self.pad_y * 2.0) as int, self.h); }
     fn left(self) -> int { return self.pad as int; }
+    fn top(self) -> int { return self.pad_y as int; }
 
     fn atlas(self) -> *u8 {
         let b = self.buffers;
@@ -170,7 +172,11 @@ impl View {
             self.plain = false;
         }
         if (a & DIM) != 0 { fg = blend(fg, bg); }
-        if picked { bg = t.color(tm.SELECT); self.plain = false; }
+        if picked {
+            bg = t.color(tm.SELECT);
+            if t.color(tm.SELECT_TEXT) >= 0 { fg = t.color(tm.SELECT_TEXT); }
+            self.plain = false;
+        }
         self.ink = fg;
         self.paper = bg;
     }
@@ -291,14 +297,16 @@ impl View {
         putf(f, 4, t.cols as float);
         putf(f, 5, t.rows as float);
         putf(f, 6, self.left() as float);
-        putf(f, 7, self.left() as float);
+        putf(f, 7, self.top() as float);
         putf(f, 8, t.color(tm.BG) as float);
         putf(f, 9, alpha);
         putf(f, 10, x as float);
         putf(f, 11, t.cy as float);
         putf(f, 12, style as float);
         putf(f, 13, t.color(tm.CURSOR) as float);
-        putf(f, 14, t.color(tm.BG) as float);
+        let under = t.color(tm.CURSOR_TEXT);
+        if under < 0 { under = t.color(tm.BG); }
+        putf(f, 14, under as float);
         putf(f, 15, getf(m, 2));
         putf(f, 16, getf(m, 3));
         putf(f, 17, getf(m, 4));

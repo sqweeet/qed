@@ -74,7 +74,7 @@ impl App {
 
     fn load_font(self, scale: float) {
         let c = self.config;
-        self.view.load_font(c.family, self.points, scale, c.spacing, c.padding);
+        self.view.load_font(c.family, self.points, scale, c.spacing, c.padding, c.padding_y);
     }
 
     fn open(self, parent: *Tab, as_tab: bool, command: str) {
@@ -84,7 +84,7 @@ impl App {
         let owner: ptr = null;
         if parent != null { cwd = os.pty_cwd(parent.pty); owner = parent.win; }
         let w = (c.cols * v.w) as float + v.pad * 2.0;
-        let h = (c.rows * v.h) as float + v.pad * 2.0;
+        let h = (c.rows * v.h) as float + v.pad_y * 2.0;
         let win = os.window(owner, as_tab as int, w, h);
         os.style(win, tint(c), c.opacity, c.option_alt as int);
         let pty = os.pty_open(c.cols, c.rows, command, cwd);
@@ -213,7 +213,7 @@ impl App {
         if t.focus { typing = self.typing; }
         self.view.draw(s, t.surface, t.width, t.height, self.config.opacity, shape, bar, typing);
         let v = self.view;
-        os.caret(t.win, (v.left() + s.cx * v.w) as float, (v.left() + s.cy * v.h) as float, v.h as float);
+        os.caret(t.win, (v.left() + s.cx * v.w) as float, (v.top() + s.cy * v.h) as float, v.h as float);
         if s.title.len > 0 { os.title(t.win, s.title); } else { os.title(t.win, "Lemma"); }
     }
 
@@ -293,7 +293,7 @@ impl App {
         let v = self.view;
         let e = self.event;
         let col = clamp(v.columns(e.x + v.pad), 0, t.term.cols - 1);
-        let row = clamp(v.lines(e.y + v.pad), 0, t.term.rows - 1);
+        let row = clamp(v.lines(e.y + v.pad_y), 0, t.term.rows - 1);
         let changed = col != t.col || row != t.row;
         t.col = col;
         t.row = row;
