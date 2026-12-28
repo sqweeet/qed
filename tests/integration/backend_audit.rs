@@ -7,6 +7,8 @@ mod driver;
 mod ffi;
 #[path = "backend_audit/native.rs"]
 mod native;
+#[path = "backend_audit/print.rs"]
+mod print;
 #[path = "backend_audit/semantics.rs"]
 mod semantics;
 

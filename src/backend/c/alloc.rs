@@ -73,31 +73,4 @@ impl CGen<'_> {
         }
         Val::atom(t)
     }
-
-    pub(super) fn str_build(&mut self, parts: &[TExpr], arena: Option<usize>) -> Val {
-        let id = self.id();
-        let k = parts.len();
-        self.line(&format!("const char *s{id}[{k}]; i64 n{id}[{k}];"));
-        for (i, part) in parts.iter().enumerate() {
-            let v = self.expr(part);
-            let fmt = match part.ty {
-                Type::Str => {
-                    self.line(&format!("s{id}[{i}] = {}; n{id}[{i}] = strlen(s{id}[{i}]);", v.s));
-                    continue;
-                }
-                Type::Bool => {
-                    let b = self.to_atom(v, &Type::Bool).s;
-                    self.line(&format!("s{id}[{i}] = {b} ? \"true\" : \"false\"; n{id}[{i}] = {b} ? 4 : 5;"));
-                    continue;
-                }
-                Type::Int | Type::U8 | Type::Enum(_, _) => format!("\"%lld\", (i64){}", v.s),
-                Type::Float => format!("\"%.6g\", {}", v.s),
-                _ => format!("\"%p\", (void *){}", v.s),
-            };
-            self.line(&format!("char b{id}_{i}[32]; s{id}[{i}] = b{id}_{i}; n{id}[{i}] = snprintf(b{id}_{i}, 32, {fmt});"));
-        }
-        let slot = arena.map_or("0".into(), |s| format!("&{}", self.slot_names[s]));
-        self.line(&format!("void *t{id} = qed_join({slot}, {k}, s{id}, n{id});"));
-        Val::atom(format!("t{id}"))
-    }
 }

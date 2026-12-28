@@ -298,8 +298,8 @@ impl Codegen {
                 self.emit_expr(inner, slot_types);
                 self.ins("bl _strlen");
             }
-            TExprKind::StrBuild { parts, arena_slot } => {
-                self.emit_str_build(parts, *arena_slot, slot_types);
+            TExprKind::StrBuild { parts, specs, arena_slot } => {
+                self.emit_str_build(parts, specs, *arena_slot, slot_types);
             }
             TExprKind::NewArray {
                 elem_ty,
@@ -542,8 +542,8 @@ impl Codegen {
                     self.ins("bl _free");
                 }
             }
-            TExprKind::BuiltinPrint { newline, args } => {
-                self.emit_print(*newline, args, slot_types);
+            TExprKind::BuiltinPrint { newline, stderr, args } => {
+                self.emit_print(*newline, *stderr, args, slot_types);
             }
         }
     }
@@ -1015,77 +1015,6 @@ impl Codegen {
             )
         {
             self.ins("and x0, x0, #255");
-        }
-    }
-
-    fn emit_print(&mut self, newline: bool, args: &[TExpr], slot_types: &[Type]) {
-        for (i, arg) in args.iter().enumerate() {
-            if i > 0 {
-                self.ins("mov x0, #32");
-                self.ins("bl _putchar");
-            }
-            self.emit_expr(arg, slot_types);
-            match arg.ty {
-                Type::Int | Type::U8 | Type::Enum(_, _) => {
-                    self.uses_fmt_int = true;
-                    self.ins("sub sp, sp, #16");
-                    self.ins("str x0, [sp]");
-                    self.ins("adrp x0, Lqed_fmt_int@PAGE");
-                    self.ins("add x0, x0, Lqed_fmt_int@PAGEOFF");
-                    self.ins("bl _printf");
-                    self.ins("add sp, sp, #16");
-                }
-                Type::Float => {
-                    self.uses_fmt_flt = true;
-                    self.ins("sub sp, sp, #16");
-                    self.ins("str d0, [sp]");
-                    self.ins("adrp x0, Lqed_fmt_flt@PAGE");
-                    self.ins("add x0, x0, Lqed_fmt_flt@PAGEOFF");
-                    self.ins("bl _printf");
-                    self.ins("add sp, sp, #16");
-                }
-                Type::Str => {
-                    self.uses_fmt_str = true;
-                    self.ins("sub sp, sp, #16");
-                    self.ins("str x0, [sp]");
-                    self.ins("adrp x0, Lqed_fmt_str@PAGE");
-                    self.ins("add x0, x0, Lqed_fmt_str@PAGEOFF");
-                    self.ins("bl _printf");
-                    self.ins("add sp, sp, #16");
-                }
-                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. } | Type::Null => {
-                    self.uses_fmt_ptr = true;
-                    self.ins("sub sp, sp, #16");
-                    self.ins("str x0, [sp]");
-                    self.ins("adrp x0, Lqed_fmt_ptr@PAGE");
-                    self.ins("add x0, x0, Lqed_fmt_ptr@PAGEOFF");
-                    self.ins("bl _printf");
-                    self.ins("add sp, sp, #16");
-                }
-                Type::Bool => {
-                    self.uses_fmt_str = true;
-                    self.uses_bool_strs = true;
-                    self.ins("adrp x1, Lqed_true@PAGE");
-                    self.ins("add x1, x1, Lqed_true@PAGEOFF");
-                    self.ins("adrp x2, Lqed_false@PAGE");
-                    self.ins("add x2, x2, Lqed_false@PAGEOFF");
-                    self.ins("cmp x0, #0");
-                    self.ins("csel x1, x1, x2, ne");
-                    self.ins("sub sp, sp, #16");
-                    self.ins("str x1, [sp]");
-                    self.ins("adrp x0, Lqed_fmt_str@PAGE");
-                    self.ins("add x0, x0, Lqed_fmt_str@PAGEOFF");
-                    self.ins("bl _printf");
-                    self.ins("add sp, sp, #16");
-                }
-                Type::Void | Type::CInt32 | Type::Struct(_, _) | Type::Generic(_, _, _) => {
-                    unreachable!()
-                }
-            }
-        }
-        if newline {
-            self.ins("mov x0, #10");
-            self.ins("bl _putchar");
         }
     }
 }

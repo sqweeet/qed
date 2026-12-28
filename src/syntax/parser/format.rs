@@ -1,5 +1,5 @@
 use crate::diagnostics::{CompileError, Span};
-use crate::syntax::ast::{Expr, ExprKind, FmtPart};
+use crate::syntax::ast::{Expr, ExprKind, FmtPart, FmtSpec};
 use crate::syntax::lexer::Lexer;
 
 use super::Parser;
@@ -48,6 +48,9 @@ impl Parser<'_> {
             let mut in_comment = false;
             let mut positions = Vec::new();
             let mut end = at;
+            // The first ':' outside of brackets starts the layout.
+            let mut brackets = 0;
+            let mut colon = None;
             for (i, c) in chars.by_ref() {
                 // Map decoded byte boundaries, including the expression EOF
                 // at '}', back to original byte offsets and character columns.
@@ -69,6 +72,12 @@ impl Parser<'_> {
                     quote = Some(c);
                 } else if c == '/' && raw.as_bytes().get(i + 1) == Some(&b'*') {
                     in_comment = true;
+                } else if matches!(c, '(' | '[') {
+                    brackets += 1;
+                } else if matches!(c, ')' | ']') {
+                    brackets -= 1;
+                } else if c == ':' && depth == 1 && brackets == 0 && colon.is_none() {
+                    colon = Some(i);
                 } else if c == '{' {
                     depth += 1;
                 } else if c == '}' {
@@ -84,7 +93,7 @@ impl Parser<'_> {
                     "E0229", self.file, self.src, span, "unclosed '{' in format string",
                 ));
             }
-            let inner = &raw[at + 1..end];
+            let inner = &raw[at + 1..colon.unwrap_or(end)];
             if inner.trim().is_empty() {
                 return Err(CompileError::with_span(
                     "E0229", self.file, self.src, span, "empty interpolation '{}' in format string",
@@ -113,13 +122,54 @@ impl Parser<'_> {
             }
             self.height = self.height.max(child.height);
             relocate(&mut expr, &locate);
-            parts.push(FmtPart::Expr(expr));
+            let spec = match colon {
+                None => FmtSpec::default(),
+                Some(colon) => parse_spec(&raw[colon + 1..end]).ok_or_else(|| {
+                    let at = locate(Span::new(colon - at - 1, end - at - 1, span.line, 0));
+                    CompileError::with_span("E0229", self.file, self.src, at, "invalid layout in format string")
+                        .with_hint("write [<|>][0][width][.precision] after ':', as in {x:.2}, {n:05} or {name:<10}")
+                })?,
+            };
+            parts.push(FmtPart::Expr(expr, spec));
         }
         if !lit.is_empty() || parts.is_empty() {
             parts.push(FmtPart::Lit(lit));
         }
         Ok(Expr { kind: ExprKind::FormatStr { parts }, span })
     }
+}
+
+/// `[<|>][0][width][.precision]`, with a width up to 999 and a precision up to 99.
+fn parse_spec(text: &str) -> Option<FmtSpec> {
+    let mut rest = text.trim();
+    let mut spec = FmtSpec::default();
+    if rest.is_empty() {
+        return None;
+    }
+    if let Some(after) = rest.strip_prefix(['<', '>']) {
+        spec.right = Some(rest.starts_with('>'));
+        rest = after;
+    }
+    if let Some(after) = rest.strip_prefix('0') {
+        spec.zeros = true;
+        rest = after;
+    }
+    let (width, precision) = match rest.split_once('.') {
+        Some((w, p)) => (w, Some(p)),
+        None => (rest, None),
+    };
+    let number = |s: &str, digits: usize| {
+        (s.len() <= digits && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u16>().ok()).flatten()
+    };
+    if !width.is_empty() {
+        spec.width = number(width, 3)?;
+    }
+    if let Some(p) = precision {
+        spec.precision = Some(number(p, 2)? as u8);
+    }
+    // Zeros and an alignment do nothing without a width to fill.
+    let fills = spec.width > 0 && !(spec.zeros && spec.right == Some(false));
+    (fills || !spec.zeros && spec.right.is_none()).then_some(spec)
 }
 
 // Semantic errors can point to any descendant of an interpolation.
@@ -147,7 +197,7 @@ fn relocate(expr: &mut Expr, locate: &impl Fn(Span) -> Span) {
         }
         ExprKind::FormatStr { parts } => {
             for part in parts {
-                if let FmtPart::Expr(e) = part { rec(e); }
+                if let FmtPart::Expr(e, _) = part { rec(e); }
             }
         }
         ExprKind::IntLit(_) | ExprKind::FloatLit(_) | ExprKind::StrLit(_)

@@ -87,7 +87,7 @@ impl CGen<'_> {
                 let v = self.expr(expr);
                 Val::text(format!("((i64)strlen({}))", v.s), true)
             }
-            TExprKind::StrBuild { parts, arena_slot } => self.str_build(parts, *arena_slot),
+            TExprKind::StrBuild { parts, specs, arena_slot } => self.str_build(parts, specs, *arena_slot),
             TExprKind::NewArray { elem_ty, len, check_non_neg, arena_slot } => {
                 let n = self.length(len, *check_non_neg);
                 let stride = elem_ty.size_bytes_with(self.layouts);
@@ -109,8 +109,8 @@ impl CGen<'_> {
                 self.line(&format!("{f}({});", v.s));
                 Val::atom("")
             }
-            TExprKind::BuiltinPrint { newline, args } => {
-                self.print(*newline, args);
+            TExprKind::BuiltinPrint { newline, stderr, args } => {
+                self.print(*newline, *stderr, args);
                 Val::atom("")
             }
         }
@@ -123,24 +123,5 @@ impl CGen<'_> {
             None => func_name(target_sym),
         };
         Val::atom(format!("((void *){name})"))
-    }
-
-    fn print(&mut self, newline: bool, args: &[TExpr]) {
-        for (i, arg) in args.iter().enumerate() {
-            if i > 0 {
-                self.line("putchar(32);");
-            }
-            let s = self.expr(arg).s;
-            self.line(&match arg.ty {
-                Type::Int | Type::U8 | Type::Enum(_, _) => format!("printf(\"%lld\", (i64){s});"),
-                Type::Float => format!("printf(\"%.6g\", {s});"),
-                Type::Str => format!("printf(\"%s\", (const char *){s});"),
-                Type::Bool => format!("printf(\"%s\", {s} ? \"true\" : \"false\");"),
-                _ => format!("printf(\"%p\", (void *){s});"),
-            });
-        }
-        if newline {
-            self.line("putchar(10);");
-        }
     }
 }

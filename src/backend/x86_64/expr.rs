@@ -286,8 +286,8 @@ impl Codegen {
                 self.ins("mov rdi, rax");
                 self.ins("call strlen@PLT");
             }
-            TExprKind::StrBuild { parts, arena_slot } => {
-                self.emit_str_build(parts, *arena_slot, slot_types);
+            TExprKind::StrBuild { parts, specs, arena_slot } => {
+                self.emit_str_build(parts, specs, *arena_slot, slot_types);
             }
             TExprKind::NewArray {
                 elem_ty,
@@ -503,8 +503,8 @@ impl Codegen {
                     self.ins("call free@PLT");
                 }
             }
-            TExprKind::BuiltinPrint { newline, args } => {
-                self.emit_print(*newline, args, slot_types);
+            TExprKind::BuiltinPrint { newline, stderr, args } => {
+                self.emit_print(*newline, *stderr, args, slot_types);
             }
         }
     }
@@ -1101,64 +1101,6 @@ impl Codegen {
             )
         {
             self.ins("and rax, 255");
-        }
-    }
-
-    fn emit_print(&mut self, newline: bool, args: &[TExpr], slot_types: &[Type]) {
-        for (i, arg) in args.iter().enumerate() {
-            if i > 0 {
-                self.ins("mov edi, 32");
-                self.ins("call putchar@PLT");
-            }
-            self.emit_expr(arg, slot_types);
-            match arg.ty {
-                Type::Int | Type::U8 | Type::Enum(_, _) => {
-                    self.uses_fmt_int = true;
-                    self.ins("mov rsi, rax");
-                    self.ins("lea rdi, [rip + .Lqed_fmt_int]");
-                    self.ins("xor eax, eax");
-                    self.ins("call printf@PLT");
-                }
-                Type::Float => {
-                    self.uses_fmt_flt = true;
-                    self.ins("lea rdi, [rip + .Lqed_fmt_flt]");
-                    self.ins("mov eax, 1");
-                    self.ins("call printf@PLT");
-                }
-                Type::Str => {
-                    self.uses_fmt_str = true;
-                    self.ins("mov rsi, rax");
-                    self.ins("lea rdi, [rip + .Lqed_fmt_str]");
-                    self.ins("xor eax, eax");
-                    self.ins("call printf@PLT");
-                }
-                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. } | Type::Null => {
-                    self.uses_fmt_ptr = true;
-                    self.ins("mov rsi, rax");
-                    self.ins("lea rdi, [rip + .Lqed_fmt_ptr]");
-                    self.ins("xor eax, eax");
-                    self.ins("call printf@PLT");
-                }
-                Type::Bool => {
-                    self.uses_fmt_str = true;
-                    self.uses_bool_strs = true;
-                    self.ins("lea rcx, [rip + .Lqed_true]");
-                    self.ins("lea rdx, [rip + .Lqed_false]");
-                    self.ins("test rax, rax");
-                    self.ins("cmovne rsi, rcx");
-                    self.ins("cmove rsi, rdx");
-                    self.ins("lea rdi, [rip + .Lqed_fmt_str]");
-                    self.ins("xor eax, eax");
-                    self.ins("call printf@PLT");
-                }
-                Type::Void | Type::CInt32 | Type::Struct(_, _) | Type::Generic(_, _, _) => {
-                    unreachable!()
-                }
-            }
-        }
-        if newline {
-            self.ins("mov edi, 10");
-            self.ins("call putchar@PLT");
         }
     }
 }

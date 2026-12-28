@@ -1841,6 +1841,7 @@ fn test_x86_64_windows_asm_generation_and_safe_mode() {
     fs::write(
         dir.join("main.qed"),
         r#"
+extern fn snprintf(buf: ptr, n: int, fmt: str, ...) -> i32;
 fn mix(a: int, b: float, c: int, d: float, e: int) -> int {
     let total = a + c + e;
     let fpart = b + d;
@@ -1852,6 +1853,7 @@ fn mix(a: int, b: float, c: int, d: float, e: int) -> int {
 
 fn main() -> int {
     let r = mix(1, 2.5, 3, 4.5, 5);
+    snprintf(null, 0, "%g", 3.5);
     println("win64", r, 3.5, true);
     return r;
 }
@@ -1900,9 +1902,9 @@ fn main() -> int {
         asm
     );
 
-    // Variadic printf with an f64 argument: bits mirrored into the int register.
+    // Variadic snprintf with an f64 argument: bits mirrored into the int register.
     assert!(
-        asm.contains("movq rdx, xmm0"),
+        asm.contains("movq r9, xmm3"),
         "missing variadic f64 mirror:\n{}",
         asm
     );

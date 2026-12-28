@@ -851,7 +851,7 @@ pub fn remap_expr(expr: &mut TExpr, map: &HashMap<usize, usize>) {
         TExprKind::FieldLoad { base, .. } => remap_expr(base, map),
         TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => remap_expr(slice, map),
         TExprKind::StrLen { expr: inner } => remap_expr(inner, map),
-        TExprKind::StrBuild { parts, arena_slot } => {
+        TExprKind::StrBuild { parts, arena_slot, .. } => {
             if let Some(s) = arena_slot {
                 if let Some(&new_s) = map.get(s) {
                     *s = new_s;

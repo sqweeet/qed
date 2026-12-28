@@ -134,12 +134,15 @@ fn unrepresentable_sizes_and_failed_internal_allocations_trap() {
     let bin = bin_path(&dir.0, "alloc");
     // Only change calls in generated assembly. libc itself still uses its
     // own allocator, and no test ever requests real memory at these sizes.
-    fs::write(&mock, r#"
+    // The runtime gets the same treatment under names of its own.
+    let runtime = Command::new(env!("CARGO_BIN_EXE_qedc")).arg("runtime").output().unwrap().stdout;
+    let mocked = |text: &str| text.replace("calloc", "qed_mock_alloc").replace("qed_rt_", "qed_mock_rt_");
+    fs::write(&mock, format!(r#"
 #include <stdlib.h>
-void *qed_mock_alloc(size_t n, size_t size) {
+void *qed_mock_alloc(size_t n, size_t size) {{
     return n == 1 && size == 1 ? calloc(1, 1) : NULL;
-}
-"#).unwrap();
+}}
+{}"#, mocked(&String::from_utf8(runtime).unwrap()))).unwrap();
     fs::write(&entry, r#"
 struct Pair { x: int, y: int }
 extern fn calloc(n: int, size: int) -> ptr;
@@ -167,12 +170,12 @@ fn main(argc: int, argv: *str) -> int {
         let opt = OptConfig { enabled };
         let code = if c {
             let (text, _) = qed::compile_to_c(&entry, &BuildOptions { opt, ..Default::default() }).unwrap();
-            Generated::C(text.replace("calloc", "qed_mock_alloc"))
+            Generated::C(mocked(&text))
         } else {
             let (text, _) = qed::compile_to_asm_with_opt(
                 &entry, target, VerifyMode::Hybrid, false, &opt, &ProtectConfig::default(),
             ).unwrap();
-            Generated::Assembly(text.replace("calloc", "qed_mock_alloc"))
+            Generated::Assembly(mocked(&text))
         };
         link_binary(&LinkJob {
             entry: &entry,

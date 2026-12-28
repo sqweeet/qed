@@ -313,39 +313,7 @@ impl<'a> FnChecker<'a> {
                         .with_hint("bind the value to a variable first or pass it directly")),
                 }
             }
-            ExprKind::FormatStr { parts } => {
-                let mut tparts = Vec::with_capacity(parts.len());
-                for p in parts {
-                    match p {
-                        FmtPart::Lit(s) => {
-                            tparts.push(TExpr {
-                                kind: TExprKind::StrLit(s.clone()),
-                                ty: Type::Str,
-                                span,
-                            });
-                        }
-                        FmtPart::Expr(e) => {
-                            let te = self.check_expr(e)?;
-                            if te.ty == Type::Void {
-                                return Err(self.err(
-                                    "E0301",
-                                    e.span,
-                                    "cannot format a 'void' expression in format string",
-                                ));
-                            }
-                            tparts.push(te);
-                        }
-                    }
-                }
-                Ok(TExpr {
-                    kind: TExprKind::StrBuild {
-                        parts: tparts,
-                        arena_slot: None,
-                    },
-                    ty: Type::Str,
-                    span,
-                })
-            }
+            ExprKind::FormatStr { parts } => self.check_format_str(parts, span),
             ExprKind::Call {
                 module, name, args, ..
             } => self.check_call(module, name, args, span),
@@ -942,6 +910,7 @@ impl<'a> FnChecker<'a> {
             return Ok(TExpr {
                 kind: TExprKind::StrBuild {
                     parts: vec![tlhs, trhs],
+                    specs: Vec::new(),
                     arena_slot: None,
                 },
                 ty: Type::Str,
@@ -1213,30 +1182,8 @@ impl<'a> FnChecker<'a> {
         {
             return self.check_map_intrinsic(name, args, span);
         }
-        if module.is_none() && (name == "print" || name == "println") {
-            let mut targs = Vec::with_capacity(args.len());
-            for a in args {
-                let ta = self.check_expr(a)?;
-                if ta.ty == Type::Void {
-                    return Err(self.err("E0301", a.span, "cannot print a 'void' value"));
-                }
-                if ta.ty.is_value_aggregate(self.struct_layouts) {
-                    return Err(self.err(
-                        "E0301",
-                        a.span,
-                        "cannot print a value aggregate directly; print its fields",
-                    ));
-                }
-                targs.push(ta);
-            }
-            return Ok(TExpr {
-                kind: TExprKind::BuiltinPrint {
-                    newline: name == "println",
-                    args: targs,
-                },
-                ty: Type::Void,
-                span,
-            });
+        if let Some((newline, stderr)) = self.print_builtin(name).filter(|_| module.is_none()) {
+            return self.check_print(newline, stderr, args, span);
         }
 
         if module.is_none() && name == "free" {

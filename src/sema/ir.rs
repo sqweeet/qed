@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::diagnostics::Span;
-use crate::syntax::ast::{BinOp, Type, UnaryOp};
+use crate::syntax::ast::{BinOp, FmtSpec, Type, UnaryOp};
 
 #[derive(Debug, Clone)]
 pub struct StructLayout {
@@ -329,6 +329,7 @@ pub enum TExprKind {
     },
     BuiltinPrint {
         newline: bool,
+        stderr: bool,
         args: Vec<TExpr>,
     },
     BuiltinFree {
@@ -358,6 +359,8 @@ pub enum TExprKind {
     },
     StrBuild {
         parts: Vec<TExpr>,
+        /// Layout of each part, or empty when all parts use the default.
+        specs: Vec<FmtSpec>,
         arena_slot: Option<usize>,
     },
     NewArray {

@@ -1017,7 +1017,7 @@ impl<'a> FnMemAnalyzer<'a> {
                     ExprOrigin::Unowned,
                 ))
             }
-            TExprKind::StrBuild { parts, .. } => {
+            TExprKind::StrBuild { parts, specs, .. } => {
                 let mut tparts = Vec::with_capacity(parts.len());
                 for p in parts {
                     let (tp, _) = self.lower_expr(p, pre)?;
@@ -1032,6 +1032,7 @@ impl<'a> FnMemAnalyzer<'a> {
                     TExpr {
                         kind: TExprKind::StrBuild {
                             parts: tparts,
+                            specs,
                             arena_slot: arena_info.map(|(s, _)| s),
                         },
                         ty,
@@ -1324,6 +1325,7 @@ impl<'a> FnMemAnalyzer<'a> {
                                 ta = TExpr {
                                     kind: TExprKind::StrBuild {
                                         parts: vec![inner],
+                                        specs: Vec::new(),
                                         arena_slot: None,
                                     },
                                     ty: Type::Str,
@@ -1559,42 +1561,33 @@ impl<'a> FnMemAnalyzer<'a> {
                     propagated,
                 ))
             }
-            TExprKind::BuiltinPrint { newline, args } => {
-                let mut targs = Vec::with_capacity(args.len());
+            TExprKind::BuiltinPrint { newline, stderr, args } => {
+                let mut targs: Vec<TExpr> = Vec::with_capacity(args.len());
                 for a in args {
                     let mut setup = Vec::new();
                     let (ta, origin) = self.lower_expr(a, &mut setup)?;
                     let ta = self.borrow_argument(ta, &origin, &mut setup);
-                    if !setup.is_empty() && !targs.is_empty() {
-                        // Print evaluates each argument after printing the previous
-                        // one and its space. Preserve that order even when the next
-                        // argument needs a temporary. The empty tail emits the space.
-                        targs.push(TExpr {
-                            kind: TExprKind::StrLit(String::new()),
-                            ty: Type::Str,
-                            span,
-                        });
-                        pre.push(TStmt::Expr(TExpr {
-                            kind: TExprKind::BuiltinPrint {
-                                newline: false,
-                                args: std::mem::take(&mut targs),
-                            },
-                            ty: Type::Void,
-                            span,
-                        }));
+                    if !setup.is_empty() {
+                        // The setup runs before the call, so the arguments to
+                        // the left of it are evaluated before the setup.
+                        for left in &mut targs {
+                            let fixed = match &left.kind {
+                                TExprKind::LoadLocal(s) => matches!(self.slot_names[*s].as_str(), "__left" | "__arg_temp"),
+                                kind => matches!(kind, TExprKind::StrLit(_) | TExprKind::NullLit),
+                            };
+                            if fixed {
+                                continue;
+                            }
+                            let slot = self.alloc_temp_slot("__left", left.ty.clone());
+                            let load = TExpr { kind: TExprKind::LoadLocal(slot), ty: left.ty.clone(), span };
+                            pre.push(TStmt::StoreLocal { slot, value: std::mem::replace(left, load), span });
+                        }
                     }
                     pre.extend(setup);
                     targs.push(ta);
                 }
                 Ok((
-                    TExpr {
-                        kind: TExprKind::BuiltinPrint {
-                            newline,
-                            args: targs,
-                        },
-                        ty,
-                        span,
-                    },
+                    TExpr { kind: TExprKind::BuiltinPrint { newline, stderr, args: targs }, ty, span },
                     ExprOrigin::Unowned,
                 ))
             }
@@ -2695,8 +2688,9 @@ fn subst_expr_slots(expr: &TExpr, args: &[TExpr]) -> TExpr {
                 .map(|(r, m)| (subst_expr_slots(r, args), m.clone()))
                 .collect(),
         },
-        TExprKind::BuiltinPrint { newline, args: pargs } => TExprKind::BuiltinPrint {
+        TExprKind::BuiltinPrint { newline, stderr, args: pargs } => TExprKind::BuiltinPrint {
             newline: *newline,
+            stderr: *stderr,
             args: pargs.iter().map(|a| subst_expr_slots(a, args)).collect(),
         },
         TExprKind::BuiltinFree { ptr_expr, is_slice } => TExprKind::BuiltinFree {
@@ -2734,7 +2728,8 @@ fn subst_expr_slots(expr: &TExpr, args: &[TExpr]) -> TExpr {
         TExprKind::StrLen { expr: inner } => TExprKind::StrLen {
             expr: Box::new(subst_expr_slots(inner, args)),
         },
-        TExprKind::StrBuild { parts, arena_slot } => TExprKind::StrBuild {
+        TExprKind::StrBuild { parts, specs, arena_slot } => TExprKind::StrBuild {
+            specs: specs.clone(),
             parts: parts.iter().map(|p| subst_expr_slots(p, args)).collect(),
             arena_slot: *arena_slot,
         },

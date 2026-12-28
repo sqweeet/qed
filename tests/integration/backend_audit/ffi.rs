@@ -7,7 +7,7 @@ fn check_ffi(name: &str, source: &str, c: &str, expected: &str) {
     fs::write(dir.0.join("main.qed"), source).unwrap();
     fs::write(dir.0.join("native.c"), c).unwrap();
     for (mode, mut opts) in modes() {
-        opts.link_flags = vec![dir.0.join("native.c").to_string_lossy().into()];
+        opts.extra_c_files = vec![dir.0.join("native.c")];
         let actual = compile_and_run(&dir.0, "main.qed", opts);
         assert_eq!(actual, (0, expected.into()), "{mode}");
     }

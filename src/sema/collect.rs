@@ -312,7 +312,7 @@ fn ast_block_frees_var(block: &crate::syntax::ast::Block, pname: &str) -> bool {
             ExprKind::ArrayLit { elems } => elems.iter().any(|e| expr_frees_var(e, pname)),
             ExprKind::NewStruct { fields, .. } => fields.iter().any(|(_, e, _)| expr_frees_var(e, pname)),
             ExprKind::FormatStr { parts } => parts.iter().any(|p| match p {
-                crate::syntax::ast::FmtPart::Expr(e) => expr_frees_var(e, pname),
+                crate::syntax::ast::FmtPart::Expr(e, _) => expr_frees_var(e, pname),
                 _ => false,
             }),
             _ => false,

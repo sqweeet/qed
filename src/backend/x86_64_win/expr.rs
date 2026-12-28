@@ -277,8 +277,8 @@ impl Codegen {
                 self.ins("mov rcx, rax");
                 self.emit_shadowed_call("strlen");
             }
-            TExprKind::StrBuild { parts, arena_slot } => {
-                self.emit_str_build(parts, *arena_slot, slot_types);
+            TExprKind::StrBuild { parts, specs, arena_slot } => {
+                self.emit_str_build(parts, specs, *arena_slot, slot_types);
             }
             TExprKind::NewArray {
                 elem_ty,
@@ -494,8 +494,8 @@ impl Codegen {
                     self.emit_shadowed_call("free");
                 }
             }
-            TExprKind::BuiltinPrint { newline, args } => {
-                self.emit_print(*newline, args, slot_types);
+            TExprKind::BuiltinPrint { newline, stderr, args } => {
+                self.emit_print(*newline, *stderr, args, slot_types);
             }
         }
     }
@@ -1082,63 +1082,6 @@ impl Codegen {
             )
         {
             self.ins("and rax, 255");
-        }
-    }
-
-    fn emit_print(&mut self, newline: bool, args: &[TExpr], slot_types: &[Type]) {
-        for (i, arg) in args.iter().enumerate() {
-            if i > 0 {
-                self.ins("mov ecx, 32");
-                self.emit_shadowed_call("putchar");
-            }
-            self.emit_expr(arg, slot_types);
-            match arg.ty {
-                Type::Int | Type::U8 | Type::Enum(_, _) => {
-                    self.uses_fmt_int = true;
-                    self.ins("mov rdx, rax");
-                    self.ins("lea rcx, [rip + .Lqed_fmt_int]");
-                    self.emit_shadowed_call("printf");
-                }
-                Type::Float => {
-                    self.uses_fmt_flt = true;
-                    // printf("%.6g", x): f64 in positional slot 1 -> xmm1, mirrored
-                    // into rdx per the Microsoft x64 variadic ABI.
-                    self.ins("movapd xmm1, xmm0");
-                    self.ins("movq rdx, xmm0");
-                    self.ins("lea rcx, [rip + .Lqed_fmt_flt]");
-                    self.emit_shadowed_call("printf");
-                }
-                Type::Str => {
-                    self.uses_fmt_str = true;
-                    self.ins("mov rdx, rax");
-                    self.ins("lea rcx, [rip + .Lqed_fmt_str]");
-                    self.emit_shadowed_call("printf");
-                }
-                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. } | Type::Null => {
-                    self.uses_fmt_ptr = true;
-                    self.ins("mov rdx, rax");
-                    self.ins("lea rcx, [rip + .Lqed_fmt_ptr]");
-                    self.emit_shadowed_call("printf");
-                }
-                Type::Bool => {
-                    self.uses_fmt_str = true;
-                    self.uses_bool_strs = true;
-                    self.ins("lea r8, [rip + .Lqed_true]");
-                    self.ins("lea r9, [rip + .Lqed_false]");
-                    self.ins("test rax, rax");
-                    self.ins("cmovne rdx, r8");
-                    self.ins("cmove rdx, r9");
-                    self.ins("lea rcx, [rip + .Lqed_fmt_str]");
-                    self.emit_shadowed_call("printf");
-                }
-                Type::Void | Type::CInt32 | Type::Struct(_, _) | Type::Generic(_, _, _) => {
-                    unreachable!()
-                }
-            }
-        }
-        if newline {
-            self.ins("mov ecx, 10");
-            self.emit_shadowed_call("putchar");
         }
     }
 }

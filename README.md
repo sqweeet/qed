@@ -223,6 +223,7 @@ qedc build  [file.qed] [extra.c ...] [-o <out>] [--strict] [--safe] [--target <t
 qedc test   [file.qed] [extra.c ...] [--strict] [--safe]
 qedc verify [file.qed] [--strict] [--json]
 qedc asm    [file.qed] [--target <t>] [--strict] [--safe]
+qedc runtime  # C file to link with the output of qedc asm
 qedc spec   # compact language specification for LLMs
 ```
 

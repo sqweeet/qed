@@ -860,7 +860,7 @@ impl Monomorphizer {
             }
             ExprKind::FormatStr { parts } => {
                 for p in parts {
-                    if let FmtPart::Expr(e) = p {
+                    if let FmtPart::Expr(e, _) = p {
                         self.rewrite_expr(cur_mod, e, new_structs, new_impls, new_fns)?;
                     }
                 }
@@ -1207,7 +1207,7 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
         }
         ExprKind::FormatStr { parts } => {
             for p in parts {
-                if let FmtPart::Expr(e) = p {
+                if let FmtPart::Expr(e, _) = p {
                     subst_expr(e, map);
                 }
             }

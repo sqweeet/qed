@@ -73,6 +73,7 @@ pub fn run() {
     match args[0].as_str() {
         "--version" | "-V" => stdout(concat!("qedc ", env!("CARGO_PKG_VERSION"), "\n")),
         "spec" => stdout(spec::QED_LLM_SPEC),
+        "runtime" => stdout(crate::backend::embedded::RUNTIME),
         "new" => cmd_new(&args[1..]),
         "init" => cmd_init(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
@@ -102,6 +103,7 @@ fn print_usage() {
     eprintln!("  qedc test   [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json]");
     eprintln!("  qedc asm    [file.qed] [--target <t>] [--strict] [--safe] [--safe-seed <N>] [--no-opt]");
     eprintln!("  qedc spec   (prints compact LLM reference specification)");
+    eprintln!("  qedc runtime  (prints the C file that assembly from `qedc asm` links with)");
     eprintln!();
     eprintln!("When [file.qed] is omitted, qedc automatically discovers qed.toml in the current or parent directory.");
 }

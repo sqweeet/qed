@@ -496,7 +496,7 @@ fn collect_read_in_expr(expr: &TExpr, reads: &mut HashSet<usize>) {
             collect_read_in_expr(slice, reads);
         }
         TExprKind::StrLen { expr: inner } => collect_read_in_expr(inner, reads),
-        TExprKind::StrBuild { parts, arena_slot } => {
+        TExprKind::StrBuild { parts, arena_slot, .. } => {
             if let Some(s) = arena_slot {
                 reads.insert(*s);
             }
@@ -747,7 +747,7 @@ fn count_reads_in_expr(expr: &TExpr, counts: &mut HashMap<usize, usize>) {
         | TExprKind::SlicePtr { slice: i }
         | TExprKind::StrLen { expr: i }
         | TExprKind::BuiltinFree { ptr_expr: i, .. } => count_reads_in_expr(i, counts),
-        TExprKind::StrBuild { parts, arena_slot } => {
+        TExprKind::StrBuild { parts, arena_slot, .. } => {
             if let Some(s) = arena_slot {
                 *counts.entry(*s).or_insert(0) += 2;
             }

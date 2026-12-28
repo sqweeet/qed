@@ -10,6 +10,7 @@ QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems langua
 - `qedc run [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json] [-- <program args...>]`
 - `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json]` — Run all `test "..."` blocks.
 - `qedc asm [file.qed] [--target <t>] [--strict] [--safe] [--no-opt]` — Print generated native assembly.
+- `qedc runtime` — Print the C file that assembly from `qedc asm` links with.
 - `qedc spec` — Print this specification.
 
 When `[file.qed]` is omitted, `qedc` automatically walks upward to find `qed.toml` (using `[package].entry`, `[build]` defaults `strict`/`safe`/`target`/`c_files`/`libs`/`frameworks`, and `[dependencies]` with `path = "..."` or `git = "..."` + optional `rev`/`branch`/`tag`). `qedc build` outputs `build/<name>` by default.
@@ -107,7 +108,7 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 
 ### Loops, Strings, Methods & Generics
 - **Range, slice, Vec and string loops (auto-proven bounds!):** `for i in 0..arr.len { ... }`, `for x in arr { ... }`, `for x in vec { ... }` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8" { ... }` (bytes `u8` up to the first NUL) automatically synthesize `invariant` facts. Sources are evaluated once, lengths once, and mutating/moving/freeing a live `Vec` source (including aliases or mutating calls) is rejected (`E0410`).
-- **Strings out-of-the-box:** `s.len`, `"a" + "b"` concatenation, and `f"x={x}, name={name}"` format strings (auto-freed via RAII or allocated in active `arena`).
+- **Strings out-of-the-box:** `s.len`, `"a" + "b"` concatenation, and `f"x={x}, name={name}"` format strings (auto-freed via RAII or allocated in active `arena`). Layouts: `{x:.2}` digits after the point, `{n:5}` width, `{n:05}` zeros, `{s:<10}`/`{s:>10}` alignment (`[<|>][0][width][.precision]`, bad ones are `E0229`/`E0301`).
 - **Methods (`impl`):** `impl Vec2 { fn len_sq(self) -> float { return self.x * self.x + self.y * self.y; } }` called as `v.len_sq()` (supports `own self`, contracts, and chaining `v.add(u).len_sq()`).
 - **Compile-time Generics (monomorphized):** `struct Box<T> { val: T; }`, `impl<T> Box<T> { ... }`, `fn id<T>(x: T) -> T { return x; }`, instantiated via `new Box<int> { val: 1 }`, `id<int>(42)`, `vec.new_vec<float>()`.
 
@@ -125,7 +126,8 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 - `extern fn sqrt(x: float) -> float;` / `extern "c_sym" fn name(a: ptr) -> i32;`
 - C variadics need `...`: `extern fn snprintf(buf: ptr, n: int, fmt: str, ...) -> i32;` (integers pass as 64 bits, use `%lld`; no slices or structs; a known C variadic without `...` is `E0323`).
 - C callbacks: `extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr) -> i32);`, call `qsort(a.ptr as ptr, a.len, 8, compare)`. The QED function uses `int` for `i32`. Callbacks with `i32`/`u8`/`bool` parameters must be passed by function name; `null` is allowed.
-- Builtins: `print(...)`, `println(...)`, `assert(cond, "msg");`, `free(p);`, `test "name" { ... }`.
+- `print`, `println` and `f""` write a `float` as the shortest text that reads back to the same value (`0.1`, `1`, `0.30000000000000004`), plain from `1e-4` to `1e16` and with an exponent otherwise (`1e+16`, `2.5e-07`). Slices print as `[1, 2, 3]`.
+- Builtins: `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` (stderr), `assert(cond, "msg");`, `free(p);`, `test "name" { ... }`.
 
 ## 4. Formal Verification (Built-in SMT-lite Prover)
 - `requires <bool>` / `ensures <bool>` (using `result` and `result.len` for slices) / `invariant <bool>` (checked on entry, fallthrough, AND `continue;`) / `prove(<bool>);`. `assert(cond, ...)` injects `cond` as a path fact.

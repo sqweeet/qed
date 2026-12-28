@@ -416,7 +416,7 @@ fn main() {
         };
         let (code, out) = compile_and_run(&dir, "main.qed", opts);
         assert_eq!(code, 0);
-        assert_eq!(out, format!("0123\n{}", "a1 b00ff 00ff 4 4\n".repeat(8)));
+        assert_eq!(out, format!("0123\n{}", "ab1 00ff 00ff 4 4\n".repeat(8)));
         #[cfg(target_os = "macos")]
         if Path::new("/usr/bin/leaks").is_file() {
             let report = Command::new("/usr/bin/leaks")

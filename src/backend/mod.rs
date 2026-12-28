@@ -1,7 +1,8 @@
 pub mod arm64;
 pub mod c;
 pub mod adapters;
-mod embedded;
+pub(crate) mod embedded;
+mod format;
 mod frame;
 pub mod link;
 mod native;
@@ -105,9 +106,13 @@ pub fn emit_asm(
     test_mode: bool,
     opt_enabled: bool,
 ) -> String {
-    match target {
-        Target::Arm64Macos => arm64::emit_arm64_macos(program, test_mode, opt_enabled),
-        Target::X86_64Linux => x86_64::emit_x86_64_linux(program, test_mode, opt_enabled),
-        Target::X86_64Windows => x86_64_win::emit_x86_64_windows(program, test_mode, opt_enabled),
+    let (mut asm, comment) = match target {
+        Target::Arm64Macos => (arm64::emit_arm64_macos(program, test_mode, opt_enabled), "//"),
+        Target::X86_64Linux => (x86_64::emit_x86_64_linux(program, test_mode, opt_enabled), "#"),
+        Target::X86_64Windows => (x86_64_win::emit_x86_64_windows(program, test_mode, opt_enabled), "#"),
+    };
+    if asm.contains(format::PRINT) || asm.contains(format::FORMAT) {
+        asm.push_str(&format!("\n{comment} Prints through the QED runtime. Link the C file from `qedc runtime` with this one.\n"));
     }
+    asm
 }

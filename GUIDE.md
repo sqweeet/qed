@@ -33,7 +33,7 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 - **Boolean literals (`bool`):** `true`, `false`.
 - **Null literal (`null`):** compatible with `ptr`, `*T`, and `str`.
 - **String literals (`str`):** `"hello\n"` (supports `\n`, `\r`, `\t`, `\\`, `\"`, `\0`). `str == str` compares string contents (`strcmp`); `str == null` and `str != null` compare pointers safely (use `str.equals(a, b)` for null-safe content equality).
-- **Format strings (`str`):** `f"x={x}, sum={a + b}"` (use `{{` and `}}` for literal braces).
+- **Format strings (`str`):** `f"x={x}, sum={a + b}"` (use `{{` and `}}` for literal braces). A layout may follow the value: `f"{price:.2}"`, see [Format Strings](#7-strings--format-strings).
 
 ---
 
@@ -201,7 +201,8 @@ Valid signatures for the entry module's `main`:
 
 ### Built-in Functions
 
-- `print(a, b, ...)` / `println(a, b, ...)` — prints any number of values (space-separated; `println` appends `\n`). Supports `int`, `u8`, `float`, `bool`, `str`, `ptr`, `*T`, `enum`.
+- `print(a, b, ...)` / `println(a, b, ...)` — prints any number of values (space-separated; `println` appends `\n`). Supports `int`, `u8`, `float`, `bool`, `str`, `ptr`, `*T`, `enum` and slices of them (`[1, 2, 3]`, strings inside are quoted). All arguments are evaluated first, then the text goes to C `stdout` in one write, so it keeps its order with C `printf`.
+- `eprint(a, b, ...)` / `eprintln(a, b, ...)` — the same for standard error. A function of your own with one of these names takes precedence.
 - `assert(cond, "message");` — aborts with an error message if `cond` is false (used in runtime checks and `test` blocks).
 - `prove(cond);` / `prove(cond, "message");` — compile-time formal proof obligation.
 - `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free.
@@ -281,7 +282,17 @@ let v = pick_second<int>(10, 99);
 
 - `s.len` returns the byte length as `int` (`strlen`).
 - `"hello " + name` allocates a concatenated `str` (auto-freed via RAII, or bump-allocated inside an active `arena`).
-- `f"count={v.len}, ok={flag}, braces={{}}"` formats any combination of `int`, `u8`, `float`, `bool`, `str`, `ptr`, and `enum` expressions into a `str` (auto-freed via RAII or allocated in the active `arena`).
+- `f"count={v.len}, ok={flag}, braces={{}}"` formats any combination of `int`, `u8`, `float`, `bool`, `str`, `ptr`, and `enum` expressions and slices of them into a `str` (auto-freed via RAII or allocated in the active `arena`).
+- A layout after `:` has the form `[<|>][0][width][.precision]`:
+
+| Example | Result | Meaning |
+| :--- | :--- | :--- |
+| `{3.14159:.2}` | `3.14` | Digits after the point (0 to 99), rounded. Only for `float`. |
+| `{42:5}` | `   42` | At least 5 characters (1 to 999). Numbers go to the right, `str` and `bool` to the left. |
+| `{name:<10}`, `{name:>10}` | `Ann       `, `       Ann` | Left or right. Width counts UTF-8 characters, not bytes. |
+| `{-42:05}` | `-0042` | Filled with zeros after the sign. Only for numbers. |
+
+- `print` and `f""` write a `float` as the shortest decimal that reads back to the same value: `0.1 + 0.2` is `0.30000000000000004`, `1.0` is `1`. Values from `0.0001` up to but not including `1e16` use plain digits, all others an exponent of at least two digits (`1e+16`, `2.5e-07`). The special values are `inf`, `-inf`, `nan` and `-0`.
 - Because `str` is a C `const char*`, it passes directly to C functions (`fopen`, `puts`, `strlen`) and casts to `*u8` for byte-level indexing.
 
 ---
@@ -667,6 +678,7 @@ Run with `qedc test [file.qed] [--strict] [--safe]`. Test files do not require a
 | `qedc test [file.qed] ...` | Verify and run all `test "..."` blocks |
 | `qedc verify [file.qed] [--strict] [--json]` | Run type checker, formal prover, and memory analyzer without linking |
 | `qedc asm [file.qed] [--target <t>]` | Print generated native assembly to stdout |
+| `qedc runtime` | Print the C file that assembly from `qedc asm` links with when it prints values or formats strings |
 | `qedc spec` | Print compact LLM reference specification |
 
 ### Flags
@@ -702,7 +714,7 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | Range | Category | Key Codes |
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
-| `E02xx` | Parser, Imports & Packages | `E0200`–`E0228` syntax errors; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
+| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
 | `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0322` generic instantiation error; `E0323` C variadic function declared without `...` |
 | `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |

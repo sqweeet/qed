@@ -100,9 +100,9 @@ fn main() -> int {
     let failure = "RUNTIME CONTRACT VIOLATION: precondition 'y >= 0' of 'combine' failed at main.qed:8\n";
     run_checked("checked_clause", source, 1, &format!("0\n1\n{failure}"), &["__combine"]);
 
-    // A nested call must not move ahead of output from an earlier print argument.
+    // All arguments are evaluated before the line is printed.
     let nested = source
         .replace("let x = combine(a[mark(0)], a[mark(1)]);", "println(99, combine(a[0], a[1]));")
         .replace("println(x);", "println(900);");
-    run_checked("checked_nested", &nested, 1, &format!("99 {failure}"), &[]);
+    run_checked("checked_nested", &nested, 1, &failure, &[]);
 }
