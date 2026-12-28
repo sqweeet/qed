@@ -108,6 +108,8 @@ let p: *int = null;              // required when initializing with null
 
 Compound assignments: `=`, `+=`, `-=`, `*=`, `/=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
 
+An assignment evaluates the indices of its target from left to right, then the value, then the path to the object. Every part runs once, also in `get(x).n += 1`. In `b.data[i] = b.grow()` the element goes into the buffer that `grow` left behind, and the bounds check uses its length.
+
 Bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`) require matching `int` or `u8` operands.
 
 ---

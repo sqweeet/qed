@@ -1,0 +1,123 @@
+//! Evaluation order of assignments.
+//!
+//! The indices of the target run first, from left to right, then the value,
+//! then the path to the object, with any call that finds it. Only then are the
+//! bounds checked and the element written, so a value that replaces the buffer
+//! (`b.data[i] = b.grow()`) stores into the new one. Each part runs once, also
+//! in `get(x).n += 1`. Expressing this in the IR keeps the prover, the memory
+//! pass and every backend on the same order.
+use crate::sema::effects::has_effects;
+use crate::sema::ir::*;
+use crate::syntax::ast::{AssignOp, Type};
+
+use super::FnChecker;
+
+impl FnChecker<'_> {
+    /// Moves the indices inside a target path to `setup` when they have
+    /// effects, or when code that runs later could change what they read.
+    pub(super) fn settle_indices(&mut self, mut place: TExpr, later: bool, setup: &mut Vec<TStmt>) -> TExpr {
+        match &mut place.kind {
+            TExprKind::FieldLoad { base, .. }
+            | TExprKind::SlicePtr { slice: base }
+            | TExprKind::Cast { expr: base, .. } => {
+                **base = self.settle_indices(take(base), later, setup);
+            }
+            TExprKind::IndexLoad { base, index, .. } => {
+                let index_runs = has_effects(index);
+                **base = self.settle_indices(take(base), later || index_runs, setup);
+                **index = self.settle_index(take(index), later, setup);
+            }
+            _ => {}
+        }
+        place
+    }
+
+    /// `op=` names its target twice. A target found through a call is looked
+    /// up once, after the right side.
+    pub(super) fn settle_compound(
+        &mut self,
+        place: TExpr,
+        op: AssignOp,
+        rhs: TExpr,
+        setup: &mut Vec<TStmt>,
+    ) -> (TExpr, TExpr) {
+        if op == AssignOp::Assign || !has_effects(&place) {
+            return (place, rhs);
+        }
+        let rhs = if has_effects(&rhs) { self.save(rhs, setup) } else { rhs };
+        (self.save_calls(place, setup), rhs)
+    }
+
+    fn save_calls(&mut self, mut place: TExpr, setup: &mut Vec<TStmt>) -> TExpr {
+        let runs = has_effects(&place);
+        match &mut place.kind {
+            TExprKind::FieldLoad { base, .. }
+            | TExprKind::SlicePtr { slice: base }
+            | TExprKind::Cast { expr: base, .. }
+            | TExprKind::IndexLoad { base, .. } => {
+                **base = self.save_calls(take(base), setup);
+                place
+            }
+            _ if runs => self.save(place, setup),
+            _ => place,
+        }
+    }
+
+    pub(super) fn settle_index(&mut self, index: TExpr, later: bool, setup: &mut Vec<TStmt>) -> TExpr {
+        if has_effects(&index) || later && !reads_only_locals(&index) {
+            self.save(index, setup)
+        } else {
+            index
+        }
+    }
+
+    /// Runs the value before the target path is read.
+    pub(super) fn settle_value(&mut self, mut value: TExpr, ty: &Type, setup: &mut Vec<TStmt>) -> TExpr {
+        if !has_effects(&value) {
+            return value;
+        }
+        value.ty = ty.clone();
+        self.save(value, setup)
+    }
+
+    /// True if no memory is read to find the object: a local, or a value
+    /// struct nested in one.
+    pub(super) fn has_fixed_address(&self, place: &TExpr) -> bool {
+        match &place.kind {
+            TExprKind::LoadLocal(_) => true,
+            TExprKind::FieldLoad { base, field_ty, .. } => {
+                field_ty.is_value_aggregate(self.struct_layouts) && self.has_fixed_address(base)
+            }
+            _ => false,
+        }
+    }
+
+    fn save(&mut self, value: TExpr, setup: &mut Vec<TStmt>) -> TExpr {
+        let (ty, span) = (value.ty.clone(), value.span);
+        let slot = self.alloc_anon_slot("__assign", ty.clone());
+        setup.push(TStmt::StoreLocal { slot, value, span });
+        TExpr { kind: TExprKind::LoadLocal(slot), ty, span }
+    }
+}
+
+pub(super) fn after_setup(mut setup: Vec<TStmt>, store: TStmt) -> TStmt {
+    if setup.is_empty() {
+        return store;
+    }
+    setup.push(store);
+    TStmt::Block(setup)
+}
+
+fn take(e: &mut TExpr) -> TExpr {
+    let empty = TExpr { kind: TExprKind::NullLit, ty: Type::Null, span: e.span };
+    std::mem::replace(e, empty)
+}
+
+fn reads_only_locals(e: &TExpr) -> bool {
+    match &e.kind {
+        TExprKind::IntLit(_) | TExprKind::LoadLocal(_) | TExprKind::BoolLit(_) | TExprKind::FloatLit(_) => true,
+        TExprKind::Unary { expr, .. } | TExprKind::Cast { expr, .. } => reads_only_locals(expr),
+        TExprKind::Binary { lhs, rhs, .. } => reads_only_locals(lhs) && reads_only_locals(rhs),
+        _ => false,
+    }
+}

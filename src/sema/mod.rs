@@ -1,5 +1,6 @@
 pub(crate) mod checker;
 pub(crate) mod collect;
+pub mod effects;
 pub mod ir;
 pub(crate) mod mono;
 pub(crate) mod types;

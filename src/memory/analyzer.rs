@@ -222,6 +222,12 @@ impl<'a> FnMemAnalyzer<'a> {
             // Invalidate any surviving aliases that borrowed from owners declared in this exited scope
             let popped_depth = depth;
             for i in 0..self.slot_states.len() {
+                // A borrow held by a variable of this scope ends with it.
+                if self.slot_decl_depth[i] == Some(popped_depth)
+                    && matches!(self.slot_states[i], SlotState::BorrowedFrom { .. } | SlotState::BorrowedElem { .. })
+                {
+                    self.slot_states[i] = SlotState::Unowned;
+                }
                 let owner_opt = match self.slot_states[i] {
                     SlotState::BorrowedFrom { owner } | SlotState::BorrowedElem { owner } => {
                         Some(owner)

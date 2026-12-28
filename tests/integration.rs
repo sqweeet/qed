@@ -5416,3 +5416,6 @@ mod solver_stability;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "integration/terminal_images.rs"]
 mod terminal_images;
+
+#[path = "integration/backend_audit.rs"]
+mod backend_audit;
