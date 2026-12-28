@@ -94,7 +94,8 @@ src/
 │   ├── symbols.rs             # Скрытие внутренних имён функций (`Lfn_<hex>`) + затирание стека
 │   └── flatten.rs             # Control Flow Flattening (диспетчер, decoy-блоки, перемешивание)
 └── backend/
-    ├── mod.rs                 # Target, Codegen (выбор C или asm), emit_asm, scratch-слоты структур
+    ├── mod.rs                 # Target, Codegen (выбор C или asm), emit_asm
+    ├── frame.rs               # Общее для asm: scratch-слоты структур, вид результата вызова
     ├── toolchain.rs           # Имя и флаги C-компилятора для каждой платформы
     ├── link.rs                # LinkJob: сборка сгенерированного кода и нативных файлов в бинарник, dSYM
     ├── output.rs              # Проверка путей, временные файлы с атомарной публикацией

@@ -1,5 +1,5 @@
 use crate::opt::regalloc::expr_is_leaf;
-use crate::sema::ir::{TExpr, TExprKind, TStmt};
+use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
 
 use super::Codegen;
@@ -72,32 +72,20 @@ impl Codegen {
                     }
                 }
             } else if lhs.ty == Type::Float {
-                let jcc = match (op, branch_if_true) {
-                    (BinOp::Eq, true) | (BinOp::Neq, false) => Some("je"),
-                    (BinOp::Neq, true) | (BinOp::Eq, false) => Some("jne"),
-                    (BinOp::Lt, true) => Some("jb"),
-                    (BinOp::Lt, false) => Some("jae"),
-                    (BinOp::Lte, true) => Some("jbe"),
-                    (BinOp::Lte, false) => Some("ja"),
-                    (BinOp::Gt, true) => Some("ja"),
-                    (BinOp::Gt, false) => Some("jbe"),
-                    (BinOp::Gte, true) => Some("jae"),
-                    (BinOp::Gte, false) => Some("jb"),
-                    _ => None,
-                };
-                if let Some(jcc) = jcc {
-                    if self.is_simple_flt_expr(rhs) {
-                        let lreg = if matches!(lhs.kind, TExprKind::LoadLocal(_)) {
-                            self.resolve_simple_flt(lhs, "xmm0").unwrap()
-                        } else {
-                            self.emit_expr(lhs, slot_types);
-                            "xmm0".to_string()
-                        };
-                        let rreg = self.resolve_simple_flt(rhs, "xmm1").unwrap();
-                        self.ins(&format!("ucomisd {}, {}", lreg, rreg));
-                        self.ins(&format!("{} {}", jcc, target_lbl));
-                        return;
-                    }
+                let is_comparison = matches!(
+                    op,
+                    BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte
+                );
+                if is_comparison && self.is_simple_flt_expr(rhs) {
+                    let lreg = if matches!(lhs.kind, TExprKind::LoadLocal(_)) {
+                        self.resolve_simple_flt(lhs, "xmm0").unwrap()
+                    } else {
+                        self.emit_expr(lhs, slot_types);
+                        "xmm0".to_string()
+                    };
+                    let rreg = self.resolve_simple_flt(rhs, "xmm1").unwrap();
+                    self.emit_float_branch(*op, &lreg, &rreg, branch_if_true, target_lbl);
+                    return;
                 }
             }
         }
@@ -121,6 +109,41 @@ impl Codegen {
             if branch_if_true { "jnz" } else { "jz" },
             target_lbl
         ));
+    }
+
+    /// `ucomisd` sets ZF, PF and CF for NaN. "Less" therefore swaps the
+    /// operands to test "above", and equality also looks at the parity flag.
+    fn emit_float_branch(&mut self, op: BinOp, l: &str, r: &str, branch_if_true: bool, target: &str) {
+        let (a, b, yes, no) = match op {
+            BinOp::Lt => (r, l, "ja", "jbe"),
+            BinOp::Lte => (r, l, "jae", "jb"),
+            BinOp::Gt => (l, r, "ja", "jbe"),
+            BinOp::Gte => (l, r, "jae", "jb"),
+            _ => (l, r, "je", "jne"),
+        };
+        self.ins(&format!("ucomisd {}, {}", a, b));
+        match op {
+            BinOp::Eq | BinOp::Neq if (op == BinOp::Eq) == branch_if_true => {
+                let skip = self.next_label("unordered");
+                self.ins(&format!("jp {}", skip));
+                self.ins(&format!("{} {}", yes, target));
+                self.line(&format!("{}:", skip));
+            }
+            BinOp::Eq | BinOp::Neq => {
+                self.ins(&format!("jp {}", target));
+                self.ins(&format!("{} {}", no, target));
+            }
+            _ => self.ins(&format!("{} {}", if branch_if_true { yes } else { no }, target)),
+        }
+    }
+
+    fn emit_ensures(&mut self, ensures: &[TContract], slot_types: &[Type]) {
+        for ens in ensures {
+            let ok_lbl = self.next_label("ens_ok");
+            self.emit_branch_if_true(&ens.expr, &ok_lbl, slot_types);
+            self.emit_trap_with_message(&format!("postcondition '{}' failed", ens.raw_text));
+            self.line(&format!("{}:", ok_lbl));
+        }
     }
 
     pub(super) fn emit_branch_if_false(
@@ -580,20 +603,18 @@ impl Codegen {
                     if let Some(expr) = value {
                         self.emit_expr(expr, slot_types);
                         self.ins("mov r10, rax");
+                        let size = self.current_return_type.size_bytes_with(&self.layouts);
+                        if let Some(rslot) = self.current_result_slot.filter(|_| !runtime_ensures.is_empty()) {
+                            // The conditions read `result` from its own slot.
+                            self.emit_struct_slot_addr(rslot, "r11");
+                            self.emit_copy_bytes_with("r11", "r10", size, "rax");
+                            self.emit_ensures(runtime_ensures, slot_types);
+                            self.emit_struct_slot_addr(rslot, "r10");
+                        }
                         self.emit_hidden_ret_addr("r11");
                         self.ins("mov r11, qword ptr [r11]");
-                        let size = self.current_return_type.size_bytes_with(&self.layouts);
                         self.emit_copy_bytes_with("r11", "r10", size, "rax");
                         self.ins("mov rax, r11");
-                    }
-                    for ens in runtime_ensures {
-                        let ok_lbl = self.next_label("ens_ok");
-                        self.emit_branch_if_true(&ens.expr, &ok_lbl, slot_types);
-                        self.emit_trap_with_message(&format!(
-                            "postcondition '{}' failed",
-                            ens.raw_text
-                        ));
-                        self.line(&format!("{}:", ok_lbl));
                     }
                     if self.cur_leaf_no_frame {
                         self.ins("ret");
@@ -613,15 +634,7 @@ impl Codegen {
                             } else {
                                 self.emit_store_local_int(rslot, "rax");
                             }
-                            for ens in runtime_ensures {
-                                let ok_lbl = self.next_label("ens_ok");
-                                self.emit_branch_if_true(&ens.expr, &ok_lbl, slot_types);
-                                self.emit_trap_with_message(&format!(
-                                    "postcondition '{}' failed",
-                                    ens.raw_text
-                                ));
-                                self.line(&format!("{}:", ok_lbl));
-                            }
+                            self.emit_ensures(runtime_ensures, slot_types);
                             if is_flt {
                                 self.emit_load_local_flt(rslot, "xmm0");
                             } else {
@@ -630,15 +643,7 @@ impl Codegen {
                         }
                     }
                 } else {
-                    for ens in runtime_ensures {
-                        let ok_lbl = self.next_label("ens_ok");
-                        self.emit_branch_if_true(&ens.expr, &ok_lbl, slot_types);
-                        self.emit_trap_with_message(&format!(
-                            "postcondition '{}' failed",
-                            ens.raw_text
-                        ));
-                        self.line(&format!("{}:", ok_lbl));
-                    }
+                    self.emit_ensures(runtime_ensures, slot_types);
                     self.ins("xor eax, eax");
                 }
                 if self.cur_leaf_no_frame {

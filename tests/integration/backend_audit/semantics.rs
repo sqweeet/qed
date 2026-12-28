@@ -124,3 +124,46 @@ fn huge_expressions_and_long_chains_compile() {
         assert_eq!(actual, (0, format!("{expected} 398 -1\n")), "{mode}");
     }
 }
+
+#[test]
+fn struct_arguments_keep_the_value_they_had() {
+    check_all("struct_args", r#"
+struct P { x: int; y: int; }
+struct B { p: P; n: int; }
+fn three(a: P, b: P, k: int) -> int { return a.x * 1000 + a.y * 100 + b.x * 10 + b.y + k; }
+fn set(b: *B, v: int) -> int { b.p = P { x: v, y: v }; return 0; }
+fn wipe(a: P[]) -> P { if a.len > 0 { a[0] = P { x: 9, y: 9 }; } return P { x: 3, y: 4 }; }
+fn sum(a: int, b: int) -> int { return a + b; }
+fn main() {
+    let b = new B { p: P { x: 1, y: 2 }, n: 0 };
+    let ps = [P { x: 5, y: 6 }];
+    println(three(b.p, b.p, set(b, 7)), b.p.x);
+    println(three(ps[0], wipe(ps), 0), ps[0].x);
+    let q = P { x: 1, y: 2 };
+    println(three(q, P { x: q.y, y: q.x }, set(b, 8)), b.p.x);
+    let f = sum;
+    println(f(wipe(ps).x, wipe(ps).y));
+}
+"#, "1212 7\n5634 9\n1221 8\n7\n");
+}
+
+#[test]
+fn postconditions_see_struct_results() {
+    let source = r#"
+struct P { x: int; y: int; }
+fn mk(a: int, b: int) -> P ensures result.x * result.x != 144 { return P { x: a * b, y: b }; }
+fn main() {
+    let p = mk(3, 5);
+    println(p.x, p.y);
+    println(mk(3, 4).x);
+}
+"#;
+    let dir = TestDir(temp_test_dir("struct_ensures"));
+    fs::write(dir.0.join("main.qed"), source).unwrap();
+    for (mode, opts) in modes() {
+        let (code, out) = compile_and_run(&dir.0, "main.qed", opts);
+        assert_ne!(code, 0, "{mode}: {out}");
+        assert!(out.starts_with("15 5\n") && out.contains("postcondition"), "{mode}: {out}");
+        assert!(!out.contains("\n12"), "{mode}: {out}");
+    }
+}

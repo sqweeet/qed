@@ -7,6 +7,7 @@ mod stmt;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+use crate::backend::frame::{call_sigs, collect_struct_scratch, CallSig};
 use crate::opt::regalloc::{plan_x86_64, RegPlan, SlotLoc};
 use crate::sema::ir::{CheckedProgram, StructLayout, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
@@ -48,6 +49,7 @@ pub fn emit_x86_64_linux(program: &CheckedProgram, test_mode: bool, opt_enabled:
         uses_bool_strs: false,
         uses_arena: false,
         layouts: program.struct_layouts.clone(),
+        call_sigs: call_sigs(program),
         cur_struct_slot_rels: Vec::new(),
         cur_expr_scratch: HashMap::new(),
         cur_extra_base: 0,
@@ -111,6 +113,7 @@ pub(super) struct Codegen {
     pub(super) uses_bool_strs: bool,
     pub(super) uses_arena: bool,
     pub(super) layouts: HashMap<String, StructLayout>,
+    call_sigs: HashMap<String, CallSig>,
     pub(super) cur_struct_slot_rels: Vec<Option<usize>>,
     pub(super) cur_expr_scratch: HashMap<usize, (usize, usize)>,
     pub(super) cur_extra_base: i64,
@@ -361,7 +364,7 @@ impl Codegen {
             None
         };
         let (scratch_map, extra_total) =
-            crate::backend::collect_struct_scratch(func, &self.layouts, cursor);
+            collect_struct_scratch(func, &self.layouts, &self.call_sigs, cursor);
         let total_below_rbp = saved_count * 8 + raw_spill_bytes + extra_total;
         let aligned_total = ((total_below_rbp + 15) / 16) * 16;
         let sub_rsp_bytes = aligned_total - saved_count * 8;

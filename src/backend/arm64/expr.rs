@@ -1,3 +1,4 @@
+use crate::backend::frame::ReturnFix;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
 
@@ -104,11 +105,12 @@ impl Codegen {
             }
             TExprKind::Call {
                 target_sym,
+                callee_key,
                 args,
-                ret_is_i32,
                 runtime_requires,
                 ..
             } => {
+                let ret = self.call_sigs.get(callee_key).map_or(ReturnFix::Full, |sig| sig.ret);
                 let sret_rel = if expr.ty.is_value_aggregate(&self.layouts) {
                     self.cur_expr_scratch
                         .get(&(expr as *const TExpr as usize))
@@ -119,10 +121,9 @@ impl Codegen {
                 self.emit_call(
                     target_sym,
                     args,
-                    *ret_is_i32,
+                    ret,
                     runtime_requires,
                     slot_types,
-                    &expr.ty,
                     sret_rel,
                 );
                 if expr.ty.is_value_aggregate(&self.layouts) {
@@ -575,14 +576,39 @@ impl Codegen {
         }
     }
 
+    /// Extends a narrow C result to a QED value.
+    fn emit_return_fix(&mut self, ret: ReturnFix) {
+        match ret {
+            ReturnFix::Full => {}
+            ReturnFix::Int32 => self.ins("sxtw x0, w0"),
+            ReturnFix::Byte => self.ins("and w0, w0, #0xff"),
+            ReturnFix::Bool => {
+                self.ins("tst w0, #0xff");
+                self.ins("cset x0, ne");
+            }
+        }
+    }
+
+    /// Evaluates one argument. A struct that a later argument may change is
+    /// copied now; the callee only copies it on entry.
+    fn emit_arg(&mut self, arg: &TExpr, slot_types: &[Type]) {
+        self.emit_expr(arg, slot_types);
+        let is_result = matches!(arg.kind, TExprKind::NewStruct { .. } | TExprKind::Call { .. });
+        let scratch = self.cur_expr_scratch.get(&(arg as *const TExpr as usize)).copied();
+        if let Some((_, size)) = scratch.filter(|_| !is_result) {
+            self.emit_expr_scratch_addr(arg, "x1");
+            self.emit_copy_bytes("x1", "x0", size);
+            self.ins("mov x0, x1");
+        }
+    }
+
     fn emit_call(
         &mut self,
         target_sym: &str,
         args: &[TExpr],
-        ret_is_i32: bool,
+        ret: ReturnFix,
         runtime_requires: &[(TExpr, String)],
         slot_types: &[Type],
-        _ret_ty: &Type,
         sret_rel: Option<usize>,
     ) {
         for (req_expr, msg) in runtime_requires {
@@ -596,9 +622,7 @@ impl Codegen {
 
         if !force_general && args.is_empty() {
             self.ins(&format!("bl {}", target_sym));
-            if ret_is_i32 {
-                self.ins("sxtw x0, w0");
-            }
+            self.emit_return_fix(ret);
             return;
         }
 
@@ -606,9 +630,7 @@ impl Codegen {
         if !force_general && args.len() == 1 {
             self.emit_expr(&args[0], slot_types);
             self.ins(&format!("bl {}", target_sym));
-            if ret_is_i32 {
-                self.ins("sxtw x0, w0");
-            }
+            self.emit_return_fix(ret);
             return;
         }
 
@@ -632,16 +654,14 @@ impl Codegen {
                 }
             }
             self.ins(&format!("bl {}", target_sym));
-            if ret_is_i32 {
-                self.ins("sxtw x0, w0");
-            }
+            self.emit_return_fix(ret);
             return;
         }
 
         let mut reg_plan = Vec::with_capacity(args.len());
         let (mut int_idx, mut flt_idx) = if sret_rel.is_some() { (1usize, 0usize) } else { (0usize, 0usize) };
         for arg in args {
-            self.emit_expr(arg, slot_types);
+            self.emit_arg(arg, slot_types);
             if arg.ty == Type::Float {
                 self.ins("str d0, [sp, #-16]!");
                 reg_plan.push((true, flt_idx));
@@ -664,9 +684,7 @@ impl Codegen {
             self.emit_frame_addr("x0", off);
         }
         self.ins(&format!("bl {}", target_sym));
-        if ret_is_i32 {
-            self.ins("sxtw x0, w0");
-        }
+        self.emit_return_fix(ret);
     }
 
     fn emit_call_indirect(&mut self, callee: &TExpr, args: &[TExpr], slot_types: &[Type]) {

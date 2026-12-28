@@ -3,6 +3,8 @@ use qed::backend::Codegen;
 
 #[path = "backend_audit/driver.rs"]
 mod driver;
+#[path = "backend_audit/ffi.rs"]
+mod ffi;
 #[path = "backend_audit/native.rs"]
 mod native;
 #[path = "backend_audit/semantics.rs"]

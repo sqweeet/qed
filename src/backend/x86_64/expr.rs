@@ -1,3 +1,4 @@
+use crate::backend::frame::ReturnFix;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
 
@@ -70,9 +71,9 @@ impl Codegen {
                 self.emit_expr(inner, slot_types);
                 match (from_ty, to_ty) {
                     (Type::Int | Type::U8, Type::Float) => self.ins("cvtsi2sd xmm0, rax"),
-                    (Type::Float, Type::Int) => self.ins("cvttsd2si rax, xmm0"),
+                    (Type::Float, Type::Int) => self.emit_float_to_int(),
                     (Type::Float, Type::U8) => {
-                        self.ins("cvttsd2si rax, xmm0");
+                        self.emit_float_to_int();
                         self.ins("and rax, 255");
                     }
                     (_, Type::U8) => self.ins("and rax, 255"),
@@ -106,11 +107,12 @@ impl Codegen {
             }
             TExprKind::Call {
                 target_sym,
+                callee_key,
                 args,
-                ret_is_i32,
                 runtime_requires,
                 ..
             } => {
+                let ret = self.call_sigs.get(callee_key).map_or(ReturnFix::Full, |sig| sig.ret);
                 let sret_rel = if expr.ty.is_value_aggregate(&self.layouts) {
                     self.cur_expr_scratch
                         .get(&(expr as *const TExpr as usize))
@@ -121,10 +123,9 @@ impl Codegen {
                 self.emit_call(
                     target_sym,
                     args,
-                    *ret_is_i32,
+                    ret,
                     runtime_requires,
                     slot_types,
-                    &expr.ty,
                     sret_rel,
                 );
                 if expr.ty.is_value_aggregate(&self.layouts) {
@@ -585,7 +586,7 @@ impl Codegen {
     /// `[rsp + overflow_bytes + 16 * (n - 1 - i)]` after overflow reservation.
     fn emit_sysv_stage_args(&mut self, args: &[TExpr], slot_types: &[Type]) {
         for arg in args {
-            self.emit_expr(arg, slot_types);
+            self.emit_arg(arg, slot_types);
             self.ins("sub rsp, 16");
             if arg.ty == Type::Float {
                 self.ins("movsd qword ptr [rsp], xmm0");
@@ -623,14 +624,41 @@ impl Codegen {
         }
     }
 
+    /// Extends a narrow C result to a QED value.
+    fn emit_return_fix(&mut self, ret: ReturnFix) {
+        match ret {
+            ReturnFix::Full => {}
+            ReturnFix::Int32 => self.ins("movsxd rax, eax"),
+            ReturnFix::Byte => self.ins("movzx eax, al"),
+            ReturnFix::Bool => {
+                self.ins("test al, al");
+                self.ins("setne al");
+                self.ins("movzx eax, al");
+            }
+        }
+    }
+
+    /// Evaluates one argument. A struct that a later argument may change is
+    /// copied now; the callee only copies it on entry.
+    fn emit_arg(&mut self, arg: &TExpr, slot_types: &[Type]) {
+        self.emit_expr(arg, slot_types);
+        let is_result = matches!(arg.kind, TExprKind::NewStruct { .. } | TExprKind::Call { .. });
+        let scratch = self.cur_expr_scratch.get(&(arg as *const TExpr as usize)).copied();
+        if let Some((_, size)) = scratch.filter(|_| !is_result) {
+            self.ins("mov r10, rax");
+            self.emit_expr_scratch_addr(arg, "r11");
+            self.emit_copy_bytes_with("r11", "r10", size, "rax");
+            self.ins("mov rax, r11");
+        }
+    }
+
     fn emit_call(
         &mut self,
         target_sym: &str,
         args: &[TExpr],
-        ret_is_i32: bool,
+        ret: ReturnFix,
         runtime_requires: &[(TExpr, String)],
         slot_types: &[Type],
-        _ret_ty: &Type,
         sret_rel: Option<usize>,
     ) {
         for (req_expr, msg) in runtime_requires {
@@ -647,9 +675,7 @@ impl Codegen {
 
         if !force_general && args.is_empty() {
             self.emit_call_target(target_sym);
-            if ret_is_i32 {
-                self.ins("movsxd rax, eax");
-            }
+            self.emit_return_fix(ret);
             return;
         }
 
@@ -659,9 +685,7 @@ impl Codegen {
                 self.ins("mov rdi, rax");
             }
             self.emit_call_target(target_sym);
-            if ret_is_i32 {
-                self.ins("movsxd rax, eax");
-            }
+            self.emit_return_fix(ret);
             return;
         }
 
@@ -690,9 +714,7 @@ impl Codegen {
                 }
             }
             self.emit_call_target(target_sym);
-            if ret_is_i32 {
-                self.ins("movsxd rax, eax");
-            }
+            self.emit_return_fix(ret);
             return;
         }
 
@@ -720,9 +742,7 @@ impl Codegen {
         if total_bytes > 0 {
             self.ins(&format!("add rsp, {}", total_bytes));
         }
-        if ret_is_i32 {
-            self.ins("movsxd rax, eax");
-        }
+        self.emit_return_fix(ret);
     }
 
     fn emit_call_indirect(
@@ -762,19 +782,55 @@ impl Codegen {
         }
     }
 
+    /// Compares into rax. `lhs` is a temporary and may be overwritten.
+    /// `ucomisd` reports NaN as equal and as below, so those tests use the
+    /// mask forms, which are false for NaN.
+    fn emit_float_cmp(&mut self, op: BinOp, lhs: &str, rhs: &str) {
+        let mask = match op {
+            BinOp::Eq => "cmpeqsd",
+            BinOp::Neq => "cmpneqsd",
+            BinOp::Lt => "cmpltsd",
+            BinOp::Lte => "cmplesd",
+            BinOp::Gt | BinOp::Gte => {
+                self.ins(&format!("ucomisd {}, {}", lhs, rhs));
+                self.ins(if op == BinOp::Gt { "seta al" } else { "setae al" });
+                self.ins("movzx rax, al");
+                return;
+            }
+            _ => unreachable!("not a comparison"),
+        };
+        self.ins(&format!("{} {}, {}", mask, lhs, rhs));
+        self.ins(&format!("movq rax, {}", lhs));
+        self.ins("and rax, 1");
+    }
+
+    /// `cvttsd2si` answers MIN for everything it cannot represent. Values
+    /// above the range must become MAX and NaN must become 0, as on ARM.
+    fn emit_float_to_int(&mut self) {
+        let done = self.next_label("f2i_done");
+        self.ins("cvttsd2si rax, xmm0");
+        self.ins("movabs rcx, -9223372036854775808");
+        self.ins("cmp rax, rcx");
+        self.ins(&format!("jne {}", done));
+        self.ins("xorpd xmm1, xmm1");
+        self.ins("xor ecx, ecx");
+        self.ins("ucomisd xmm0, xmm1");
+        // Negative: keep MIN. Positive: MAX. NaN sets the parity flag.
+        self.ins("seta cl");
+        self.ins("sub rax, rcx");
+        self.ins("ucomisd xmm0, xmm0");
+        self.ins("mov ecx, 0");
+        self.ins("cmovp rax, rcx");
+        self.line(&format!("{}:", done));
+    }
+
     fn emit_float_op_xmm0(&mut self, op: BinOp, rhs_xmm: &str) {
         match op {
             BinOp::Add => self.ins(&format!("addsd xmm0, {}", rhs_xmm)),
             BinOp::Sub => self.ins(&format!("subsd xmm0, {}", rhs_xmm)),
             BinOp::Mul => self.ins(&format!("mulsd xmm0, {}", rhs_xmm)),
             BinOp::Div => self.ins(&format!("divsd xmm0, {}", rhs_xmm)),
-            BinOp::Eq => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("sete al"); self.ins("movzx rax, al"); }
-            BinOp::Neq => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("setne al"); self.ins("movzx rax, al"); }
-            BinOp::Lt => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("setb al"); self.ins("movzx rax, al"); }
-            BinOp::Lte => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("setbe al"); self.ins("movzx rax, al"); }
-            BinOp::Gt => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("seta al"); self.ins("movzx rax, al"); }
-            BinOp::Gte => { self.ins(&format!("ucomisd xmm0, {}", rhs_xmm)); self.ins("setae al"); self.ins("movzx rax, al"); }
-            _ => unreachable!(),
+            _ => self.emit_float_cmp(op, "xmm0", rhs_xmm),
         }
     }
 
@@ -825,13 +881,7 @@ impl Codegen {
                         BinOp::Mul => { self.ins("mulsd xmm0, xmm1"); }
                         BinOp::Sub => { self.ins("subsd xmm1, xmm0"); self.ins("movapd xmm0, xmm1"); }
                         BinOp::Div => { self.ins("divsd xmm1, xmm0"); self.ins("movapd xmm0, xmm1"); }
-                        BinOp::Eq => { self.ins("ucomisd xmm1, xmm0"); self.ins("sete al"); self.ins("movzx rax, al"); }
-                        BinOp::Neq => { self.ins("ucomisd xmm1, xmm0"); self.ins("setne al"); self.ins("movzx rax, al"); }
-                        BinOp::Lt => { self.ins("ucomisd xmm1, xmm0"); self.ins("setb al"); self.ins("movzx rax, al"); }
-                        BinOp::Lte => { self.ins("ucomisd xmm1, xmm0"); self.ins("setbe al"); self.ins("movzx rax, al"); }
-                        BinOp::Gt => { self.ins("ucomisd xmm1, xmm0"); self.ins("seta al"); self.ins("movzx rax, al"); }
-                        BinOp::Gte => { self.ins("ucomisd xmm1, xmm0"); self.ins("setae al"); self.ins("movzx rax, al"); }
-                        _ => unreachable!(),
+                        _ => self.emit_float_cmp(op, "xmm1", "xmm0"),
                     }
                     return;
                 }
@@ -848,13 +898,7 @@ impl Codegen {
                 BinOp::Sub => { self.ins("subsd xmm1, xmm0"); self.ins("movapd xmm0, xmm1"); }
                 BinOp::Mul => { self.ins("mulsd xmm1, xmm0"); self.ins("movapd xmm0, xmm1"); }
                 BinOp::Div => { self.ins("divsd xmm1, xmm0"); self.ins("movapd xmm0, xmm1"); }
-                BinOp::Eq => { self.ins("ucomisd xmm1, xmm0"); self.ins("sete al"); self.ins("movzx rax, al"); }
-                BinOp::Neq => { self.ins("ucomisd xmm1, xmm0"); self.ins("setne al"); self.ins("movzx rax, al"); }
-                BinOp::Lt => { self.ins("ucomisd xmm1, xmm0"); self.ins("setb al"); self.ins("movzx rax, al"); }
-                BinOp::Lte => { self.ins("ucomisd xmm1, xmm0"); self.ins("setbe al"); self.ins("movzx rax, al"); }
-                BinOp::Gt => { self.ins("ucomisd xmm1, xmm0"); self.ins("seta al"); self.ins("movzx rax, al"); }
-                BinOp::Gte => { self.ins("ucomisd xmm1, xmm0"); self.ins("setae al"); self.ins("movzx rax, al"); }
-                _ => unreachable!(),
+                _ => self.emit_float_cmp(op, "xmm1", "xmm0"),
             }
             return;
         }

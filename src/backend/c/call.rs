@@ -43,7 +43,9 @@ impl CGen<'_> {
             }
             None => func_name(target_sym),
         };
-        self.call_result(&format!("{name}({})", vals.join(", ")), ty)
+        let narrow = matches!(ty, Type::Bool | Type::U8) && sig.is_some_and(|f| f.is_extern);
+        let cast = if narrow { "(u8)" } else { "" };
+        self.call_result(&format!("{cast}{name}({})", vals.join(", ")), ty)
     }
 
     pub(super) fn call_indirect(&mut self, callee: &TExpr, args: &[TExpr], ty: &Type) -> Val {
@@ -71,11 +73,11 @@ impl CGen<'_> {
     /// QED prototypes never clash with C builtins or with each other.
     pub(super) fn extern_name(&mut self, f: &TFuncRef) -> String {
         let sym = f.target_sym.strip_prefix('_').unwrap_or(&f.target_sym);
-        // C may return any nonzero byte pattern through a narrow type; the
-        // caller compares it, so a bool travels as the byte it is.
+        // The ABIs disagree on who clears the bits above a narrow result.
+        // Reading the whole register and masking it is right for all of them.
         let ret = match f.return_type {
             _ if f.ret_is_i32 => "int".into(),
-            Type::Bool => "u8".into(),
+            Type::Bool | Type::U8 => "unsigned".into(),
             _ => self.ctype(&f.return_type),
         };
         let params = self.param_list(&f.param_types);
