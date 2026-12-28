@@ -20,7 +20,6 @@ fn bad(name: &str, body: &str, parts: &[&str]) {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn string_payloads_are_owned() {
     good(
         "result_text",
@@ -53,7 +52,6 @@ fn string_payloads_are_owned() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn pointer_payloads_are_owned_or_borrowed() {
     good(
         "find",
@@ -109,7 +107,6 @@ fn pointer_payloads_are_owned_or_borrowed() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn payloads_do_not_outlive_their_owner() {
     bad(
         "found_then_cleared",
@@ -142,7 +139,6 @@ fn payloads_do_not_outlive_their_owner() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn arenas_free_only_their_own_memory() {
     good(
         "arena_values",

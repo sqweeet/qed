@@ -2499,22 +2499,23 @@ fn main() -> int {
     assert_eq!(c2, 0);
     assert_eq!(out2, "tok_0 true bcd! HIGH\n");
 
-    // Storing a static string literal into an `own str` field must fail with E0406!
+    // An `own str` field gets a copy of a literal, so freeing it is safe.
     fs::write(
-        dir.join("bad_own_str.qed"),
+        dir.join("own_literal.qed"),
         r#"
 struct Tok { own text: str; }
 fn main() -> int {
     let t = new Tok { text: "static_lit" };
+    println(t.text);
+    t.text = "other";
     println(t.text);
     return 0;
 }
 "#,
     )
     .unwrap();
-    let err = qed::verify_file(&dir.join("bad_own_str.qed"), VerifyMode::Hybrid, true)
-        .expect_err("static literal in own str field must fail with E0406");
-    assert_eq!(err.code, "E0406");
+    let (code, out) = compile_and_run(&dir, "own_literal.qed", BuildOptions::default());
+    assert_eq!((code, out.as_str()), (0, "static_lit\nother\n"));
 
     let _ = fs::remove_dir_all(&dir);
 }

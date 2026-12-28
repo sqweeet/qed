@@ -1,0 +1,211 @@
+//! Scopes: who is dropped where, and temporaries that live until the end of
+//! a statement.
+
+use std::rc::Rc;
+use std::slice::SliceIndex;
+
+use crate::diagnostics::{CompileError, Span};
+use crate::sema::ir::{TExpr, TStmt};
+
+use super::super::build::store;
+use super::super::value::{Cause, Dead, Loan, Owns, Reach, Root, Val};
+use super::super::state::Except;
+use super::{Analyzer, Res};
+
+/// Something to do when a scope ends, in reverse order of appearance.
+#[derive(Clone, Copy)]
+pub(super) enum Exit<'a> {
+    Leave(usize),
+    Run(&'a TStmt),
+    EndArena(usize),
+}
+
+pub(super) struct Scope<'a> {
+    pub exits: Vec<Exit<'a>>,
+    pub is_loop_body: bool,
+}
+
+impl<'a> Analyzer<'a> {
+    pub(super) fn open_scope(&mut self, is_loop_body: bool) {
+        self.scopes.push(Scope { exits: Vec::new(), is_loop_body });
+    }
+
+    pub(super) fn close_scope(&mut self, out: &mut Vec<TStmt>) -> Result<(), CompileError> {
+        if self.state.live {
+            self.leave(self.scopes.len() - 1, out)?;
+        }
+        let depth = self.scopes.len() - 1;
+        self.scopes.pop();
+        self.declared.retain(|_, at| *at < depth);
+        Ok(())
+    }
+
+    /// Lowers a nested block in a scope of its own.
+    pub(super) fn block(&mut self, body: &'a [TStmt]) -> Result<Vec<TStmt>, CompileError> {
+        let mut out = Vec::new();
+        self.open_scope(false);
+        self.statements(body, &mut out)?;
+        self.close_scope(&mut out)?;
+        Ok(out)
+    }
+
+    /// Emits the cleanups of all scopes from the innermost down to `depth`.
+    pub(super) fn run_exits(&mut self, depth: usize, out: &mut Vec<TStmt>) -> Result<(), CompileError> {
+        for level in (depth..self.scopes.len()).rev() {
+            self.run_scope_exits(level, .., out)?;
+        }
+        Ok(())
+    }
+
+    /// Emits some cleanups of one scope.
+    pub(super) fn run_scope_exits(
+        &mut self,
+        level: usize,
+        range: impl SliceIndex<[Exit<'a>], Output = [Exit<'a>]>,
+        out: &mut Vec<TStmt>,
+    ) -> Result<(), CompileError> {
+        for exit in self.scopes[level].exits[range].to_vec().into_iter().rev() {
+            match exit {
+                Exit::Leave(slot) => {
+                    if self.state.slot(slot).is_owned() {
+                        self.drop_owner(slot, out);
+                    }
+                }
+                Exit::Run(deferred) => self.statement(deferred, out)?,
+                Exit::EndArena(slot) => {
+                    out.push(TStmt::ArenaDestroy { arena_slot: slot, zeroize: self.ctx.zeroize });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs the cleanups and forgets the slots of the scopes that end.
+    pub(super) fn leave(&mut self, depth: usize, out: &mut Vec<TStmt>) -> Result<(), CompileError> {
+        if self.scopes[depth..].iter().all(|s| s.exits.is_empty()) {
+            return Ok(());
+        }
+        self.run_exits(depth, out)?;
+        let borrowed = self.state.borrowed_slots();
+        for level in depth..self.scopes.len() {
+            for exit in self.scopes[level].exits.clone() {
+                let (slot, cause) = match exit {
+                    Exit::Leave(slot) => (slot, Cause::LeftScope),
+                    Exit::EndArena(slot) => (slot, Cause::ArenaEnded),
+                    Exit::Run(_) => continue,
+                };
+                if borrowed.contains(&slot) {
+                    self.end_root(slot, cause, Span::dummy());
+                }
+                self.state.set(slot, Val::none());
+            }
+        }
+        Ok(())
+    }
+
+    /// All borrows from `slot` end: its value moved, was freed, or went away.
+    pub(super) fn end_root(&mut self, slot: usize, cause: Cause, span: Span) {
+        let root = Root::Slot(slot);
+        let dead = Rc::new(Dead { owner: self.root_name(root), cause, span });
+        self.end_loans(&|l| l.root == root && l.reach != Reach::Via, &dead, Except::default());
+        self.state.unroot(root);
+    }
+
+    pub(super) fn end_loans(&mut self, ends: &dyn Fn(&Loan) -> bool, dead: &Rc<Dead>, except: Except) {
+        self.state.end_loans(ends, dead, except);
+        for val in &mut self.pending {
+            let spare = except.id != 0 && except.id == val.id;
+            super::super::state::end_loans_of(val, ends, dead, spare);
+        }
+    }
+
+    pub(super) fn declare(&mut self, slot: usize) {
+        let depth = self.scopes.len() - 1;
+        self.declared.insert(slot, depth);
+        self.scopes[depth].exits.push(Exit::Leave(slot));
+    }
+
+    /// Frees what `slot` owns.
+    pub(super) fn drop_owner(&mut self, slot: usize, out: &mut Vec<TStmt>) {
+        if self.state.slot(slot).owns == Owns::No {
+            let types = self.ctx.types;
+            let code = self.ctx.glue.borrow_mut().drop_text(types, &mut self.slots, slot);
+            return out.extend(code);
+        }
+        let owner = self.hidden.get(&slot).copied().unwrap_or(slot);
+        out.extend(self.drop_code(owner));
+    }
+
+    /// Saves a value in a new slot without giving it an owner.
+    pub(super) fn spill(&mut self, value: TExpr, out: &mut Vec<TStmt>) -> TExpr {
+        let span = value.span;
+        let slot = self.slots.add("__temp", value.ty.clone());
+        out.push(store(slot, value));
+        self.slots.load(slot, span)
+    }
+
+    /// Gives an owned temporary to the current scope and borrows it.
+    pub(super) fn keep_temp(&mut self, res: Res, out: &mut Vec<TStmt>) -> Res {
+        if !res.val.is_owned() {
+            return res;
+        }
+        let ty = res.expr.ty.clone();
+        if !self.ctx.types.has_drop(&ty) {
+            let raw = Val { owns: Owns::No, raw: true, ..res.val };
+            return Res { expr: res.expr, val: raw };
+        }
+        let expr = self.spill(res.expr, out);
+        let slot = self.slots.types.len() - 1;
+        self.declare(slot);
+        self.state.set(slot, res.val);
+        let val = self.borrow_slot(slot);
+        Res { expr, val }
+    }
+
+    /// The value of an owning slot as somebody else sees it.
+    pub(super) fn borrow_slot(&self, slot: usize) -> Val {
+        let known = self.state.slot(slot);
+        let ty = self.ctx.types.id(&self.slots.types[slot]);
+        let mut val =
+            Val { owns: Owns::No, text: false, gone: None, held: Vec::new(), ..(*known).clone() };
+        val.lent |= self.ctx.types.is_data_enum(&self.slots.types[slot]);
+        val.add_loan(Loan { root: Root::Slot(slot), reach: Reach::Whole, ty });
+        val
+    }
+
+    /// Marks the start of a statement for `drop_temps`.
+    pub(super) fn temps_mark(&self) -> usize {
+        self.scopes.last().map_or(0, |s| s.exits.len())
+    }
+
+    pub(super) fn has_temps(&self, mark: usize) -> bool {
+        self.scopes.last().is_some_and(|s| {
+            s.exits[mark..].iter().any(|e| matches!(*e, Exit::Leave(slot) if self.is_temp(slot)))
+        })
+    }
+
+    /// Frees temporaries created since `mark` that nothing points into.
+    pub(super) fn drop_temps(&mut self, mark: usize, out: &mut Vec<TStmt>) {
+        if !self.state.live || !self.has_temps(mark) {
+            return;
+        }
+        let depth = self.scopes.len() - 1;
+        let borrowed = self.state.borrowed_slots();
+        let recent = self.scopes[depth].exits.split_off(mark);
+        let mut kept = Vec::new();
+        for exit in recent.into_iter().rev() {
+            match exit {
+                Exit::Leave(slot) if self.is_temp(slot) && !borrowed.contains(&slot) => {
+                    if self.state.slot(slot).is_owned() {
+                        self.drop_owner(slot, out);
+                    }
+                    self.state.set(slot, Val::none());
+                    self.declared.remove(&slot);
+                }
+                other => kept.push(other),
+            }
+        }
+        kept.reverse();
+        self.scopes[depth].exits.extend(kept);
+    }
+}

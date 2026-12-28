@@ -17,7 +17,6 @@ fn good(name: &str, body: &str, expected: &str) {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn results_borrow_from_arguments() {
     bad(
         "one_of_two_arguments",
@@ -53,7 +52,6 @@ fn results_borrow_from_arguments() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn every_argument_may_be_changed() {
     bad(
         "container_passed_second",
@@ -79,7 +77,6 @@ fn every_argument_may_be_changed() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn frees_through_parameters() {
     rejected(
         "free_of_alias",
@@ -104,7 +101,6 @@ fn frees_through_parameters() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn postconditions_read_values_that_are_alive() {
     good(
         "postcondition_of_owned_parameter",

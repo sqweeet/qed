@@ -3,7 +3,6 @@
 use super::{rejected, runs};
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn loop_conditions_run_every_time() {
     runs(
         "conditions",
@@ -35,7 +34,6 @@ fn main(argc: int, argv: *str) {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn operands_run_in_source_order() {
     runs(
         "order",
@@ -62,7 +60,6 @@ fn main() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn an_operand_must_not_release_another() {
     rejected(
         "argument_releases_argument",
@@ -91,7 +88,6 @@ fn an_operand_must_not_release_another() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn temporaries_and_ignored_results_are_freed() {
     runs(
         "temporaries",
@@ -124,7 +120,6 @@ fn main() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn slices_own_their_strings() {
     runs(
         "string_slices",

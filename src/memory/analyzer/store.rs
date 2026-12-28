@@ -1,0 +1,307 @@
+//! Stores into fields and elements.
+
+use crate::diagnostics::{CompileError, Span};
+use crate::sema::ir::{TExpr, TExprKind, TStmt};
+use crate::syntax::ast::{BinOp, Type};
+
+use super::super::build::{address, compare, field, store_field, when};
+use super::super::state::Except;
+use super::super::value::{Cause, Owns, Reach, Root, Val};
+use super::super::walk::direct_local;
+use super::place::same_place;
+use super::take::Taker;
+use super::{Analyzer, Res};
+
+/// A place that does not own what is stored in it.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Holder {
+    /// The arena that the object belongs to.
+    pub arena: Option<usize>,
+    /// The place would own its value outside an arena.
+    pub owning: bool,
+}
+
+impl Analyzer<'_> {
+    pub(super) fn store_field(
+        &mut self,
+        base: &TExpr,
+        offset: usize,
+        ty: &Type,
+        value: &TExpr,
+        span: Span,
+        out: &mut Vec<TStmt>,
+    ) -> Result<(), CompileError> {
+        let types = self.ctx.types;
+        let owned = types.owns_field(&base.ty, offset);
+        if owned && same_place(base, offset, value) {
+            // `a.b = a.b` keeps the value.
+            return self.operand(base, out).map(|_| ());
+        }
+        if owned {
+            self.replaced_field = match base.kind {
+                TExprKind::LoadLocal(slot) => Some((slot, offset)),
+                _ => None,
+            };
+        }
+        let parts = self.sequence(&[base, value], out);
+        self.replaced_field = None;
+        let [object, val] = <[Res; 2]>::try_from(parts?).expect("two operands");
+        let object = self.keep_temp(object, out);
+
+        let changed = types.cell_buffers(&object.expr.ty);
+        self.end_iterations(&object.val, &changed, span);
+        let arena = self.arena_of(&object.val);
+        if !owned || arena.is_some() || !types.tracks(ty) {
+            let is_place = types.is_aggregate(&object.expr.ty);
+            let val = self.give_plain(value, val, Holder { arena, owning: owned }, out)?;
+            if is_place {
+                self.store_into_local(&object, &val, span)?;
+            } else if types.tracks(ty) {
+                self.hold_in(&object.val, Some(offset), ty, &val.val, span)?;
+            }
+            let (base, value) = (object.expr, val.expr);
+            out.push(TStmt::StoreField { base, offset, field_ty: ty.clone(), value, span });
+            return Ok(());
+        }
+
+        // Evaluate first, then free the old value, then store.
+        let target = self.reusable(object.expr, out);
+        self.pending.push(object.val.into());
+        let given = self.take(value, val, Taker::Field, out);
+        let object = self.pending.pop().expect("the object");
+        let given = given?;
+        self.check_alive(&object, span)?;
+        let new = if super::stmt::is_constant(&given.expr) { given.expr } else { self.spill(given.expr, out) };
+        let old = self.spill(field(target.clone(), offset, ty.clone()), out);
+        let old_slot = direct_local(&old).expect("a temporary");
+        let drop = self.drop_code(old_slot);
+        if matches!(new.kind, TExprKind::NullLit) {
+            out.extend(drop);
+        } else {
+            // Raw pointers may be stored back where they came from.
+            out.push(when(compare(BinOp::Neq, address(old), address(new.clone())), drop, None));
+        }
+        out.push(store_field(target.clone(), offset, new));
+
+        let except = Except { slot: direct_local(&target), id: object.id };
+        self.release(&object, &types.released_with(ty), Cause::Changed, span, except);
+        if given.val.looped {
+            self.mark_looped(&object);
+        }
+        for entry in given.val.held {
+            self.hold_entry(&object, super::Held { offset: None, ..entry }, span)?;
+        }
+        Ok(())
+    }
+
+    /// A value struct in a local: its pointers become part of the local's value.
+    fn store_into_local(&mut self, object: &Res, val: &Res, span: Span) -> Result<(), CompileError> {
+        let Some(slot) = direct_local(&object.expr) else {
+            let whole = Val::clone(&object.val);
+            return self.hold_in(&whole, None, &val.expr.ty, &val.val, span);
+        };
+        self.check_alive(&val.val, span)?;
+        self.check_arena_escape(slot, &val.val, span)?;
+        let into = self.state.slot_mut(slot);
+        for loan in &val.val.loans {
+            into.add_loan(*loan);
+        }
+        into.raw |= val.val.raw;
+        into.literal |= val.val.literal;
+        Ok(())
+    }
+
+    /// Prepares a value for a place that does not own it. An owned value moves
+    /// there; freeing it is then up to the programmer. An object in an arena
+    /// can borrow instead: the scope frees the value after the last use.
+    pub(super) fn give_plain(
+        &mut self,
+        source: &TExpr,
+        res: Res,
+        holder: Holder,
+        out: &mut Vec<TStmt>,
+    ) -> Result<Res, CompileError> {
+        self.check_alive(&res.val, source.span)?;
+        let arena_depth = holder.arena.and_then(|slot| self.declared.get(&slot).copied());
+        let mut res = res;
+        if let Some(slot) = direct_local(source) {
+            if self.state.slot(slot).is_owned() {
+                let depth = self.declared.get(&slot).copied().unwrap_or(0);
+                if arena_depth.is_some_and(|arena| depth <= arena) {
+                    return Ok(res);
+                }
+                res = self.move_local(slot, &res.expr, source.span, out)?;
+            }
+        }
+        if !res.val.is_owned() {
+            return Ok(res);
+        }
+        if arena_depth.is_some_and(|arena| holder.owning || self.scopes.len() <= arena + 1) {
+            return Ok(self.keep_temp(res, out));
+        }
+        let val = Val { owns: Owns::No, text: false, raw: true, id: self.fresh_id(), ..res.val };
+        Ok(Res { expr: res.expr, val })
+    }
+
+    pub(super) fn store_index(
+        &mut self,
+        base: &TExpr,
+        index: &TExpr,
+        (elem_ty, is_slice, check_bounds): (&Type, bool, bool),
+        value: &TExpr,
+        span: Span,
+        out: &mut Vec<TStmt>,
+    ) -> Result<(), CompileError> {
+        let parts = self.sequence(&[base, index, value], out)?;
+        let [buffer, at, val] = <[Res; 3]>::try_from(parts).expect("three operands");
+        let buffer = self.keep_temp(buffer, out);
+        let at = self.keep_temp(at, out);
+        let mut args = [buffer.expr, at.expr];
+        let object = buffer.val;
+        let strings = *elem_ty == Type::Str
+            && (is_slice || object.loans.iter().any(|l| self.ctx.types.is_str_slice(l.ty)));
+        if strings && !object.loans.iter().any(|l| self.is_arena(l.root)) {
+            self.save_all(&mut args, out);
+            let [buffer, at] = args;
+            let place = (buffer, at, is_slice, check_bounds);
+            return self.store_string(&object, place, value, val, span, out);
+        }
+        let mut setup = Vec::new();
+        let val = if !self.ctx.types.tracks(elem_ty) {
+            self.keep_temp(val, &mut setup)
+        } else {
+            self.pending.push(object.clone().into());
+            let stored = self.store_element(&object, elem_ty, is_slice, value, val, span, &mut setup);
+            let object = self.pending.pop().expect("the buffer");
+            let stored = stored?;
+            self.check_alive(&object, span)?;
+            stored
+        };
+        if !setup.is_empty() {
+            self.save_all(&mut args, out);
+        }
+        out.extend(setup);
+        let [base, index] = args;
+        out.push(TStmt::StoreIndex {
+            base,
+            index,
+            elem_ty: elem_ty.clone(),
+            is_slice,
+            check_bounds,
+            value: val.expr,
+            span,
+        });
+        Ok(())
+    }
+
+    /// `words[i] = s` in a `str[]`: the slice owns its strings, so it gets its
+    /// own copy and the old string is freed.
+    fn store_string(
+        &mut self,
+        object: &Val,
+        (base, index, is_slice, check_bounds): (TExpr, TExpr, bool, bool),
+        value: &TExpr,
+        val: Res,
+        span: Span,
+        out: &mut Vec<TStmt>,
+    ) -> Result<(), CompileError> {
+        self.pending.push(object.clone().into());
+        let given = self.take(value, val, Taker::Element, out);
+        let object = self.pending.pop().expect("the slice");
+        let given = given?.expr;
+        self.check_alive(&object, span)?;
+        let new = self.spill(given, out);
+        let place = TExprKind::IndexLoad {
+            base: Box::new(base.clone()),
+            index: Box::new(index.clone()),
+            elem_ty: Type::Str,
+            is_slice,
+            check_bounds,
+        };
+        let old = self.spill(TExpr { kind: place, ty: Type::Str, span }, out);
+        out.push(TStmt::StoreIndex {
+            base,
+            index,
+            elem_ty: Type::Str,
+            is_slice,
+            check_bounds: false,
+            value: new,
+            span,
+        });
+        let old = direct_local(&old).expect("a temporary");
+        out.extend(self.drop_code(old));
+        let text = [self.ctx.types.id(&Type::Str)];
+        self.release(&object, &text, Cause::Overwritten, span, Except::default());
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn store_element(
+        &mut self,
+        object: &Val,
+        elem_ty: &Type,
+        is_slice: bool,
+        value: &TExpr,
+        val: Res,
+        span: Span,
+        out: &mut Vec<TStmt>,
+    ) -> Result<Res, CompileError> {
+        self.check_alive(&val.val, span)?;
+        // `own *T` buffers and the cells of `Vec` and `Map` own what is put in.
+        let owning = !is_slice
+            && self.ctx.types.has_drop(elem_ty)
+            && object.loans.iter().any(|l| matches!(l.reach, Reach::Inside | Reach::Cells) && !self.is_arena(l.root));
+        if val.val.cell {
+            return Ok(val);
+        }
+        if owning && !self.moves_within(object, &val.val) {
+            return self.take(value, val, Taker::Element, out);
+        }
+        if owning {
+            return Ok(val);
+        }
+        if let Some(index) = self.whole_param(value, &val.val) {
+            self.summary.params[index].leaks = true;
+        }
+        let holder = Holder { arena: self.arena_of(object), owning: false };
+        let val = self.give_plain(value, val, holder, out)?;
+        if *elem_ty == Type::Str {
+            for loan in &object.loans {
+                if let Root::Param(index) = loan.root {
+                    self.summary.params[index].fills = true;
+                }
+            }
+        }
+        self.hold_in(object, None, elem_ty, &val.val, span)?;
+        Ok(val)
+    }
+
+    /// `v.data[i] = v.data[j]` reorders elements of one container.
+    fn moves_within(&self, object: &Val, val: &Val) -> bool {
+        let same = |l: &super::Loan| {
+            l.reach == Reach::Inside
+                && object.loans.iter().any(|o| {
+                    o.root == l.root
+                        && o.reach == Reach::Cells
+                        && self.ctx.types.element(o.ty) == Some(l.ty)
+                })
+        };
+        !val.loans.is_empty() && val.loans.iter().all(same)
+    }
+
+    pub(super) fn arena_of(&self, object: &Val) -> Option<usize> {
+        object.loans.iter().find_map(|l| match l.root {
+            Root::Slot(slot) if self.is_arena(l.root) => Some(slot),
+            _ => None,
+        })
+    }
+
+    fn whole_param(&self, source: &TExpr, val: &Val) -> Option<usize> {
+        let slot = direct_local(source)?;
+        let index = self.func.params.iter().position(|p| p.1 == slot)?;
+        val.loans
+            .iter()
+            .any(|l| l.root == Root::Param(index) && l.reach == Reach::Whole)
+            .then_some(index)
+    }
+}

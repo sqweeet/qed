@@ -1,0 +1,294 @@
+//! Ownership analysis and lowering of one function.
+//!
+//! The analyzer walks the checked body, tracks what every pointer-like slot
+//! owns or borrows, and writes the body again with explicit moves and drops.
+//! The input is never changed, so a function can be analyzed again when later
+//! code shows that a slot needs a hidden owner or a parameter is consumed.
+
+mod borrow;
+mod call;
+mod create;
+mod diag;
+mod expr;
+mod loops;
+mod order;
+mod place;
+mod ret;
+mod scope;
+mod stmt;
+mod store;
+mod take;
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
+
+use crate::diagnostics::{CompileError, Span};
+use crate::sema::ir::{TExpr, TFuncRef, TFunction, TStmt};
+use crate::syntax::ast::Type;
+
+use super::build::{null, Slots};
+use super::drops::DropGlue;
+use super::state::State;
+use super::summary::{add_types, IndirectCalls, Summary};
+use super::types::{TyId, Types};
+use super::value::{Cause, Dead, Held, Loan, Reach, Root, Val};
+use super::walk::each_expr;
+
+/// Facts shared by all functions of the program.
+pub(super) struct Context<'a> {
+    pub types: &'a Types<'a>,
+    pub registry: &'a HashMap<String, TFuncRef>,
+    pub indirect: &'a IndirectCalls,
+    pub glue: RefCell<DropGlue>,
+    pub zeroize: bool,
+}
+
+/// Decisions that change how a whole function is analyzed. Each one is found
+/// while walking the body and makes the analysis start again.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Plan {
+    /// Slots that own their value on some paths only. A second slot holds the
+    /// pointer to free, or null.
+    pub partly_owned: Vec<usize>,
+    /// Parameters the body frees or stores for good.
+    pub consumed: Vec<bool>,
+    /// The function builds a string on some path, so it copies the others.
+    pub returns_owned_str: bool,
+    /// Strings read from a `str[]` whose place is overwritten while they are in
+    /// use, as in a swap. These variables get a copy.
+    pub copied: BTreeSet<usize>,
+}
+
+pub(super) struct Outcome {
+    pub body: Vec<TStmt>,
+    pub slots: Slots,
+    pub summary: Summary,
+}
+
+/// The value of an expression after its setup code has run.
+#[derive(Debug, Clone)]
+struct Res {
+    expr: TExpr,
+    val: Val,
+}
+
+struct Analyzer<'a> {
+    ctx: &'a Context<'a>,
+    func: &'a TFunction,
+    summaries: &'a HashMap<String, Summary>,
+    plan: Plan,
+    /// The plan for the next attempt.
+    wanted: Plan,
+    slots: Slots,
+    hidden: HashMap<usize, usize>,
+    state: State,
+    scopes: Vec<scope::Scope<'a>>,
+    /// Scope index that declares a slot, while the slot is in scope.
+    declared: HashMap<usize, usize>,
+    arenas: HashSet<usize>,
+    loops: Vec<loops::LoopExits>,
+    /// Loop states found earlier, keyed by statement address. Inner loops
+    /// start from them when an outer loop is analyzed again.
+    loop_heads: HashMap<usize, State>,
+    /// Operands that are evaluated but not used yet.
+    pending: Vec<Rc<Val>>,
+    /// `x.f = g(x.f)`: the field is replaced anyway, so passing it moves it.
+    replaced_field: Option<(usize, usize)>,
+    summary: Summary,
+    returns: Vec<ret::Returned>,
+    last_id: u32,
+    /// The function belongs to `Vec` or `Map` and moves their elements by hand.
+    manages_cells: bool,
+}
+
+pub(super) fn analyze_function(
+    ctx: &Context,
+    func: &TFunction,
+    summaries: &HashMap<String, Summary>,
+    plan: &mut Plan,
+) -> Result<Outcome, (CompileError, Summary)> {
+    loop {
+        let mut analyzer = Analyzer::new(ctx, func, summaries, plan.clone());
+        let result = analyzer.run();
+        // Errors found on the way to a new plan may be caused by the old one.
+        if analyzer.wanted.consumed != plan.consumed
+            || analyzer.wanted.returns_owned_str != plan.returns_owned_str
+            || analyzer.wanted.copied != plan.copied
+            || (result.is_ok() && analyzer.wanted != *plan)
+        {
+            *plan = analyzer.wanted;
+            continue;
+        }
+        return match result {
+            Ok(body) => {
+                Ok(Outcome { body, slots: analyzer.slots, summary: analyzer.summary })
+            }
+            Err(error) => Err((error, analyzer.summary)),
+        };
+    }
+}
+
+impl<'a> Analyzer<'a> {
+    fn new(
+        ctx: &'a Context<'a>,
+        func: &'a TFunction,
+        summaries: &'a HashMap<String, Summary>,
+        mut plan: Plan,
+    ) -> Self {
+        plan.consumed.resize(func.params.len(), false);
+        let slots = Slots { names: func.slot_names.clone(), types: func.slot_types.clone() };
+        Self {
+            ctx,
+            func,
+            summaries,
+            wanted: plan.clone(),
+            plan,
+            state: State::new(slots.types.len(), func.params.len()),
+            slots,
+            hidden: HashMap::new(),
+            scopes: Vec::new(),
+            declared: HashMap::new(),
+            arenas: HashSet::new(),
+            loops: Vec::new(),
+            loop_heads: HashMap::new(),
+            pending: Vec::new(),
+            replaced_field: None,
+            summary: Summary::bottom(func),
+            returns: Vec::new(),
+            last_id: 0,
+            manages_cells: ctx.types.manages_cells(&func.key),
+        }
+    }
+
+    fn run(&mut self) -> Result<Vec<TStmt>, CompileError> {
+        let mut out = Vec::new();
+        self.open_scope(false);
+        for (index, (_, slot, ty)) in self.func.params.iter().enumerate() {
+            self.enter_param(index, *slot, ty, &mut out);
+        }
+        for &slot in &self.plan.partly_owned.clone() {
+            let hidden = self.slots.add("__owner", self.slots.types[slot].clone());
+            self.hidden.insert(slot, hidden);
+            if self.declared.contains_key(&slot) {
+                out.push(self.clear_slot(hidden, self.func.span));
+            }
+        }
+        self.statements(&self.func.body, &mut out)?;
+        self.close_scope(&mut out)?;
+        self.finish_returns()?;
+        Ok(out)
+    }
+
+    fn enter_param(&mut self, index: usize, slot: usize, ty: &Type, _out: &mut [TStmt]) {
+        self.declare(slot);
+        if !self.ctx.types.tracks(ty) {
+            return;
+        }
+        let owned = self.func.param_owned.get(index).copied().unwrap_or(false)
+            || self.plan.consumed[index];
+        if owned && self.ctx.types.has_drop(ty) {
+            self.summary.params[index].consumes = true;
+            self.state.set(slot, Val::owned());
+        } else {
+            let loan = Loan {
+                root: Root::Param(index),
+                reach: Reach::Whole,
+                ty: self.ctx.types.id(ty),
+            };
+            let lent = self.ctx.types.is_data_enum(ty);
+            self.state.set(slot, Val { lent, ..Val::borrowed(vec![loan]) });
+        }
+    }
+
+    /// Runs `work`, whose output is thrown away, and restores the state.
+    fn trial<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let (state, slots, mark) = (self.state.clone(), self.slots.types.len(), self.temps_mark());
+        let out = work(self);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.exits.truncate(mark);
+        }
+        self.declared.retain(|slot, _| *slot < slots);
+        self.slots.truncate(slots);
+        self.state = state;
+        out
+    }
+
+    /// Statements that free the value in `slot`, which may be null.
+    fn drop_code(&mut self, slot: usize) -> Vec<TStmt> {
+        self.ctx.glue.borrow_mut().drop_slot(self.ctx.types, &mut self.slots, slot)
+    }
+
+    fn copy_string(&self, text: TExpr) -> TExpr {
+        self.ctx.glue.borrow_mut().copy_string(text)
+    }
+
+    fn fresh_id(&mut self) -> u32 {
+        self.last_id += 1;
+        self.last_id
+    }
+
+    /// Reports use of dead values in an expression that is not emitted by this
+    /// pass, such as a loop invariant.
+    fn check_reads(&mut self, expr: &TExpr) -> Result<(), CompileError> {
+        let mut result = Ok(());
+        each_expr(expr, &mut |e| {
+            if let (crate::sema::ir::TExprKind::LoadLocal(slot), true) = (&e.kind, result.is_ok()) {
+                result = self.check_usable(*slot, e.span);
+            }
+        });
+        result
+    }
+
+    /// Empties a slot: null, or tag -1 for an enum.
+    fn clear_slot(&self, slot: usize, span: Span) -> TStmt {
+        let ty = self.slots.types[slot].clone();
+        if self.ctx.types.is_aggregate(&ty) {
+            return super::build::store_field(
+                self.slots.load(slot, span),
+                0,
+                super::build::int(-1, span),
+            );
+        }
+        super::build::store(slot, null(ty, span))
+    }
+
+    /// Loops over a changed `Vec` must not go on.
+    fn end_iterations(&mut self, object: &Val, buffers: &[TyId], span: Span) {
+        if buffers.is_empty() {
+            return;
+        }
+        for loan in &object.loans {
+            if let Root::Param(index) = loan.root {
+                add_types(&mut self.summary.params[index].changes, buffers);
+            }
+            if loan.reach == Reach::Via {
+                continue;
+            }
+            for slot in 0..self.func.slot_types.len() {
+                let val = self.state.slot(slot);
+                let hit = |l: &Loan| {
+                    l.root == loan.root && l.reach == Reach::Cells && buffers.contains(&l.ty)
+                };
+                if self.slots.names[slot] == "__for_data" && val.dead.is_none() && val.loans.iter().any(hit) {
+                    let owner = self.root_name(loan.root);
+                    self.state.slot_mut(slot).dead =
+                        Some(Rc::new(Dead { owner, cause: Cause::Changed, span }));
+                }
+            }
+        }
+    }
+
+    fn is_arena(&self, root: Root) -> bool {
+        matches!(root, Root::Slot(slot) if self.arenas.contains(&slot))
+    }
+
+    /// True for a slot created by this pass.
+    fn is_temp(&self, slot: usize) -> bool {
+        slot >= self.func.slot_types.len()
+    }
+
+    fn held(&self, offset: Option<usize>, ty: &Type, loan: Loan) -> Held {
+        Held { offset, ty: self.ctx.types.id(ty), loan: Some(loan), dead: None }
+    }
+}

@@ -17,7 +17,6 @@ fn good(name: &str, body: &str, expected: &str) {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn fields_die_with_their_object() {
     bad(
         "return_field",
@@ -49,7 +48,6 @@ fn fields_die_with_their_object() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn elements_die_with_their_container() {
     bad(
         "vec_in_field",
@@ -107,7 +105,6 @@ fn elements_die_with_their_container() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn borrows_kept_in_objects_are_followed() {
     bad(
         "method_keeps_argument",
@@ -152,7 +149,6 @@ fn borrows_kept_in_objects_are_followed() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn borrowed_values_cannot_get_a_second_owner() {
     bad(
         "element_into_vec",

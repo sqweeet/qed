@@ -3,7 +3,6 @@
 use super::{rejected, runs};
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn strings_built_on_some_paths() {
     runs(
         "loop_from_literal",
@@ -41,7 +40,6 @@ fn main() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn slices_and_pointers_owned_on_some_paths() {
     runs(
         "param_or_new",
@@ -77,7 +75,6 @@ fn main() { println(early(true), early(false), in_loop(5), in_loop(1), refill())
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn values_gone_on_some_path_cannot_be_used() {
     let head = "struct B { x: int; }\nfn eat(own b: *B) -> int { return b.x; }\n";
     let bad = |name: &str, body: &str, code: &str, parts: &[&str]| {
