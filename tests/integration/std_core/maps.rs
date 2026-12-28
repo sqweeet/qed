@@ -17,7 +17,8 @@ fn main() -> int {
     let i = nodes.find("n9");
     if i >= 0 { println(nodes.key_at(i), nodes.value_at(i).name); nodes.set_at(i, new Node { id: 0, name: f"replaced {i}" }); }
     nodes.insert("n9", new Node { id: 1, name: f"again {i}" });
-    println(nodes.at("n9").name, nodes.remove("n9"), nodes.remove("n9"), nodes.len);
+    print(nodes.at("n9").name, "");
+    println(nodes.remove("n9"), nodes.remove("n9"), nodes.len);
     // Counting words, in the order they first appear.
     let counts = new_map<str, int>();
     for w in ["the", "cat", "the", "", "dog", "the", ""] { map.add<str>(counts, w, 1); }
