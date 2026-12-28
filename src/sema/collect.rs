@@ -630,6 +630,7 @@ fn check_contracts(
         consts,
         return_type.clone(),
     );
+    checker.in_contract = true;
     for (pname, pty) in params {
         let pty_norm = if *pty == Type::CInt32 {
             Type::Int

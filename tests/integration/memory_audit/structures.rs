@@ -64,13 +64,11 @@ fn main() {
 const LIST_OUTPUT: &str = "n5 n4 n3 n2 n1 n0 \n5 5\nn0 n1 n2 n3 n4 \ntrue false true\nn1 n3 n4 \n1 3 4 true\n";
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn linked_list() {
     runs("linked_list", &format!("{LIST}{LIST_MAIN}"), LIST_OUTPUT);
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn linked_list_strict_and_zeroized() {
     let source = format!("{LIST}{LIST_MAIN}");
     let strict = BuildOptions { verify_mode: Some(VerifyMode::Strict), ..Default::default() };
@@ -81,7 +79,6 @@ fn linked_list_strict_and_zeroized() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn long_lists_and_trees_are_freed() {
     runs(
         "million_nodes",
@@ -132,7 +129,6 @@ fn main() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn fields_are_emptied_by_move() {
     runs(
         "emptied_fields",
@@ -160,7 +156,6 @@ fn main() {
 }
 
 #[test]
-#[ignore = "fails until the ownership analysis is rebuilt"]
 fn owned_fields_need_an_explicit_move() {
     let list = |body: &str| format!("struct Node {{ val: int; own next: *Node; peer: *Node; }}\n{body}");
     rejected(

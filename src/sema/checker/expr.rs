@@ -301,14 +301,22 @@ impl<'a> FnChecker<'a> {
             }
             ExprKind::Move(inner) => {
                 let tinner = self.check_expr(inner)?;
+                if self.in_contract {
+                    return Err(self
+                        .err("E0321", span, "'move' cannot be used in a contract")
+                        .with_hint("a contract only reads its values: remove 'move'"));
+                }
                 match tinner.kind {
                     TExprKind::LoadLocal(slot) => Ok(TExpr {
                         kind: TExprKind::Move { slot },
                         ty: tinner.ty,
                         span,
                     }),
+                    TExprKind::FieldLoad { ref base, offset, .. } if self.is_owned_field(&base.ty, offset) => {
+                        Ok(TExpr::take_field(tinner, span))
+                    }
                     _ => Err(self
-                        .err("E0321", inner.span, "'move' can only be applied to a local variable")
+                        .err("E0321", inner.span, "'move' can only be applied to a local variable or an owned field")
                         .with_hint("bind the value to a variable first or pass it directly")),
                 }
             }

@@ -22,6 +22,8 @@ pub struct FnChecker<'a> {
     pub slot_types: Vec<Type>,
     pub(super) return_type: Type,
     pub(super) loop_depth: usize,
+    /// Checking `requires` or `ensures`, which may only read values.
+    pub in_contract: bool,
 }
 
 impl<'a> FnChecker<'a> {
@@ -47,6 +49,7 @@ impl<'a> FnChecker<'a> {
             slot_types: Vec::new(),
             return_type,
             loop_depth: 0,
+            in_contract: false,
         }
     }
 
@@ -260,6 +263,15 @@ impl<'a> FnChecker<'a> {
                 })
             }
         }
+    }
+
+    /// Fields marked `own` and slice fields belong to a heap object.
+    pub(super) fn is_owned_field(&self, base: &Type, offset: usize) -> bool {
+        let Type::Pointer(object) = base else { return false };
+        let Type::Struct(Some(module), name) = object.as_ref() else { return false };
+        self.struct_layouts
+            .get(&format!("{}::{}", module, name))
+            .is_some_and(|layout| layout.owned_fields.iter().any(|(at, _)| *at == offset))
     }
 
     pub(super) fn lookup_struct_field(
