@@ -63,6 +63,27 @@ fn main() -> int {
     assert_eq!(run_std_with("io_bytes", bytes, VerifyMode::Strict, &[], "a\0b\n"), "4 205\n");
 }
 
+/// The old function keeps its rules: longer lines go on in the next call, and
+/// only the line break is dropped.
+#[test]
+fn test_io_read_line_cuts_at_its_limit() {
+    let src = r#"import std.io;
+fn main() -> int {
+    for i in 0..7 { let part = io.read_line(4); println(f"[{part}]"); }
+    let none = io.read_line(0);
+    let long = io.read_line(1000);
+    let end = io.read_line(1000);
+    println(none.len, long.len, end.len);
+    return 0;
+}
+"#;
+    let input = format!("abcdefghij\n\nabcd\nx\r\n{}", "y".repeat(700));
+    assert_eq!(
+        run_std_with("io_read_line", src, VerifyMode::Strict, &[], &input),
+        "[abcd]\n[efgh]\n[ij]\n[]\n[abcd]\n[]\n[x\r]\n0 700 0\n"
+    );
+}
+
 /// The whole-file functions reported a pipe as an empty file.
 #[cfg(unix)]
 #[test]

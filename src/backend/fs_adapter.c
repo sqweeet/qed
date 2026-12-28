@@ -366,6 +366,37 @@ char *qed_io_line(FILE *file) {
     return copy;
 }
 
+/* At most `most` bytes of the next line for the caller to free. The line break
+ * is taken from the stream when it fits and is not part of the text. */
+char *qed_io_line_part(FILE *file, int64_t most) {
+    int64_t length = 0, room = most < 120 ? most : 120;
+    char *text = (char *)malloc((size_t)room + 1);
+    if (!text) abort();
+    qed_io_show_prompt(file);
+#ifndef _WIN32
+    flockfile(file);
+#endif
+    while (length < most) {
+#ifdef _WIN32
+        int c = getc(file);
+#else
+        int c = getc_unlocked(file);
+#endif
+        if (c == EOF || c == '\n') break;
+        if (length == room) {
+            room = room > most / 2 ? most : room * 2;
+            text = (char *)realloc(text, (size_t)room + 1);
+            if (!text) abort();
+        }
+        text[length++] = (char)c;
+    }
+#ifndef _WIN32
+    funlockfile(file);
+#endif
+    text[length] = 0;
+    return text;
+}
+
 /* Everything left in the stream with a terminator, for the caller to free, or
  * NULL when reading failed. The size of a regular file is only a first guess:
  * pipes have none, and files under /proc report zero. */

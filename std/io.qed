@@ -16,6 +16,7 @@ extern "qed_io_stdin" fn c_stdin() -> ptr;
 extern "qed_io_stdout" fn c_stdout() -> ptr;
 extern "qed_io_stderr" fn c_stderr() -> ptr;
 extern "qed_io_line" fn c_line(file: ptr) -> ptr;
+extern "qed_io_line_part" fn c_line_part(file: ptr, most: int) -> ptr;
 extern "qed_io_binary_stdin" fn c_binary_stdin();
 
 // Buffered bytes that make a Writer pass them on.
@@ -69,18 +70,7 @@ fn read_all_bytes() -> u8[] {
 fn read_line(max_len: int) -> str
     requires max_len >= 0 && max_len < 9223372036854775807
 {
-    let buf = new u8[max_len + 1];
-    let i = 0;
-    while i < max_len {
-        let ch = getchar();
-        if ch < 0 || ch == '\n' {
-            break;
-        }
-        buf[i] = ch as u8;
-        i += 1;
-    }
-    buf[i] = 0 as u8;
-    return buf as str;
+    return adopt_text(c_line_part(c_stdin(), max_len) as *u8);
 }
 
 // --- Standard output and error ---
