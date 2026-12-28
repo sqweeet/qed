@@ -89,7 +89,7 @@ match o {
 - Inline struct fields can hold data enums with copyable payloads. For enum payloads that own memory (including strings, pointers and slices), keep the enum in a local and match it before storing the contents.
 - Parameterized enums with payloads (`enum E<T> { A(T), B }`) monomorphize to tag + inline payload; constructors infer from the expected type (`let o: Option<int> = Option.Some(1)`), patterns bind one payload value, casts between integers and data enums are rejected (`E0314`), and exhaustive match/local-borrow/non-exhaustive checks apply (`E0319`).
 - Bitwise operators (on `int` / `u8`): `&`, `|`, `^`, `~`, `<<`, `>>`, plus `&=`, `|=`, `^=`, `<<=`, `>>=`.
-- Assignment order: target indices left to right, then the value, then the path to the object; bounds are checked last. Each part runs once, also in `get(x).n += 1`.
+- Assignment order: target indices left to right, then the value, then the path to the object; bounds are checked last. Each part runs once, also in `get(x).n += 1`. `x.n += f()` reads `x.n` before it calls `f`; in `get(x).n += f()` both `get` and the read come after `f`.
 
 ### Safe Slices (`T[]`), Ownership (RAII), `defer` & `arena`
 ```

@@ -58,3 +58,48 @@ fn main() {
 }
 "#, "1301313\n1300313\n");
 }
+
+#[test]
+fn a_value_is_read_before_a_call_in_the_target() {
+    check_all("value_first", r#"
+struct P { x: int; y: int; }
+struct H { n: int; p: P; a: int[]; }
+impl P {
+    fn next(self, h: *H) -> *H { self.x += 100; return h; }
+    fn at(self) -> int { self.x += 1; return self.x & 1; }
+}
+fn id(h: *H) -> *H { h.n += 1; return h; }
+fn main() {
+    let h = new H { n: 1, p: P { x: 1, y: 2 }, a: [10, 20, 30, 40] };
+    let p = P { x: 5, y: 6 };
+    p.next(h).p = p;
+    println(h.p.x, p.x);
+    id(h).a[0] += h.n;
+    id(h).a[h.n & 3] -= h.a[h.n & 3];
+    println(h.a, h.n);
+    id(h).n += h.n * 10;
+    println(h.n);
+    h.a[p.at()] += p.x;
+    println(h.a, p.x);
+}
+"#, "5 105\n[11, 20, 0, 40] 3\n34\n[117, 20, 0, 40] 106\n");
+}
+
+#[test]
+fn a_compound_assignment_reads_its_target_first() {
+    check_all("compound_read", r#"
+struct C { v: int; a: int[]; }
+fn f(c: *C) -> int { c.v += 100; c.a[0] += 100; return 1; }
+fn get(c: *C) -> *C { return c; }
+fn main() {
+    let c = new C { v: 5, a: [7] };
+    c.v += f(c);
+    c.a[0] += f(c);
+    println(c.v, c.a[0]);
+    // The call in the target runs last, so the read does too.
+    get(c).v += f(c);
+    get(c).a[0] += f(c);
+    println(c.v, c.a[0]);
+}
+"#, "106 108\n307 309\n");
+}

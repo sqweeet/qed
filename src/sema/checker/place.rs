@@ -44,7 +44,7 @@ impl FnChecker<'_> {
         if op == AssignOp::Assign || !has_effects(&place) {
             return (place, rhs);
         }
-        let rhs = if has_effects(&rhs) { self.save(rhs, setup) } else { rhs };
+        let rhs = if reads_only_locals(&rhs) { rhs } else { self.save(rhs, setup) };
         (self.save_calls(place, setup), rhs)
     }
 
@@ -115,9 +115,12 @@ fn take(e: &mut TExpr) -> TExpr {
     std::mem::replace(e, empty)
 }
 
+/// True if no call can change the result. A method reaches an inline struct
+/// through its address, so a local that holds one does not count.
 fn reads_only_locals(e: &TExpr) -> bool {
     match &e.kind {
-        TExprKind::IntLit(_) | TExprKind::LoadLocal(_) | TExprKind::BoolLit(_) | TExprKind::FloatLit(_) => true,
+        TExprKind::IntLit(_) | TExprKind::BoolLit(_) | TExprKind::FloatLit(_) => true,
+        TExprKind::LoadLocal(_) => !matches!(e.ty, Type::Struct(..) | Type::Enum(..)),
         TExprKind::Unary { expr, .. } | TExprKind::Cast { expr, .. } => reads_only_locals(expr),
         TExprKind::Binary { lhs, rhs, .. } => reads_only_locals(lhs) && reads_only_locals(rhs),
         _ => false,

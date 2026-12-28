@@ -110,6 +110,8 @@ Compound assignments: `=`, `+=`, `-=`, `*=`, `/=`, `&=`, `|=`, `^=`, `<<=`, `>>=
 
 An assignment evaluates the indices of its target from left to right, then the value, then the path to the object. Every part runs once, also in `get(x).n += 1`. In `b.data[i] = b.grow()` the element goes into the buffer that `grow` left behind, and the bounds check uses its length.
 
+A compound assignment reads the current value before it runs the right side: `x.n += f()` adds to the `x.n` from before the call. If a call finds the object, as in `get(x).n += f()`, that call and the read come after the right side.
+
 Bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`) require matching `int` or `u8` operands.
 
 ---
