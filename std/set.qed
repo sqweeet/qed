@@ -1,8 +1,8 @@
-// QED Standard Library: Generic hash set Set<T> backed by Map<T, bool>
+// QED Standard Library: Generic hash set Set<T> backed by Map<T, bool>.
+// Values keep their insertion order.
 
-import std.map { Map, new_map };
-import std.result { Result };
-import std.option { Option };
+import std.map { Map, map_with_capacity, keys };
+import std.vec { Vec };
 
 struct Set<T> {
     own map: *Map<T, bool>;
@@ -10,8 +10,18 @@ struct Set<T> {
 }
 
 fn new_set<T>() -> *Set<T> {
-    let m = new_map<T, bool>();
+    return set_with_capacity<T>(0);
+}
+
+// An empty set that takes `count` values without growing.
+fn set_with_capacity<T>(count: int) -> *Set<T> {
+    let m = map_with_capacity<T, bool>(count);
     return new Set<T> { map: m, len: 0 };
+}
+
+// Copies of all values in insertion order.
+fn items<T>(s: *Set<T>) -> *Vec<T> {
+    return keys<T, bool>(s.map);
 }
 
 impl<T> Set<T> {
@@ -33,6 +43,25 @@ impl<T> Set<T> {
             return true;
         }
         return false;
+    }
+
+    fn is_empty(self) -> bool {
+        return self.len == 0;
+    }
+
+    // Positions for a loop without copies:
+    //     for (let i = s.first(); i >= 0; i = s.next(i)) { ... s.item_at(i) ... }
+    fn first(self) -> int {
+        return self.map.first();
+    }
+
+    fn next(self, i: int) -> int {
+        return self.map.next(i);
+    }
+
+    // The value stays in the set: it is borrowed, not copied.
+    fn item_at(self, i: int) -> T {
+        return self.map.key_at(i);
     }
 
     fn clear(self) {

@@ -517,8 +517,8 @@ extern "exit" fn c_exit(code: i32);
 | **`std/option`** | `enum Option<T> { None, Some(T) }` |
 | **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` |
 | **`std/bytes`** | [Binary data](#binary-data) on `u8[]` with `from_str`, `to_str`, `from_hex`, `to_hex`, `slice`, `concat`, `equals`, `read_file` and `write_file`. |
-| **`std/map`** | `Map<K, V>`, `new_map<K, V>() -> *Map<K,V>` with `len`, `insert(own k, own v) -> bool`, `get(k) -> Option<V>`, `contains(k) -> bool`, `remove(k) -> bool`, `clear()`. Open addressing (power-of-two capacity, empty/live/deleted states, 70–75% growth rehashing only live entries); keys supported: `int`, `u8`, `bool`, ordinary enum, `str` (content-hashed/compared, copied on insert, independent copies returned for string values); float and data-enum keys are rejected (`E0301`). |
-| **`std/set`** | `Set<T>`, `new_set<T>() -> *Set<T>` backed by `Map<T, bool>` with `len`, `insert(own k) -> bool`, `contains(k) -> bool`, `remove(k) -> bool`, `clear()`. |
+| **`std/map`** | [Hash maps](#hash-maps) `Map<K, V>` in insertion order: `new_map<K, V>()`, `map_with_capacity<K, V>(n)`, `insert`, `get`, `get_or`, `at`, `contains`, `remove`, `find`, `entry`, `first`, `next`, `key_at`, `value_at`, `set_at`, `len`, `is_empty`, `clear`, and `add<K>`, `keys<K, V>`, `values<K, V>`. |
+| **`std/set`** | `Set<T>` in insertion order, backed by `Map<T, bool>`: `new_set<T>()`, `set_with_capacity<T>(n)`, `insert(own k) -> bool`, `contains(k)`, `remove(k) -> bool`, `len`, `is_empty()`, `clear()`, `first()`, `next(i)`, `item_at(i)` *(borrowed)*, `items<T>(s) -> *Vec<T>` *(copies)*. |
 | **`std/str`** | [Text functions](#text) on UTF-8 bytes: `len`, `is_empty`, `equals`, `compare`, `byte_at`, `starts_with`, `ends_with`, `contains`, `count`, `find`, `find_from`, `rfind`, `slice`, `concat`, `repeat`, `replace`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `split`, `lines`, `words`, `join`, `join_slice`, `to_int`, `to_float`, `parse_int`, `parse_float` |
 | **`std/strbuf`** | `StrBuf`, `new_strbuf()`, `strbuf_with_capacity(bytes)` build text in linear time: `append(s)`, `append_byte(b)`, `append_int(n)`, `append_float(x)` *(shortest exact text)*, `append_bytes(u8[])`, `append_slice(s, start, end)`, `len`, `is_empty()`, `reserve(extra)`, `truncate(n)`, `clear()`, `to_str()` *(copy)*, `finish() -> str` *(takes the builder, copies nothing)*. Prefer it to `s = s + piece` in a loop. |
 | **`std/sort`** | `sort<T>(items: T[])` for `int`, `float` and `u8` *(linear time, `NaN` last)*, `sort_by<T>(items, compare: fn(T, T) -> int)` *(stable, O(n log n) at worst)*, `reverse<T>`, `is_sorted<T>`, `min<T>`, `max<T>`, `lower_bound<T>(sorted, x)`, `binary_search<T>(sorted, x)` *(first match or `-1`)*. For a `Vec`: `sort_vec<T>`, `sort_vec_by<T>`, `sort_strings(*Vec<str>)`, `lower_bound_vec<T>`, `binary_search_vec<T>`. The comparator returns a negative, zero or positive `int`. Value structs do not fit function values, so sort `*T` elements. Sorting allocates a buffer of the same length. |
@@ -548,6 +548,28 @@ Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqr
 - `split(s, sep)` keeps empty pieces, and an empty `sep` gives the whole text. `lines(s)` drops `\n` and `\r\n` and adds no empty line after a final line break. `words(s)` splits at runs of whitespace. All three return `*Vec<str>`.
 - `join(parts, sep)` takes a `*Vec<str>`, `join_slice(parts, sep)` takes a `str[]`.
 - `parse_int` and `parse_float` accept a whole decimal number or return `ParseError.Empty`, `Invalid` or `Overflow`. `to_int` and `to_float` stop at the first unexpected byte, like C.
+
+### Hash maps
+
+Keys can be `int`, `u8`, `bool`, `str` and ordinary enums. Float and data-enum keys are rejected (`E0301`). String keys are compared by content.
+
+```qed
+import std.map as map;
+import std.map { Map, new_map };
+
+let counts = new_map<str, int>();
+for w in words { map.add<str>(counts, w, 1); }
+
+for (let i = counts.first(); i >= 0; i = counts.next(i)) {
+    println(counts.key_at(i), counts.value_at(i));
+}
+```
+
+- `insert(own k, own v)` returns `true` for a new key. `entry(k, own v)` returns the position of `k` and adds `v` first when the key is missing.
+- `get(k) -> Option<V>` and `get_or(k, fallback)` copy the value. A `*T` or `T[]` value has one owner and cannot be copied, so `get` on such a map is `E0406`.
+- `at(k)`, `key_at(i)` and `value_at(i)` borrow from the map. `at` stops the program when the key is missing. `set_at(i, own v)` replaces a value.
+- `find(k)`, `first()` and `next(i)` return a position or `-1`. Iteration follows insertion order. Removing entries inside the loop is allowed. An insert may move entries, so take new positions after it.
+- Lookups, inserts and removals take constant time on average. Removed entries are reclaimed without growing the table. The hash has no secret seed, so do not index untrusted input that can be chosen to collide.
 
 ### Binary HTTP
 

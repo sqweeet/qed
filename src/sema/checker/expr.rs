@@ -584,6 +584,28 @@ impl<'a> FnChecker<'a> {
         }
     }
 
+    /// A second copy of an owning value would be freed twice. Methods of a
+    /// generic container are checked for every element type even when nobody
+    /// calls them, so there the copy becomes a trap; elsewhere it is an error.
+    fn refuse_copy(&self, ty: Type, span: Span) -> Result<TExpr, CompileError> {
+        if self.lookup_var("self").is_none() {
+            return Err(self
+                .err("E0406", span, format!("'{ty}' has one owner and cannot be copied out of a container"))
+                .with_hint("borrow the elements one by one instead"));
+        }
+        let none = self.local_helper_call("refuse_copy", Vec::new(), Type::Int, span)?;
+        let kind = match &ty {
+            Type::Slice(elem) => TExprKind::MakeSlice {
+                elem_ty: elem.as_ref().clone(),
+                len: Box::new(none),
+                check_non_neg: true,
+                arena_slot: None,
+            },
+            _ => TExprKind::Cast { from_ty: Type::Int, to_ty: ty.clone(), expr: Box::new(none) },
+        };
+        Ok(TExpr { kind, ty, span })
+    }
+
     fn check_map_intrinsic(
         &mut self,
         name: &str,
@@ -651,10 +673,10 @@ impl<'a> FnChecker<'a> {
                     return Err(self.err("E0318", span, "__qed_clone expects 1 argument"));
                 }
                 let a = self.check_expr(&args[0])?;
-                if a.ty == Type::Str {
-                    self.local_helper_call("clone_str_val", vec![a], Type::Str, span)
-                } else {
-                    Ok(a)
+                match &a.ty {
+                    Type::Str => self.local_helper_call("clone_str_val", vec![a], Type::Str, span),
+                    Type::Pointer(_) | Type::Slice(_) => self.refuse_copy(a.ty, span),
+                    _ => Ok(a),
                 }
             }
             // Byte arithmetic on raw pointers for the libc calls inside std.
@@ -1442,6 +1464,15 @@ impl<'a> FnChecker<'a> {
                 ));
             }
         };
+
+        let key = format!("m{target_mod_id}::{struct_name}");
+        if let Some((.., value)) = self.struct_layouts.get(&key).and_then(|l| l.map_drop.as_ref()) {
+            if name == "get" && matches!(value, Type::Pointer(_) | Type::Slice(_)) {
+                return Err(self
+                    .err("E0406", span, format!("Map.get copies the value, but '{value}' has one owner"))
+                    .with_hint("borrow it with `m.at(key)`, or with `m.value_at(i)` after `let i = m.find(key);`"));
+            }
+        }
 
         let impl_fn_name = format!("__impl_{}__{}", struct_name, name);
         let Some(sig) = self.sigs[target_mod_id].get(&impl_fn_name) else {
