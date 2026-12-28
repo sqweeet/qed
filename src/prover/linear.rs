@@ -170,12 +170,12 @@ impl LinExpr {
 }
 
 /// Represents `expr <= 0`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LinIneq {
     pub expr: LinExpr,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Form {
     True,
     False,

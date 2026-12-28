@@ -1,0 +1,195 @@
+//! New unknowns, parameters, string lengths and casts.
+use crate::prover::linear::{Form, LinExpr};
+use crate::prover::solver::{Origin, Symbol};
+use crate::sema::ir::TFunction;
+use crate::syntax::ast::Type;
+
+use super::objects::Identity;
+use super::{FnVerifier, MachineInt, SymState, SymVal};
+
+/// No target gives a process more address space than this. An allocation that
+/// does not fit traps, so a live string or slice is always smaller.
+pub(super) const MAX_BYTES: i128 = 1 << 47;
+
+/// Pointer fields of a parameter are followed this deep before the body runs.
+const PARAM_DEPTH: usize = 2;
+
+impl FnVerifier<'_> {
+    pub(super) fn symbol(&mut self, name: String, range: (i128, i128), origin: Origin) -> LinExpr {
+        LinExpr::var(self.solver.add_symbol(Symbol { name, range, origin }))
+    }
+
+    pub(super) fn elem_bytes(&self, ty: &Type) -> i128 {
+        ty.size_bytes_with(&self.world.layouts).max(1) as i128
+    }
+
+    /// Any value of the type.
+    pub(super) fn fresh(&mut self, name: String, ty: &Type, origin: Origin) -> SymVal {
+        match ty {
+            Type::U8 => SymVal::Lin(self.symbol(name, MachineInt::U8.bounds(), origin)),
+            Type::Int | Type::CInt32 => {
+                SymVal::Lin(self.symbol(name, MachineInt::I64.bounds(), origin))
+            }
+            Type::Enum(_, _) if !ty.is_data_enum_with(&self.world.layouts) => {
+                SymVal::Lin(self.symbol(name, MachineInt::I64.bounds(), origin))
+            }
+            Type::Slice(elem) => {
+                let range = (0, MAX_BYTES / self.elem_bytes(elem));
+                SymVal::Slice(self.symbol(format!("{name}.len"), range, origin))
+            }
+            Type::Str => SymVal::Str(self.new_string(None)),
+            Type::Pointer(inner) => match self.world.struct_id(inner) {
+                Some(id) => SymVal::Obj(self.new_object(id, Identity::Unknown { held: false })),
+                None => SymVal::Opaque,
+            },
+            Type::Struct(_, _) => match self.world.struct_id(ty) {
+                Some(id) => SymVal::Obj(self.new_object(id, Identity::New)),
+                None => SymVal::Opaque,
+            },
+            _ => SymVal::Opaque,
+        }
+    }
+
+    /// The value of a parameter. A model may choose it freely, so everything
+    /// about it is named for the counterexample.
+    pub(super) fn parameter(
+        &mut self,
+        state: &mut SymState,
+        name: &str,
+        ty: &Type,
+        identity: Identity,
+        depth: usize,
+        origin: Origin,
+    ) -> SymVal {
+        let (target, inline) = match ty {
+            Type::Pointer(inner) if depth <= PARAM_DEPTH => (&**inner, false),
+            _ => (ty, true),
+        };
+        let Some(id) = self.world.struct_id(target) else {
+            let val = self.fresh(name.to_string(), ty, origin);
+            if let SymVal::Str(id) = val {
+                let len = self.symbol(format!("{name}.len"), (0, MAX_BYTES - 1), origin);
+                state.text.insert(id, len.clone());
+                state.room.insert(id, len);
+            }
+            return val;
+        };
+        let obj = self.new_object(id, identity);
+        self.entry_objects.insert(obj);
+        self.parameter_fields(state, name, obj, depth + usize::from(!inline));
+        SymVal::Obj(obj)
+    }
+
+    fn parameter_fields(&mut self, state: &mut SymState, name: &str, obj: usize, depth: usize) {
+        let ty = self.objects[obj].ty;
+        for (field, ty, offset) in self.world.structs[ty].fields.clone() {
+            let name = format!("{name}.{field}");
+            if let Some(inner) = self.world.struct_id(&ty) {
+                let inner = self.inline_object(obj, offset, inner);
+                self.parameter_fields(state, &name, inner, depth);
+                continue;
+            }
+            let identity = Identity::Unknown { held: true };
+            let val = self.parameter(state, &name, &ty, identity, depth, Origin::Field);
+            if !matches!(val, SymVal::Opaque) {
+                state.fields.insert((obj, offset), val);
+            }
+        }
+    }
+
+    pub(super) fn parameters(&mut self, state: &mut SymState, func: &TFunction) {
+        for (name, slot, ty) in &func.params {
+            let identity = match ty {
+                Type::Pointer(_) => Identity::Unknown { held: true },
+                _ => Identity::New,
+            };
+            let val = self.parameter(state, name, ty, identity, 0, Origin::Free);
+            state.env.insert(*slot, val);
+        }
+    }
+
+    // ---- strings ----
+
+    /// `literal` is the length of a constant, whose bytes never change.
+    pub(super) fn new_string(&mut self, literal: Option<usize>) -> usize {
+        self.strings.push(literal);
+        self.strings.len() - 1
+    }
+
+    pub(super) fn literal(&mut self, text: &str) -> SymVal {
+        let len = text.bytes().position(|b| b == 0).unwrap_or(text.len());
+        SymVal::Str(self.new_string(Some(len)))
+    }
+
+    /// The current length. Two reads agree until some code may write bytes.
+    pub(super) fn text_len(&mut self, state: &mut SymState, val: &SymVal) -> LinExpr {
+        let SymVal::Str(id) = val else {
+            return self.symbol("__str_len".into(), (0, MAX_BYTES - 1), Origin::Lost);
+        };
+        if let Some(len) = self.strings[*id] {
+            return LinExpr::constant(len as i128);
+        }
+        if let Some(len) = state.text.get(id) {
+            return len.clone();
+        }
+        let len = self.symbol("__str_len".into(), (0, MAX_BYTES - 1), Origin::Lost);
+        state.text.insert(*id, len.clone());
+        state.room.entry(*id).or_insert_with(|| len.clone());
+        len
+    }
+
+    // ---- casts ----
+
+    pub(super) fn cast(&mut self, state: &mut SymState, val: SymVal, from: &Type, to: &Type) -> SymVal {
+        let whole = |ty: &Type| matches!(ty, Type::Int | Type::U8 | Type::Enum(_, _));
+        if from == to {
+            return val;
+        }
+        if whole(from) && whole(to) {
+            let narrow = *to == Type::U8;
+            return match val {
+                SymVal::Lin(e) if !narrow || self.in_range(&e, state, MachineInt::U8) => SymVal::Lin(e),
+                SymVal::Lin(e) if e.as_const().is_some() => {
+                    SymVal::Lin(LinExpr::constant(MachineInt::U8.wrap(e.constant)))
+                }
+                SymVal::Diff(..) if !narrow => val,
+                _ if narrow || *from == Type::U8 => {
+                    SymVal::Lin(self.symbol("__byte".into(), MachineInt::U8.bounds(), Origin::Lost))
+                }
+                _ => SymVal::Opaque,
+            };
+        }
+        if *from == Type::Bool {
+            return match val {
+                SymVal::Bool(Form::True) => SymVal::Lin(LinExpr::constant(1)),
+                SymVal::Bool(Form::False) => SymVal::Lin(LinExpr::constant(0)),
+                _ => SymVal::Lin(self.symbol("__flag".into(), (0, 1), Origin::Lost)),
+            };
+        }
+        if matches!(val, SymVal::Null) {
+            return val;
+        }
+        match (from, to) {
+            (Type::Str, Type::Ptr | Type::Pointer(_)) => {
+                let len = self.text_len(state, &val);
+                let len = match &val {
+                    SymVal::Str(id) => state.room.get(id).cloned().unwrap_or(len),
+                    _ => len,
+                };
+                len.offset(1).map_or(SymVal::NonNull, |bytes| SymVal::Raw { bytes, exact: false })
+            }
+            (Type::Ptr | Type::Pointer(_), Type::Str) => {
+                self.expose(state, &val);
+                SymVal::Str(self.new_string(None))
+            }
+            (Type::Ptr | Type::Pointer(_), Type::Pointer(_)) | (Type::Pointer(_), Type::Ptr) => {
+                self.expose(state, &val);
+                match val {
+                    SymVal::Raw { .. } | SymVal::NonNull => val,
+                    _ => self.fresh("__cast".into(), to, Origin::Lost),
+                }
+            }
+            _ => SymVal::Opaque,
+        }
+    }
+}

@@ -144,7 +144,7 @@ impl Solver {
     fn upper_bound(&self, expr: &LinExpr) -> Option<i128> {
         let mut max = expr.constant;
         for &(v, k) in &expr.terms {
-            let (lo, hi) = self.symbols[v].range?;
+            let (lo, hi) = self.symbols[v].range;
             max = max.checked_add(k.checked_mul(if k > 0 { hi } else { lo })?)?;
         }
         Some(max)

@@ -4,10 +4,10 @@
 use crate::prover::linear::{Form, LinExpr};
 use crate::syntax::ast::BinOp;
 
-use super::{FnVerifier, SymVal};
+use super::arith::linear_comparison;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::prover) enum MachineInt {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum MachineInt {
     I64,
     U8,
 }
@@ -28,52 +28,38 @@ impl MachineInt {
     }
 }
 
-impl FnVerifier<'_> {
-    pub(super) fn compare_difference(
-        &self,
-        op: BinOp,
-        raw: &LinExpr,
-        width: MachineInt,
-        other: &LinExpr,
-        reversed: bool,
-    ) -> SymVal {
-        // The absolute difference of two machine integers is strictly
-        // less than the modulus. Only a zero difference wraps to zero.
-        if other.as_const() == Some(0) {
-            match op {
-                BinOp::Eq => return SymVal::Bool(Form::eq(raw, other)),
-                BinOp::Neq => return SymVal::Bool(Form::ne(raw, other)),
-                _ => {}
-            }
+pub(super) fn compare_difference(
+    op: BinOp,
+    raw: &LinExpr,
+    width: MachineInt,
+    other: &LinExpr,
+    reversed: bool,
+) -> Form {
+    // The absolute difference of two machine integers is strictly
+    // less than the modulus. Only a zero difference wraps to zero.
+    if other.as_const() == Some(0) {
+        match op {
+            BinOp::Eq => return Form::eq(raw, other),
+            BinOp::Neq => return Form::ne(raw, other),
+            _ => {}
         }
-
-        let compare = |offset| {
-            let Some(value) = raw.offset(offset) else {
-                return Form::Opaque;
-            };
-            let a = SymVal::Lin(value);
-            let b = SymVal::Lin(other.clone());
-            let result = if reversed {
-                self.combine_binary(op, b, a)
-            } else {
-                self.combine_binary(op, a, b)
-            };
-            match result {
-                SymVal::Bool(f) => f,
-                _ => Form::Opaque,
-            }
-        };
-
-        // The three disjoint cases cover every possible difference.
-        let (min, max) = width.bounds();
-        let modulus = max - min + 1;
-        let under = Form::lt(raw, &LinExpr::constant(min));
-        let over = Form::lt(&LinExpr::constant(max), raw);
-        let (and, or) = (Form::and, Form::or);
-        let fits = and(under.negate(), over.negate());
-        SymVal::Bool(or(
-            and(fits, compare(0)),
-            or(and(under, compare(modulus)), and(over, compare(-modulus))),
-        ))
     }
+
+    let compare = |offset| match raw.offset(offset) {
+        Some(value) if reversed => linear_comparison(op, other, &value),
+        Some(value) => linear_comparison(op, &value, other),
+        None => Form::Opaque,
+    };
+
+    // The three disjoint cases cover every possible difference.
+    let (min, max) = width.bounds();
+    let modulus = max - min + 1;
+    let under = Form::lt(raw, &LinExpr::constant(min));
+    let over = Form::lt(&LinExpr::constant(max), raw);
+    let (and, or) = (Form::and, Form::or);
+    let fits = and(under.negate(), over.negate());
+    or(
+        and(fits, compare(0)),
+        or(and(under, compare(modulus)), and(over, compare(-modulus))),
+    )
 }

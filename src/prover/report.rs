@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::diagnostics::escape_json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,12 +23,16 @@ pub struct ProofObligation {
 #[derive(Debug, Clone)]
 pub struct VerificationReport {
     pub obligations: Vec<ProofObligation>,
+    /// Reads and writes through raw pointers whose allocation is not known,
+    /// by function and source position. Nothing checks them.
+    pub raw_accesses: HashSet<(String, usize)>,
 }
 
 impl VerificationReport {
     pub fn new() -> Self {
         Self {
             obligations: Vec::new(),
+            raw_accesses: HashSet::new(),
         }
     }
 

@@ -15,7 +15,7 @@ pub enum Origin {
 #[derive(Debug)]
 pub struct Symbol {
     pub name: String,
-    /// Inclusive range. Object identities have none.
-    pub range: Option<(i128, i128)>,
+    /// Inclusive.
+    pub range: (i128, i128),
     pub origin: Origin,
 }

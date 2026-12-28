@@ -133,10 +133,9 @@ impl Solver {
             used.sort_unstable();
             used.dedup();
             for v in used {
-                if let Some((lo, hi)) = self.symbols[v].range {
-                    rows.push(LinExpr { constant: lo, terms: vec![(v, -1)] });
-                    rows.push(LinExpr { constant: -hi, terms: vec![(v, 1)] });
-                }
+                let (lo, hi) = self.symbols[v].range;
+                rows.push(LinExpr { constant: lo, terms: vec![(v, -1)] });
+                rows.push(LinExpr { constant: -hi, terms: vec![(v, 1)] });
             }
             rows.sort_unstable();
             rows.dedup();

@@ -13,6 +13,40 @@ fn runs(name: &str, source: &str, expected: &str) {
     }
 }
 
+fn verify(source: &str, mode: VerifyMode) -> Result<qed::prover::VerificationReport, qed::diagnostics::CompileError> {
+    let dir = TestDir(temp_test_dir("prover_audit"));
+    fs::write(dir.0.join("main.qed"), source).unwrap();
+    qed::verify_file(&dir.0.join("main.qed"), mode, true)
+}
+
+/// Strict mode must not accept the program: one of its facts is false.
+fn refuses(name: &str, code: &str, source: &str) {
+    match verify(source, VerifyMode::Strict) {
+        Ok(report) => panic!("{name} was accepted:\n{}", report.format_text(name)),
+        Err(error) => assert_eq!(error.code, code, "{name}: {error}"),
+    }
+}
+
+/// Strict mode accepts the program, and it prints what the proofs promise.
+fn proves(name: &str, source: &str, expected: &str) {
+    let report = verify(source, VerifyMode::Strict).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(report.runtime_count(), 0, "{name}");
+    runs(name, source, expected);
+}
+
+/// The default mode compiles the program with a check that stops it.
+fn traps(name: &str, source: &str, before: &str) {
+    let dir = TestDir(temp_test_dir(name));
+    fs::write(dir.0.join("main.qed"), source).unwrap();
+    for enabled in [false, true] {
+        let opts = BuildOptions { opt: OptConfig { enabled }, ..Default::default() };
+        let (code, out) = compile_and_run(&dir.0, "main.qed", opts);
+        let (printed, _) = out.split_once("RUNTIME CONTRACT VIOLATION").unwrap_or((&out, ""));
+        assert_ne!(code, 0, "{name}, opt={enabled}: {out}");
+        assert_eq!(printed, before, "{name}, opt={enabled}");
+    }
+}
+
 #[test]
 fn tail_calls_see_every_read_of_a_rebound_parameter() {
     // The parameters were rebound in an order that overwrote a value still
@@ -55,4 +89,467 @@ fn b(n: int, g: fn(int) -> int) -> int { if n < 2 { return n; } return g(b(n - 2
 fn dbl(x: int) -> int { return 2 * x + 1; }
 fn main() { println(a(9), b(7, dbl)); }
 "#, "9 85\n");
+}
+
+const POINT: &str = "struct P { x: int; y: int; }\nstruct H { p: P; n: int; }\n";
+
+#[test]
+fn copies_of_a_struct_do_not_share_facts() {
+    let refused = |name: &str, code: &str, body: &str| refuses(name, code, &format!("{POINT}{body}"));
+    refused("copy_local", "E0405", r#"
+fn main() {
+    let arr = [1, 2, 3];
+    let v = P { x: 1000000, y: 2 };
+    let w = v;
+    w.x = 0;
+    println(arr[v.x]);
+}
+"#);
+    refused("copy_into_struct", "E0400", r#"
+fn main() {
+    let v = P { x: 1, y: 2 };
+    let h = H { p: v, n: 1 };
+    v.x = 0;
+    prove(h.p.x == 0);
+}
+"#);
+    refused("copy_into_field", "E0400", r#"
+fn main() {
+    let v = P { x: 1, y: 2 };
+    let h = new H { p: v, n: 1 };
+    h.p = v;
+    v.x = 9;
+    prove(h.p.x == 9);
+}
+"#);
+    refused("copy_out_of_field", "E0400", r#"
+fn main() {
+    let h = new H { p: P { x: 1, y: 2 }, n: 1 };
+    let v = h.p;
+    h.p.x = 9;
+    prove(v.x == 9);
+}
+"#);
+    refused("callee_writes_inline", "E0400", r#"
+fn set(h: *H) { h.p.x = 77; }
+fn main() {
+    let h = new H { p: P { x: 1, y: 2 }, n: 0 };
+    set(h);
+    prove(h.p.x == 1);
+}
+"#);
+    // The callee copies its argument after all of them were evaluated.
+    refused("copy_into_argument", "E0405", r#"
+fn set(h: *H) -> int { h.p.x = 77; return 1; }
+fn need(p: P, z: int) -> int
+    ensures result == p.x
+{ return p.x; }
+fn main() {
+    let h = new H { p: P { x: 1, y: 2 }, n: 0 };
+    println([1, 2, 3][need(h.p, set(h))]);
+}
+"#);
+    proves("copies_stay_apart", &format!("{POINT}{}", r#"
+fn bump(p: P) -> int { p.x = p.x + 1; return p.x; }
+fn main() {
+    let v = P { x: 1, y: 2 };
+    let w = v;
+    w.x = 9;
+    let h = new H { p: w, n: 3 };
+    w.y = 4;
+    h.p.y += 5;
+    bump(v);
+    prove(v.x == 1 && w.x == 9 && w.y == 4);
+    prove(h.p.x == 9 && h.p.y == 7);
+    println(v.x, w.x, h.p.y);
+}
+"#), "1 9 7\n");
+}
+
+#[test]
+fn deferred_statements_change_the_state_they_leave() {
+    refuses("defer_block", "E0400", r#"
+fn main() {
+    let i = 0;
+    { defer i = 1000000; println(i); }
+    prove(i == 0);
+}
+"#);
+    refuses("defer_reads_late", "E0405", r#"
+fn main() {
+    let a = [1, 2, 3];
+    let i = 0;
+    defer println(a[i]);
+    i = 1000000;
+}
+"#);
+    refuses("defer_in_loop", "E0403", r#"
+fn main() {
+    let arr = [1, 2, 3];
+    let i = 0;
+    for n in 0..3
+        invariant i >= 0 && i < 3
+    { defer i = i + 1000000; println(n, arr[i]); }
+}
+"#);
+    refuses("defer_before_continue", "E0403", r#"
+fn main() {
+    let i = 0;
+    for n in 0..3
+        invariant i == 0
+    { defer i = 5; if n == 1 { i = 0; continue; } i = 0; }
+}
+"#);
+    refuses("defer_after_break", "E0400", r#"
+fn main() {
+    let i = 0;
+    while true { defer i = 5; break; }
+    prove(i == 0);
+}
+"#);
+    refuses("defer_and_ensures", "E0401", r#"
+struct S { i: int; }
+fn next(s: *S) -> int
+    ensures s.i >= 0 && s.i < 3
+{
+    s.i = 0;
+    defer s.i = 1000000;
+    return 0;
+}
+fn main() { next(new S { i: 0 }); }
+"#);
+    // Latest first, and the result was evaluated before any of them.
+    proves("defer_order", r#"
+struct S { i: int; }
+fn f(s: *S) -> int
+    ensures result == 1 && s.i == 7
+{
+    s.i = 1;
+    defer s.i = 7;
+    defer { prove(s.i == 1); s.i = 3; }
+    return s.i;
+}
+fn main() {
+    let s = new S { i: 0 };
+    let r = f(s);
+    prove(s.i == 7);
+    println(r, s.i);
+}
+"#, "1 7\n");
+}
+
+#[test]
+fn a_store_finds_its_place_after_the_value_has_run() {
+    let shared = r#"
+struct E { x: int; d: int[]; }
+struct D { a: int[]; own o: *E; log: int; }
+fn say(d: *D, n: int) -> int { d.log = d.log * 10 + n; return n; }
+fn same(d: *D, n: int) -> *D { say(d, n); return d; }
+fn renew(d: *D, n: int) -> int { d.a = make int[n]; d.o = new E { x: 0, d: make int[n] }; return say(d, 3); }
+"#;
+    refuses("store_after_shrink", "E0405", &format!("{shared}{}", r#"
+fn main() {
+    let d = new D { a: make int[100], o: new E { x: 0, d: make int[1] }, log: 0 };
+    d.a[99] = renew(d, 2);
+}
+"#));
+    // The slice and the object of the store are replaced by the value, while
+    // calls and the index keep their order.
+    runs("store_order", &format!("{shared}{}", r#"
+fn main() {
+    let d = new D { a: make int[1], o: new E { x: 0, d: make int[1] }, log: 0 };
+    same(d, 1).a[say(d, 2)] = renew(d, 5);
+    println(d.log, d.a.len, d.a[2]);
+    d.log = 4;
+    d.a[d.log] = renew(d, 6);
+    d.o.d[5] = renew(d, 7);
+    d.o.x = renew(d, 8);
+    println(d.a[4], d.o.d[5], d.o.x);
+}
+"#), "123 5 3\n0 0 3\n");
+}
+
+const NODE: &str = "struct N { x: int; next: *N; }\n";
+
+#[test]
+fn pointers_to_one_object_keep_no_stale_facts() {
+    let refused = |name: &str, code: &str, body: &str| refuses(name, code, &format!("{NODE}{body}"));
+    refused("alias_in_result", "E0405", r#"
+fn mk(v: int, n: *N) -> *N { return new N { x: v, next: n }; }
+fn main() {
+    let arr = [1, 2, 3];
+    let s = new N { x: 0, next: null };
+    let a = mk(7, s);
+    s.x = 1;
+    let p = a.next;
+    p.x = 1000000;
+    println(arr[s.x]);
+}
+"#);
+    refused("alias_after_walk", "E0405", r#"
+fn main() {
+    let table = [10, 20, 30];
+    let head = new N { x: 0, next: null };
+    let cur = head;
+    while cur.next != null { cur = cur.next; }
+    head.x = 1;
+    cur.x = 1000000;
+    println(table[head.x]);
+}
+"#);
+    refused("alias_or_null", "E0400", r#"
+fn f(a: *N, c: bool) {
+    let p: *N = null;
+    if c { p = a; }
+    a.x = 1;
+    if p != null { p.x = 1000000; }
+    prove(a.x == 1);
+}
+fn main() { f(new N { x: 0, next: null }, true); }
+"#);
+    refused("alias_after_loop", "E0400", r#"
+fn main() {
+    let a = new N { x: 0, next: null };
+    let p: *N = null;
+    for i in 0..2 { p = a; }
+    a.x = 1;
+    if p != null { p.x = 1000000; }
+    prove(a.x == 1);
+}
+"#);
+    refused("alias_through_callee", "E0400", r#"
+fn link(a: *N, b: *N) { a.next = b; }
+fn main() {
+    let a = new N { x: 0, next: null };
+    let b = new N { x: 1, next: null };
+    link(a, b);
+    let p = a.next;
+    if p != null { p.x = 5; }
+    prove(b.x == 1);
+}
+"#);
+    proves("separate_objects", &format!("{NODE}{}", r#"
+fn set(n: *N, v: int) { n.x = v; }
+fn main() {
+    let a = new N { x: 0, next: null };
+    let b = new N { x: 1, next: null };
+    set(b, 8);
+    for i in 0..3 { b.x = i; }
+    prove(a.x == 0);
+    b.next = a;
+    b.x = 8;
+    prove(b.next.x == 0);
+    b.next.x = 4;
+    prove(b.x == 8 && b.next.x == 4);
+    println(b.next.x, b.x);
+}
+"#), "4 8\n");
+}
+
+#[test]
+fn postconditions_speak_about_the_arguments_of_the_caller() {
+    refuses("ensures_scalar", "E0401", r#"
+fn clampy(i: int, n: int) -> int
+    requires n > 0
+    ensures result >= 0 && result < n
+{
+    if i < 0 { return 0; }
+    n = 5000000;
+    if i >= n { return n - 1; }
+    return i;
+}
+fn main() { println([1, 2, 3][clampy(4000000, 3)]); }
+"#);
+    refuses("ensures_slice", "E0401", r#"
+fn last(a: int[]) -> int
+    requires a.len > 0
+    ensures result >= 0 && result < a.len
+{ a = make int[1000000]; return a.len - 1; }
+fn main() { let a = [1, 2, 3]; println(a[last(a)]); }
+"#);
+    refuses("ensures_pointer", "E0401", r#"
+struct S { i: int; }
+fn fix(s: *S, t: *S)
+    ensures s.i == 0
+{ s = t; s.i = 0; }
+fn main() { fix(new S { i: 1000000 }, new S { i: 1 }); }
+"#);
+    refuses("ensures_struct", "E0401", r#"
+struct P { x: int; y: int; }
+fn f(p: P) -> int
+    ensures result == p.x
+{ p.x = 1000; return 1000; }
+fn main() { println(f(P { x: 1, y: 2 })); }
+"#);
+    // The runtime check compares with the entry value as well.
+    traps("ensures_runtime", r#"
+fn f(x: int) -> int
+    ensures result * result > x * x
+{ x = x - 100; return x + 1; }
+fn main() { println(f(94)); println(f(5)); println(f(50)); }
+"#, "");
+    proves("ensures_entry", r#"
+struct P { x: int; y: int; }
+fn half(n: int) -> int
+    requires n >= 0
+    ensures result <= n
+{ n = n / 2; return n; }
+fn swap(p: P) -> P
+    ensures result.x == p.y && result.y == p.x
+{ let t = p.x; p.x = p.y; p.y = t; return p; }
+fn main() {
+    let q = swap(P { x: 3, y: 4 });
+    prove(q.x == 4);
+    println(half(9), q.x, q.y);
+}
+"#, "4 4 3\n");
+}
+
+#[test]
+fn postconditions_of_void_functions_are_checked() {
+    refuses("void_end", "E0401", r#"
+struct S { i: int; }
+impl S { fn reset(self) ensures self.i == 0 { self.i = 1000000; } }
+fn main() { let s = new S { i: 2 }; s.reset(); println([1, 2, 3][s.i]); }
+"#);
+    refuses("void_one_path", "E0401", r#"
+struct S { x: int; }
+fn f(s: *S, c: bool)
+    ensures s.x == 1
+{ if c { s.x = 1; return; } s.x = 5; }
+fn main() { f(new S { x: 0 }, false); }
+"#);
+    traps("void_runtime", r#"
+struct S { x: int; }
+fn f(s: *S)
+    ensures s.x * s.x < 10
+{ println(s.x); s.x = s.x * s.x; }
+fn main() { let s = new S { x: 2 }; f(s); }
+"#, "2\n");
+}
+
+#[test]
+fn unknown_pointers_and_casts_forget_what_they_may_write() {
+    refuses("opaque_argument", "E0405", r#"
+struct S { x: int; }
+fn poke(s: *S) { s.x = 1000000; }
+fn main() {
+    let s = new S { x: 1 };
+    let v = [s];
+    s.x = 2;
+    poke(v[0]);
+    println([1, 2, 3][s.x]);
+}
+"#);
+    refuses("nested_argument", "E0400", r#"
+struct S { x: int; }
+struct W { s: *S; }
+fn stash(w: *W, s: *S) { w.s = s; }
+fn poke(w: *W) { for i in 0..1 { w.s.x = 1000000; } }
+fn main() {
+    let s = new S { x: 1 };
+    let w = new W { s: new S { x: 1 } };
+    stash(w, s);
+    s.x = 1;
+    poke(w);
+    prove(s.x == 1);
+}
+"#);
+    refuses("cast_store", "E0400", r#"
+struct S { x: int; }
+fn main() {
+    let s = new S { x: 1 };
+    let p = s as *int;
+    p[0] = 7;
+    prove(s.x == 1);
+}
+"#);
+    refuses("cast_argument", "E0405", r#"
+struct S { x: int; }
+fn w(p: *int) { p[0] = 1000000; }
+fn main() {
+    let s = new S { x: 1 };
+    w(s as *int);
+    println([1, 2][s.x]);
+}
+"#);
+}
+
+#[test]
+fn continue_keeps_the_checks_of_the_loop() {
+    traps("continue_step", r#"
+fn sq(x: int) -> int { return x * x; }
+fn main() {
+    let a = [1, 1, 1];
+    let j = 0;
+    let n = 0;
+    for (let i = 0; i < 3; i = i + 1 + a[j] * 0) {
+        n = n + 1;
+        j = 0;
+        if n == 2 { j = sq(5000000) * 8; if j > 5 { continue; } }
+        j = 0;
+        println(i);
+    }
+}
+"#, "0\n");
+    traps("continue_invariant", r#"
+fn main() {
+    let i = 0;
+    for (let n = 0; n < 6; n += 1)
+        invariant i * i < 9
+    {
+        println(i);
+        if n == 2 { i = 700; continue; }
+        i = 1;
+    }
+}
+"#, "0\n1\n1\n");
+}
+
+#[test]
+fn the_length_of_a_string_is_a_stable_fact() {
+    proves("text_length", r#"
+fn count(s: str) -> int {
+    let bytes = s as *u8;
+    let n = 0;
+    let i = 0;
+    while i < s.len
+        invariant i >= 0 && n >= 0 && n <= i
+    {
+        prove(i < s.len);
+        if (bytes[i] as int) == 97 { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+fn main() {
+    let s = "banana";
+    prove(s.len == s.len && s.len >= 0);
+    prove("abc".len == 3);
+    let t = f"{s}{s}";
+    prove(t.len == 12);
+    let room = new u8[s.len + 1];
+    if room != null { room[s.len] = 0 as u8; }
+    println(count(s), t.len);
+    free(room);
+}
+"#, "3 12\n");
+    // Writing bytes can move the end of the text.
+    refuses("text_overwritten", "E0400", r#"
+fn cut(p: *u8) { p[0] = 0 as u8; }
+fn main() {
+    let s = f"{12}{34}";
+    let n = s.len;
+    cut(s as *u8);
+    prove(s.len == n);
+}
+"#);
+    refuses("text_reassigned", "E0400", r#"
+fn main() {
+    let s = "abc";
+    let n = s.len;
+    s = "abcd";
+    prove(s.len == n);
+}
+"#);
 }

@@ -1,0 +1,219 @@
+//! What a statement has to prove, and what happens when it cannot.
+use crate::diagnostics::{CompileError, Span};
+use crate::prover::checks::Check;
+use crate::prover::linear::Form;
+use crate::prover::report::{ObligationStatus, ProofObligation};
+use crate::prover::solver::{Counterexample, ProveOutcome};
+use crate::prover::VerifyMode;
+
+use super::{FnVerifier, SymState, SymVal};
+
+pub(super) enum Claim<'t> {
+    Prove { text: &'t str, message: Option<&'t str> },
+    Contract { code: &'static str, kind: &'t str, text: &'t str },
+    Bounds,
+    Length,
+    Divisor,
+}
+
+impl Claim<'_> {
+    fn code(&self) -> &'static str {
+        match self {
+            Claim::Prove { .. } => "E0400",
+            Claim::Contract { code, .. } => code,
+            Claim::Bounds | Claim::Length => "E0405",
+            Claim::Divisor => "E0404",
+        }
+    }
+
+    /// The kind and description shown in the report.
+    fn title(&self) -> (&str, &str) {
+        match self {
+            Claim::Prove { text, .. } => ("prove", text),
+            Claim::Contract { kind, text, .. } => (kind, text),
+            Claim::Bounds => ("array bounds", "0 <= idx && idx < len"),
+            Claim::Length => ("allocation size", "len >= 0"),
+            Claim::Divisor => ("division safety", "divisor != 0"),
+        }
+    }
+
+    /// The message and hint for a goal with a counterexample.
+    fn refuted(&self, function: &str) -> (String, &'static str) {
+        match self {
+            Claim::Prove { text, message } => {
+                let extra = message.map(|m| format!(" ({m})")).unwrap_or_default();
+                (
+                    format!("proof failed: '{text}' is disproven{extra}"),
+                    "strengthen preconditions ('requires'), add a branch check, or fix the logic",
+                )
+            }
+            Claim::Contract { kind, text, .. } => (
+                format!("{kind} '{text}' disproven in '{function}'"),
+                "fix the logic or strengthen preconditions to eliminate the counterexample",
+            ),
+            Claim::Bounds => (
+                "array index out of bounds (0 <= idx && idx < len)".into(),
+                "guard with `if i >= 0 && i < arr.len` or add a loop `invariant`",
+            ),
+            Claim::Length => (
+                "allocation length must be non-negative (len >= 0)".into(),
+                "add `requires len >= 0` or guard with `if len >= 0`",
+            ),
+            Claim::Divisor => (
+                "possible division by zero".into(),
+                "add `requires divisor != 0` or guard with `if divisor != 0`",
+            ),
+        }
+    }
+
+    /// The message and hint for a goal that strict mode cannot leave to a check.
+    fn unproven(&self) -> (String, &'static str) {
+        match self {
+            Claim::Prove { text, .. } => (
+                format!("proof obligation '{text}' could not be proven statically"),
+                "add linear 'requires'/'invariant' facts or use runtime 'assert(...)'",
+            ),
+            Claim::Contract { kind, text, .. } => (
+                format!("{kind} '{text}' could not be statically proven in strict mode"),
+                "simplify to linear integer arithmetic or run without --strict",
+            ),
+            Claim::Bounds => (
+                "cannot statically prove array bounds in strict mode".into(),
+                "add a loop `invariant i >= 0 && i <= arr.len` or `requires` clause",
+            ),
+            Claim::Length => (
+                "cannot statically prove allocation length >= 0 in strict mode".into(),
+                "add `requires len >= 0` or guard with `if len >= 0`",
+            ),
+            Claim::Divisor => (
+                "cannot statically prove divisor != 0 in strict mode".into(),
+                "guard with `if divisor != 0` or add a `requires` clause",
+            ),
+        }
+    }
+}
+
+impl FnVerifier<'_> {
+    /// Proves a goal or leaves its check in the program. Either way the goal
+    /// holds afterwards.
+    pub(super) fn oblige(
+        &mut self,
+        state: &mut SymState,
+        goal: Form,
+        claim: Claim,
+        span: Span,
+        site: (Span, Check),
+    ) -> Result<(), CompileError> {
+        if self.exits.is_some() {
+            state.assume(goal);
+            return Ok(());
+        }
+        let outcome = self.prove(state, &goal);
+        self.checks.visit(site.0, site.1, matches!(outcome, ProveOutcome::Proven));
+        match outcome {
+            ProveOutcome::Proven => {
+                self.record(&claim, span, ObligationStatus::Proven, None);
+                if matches!(claim, Claim::Prove { .. }) {
+                    // Other goals follow from facts of the path. This one may
+                    // be the step a later proof needs.
+                    state.assume(goal);
+                }
+                return Ok(());
+            }
+            ProveOutcome::Disproven(model) if self.refutes(&model, &claim, state, &goal) => {
+                let values = self.format_model(&model, state);
+                self.record(&claim, span, ObligationStatus::Disproven, Some(values.clone()));
+                let (message, hint) = claim.refuted(&self.func.name);
+                let error = self.error(claim.code(), span, message);
+                return Err(error.with_counterexample(values).with_hint(hint));
+            }
+            _ if self.mode == VerifyMode::Strict => {
+                let (message, hint) = claim.unproven();
+                return Err(self.error(claim.code(), span, message).with_hint(hint));
+            }
+            _ => self.record(&claim, span, ObligationStatus::RuntimeChecked, None),
+        }
+        state.assume(goal);
+        Ok(())
+    }
+
+    /// Strict mode has to reject any counterexample. Hybrid mode has a runtime
+    /// check to fall back on where the counterexample may never happen.
+    fn refutes(
+        &mut self,
+        model: &Counterexample,
+        claim: &Claim,
+        state: &SymState,
+        goal: &Form,
+    ) -> bool {
+        if self.mode == VerifyMode::Strict {
+            return true;
+        }
+        match claim {
+            // The caller cannot be blamed for a field of a borrowed object.
+            Claim::Contract { code: "E0402", .. } => !model.uses_fields,
+            Claim::Prove { .. } | Claim::Contract { .. } => true,
+            Claim::Bounds | Claim::Length | Claim::Divisor => self.proven(state, &goal.negate()),
+        }
+    }
+
+    pub(super) fn error(&self, code: &'static str, span: Span, message: impl Into<String>) -> CompileError {
+        CompileError::with_span(code, &self.func.file, &self.func.source, span, message)
+    }
+
+    fn record(
+        &mut self,
+        claim: &Claim,
+        span: Span,
+        status: ObligationStatus,
+        counterexample: Option<Vec<(String, i64)>>,
+    ) {
+        let (kind, description) = claim.title();
+        self.record_as(kind, description, span, status, counterexample);
+    }
+
+    pub(super) fn record_as(
+        &mut self,
+        kind: &str,
+        description: &str,
+        span: Span,
+        status: ObligationStatus,
+        counterexample: Option<Vec<(String, i64)>>,
+    ) {
+        self.report.obligations.push(ProofObligation {
+            function: self.func.name.clone(),
+            kind: kind.to_string(),
+            description: description.to_string(),
+            file: self.func.file.clone(),
+            line: span.line,
+            status,
+            counterexample,
+        });
+    }
+
+    /// Values for the visible unknowns of the model and of the current locals.
+    /// A local no assumption speaks about can hold anything in its range.
+    pub(super) fn format_model(
+        &self,
+        model: &Counterexample,
+        state: &SymState,
+    ) -> Vec<(String, i64)> {
+        let mut values = model.values.clone();
+        for val in state.env.values() {
+            let len = match val {
+                SymVal::Lin(e) | SymVal::Slice(e) => Some(e),
+                SymVal::Str(id) => state.text.get(id),
+                _ => None,
+            };
+            for &(var, _) in len.iter().flat_map(|e| &e.terms) {
+                let (lo, hi) = self.solver.symbol(var).range;
+                values.entry(var).or_insert(0i128.clamp(lo, hi) as i64);
+            }
+        }
+        values
+            .into_iter()
+            .map(|(var, value)| (self.solver.symbol(var).name.clone(), value))
+            .filter(|(name, _)| !name.starts_with("__"))
+            .collect()
+    }
+}

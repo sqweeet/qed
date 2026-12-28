@@ -67,7 +67,7 @@ fn verdicts_agree_with_every_assignment_of_small_ranges() {
         for &range in &ranges {
             solver.add_symbol(Symbol {
                 name: String::new(),
-                range: Some(range),
+                range,
                 origin: Origin::Free,
             });
         }
@@ -114,7 +114,7 @@ fn many_alternatives_do_not_hide_a_plain_fact() {
     // Ten joins of two paths each expand past the limit for one query.
     let mut solver = Solver::default();
     for name in ["x", "y"] {
-        solver.add_symbol(Symbol { name: name.into(), range: Some((0, 100)), origin: Origin::Free });
+        solver.add_symbol(Symbol { name: name.into(), range: (0, 100), origin: Origin::Free });
     }
     let (x, y) = (LinExpr::var(0), LinExpr::var(1));
     let at_least = |e: &LinExpr, n| Form::le(&LinExpr::constant(n), e);

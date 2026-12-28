@@ -393,7 +393,7 @@ fn clamp(x: int, lo: int, hi: int) -> int
 ```
 
 - `requires <bool>` — preconditions verified at every call site (`E0402`).
-- `ensures <bool>` — postconditions verified on every `return` (`result` binds the return value, `E0401`).
+- `ensures <bool>` — postconditions verified on every exit, after the deferred statements (`result` binds the return value, `E0401`). Functions without a result are checked at their end too. A parameter in `ensures` means the value the caller passed, even if the body assigns the parameter.
 - `invariant <bool>` — loop invariants checked on entry (base case) and preserved across loop body (inductive step, `E0403`).
 - `prove(<bool>);` — inline compile-time assertion (`E0400`).
 
@@ -405,6 +405,14 @@ Even without writing contracts, the prover automatically checks:
 - **Slice bounds (`E0405`):** `0 <= i && i < arr.len` on `arr[i]`.
 - **Non-negative allocation size (`E0405`):** `n >= 0` on `make T[n]` and `new T[n]`.
 - **Null pointer dereference (`E0409`):** indexing or accessing fields on a statically known `null` pointer.
+
+### What the Prover Knows About Memory
+
+- Facts about struct fields survive until some code may write the field: through any pointer that can refer to the same object, in a callee, in a loop, or in a `defer`. Copies of value structs are independent.
+- `s.len` of a string is a stable, non-negative value until bytes may be written through a `*u8`.
+- A pointer that is also used with another type (`s as *int`, or `*T` passed as `ptr`) may change every field of the types involved.
+- An `extern fn` may write whatever its pointer parameters lead to. One without pointer parameters is assumed to leave the memory of the program alone, unless some `extern fn` takes a callback.
+- `place = value` runs the calls and the index inside of `place` first, left to right, then `value`. If one of them replaces a pointer or slice that leads to the place, the store and its bounds check use the new one.
 
 ### `Hybrid` vs `--strict` Mode
 

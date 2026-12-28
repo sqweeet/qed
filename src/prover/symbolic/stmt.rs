@@ -1,573 +1,161 @@
-use crate::prover::hash::HashSet;
+//! Verifies statements in execution order.
+use crate::diagnostics::{CompileError, Span};
+use crate::prover::checks::Check;
+use crate::prover::solver::Origin;
+use crate::sema::ir::{TExpr, TStmt};
 
-use crate::diagnostics::CompileError;
-use crate::prover::linear::Form;
-use crate::prover::report::ObligationStatus;
-use crate::prover::solver::ProveOutcome;
-use crate::prover::VerifyMode;
-use crate::sema::ir::{TContract, TExpr, TStmt};
-use crate::syntax::ast::Type;
-
-use super::{FnVerifier, LoopFrame, SymState, SymVal};
+use super::obligation::Claim;
+use super::{FnVerifier, SymState, SymVal};
 
 impl<'a> FnVerifier<'a> {
-    fn stmts_may_mutate_fields(&self, stmts: &[TStmt]) -> bool {
-        stmts.iter().any(|s| self.stmt_may_mutate_fields(s))
-    }
-
-    fn stmt_may_mutate_fields(&self, stmt: &TStmt) -> bool {
-        match stmt {
-            TStmt::StoreField { .. } => true,
-            TStmt::If { cond, then_body, else_body, .. } => {
-                self.expr_may_mutate_fields(cond)
-                    || self.stmts_may_mutate_fields(then_body)
-                    || else_body
-                        .as_deref()
-                        .map(|b| self.stmts_may_mutate_fields(b))
-                        .unwrap_or(false)
-            }
-            TStmt::While { cond, body, .. } => {
-                self.expr_may_mutate_fields(cond) || self.stmts_may_mutate_fields(body)
-            }
-            TStmt::For { init, cond, step, body, .. } => {
-                init.as_deref()
-                    .map(|s| self.stmt_may_mutate_fields(s))
-                    .unwrap_or(false)
-                    || cond
-                        .as_ref()
-                        .map(|c| self.expr_may_mutate_fields(c))
-                        .unwrap_or(false)
-                    || step
-                        .as_deref()
-                        .map(|s| self.stmt_may_mutate_fields(s))
-                        .unwrap_or(false)
-                    || self.stmts_may_mutate_fields(body)
-            }
-            TStmt::Block(inner) | TStmt::Arena { body: inner, .. } => {
-                self.stmts_may_mutate_fields(inner)
-            }
-            TStmt::Defer { stmt: inner, .. } => self.stmt_may_mutate_fields(inner),
-            TStmt::StoreLocal { value, .. }
-            | TStmt::Expr(value)
-            | TStmt::Prove { cond: value, .. }
-            | TStmt::Assert { cond: value, .. } => self.expr_may_mutate_fields(value),
-            TStmt::StoreIndex { base, index, value, .. } => {
-                self.expr_may_mutate_fields(base)
-                    || self.expr_may_mutate_fields(index)
-                    || self.expr_may_mutate_fields(value)
-            }
-            TStmt::Return { value: Some(v), .. } => self.expr_may_mutate_fields(v),
-            TStmt::ArenaDestroy { .. } | TStmt::DropPtr { .. } | TStmt::DropSlice { .. } => true,
-            _ => false,
-        }
-    }
-
-    fn expr_may_mutate_fields(&self, expr: &crate::sema::ir::TExpr) -> bool {
-        use crate::sema::ir::TExprKind;
-        match &expr.kind {
-            TExprKind::CallIndirect { .. } => true,
-            TExprKind::Call { callee_key, args, .. } => {
-                if args.iter().any(|a| a.ty.is_data_enum_with(self.layouts) || self.expr_may_mutate_fields(a)) {
-                    return true;
-                }
-                if let Some(summary) = self.summary(callee_key) {
-                    summary.changes_fields
-                } else if let Some(callee) = self.registry.get(callee_key) {
-                    callee.param_types.iter().any(|t| {
-                        matches!(t, crate::syntax::ast::Type::Pointer(inner)
-                            if matches!(inner.as_ref(), crate::syntax::ast::Type::Struct(_, _)))
-                    })
-                } else {
-                    false
-                }
-            }
-            TExprKind::Unary { expr: inner, .. }
-            | TExprKind::Cast { expr: inner, .. }
-            | TExprKind::BuiltinFree { ptr_expr: inner, .. }
-            | TExprKind::SliceLen { slice: inner }
-            | TExprKind::SlicePtr { slice: inner }
-            | TExprKind::StrLen { expr: inner }
-            | TExprKind::NewArray { len: inner, .. }
-            | TExprKind::MakeSlice { len: inner, .. } => self.expr_may_mutate_fields(inner),
-            TExprKind::Binary { lhs, rhs, .. } => {
-                self.expr_may_mutate_fields(lhs) || self.expr_may_mutate_fields(rhs)
-            }
-            TExprKind::BuiltinPrint { args, .. } => {
-                args.iter().any(|a| self.expr_may_mutate_fields(a))
-            }
-            TExprKind::IndexLoad { base, index, .. } => {
-                self.expr_may_mutate_fields(base) || self.expr_may_mutate_fields(index)
-            }
-            TExprKind::FieldLoad { base, .. } => self.expr_may_mutate_fields(base),
-            TExprKind::StrBuild { parts, .. } => {
-                parts.iter().any(|p| self.expr_may_mutate_fields(p))
-            }
-            TExprKind::ArrayLit { elems, .. } => {
-                elems.iter().any(|e| self.expr_may_mutate_fields(e))
-            }
-            TExprKind::NewStruct { field_inits, .. } => field_inits
-                .iter()
-                .any(|(_, _, e)| self.expr_may_mutate_fields(e)),
-            _ => false,
-        }
-    }
-
-    pub(super) fn verify_stmts(
+    /// Verifies the statements of a block and what it deferred.
+    pub(super) fn verify_block(
         &mut self,
-        stmts: &mut [TStmt],
+        stmts: &'a [TStmt],
         state: &mut SymState,
     ) -> Result<(), CompileError> {
-        let mut previous = None;
+        self.defers.push(Vec::new());
+        let mut result = Ok(());
         for stmt in stmts {
-            if state.terminated {
+            if state.terminated || result.is_err() {
                 break;
             }
-            self.verify_stmt(stmt, state, previous)?;
-            previous = Some(&*stmt);
+            result = self.verify_stmt(stmt, state);
+        }
+        if result.is_ok() && !state.terminated {
+            result = self.run_defers(self.defers.len() - 1, state);
+        }
+        self.defers.pop();
+        result
+    }
+
+    /// Runs what the blocks from this depth on have deferred, latest first.
+    pub(super) fn run_defers(&mut self, depth: usize, state: &mut SymState) -> Result<(), CompileError> {
+        let pending: Vec<&'a TStmt> = self.defers[depth..].iter().flatten().rev().copied().collect();
+        for stmt in pending {
+            self.verify_stmt(stmt, state)?;
         }
         Ok(())
     }
 
-    fn verify_stmt(
+    pub(super) fn verify_stmt(
         &mut self,
-        stmt: &mut TStmt,
+        stmt: &'a TStmt,
         state: &mut SymState,
-        previous: Option<&TStmt>,
     ) -> Result<(), CompileError> {
         match stmt {
             TStmt::StoreLocal { slot, value, .. } => {
-                let mut sv = self.eval_expr(value, state)?;
-                if matches!(sv, SymVal::Opaque) {
-                    let slot_ty = self.slot_types.get(*slot).cloned().unwrap_or(Type::Void);
-                    if matches!(
-                        slot_ty,
-                        Type::Int | Type::U8 | Type::Enum(_, _) | Type::Slice(_)
-                    ) {
-                        let name = self
-                            .slot_names
-                            .get(*slot)
-                            .cloned()
-                            .unwrap_or_else(|| format!("__slot_{}", slot));
-                        sv = self.fresh_sym_for_type(name, &slot_ty, state);
-                    }
-                }
-                state.set_null_info(*slot, &sv);
-                state.env.insert(*slot, sv);
+                let val = self.eval(value, state)?;
+                self.store_local(state, *slot, val);
             }
-            TStmt::StoreIndex {
-                base,
-                index,
-                is_slice,
-                check_bounds,
-                value,
-                span,
-                ..
-            } => {
-                let bv = self.eval_expr(base, state)?;
-                self.check_not_known_null(&bv, *span)?;
-                let iv = self.eval_expr(index, state)?;
-                if *is_slice {
-                    self.verify_bounds_safety(&bv, &iv, state, *span, check_bounds)?;
-                }
-                self.eval_expr(value, state)?;
+            TStmt::StoreIndex { base, index, elem_ty, is_slice, value, span, .. } => {
+                // `order_stores` has made sure that evaluating the index and the
+                // value leaves the slice in place.
+                let base = self.eval(base, state)?;
+                let index = self.eval(index, state)?;
+                let val = self.eval(value, state)?;
+                self.access(state, &base, &index, elem_ty, *is_slice, (*span, Check::Store))?;
+                self.expose(state, &val);
+                let mut effects = Default::default();
+                self.world.store_elem(elem_ty, &mut effects);
+                self.forget(state, &effects, None);
             }
-            TStmt::StoreField {
-                base,
-                value,
-                offset,
-                span,
-                ..
-            } => {
-                let bv = self.eval_expr(base, state)?;
-                self.check_not_known_null(&bv, *span)?;
-                let vv = self.eval_expr(value, state)?;
-                if let SymVal::Obj(obj) = bv {
-                    // A write through one pointer may affect every possible alias.
-                    state.invalidate_alias_fields_except(obj, *offset);
-                    state.fields.insert((obj, *offset), vv);
+            TStmt::StoreField { base, value, offset, field_ty, span } => {
+                let owner = self.eval(base, state)?;
+                let val = self.eval(value, state)?;
+                self.check_not_null(&owner, *span)?;
+                if let SymVal::Obj(obj) = owner {
+                    self.store_field(state, obj, *offset, field_ty, val);
                 } else {
-                    // Store through an unknown/aliased pointer: every field fact becomes unknown.
-                    state.invalidate_all_fields();
+                    self.expose(state, &val);
+                    let mut effects = Default::default();
+                    self.world.store_field(&base.ty, *offset, field_ty, &mut effects);
+                    self.forget(state, &effects, None);
                 }
             }
             TStmt::Expr(expr) => {
-                self.eval_expr(expr, state)?;
+                self.eval(expr, state)?;
             }
             TStmt::Assert { cond, .. } => {
-                if let SymVal::Bool(f) = self.eval_expr(cond, state)? {
-                    if matches!(f, Form::False) {
-                        state.terminated = true;
-                    } else {
-                        state.assume(f);
-                        if self.unreachable(state) {
-                            state.terminated = true;
-                        }
-                    }
-                }
+                let form = self.eval(cond, state)?.form();
+                state.assume(form);
+                state.terminated |= self.unreachable(state);
             }
-            TStmt::Prove {
-                cond,
-                raw_text,
-                message,
-                span,
-                emit_runtime_check,
-                ..
-            } => {
-                let goal = match self.eval_expr(cond, state)? {
-                    SymVal::Bool(f) => f,
-                    _ => Form::Opaque,
-                };
-                match self.prove(state, &goal) {
-                    ProveOutcome::Proven => {
-                        self.record("prove", raw_text, *span, ObligationStatus::Proven, None);
-                        state.assume(goal);
-                    }
-                    ProveOutcome::Disproven(model) => {
-                        let ce = self.format_model(&model, state);
-                        self.record(
-                            "prove",
-                            raw_text,
-                            *span,
-                            ObligationStatus::Disproven,
-                            Some(ce.clone()),
-                        );
-                        let extra = message
-                            .as_ref()
-                            .map(|m| format!(" ({})", m))
-                            .unwrap_or_default();
-                        return Err(CompileError::with_span(
-                            "E0400",
-                            &self.file,
-                            &self.source,
-                            *span,
-                            format!("proof failed: '{}' is disproven{}", raw_text, extra),
-                        )
-                        .with_counterexample(ce)
-                        .with_hint(
-                            "strengthen preconditions ('requires'), add a branch check, or fix the logic",
-                        ));
-                    }
-                    ProveOutcome::Unknown => {
-                        if self.mode == VerifyMode::Strict {
-                            return Err(CompileError::with_span(
-                                "E0400",
-                                &self.file,
-                                &self.source,
-                                *span,
-                                format!(
-                                    "proof obligation '{}' could not be proven statically",
-                                    raw_text
-                                ),
-                            )
-                            .with_hint(
-                                "add linear 'requires'/'invariant' facts or use runtime 'assert(...)'",
-                            ));
-                        }
-                        *emit_runtime_check = true;
-                        self.record(
-                            "prove",
-                            raw_text,
-                            *span,
-                            ObligationStatus::RuntimeChecked,
-                            None,
-                        );
-                        state.assume(goal);
-                    }
-                }
+            TStmt::Prove { cond, raw_text, message, span, .. } => {
+                let goal = self.eval(cond, state)?.form();
+                let claim = Claim::Prove { text: raw_text, message: message.as_deref() };
+                self.oblige(state, goal, claim, *span, (*span, Check::Prove))?;
             }
             TStmt::If { cond, then_body, else_body, .. } => {
-                let cond_form = match self.eval_expr(cond, state)? {
-                    SymVal::Bool(f) => f,
-                    _ => Form::Opaque,
-                };
-
-                let mut then_state = state.clone();
-                then_state.assume(cond_form.clone());
-                apply_null_branch_facts(cond, true, &mut then_state);
-                if !self.unreachable(&then_state) {
-                    self.verify_stmts(then_body, &mut then_state)?;
-                } else {
-                    then_state.terminated = true;
-                }
-
-                let mut else_state = state.clone();
-                else_state.assume(cond_form.negate());
-                apply_null_branch_facts(cond, false, &mut else_state);
-                if let Some(ebody) = else_body {
-                    if !self.unreachable(&else_state) {
-                        self.verify_stmts(ebody, &mut else_state)?;
-                    } else {
-                        else_state.terminated = true;
-                    }
-                }
-
-                self.merge_branches(state, &cond_form, then_state, else_state);
+                let form = self.eval(cond, state)?.form();
+                let mut then = self.branch(state, cond, &form, true);
+                let mut other = self.branch(state, cond, &form, false);
+                self.verify_block(then_body, &mut then)?;
+                self.verify_block(else_body.as_deref().unwrap_or_default(), &mut other)?;
+                self.join(state, &form, then, other);
             }
-            TStmt::While { cond, invariants, body, .. } => {
-                for inv in invariants.iter_mut() {
-                    let goal = self.eval_bool_pure(&inv.expr, state);
-                    self.check_obligation(
-                        "invariant (entry)",
-                        &inv.raw_text,
-                        inv.span,
-                        state,
-                        &goal,
-                        &mut inv.runtime_check,
-                        "E0403",
-                    )?;
-                }
-
-                let mut modified = HashSet::default();
-                let counter = body.split_last().and_then(|(step, prefix)| {
-                    collect_modified_slots(prefix, &mut modified);
-                    let counter = super::induction::nonnegative_counter(
-                        self.solver, cond, step, &modified, previous, state,
-                    );
-                    collect_modified_slots_stmt(step, &mut modified);
-                    counter
-                });
-                self.havoc_slots(state, &modified);
-                self.verify_loop_body(state, Some(cond), invariants, body, None, counter)?;
-            }
-            TStmt::For { init, cond, step, invariants, body, .. } => {
-                if let Some(init_stmt) = init {
-                    self.verify_stmt(init_stmt, state, None)?;
-                }
-                for inv in invariants.iter_mut() {
-                    let goal = self.eval_bool_pure(&inv.expr, state);
-                    self.check_obligation(
-                        "invariant (entry)",
-                        &inv.raw_text,
-                        inv.span,
-                        state,
-                        &goal,
-                        &mut inv.runtime_check,
-                        "E0403",
-                    )?;
-                }
-
-                let mut modified = HashSet::default();
-                collect_modified_slots(body, &mut modified);
-                if let Some(step_stmt) = step {
-                    collect_modified_slots_stmt(step_stmt, &mut modified);
-                }
-                self.havoc_slots(state, &modified);
-                self.verify_loop_body(
-                    state, cond.as_mut(), invariants, body, step.as_deref_mut(), None,
-                )?;
-            }
-            TStmt::Return { value, span, runtime_ensures } => {
-                let mut ret_state = state.clone();
-                let mut ret_sv: Option<SymVal> = None;
-                if let Some(val_expr) = value {
-                    let sv = self.eval_expr(val_expr, &mut ret_state)?;
-                    ret_sv = Some(sv.clone());
-                    if let Some(res_slot) = self.result_slot {
-                        ret_state.env.insert(res_slot, sv);
-                    }
-                }
-                for ens in self.ensures.clone() {
-                    let goal = self.eval_bool_pure(&ens.expr, &ret_state);
-                    let mut needs_rt = false;
-                    self.check_obligation(
-                        "ensures",
-                        &ens.raw_text,
-                        *span,
-                        &ret_state,
-                        &goal,
-                        &mut needs_rt,
-                        "E0401",
-                    )?;
-                    if needs_rt {
-                        let mut c = ens;
-                        c.runtime_check = true;
-                        runtime_ensures.push(c);
-                    }
-                }
-                if self.summary_mode {
-                    self.summary_exits.push((ret_state, ret_sv));
-                }
-                state.terminated = true;
-            }
-            TStmt::Continue => {
-                // Soundness: verify loop invariant preservation on `continue;` back-edges!
-                if let Some(frame) = self.loop_stack.last().cloned() {
-                    let mut cont_state = state.clone();
-                    if let Some(mut step_stmt) = frame.step {
-                        self.verify_stmt(&mut step_stmt, &mut cont_state, None)?;
-                    }
-                    for inv in frame.invariants {
-                        let goal = self.eval_bool_pure(&inv.expr, &cont_state);
-                        let mut dummy_rt = false;
-                        self.check_obligation(
-                            "invariant (preserved)",
-                            &inv.raw_text,
-                            inv.span,
-                            &cont_state,
-                            &goal,
-                            &mut dummy_rt,
-                            "E0403",
-                        )?;
-                    }
-                }
-                state.terminated = true;
-            }
-            TStmt::Break => {
-                if let Some(frame) = self.loop_stack.last_mut() {
-                    frame.has_break = true;
-                }
-                state.terminated = true;
-            }
+            TStmt::While { .. } | TStmt::For { .. } => self.verify_loop(stmt, state)?,
+            TStmt::Return { value, span, .. } => self.verify_return(value.as_ref(), *span, state)?,
+            TStmt::Continue => self.verify_continue(state)?,
+            TStmt::Break => self.verify_break(state)?,
             TStmt::StateMachine { .. } => state.terminated = true,
-            TStmt::Arena { body, .. } | TStmt::Block(body) => self.verify_stmts(body, state)?,
-            TStmt::Defer { stmt: inner, .. } => {
-                let mut defer_state = state.clone();
-                self.verify_stmt(inner, &mut defer_state, None)?;
+            TStmt::Arena { body, .. } | TStmt::Block(body) => self.verify_block(body, state)?,
+            TStmt::Defer { stmt, .. } => {
+                if let Some(block) = self.defers.last_mut() {
+                    block.push(stmt);
+                }
             }
             TStmt::ArenaDestroy { .. } | TStmt::DropPtr { .. } | TStmt::DropSlice { .. } => {}
         }
         Ok(())
     }
 
-    /// The caller has already forgotten modified locals. The condition
-    /// itself can mutate fields, even if the loop executes zero times.
-    fn verify_loop_body(
+    fn store_local(&mut self, state: &mut SymState, slot: usize, val: SymVal) {
+        let ty = &self.func.slot_types[slot];
+        let val = match (self.world.struct_id(ty), state.env.get(&slot)) {
+            // The local keeps its storage, and pointers into it stay valid.
+            (Some(_), Some(&SymVal::Obj(storage))) => return self.overwrite(state, storage, &val),
+            (Some(id), _) => SymVal::Obj(self.copy_struct(state, &val, id)),
+            _ => val,
+        };
+        let val = match val {
+            SymVal::Opaque => self.fresh("__local".into(), ty, Origin::Lost),
+            val => val,
+        };
+        state.env.insert(slot, val);
+    }
+
+    /// The result is evaluated before the deferred statements run, and the
+    /// postconditions describe the state after them.
+    fn verify_return(
         &mut self,
+        value: Option<&'a TExpr>,
+        span: Span,
         state: &mut SymState,
-        cond: Option<&mut TExpr>,
-        invariants: &mut [TContract],
-        body: &mut [TStmt],
-        step: Option<&mut TStmt>,
-        counter: Option<usize>,
     ) -> Result<(), CompileError> {
-        if cond.as_deref().is_some_and(|c| self.expr_may_mutate_fields(c))
-            || self.stmts_may_mutate_fields(body)
-            || step.as_deref().is_some_and(|s| self.stmt_may_mutate_fields(s))
-        {
-            state.invalidate_all_fields();
-        }
-
-        let mut exit = state.clone();
-        if let Some(slot) = counter {
-            super::induction::assume_nonnegative(slot, &mut exit);
-        }
-        for inv in invariants.iter() {
-            let f = self.eval_bool_pure(&inv.expr, &exit);
-            exit.assume(f);
-        }
-        // Evaluate the condition once, then split its post-state. Replaying
-        // it as a pure expression on exit would lose the last call's writes.
-        let guard = match cond {
-            Some(c) => match self.eval_expr(c, &mut exit)? {
-                SymVal::Bool(f) => f,
-                _ => Form::Opaque,
-            },
-            None => Form::True,
+        let result = match value {
+            Some(value) => {
+                let val = self.eval(value, state)?;
+                Some(match self.world.struct_id(&value.ty) {
+                    Some(id) => SymVal::Obj(self.copy_struct(state, &val, id)),
+                    None => val,
+                })
+            }
+            None => None,
         };
-        let mut iteration = exit.clone();
-        iteration.assume(guard.clone());
-        exit.assume(guard.negate());
-
-        self.loop_stack.push(LoopFrame {
-            invariants: invariants.to_vec(),
-            step: step.as_deref().cloned(),
-            has_break: false,
-        });
-        let body_res = self.verify_stmts(body, &mut iteration);
-        let frame = self.loop_stack.pop().unwrap();
-        body_res?;
-        if !iteration.terminated {
-            if let Some(step) = step {
-                self.verify_stmt(step, &mut iteration, None)?;
-            }
-            for inv in invariants {
-                let goal = self.eval_bool_pure(&inv.expr, &iteration);
-                self.check_obligation(
-                    "invariant (preserved)",
-                    &inv.raw_text,
-                    inv.span,
-                    &iteration,
-                    &goal,
-                    &mut inv.runtime_check,
-                    "E0403",
-                )?;
-            }
+        self.run_defers(0, state)?;
+        if let (Some(slot), Some(val)) = (self.func.result_slot, &result) {
+            state.env.insert(slot, val.clone());
         }
-
-        if frame.has_break {
-            // A break bypasses both the back-edge and the false guard.
-            // Only facts that survived havoc hold on every exit.
-            state.has_opaque_assumption = true;
-        } else {
-            *state = exit;
+        for (i, ens) in self.func.ensures.iter().enumerate() {
+            let goal = self.contract(ens, state);
+            let claim = Claim::Contract { code: "E0401", kind: "ensures", text: &ens.raw_text };
+            self.oblige(state, goal, claim, span, (span, Check::Ensures(i)))?;
         }
+        if let Some(exits) = &mut self.exits {
+            exits.push((state.clone(), result));
+        }
+        state.terminated = true;
         Ok(())
-    }
-}
-
-fn collect_modified_slots(stmts: &[TStmt], out: &mut HashSet<usize>) {
-    for s in stmts {
-        collect_modified_slots_stmt(s, out);
-    }
-}
-
-fn collect_modified_slots_stmt(stmt: &TStmt, out: &mut HashSet<usize>) {
-    match stmt {
-        TStmt::StoreLocal { slot, .. } => {
-            out.insert(*slot);
-        }
-        TStmt::If { then_body, else_body, .. } => {
-            collect_modified_slots(then_body, out);
-            if let Some(eb) = else_body {
-                collect_modified_slots(eb, out);
-            }
-        }
-        TStmt::While { body, .. } => collect_modified_slots(body, out),
-        TStmt::Defer { stmt, .. } => collect_modified_slots_stmt(stmt, out),
-        TStmt::For { init, step, body, .. } => {
-            if let Some(i) = init {
-                collect_modified_slots_stmt(i, out);
-            }
-            if let Some(st) = step {
-                collect_modified_slots_stmt(st, out);
-            }
-            collect_modified_slots(body, out);
-        }
-        TStmt::Block(stmts) | TStmt::Arena { body: stmts, .. } => collect_modified_slots(stmts, out),
-        _ => {}
-    }
-}
-
-pub(super) fn apply_null_branch_facts(
-    cond: &crate::sema::ir::TExpr,
-    is_then: bool,
-    state: &mut SymState,
-) {
-    use crate::sema::ir::TExprKind;
-    use crate::syntax::ast::BinOp;
-    if let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind {
-        let slot_opt = match (&lhs.kind, &rhs.kind) {
-            (TExprKind::LoadLocal(s), TExprKind::NullLit)
-            | (TExprKind::NullLit, TExprKind::LoadLocal(s)) => Some(*s),
-            _ => None,
-        };
-        if let Some(s) = slot_opt {
-            let is_null = match op {
-                BinOp::Eq => is_then,
-                BinOp::Neq => !is_then,
-                _ => return,
-            };
-            if is_null {
-                state.known_null.insert(s);
-                state.non_null.remove(&s);
-                state.env.insert(s, SymVal::Null);
-            } else {
-                state.non_null.insert(s);
-                state.known_null.remove(&s);
-                if matches!(state.env.get(&s), Some(SymVal::Null) | None) {
-                    state.env.insert(s, SymVal::NonNull);
-                }
-            }
-        }
     }
 }
