@@ -12,18 +12,16 @@ pub(super) fn assert_no_leaks(name: &str, bin: &Path) {
 pub(super) fn assert_no_leaks_with(name: &str, bin: &Path, args: &[&str], input: &str) {
     if works() {
         match system::check(bin, args, input) {
-            Report::Clean => {}
-            Report::Leaks(text) => panic!("{name}:\n{text}"),
-            Report::Broken(text) => panic!("{name}: the leak checker gave no report\n{text}"),
+            Ok(None) => {}
+            Ok(Some(text)) => panic!("{name}:\n{text}"),
+            Err(text) => panic!("{name}: the leak checker gave no report\n{text}"),
         }
     }
 }
 
-enum Report {
-    Clean,
-    Leaks(String),
-    Broken(String),
-}
+/// The list of lost objects, None without any. The error is the output of a
+/// checker that gave no report.
+type Report = Result<Option<String>, String>;
 
 /// Tries the checker on a program that loses an object and on one that does
 /// not. The macOS machines of GitHub have the tool, but it dies there.
@@ -43,7 +41,7 @@ fn works() -> bool {
             qed::compile_to_binary(&entry, &bin, &opts).unwrap();
             system::check(&bin, &[], "")
         };
-        let works = matches!((run("loses", ""), run("keeps", "own")), (Report::Leaks(_), Report::Clean));
+        let works = matches!((run("loses", ""), run("keeps", "own")), (Ok(Some(_)), Ok(None)));
         if !works {
             eprintln!("no leak checker works here: leaks are not checked");
         }
@@ -56,7 +54,7 @@ mod system {
     use super::*;
 
     pub(super) fn check(_: &Path, _: &[&str], _: &str) -> Report {
-        Report::Broken(String::new())
+        Err(String::new())
     }
 }
 
@@ -68,7 +66,7 @@ mod system {
     use std::time::{Duration, Instant};
 
     pub(super) fn check(bin: &Path, args: &[&str], input: &str) -> Report {
-        let Some(mut command) = checker(bin) else { return Report::Broken(String::new()) };
+        let Some(mut command) = checker(bin) else { return Err(String::new()) };
         // Files, not pipes: a checker that dies leaves the program stopped with
         // the pipe open, and reading it would never end.
         let dir = TestDir(temp_test_dir("leak_report"));
@@ -107,11 +105,11 @@ mod system {
     #[cfg(target_os = "macos")]
     fn report(text: String, _: bool) -> Report {
         if text.contains(" 0 leaks for 0 total leaked bytes") {
-            Report::Clean
+            Ok(None)
         } else if text.contains(" total leaked bytes") {
-            Report::Leaks(text)
+            Ok(Some(text))
         } else {
-            Report::Broken(text)
+            Err(text)
         }
     }
 
@@ -131,11 +129,11 @@ mod system {
     #[cfg(not(target_os = "macos"))]
     fn report(text: String, success: bool) -> Report {
         if text.contains("LeakSanitizer: detected memory leaks") {
-            Report::Leaks(text)
+            Ok(Some(text))
         } else if success && !text.contains("LeakSanitizer") {
-            Report::Clean
+            Ok(None)
         } else {
-            Report::Broken(text)
+            Err(text)
         }
     }
 }
