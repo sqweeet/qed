@@ -4,3 +4,21 @@ enum Option<T> {
     None,
     Some(T)
 }
+
+impl<T> Option<T> {
+    fn is_some(self) -> bool {
+        return match self { Option.Some(_) => true, Option.None => false };
+    }
+
+    fn is_none(self) -> bool {
+        return !self.is_some();
+    }
+
+    // The payload, or `fallback` for None. Both are given away.
+    fn unwrap_or(own self, own fallback: T) -> T {
+        match move self {
+            Option.Some(x) => { return x; }
+            Option.None => { return fallback; }
+        }
+    }
+}

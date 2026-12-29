@@ -440,6 +440,7 @@ impl Monomorphizer {
                 }
             }
             self.pending_enums.push((target_mod, concrete));
+            self.instantiate_impls(target_mod, name, &mangled, &resolved_targs, new_impls);
         }
         Ok((target_mod, mangled))
     }
@@ -509,38 +510,38 @@ impl Monomorphizer {
             }
             new_structs.push((target_mod, concrete));
 
-            if let Some(impls) = self
-                .impl_templates
-                .get(&(target_mod, name.to_string()))
-                .cloned()
-            {
-                for imp in impls {
-                    if imp.type_params.len() != resolved_targs.len() {
-                        continue;
-                    }
-                    let imp_subst: HashMap<String, Type> = imp
-                        .type_params
-                        .iter()
-                        .cloned()
-                        .zip(resolved_targs.iter().cloned())
-                        .collect();
-                    let mut cimp = imp.clone();
-                    cimp.type_params.clear();
-                    cimp.struct_name = mangled.clone();
-                    cimp.struct_type_args.clear();
-                    for meth in &mut cimp.methods {
-                        subst_fn(meth, &imp_subst);
-                        // Rewrite self parameter type `Generic(None, name, ...)` -> `Struct(None, mangled)`
-                        for p in &mut meth.params {
-                            replace_self_generic(&mut p.ty, name, &mangled);
-                        }
-                        replace_self_generic(&mut meth.return_type, name, &mangled);
-                    }
-                    new_impls.push((target_mod, cimp));
-                }
-            }
+            self.instantiate_impls(target_mod, name, &mangled, &resolved_targs, new_impls);
         }
         Ok((target_mod, mangled))
+    }
+
+    /// The methods of a generic struct or enum for one set of type arguments.
+    fn instantiate_impls(
+        &self,
+        module: usize,
+        name: &str,
+        mangled: &str,
+        args: &[Type],
+        new_impls: &mut Vec<(usize, ImplDecl)>,
+    ) {
+        for imp in self.impl_templates.get(&(module, name.to_string())).into_iter().flatten() {
+            if imp.type_params.len() != args.len() {
+                continue;
+            }
+            let subst = imp.type_params.iter().cloned().zip(args.iter().cloned()).collect();
+            let mut concrete = imp.clone();
+            concrete.type_params.clear();
+            concrete.struct_name = mangled.to_string();
+            concrete.struct_type_args.clear();
+            for method in &mut concrete.methods {
+                subst_fn(method, &subst);
+                for param in &mut method.params {
+                    replace_self_generic(&mut param.ty, name, mangled);
+                }
+                replace_self_generic(&mut method.return_type, name, mangled);
+            }
+            new_impls.push((module, concrete));
+        }
     }
 
     fn instantiate_fn(
@@ -1019,7 +1020,14 @@ fn lower_concrete_impls(program: &mut Program) {
     for m in &mut program.modules {
         let impls = std::mem::take(&mut m.ast.impls);
         for imp in impls {
+            let is_enum = m.ast.enums.iter().any(|e| e.name == imp.struct_name);
             for mut meth in imp.methods {
+                // An enum is a value, so its methods get it instead of its address.
+                for param in meth.params.iter_mut().filter(|p| is_enum && p.name == "self") {
+                    if let Type::Pointer(value) = &param.ty {
+                        param.ty = (**value).clone();
+                    }
+                }
                 meth.name = format!("__impl_{}__{}", imp.struct_name, meth.name);
                 m.ast.functions.push(meth);
             }

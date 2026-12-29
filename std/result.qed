@@ -4,3 +4,21 @@ enum Result<T, E> {
     Ok(T),
     Err(E)
 }
+
+impl<T, E> Result<T, E> {
+    fn is_ok(self) -> bool {
+        return match self { Result.Ok(_) => true, Result.Err(_) => false };
+    }
+
+    fn is_err(self) -> bool {
+        return !self.is_ok();
+    }
+
+    // The payload of Ok, or `fallback` for an error. Both are given away.
+    fn unwrap_or(own self, own fallback: T) -> T {
+        match move self {
+            Result.Ok(x) => { return x; }
+            Result.Err(_) => { return fallback; }
+        }
+    }
+}

@@ -310,6 +310,16 @@ enum HttpCode {
 
 Variants without explicit values auto-increment from `0` (or `prev + 1`).
 
+Enums have methods too, also generic ones and enums with payloads. An enum is a value, so `self` is a copy of it, not its address; `own self` takes the payload over:
+
+```qed
+impl HttpCode {
+    fn is_error(self) -> bool { return self as int >= 400; }
+}
+
+let name = find_name(id).unwrap_or("nobody"); // Option and Result
+```
+
 ### Compile-Time Generics (Monomorphized)
 
 ```qed
@@ -710,8 +720,8 @@ fn ascending(a: ptr, b: ptr) -> int {
 | Module | Exact Signatures & Constants |
 | :--- | :--- |
 | **`std/math`** | Constants `PI`, `TAU`, `E`, `SQRT2`, `MAX_INT`, `MIN_INT`, `MAX_FLOAT`. From libm: `sqrt`, `cbrt`, `hypot(x, y)`, `pow(x, y)`, `exp`, `exp2`, `expm1`, `log`, `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `fabs`, `floor`, `ceil`, `trunc`, `round`, `fmod(x, y)`, `copysign(x, sign)`. Floats: `min_f`, `max_f`, `clamp_f(x, lo, hi)`, `sign_f`, `lerp(a, b, t)`, `is_nan`, `is_inf`, `is_finite`, `radians`, `degrees`. Integers: `abs_i`, `min_i`, `max_i`, `clamp_i(x, lo, hi)`, `sign_i`, `floor_div(a, b)` and `floor_mod(a, b)` *(round down, `b > 0`)*, `sqrt_i(n)`, `gcd(a, b)`, `lcm(a, b)`, `pow_i(base, exponent)`. `lcm` and `pow_i` stop the program on overflow. |
-| **`std/option`** | `enum Option<T> { None, Some(T) }` |
-| **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` |
+| **`std/option`** | `enum Option<T> { None, Some(T) }` with `is_some()`, `is_none()` and `unwrap_or(own fallback)` *(gives the payload away)* |
+| **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` with `is_ok()`, `is_err()` and `unwrap_or(own fallback)` |
 | **`std/bytes`** | [Binary data](#binary-data) on `u8[]` with `from_str`, `to_str`, `from_hex`, `to_hex`, `slice`, `concat`, `equals`, `read_file` and `write_file`. |
 | **`std/map`** | [Hash maps](#hash-maps) `Map<K, V>` in insertion order: `new_map<K, V>()`, `map_with_capacity<K, V>(n)`, `insert`, `get`, `get_or`, `at`, `contains`, `remove`, `remove_at`, `find`, `entry`, `first`, `next`, `key_at`, `value_at`, `set_at`, `len`, `is_empty`, `clear`, and `add<K>`, `keys<K, V>`, `values<K, V>`. |
 | **`std/set`** | `Set<T>` in insertion order, backed by `Map<T, bool>`: `new_set<T>()`, `set_with_capacity<T>(n)`, `insert(own k) -> bool`, `contains(k)`, `remove(k) -> bool`, `len`, `is_empty()`, `clear()`, `first()`, `next(i)`, `item_at(i)`, `remove_at(i)` *(borrowed)*, `items<T>(s) -> *Vec<T>` *(copies)*. |

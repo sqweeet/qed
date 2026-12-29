@@ -57,8 +57,8 @@ import std.strbuf { StrBuf, new_strbuf }; // linear text building: strbuf_with_c
 import std.sort as sort;                // sort<T>(T[]) for int/float/u8 (radix; NaN last), sort_by<T>(items, fn(a:T,b:T)->int) stable, reverse<T>, is_sorted<T>, min<T>/max<T> [require len>0]
 // sort.lower_bound<T>(sorted,x)->int, binary_search<T>(sorted,x)->int (-1 if absent); for a Vec: sort_vec<T>, sort_vec_by<T>, sort_strings(*Vec<str>), lower_bound_vec<T>, binary_search_vec<T>, min_vec<T>, max_vec<T>. Struct elements need *T: value structs do not fit function values
 import std.fmt as fmt;                  // number(float)->str (shortest text that reads back), fixed(x,decimals), hex(n), binary(n), thousands(n), zero_pad(n,width), pad_left(s,width,fill_byte), pad_right (width in characters)
-import std/option { Option };           // enum Option<T> { None, Some(T) }
-import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }
+import std/option { Option };           // enum Option<T> { None, Some(T) }: is_some(), is_none(), unwrap_or(own fallback) (takes the payload)
+import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }: is_ok(), is_err(), unwrap_or(own fallback)
 import std/map { Map, new_map };        // hash map in insertion order, keys int/u8/bool/str/plain enum: new_map<K,V>(), map_with_capacity<K,V>(n), len, insert(own k, own v)->bool (true if new), get(k)->Option<V>, get_or(k, fallback), at(k) (borrowed, k must exist), contains(k), remove(k)->bool, is_empty(), clear()
 // for (let i = m.first(); i >= 0; i = m.next(i)) { m.key_at(i); m.value_at(i); m.set_at(i, own v); }  m.find(k)->int position or -1, m.entry(k, own v)->int position, added if missing, m.remove_at(i)
 // map.add<K>(m, k, delta) counts into Map<K,int>; map.keys<K,V>(m), map.values<K,V>(m) -> *Vec of copies. get and get_or copy numbers, plain structs and str; *T, T[] and enums holding them or str are borrowed until the map changes, and map.values is E0406 for them
@@ -144,7 +144,7 @@ let node = move list.head;     // takes the value of an `own` field and leaves n
 ### Loops, Strings, Methods & Generics
 - **Range, slice, Vec, Map and string loops (auto-proven bounds!):** `for i in 0..arr.len { ... }`, `for i in 1..=n` (inclusive), `for i, x in arr` (index and element), `for k, v in map` / `for k in map`, `for x in arr { ... }`, `for x in vec { ... }` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8" { ... }` (bytes `u8` up to the first NUL) automatically synthesize `invariant` facts. Sources are evaluated once, lengths once, and mutating/moving/freeing a live `Vec` source (including aliases or mutating calls) is rejected (`E0410`).
 - **Strings out-of-the-box:** `s.len`, `"a" + "b"` concatenation, and `f"x={x}, name={name}"` format strings (auto-freed via RAII or allocated in active `arena`). Layouts: `{x:.2}` digits after the point, `{n:5}` width, `{n:05}` zeros, `{s:<10}`/`{s:>10}` alignment (`[<|>][0][width][.precision]`, bad ones are `E0229`/`E0301`).
-- **Methods (`impl`):** `impl Vec2 { fn len_sq(self) -> float { return self.x * self.x + self.y * self.y; } }` called as `v.len_sq()` (supports `own self`, contracts, and chaining `v.add(u).len_sq()`).
+- **Methods (`impl`)** on structs and enums (an enum passes `self` by value)**:** `impl Vec2 { fn len_sq(self) -> float { return self.x * self.x + self.y * self.y; } }` called as `v.len_sq()` (supports `own self`, contracts, and chaining `v.add(u).len_sq()`).
 - **Compile-time Generics (monomorphized):** `struct Box<T> { val: T; }`, `impl<T> Box<T> { ... }`, `fn id<T>(x: T) -> T { return x; }`, instantiated via `new Box { val: 1 }`, `id(42)`, `vec.new_vec<float>()`. Type arguments may be left out where the arguments or the expected type tell them (`let v: *Vec<int> = new_vec();`), else `E0322`; types are always written in full (`*Vec<int>`).
 
 ### Function Values & Indirect Calls

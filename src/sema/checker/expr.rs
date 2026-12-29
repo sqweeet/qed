@@ -1375,6 +1375,13 @@ impl<'a> FnChecker<'a> {
                     .unwrap_or(self.module.id);
                 (mid, sname.clone())
             }
+            Type::Enum(key, _) => match key.split_once("::") {
+                Some((module, symbol)) => {
+                    let id = module.strip_prefix('m').and_then(|id| id.parse().ok());
+                    (id.unwrap_or(self.module.id), symbol.to_string())
+                }
+                None => (self.module.id, key.clone()),
+            },
             other => {
                 return Err(self.err(
                     "E0317",
