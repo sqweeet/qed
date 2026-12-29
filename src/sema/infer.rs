@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::diagnostics::Span;
-use crate::syntax::ast::{FunctionDecl, StructDecl, Type};
+use crate::syntax::ast::{EnumDecl, FunctionDecl, StructDecl, Type};
 
 use super::mono::{mangle_name, subst_type};
 
@@ -32,6 +32,7 @@ pub(crate) struct Request {
 pub(crate) struct Generics {
     pub functions: HashMap<(usize, String), FunctionDecl>,
     pub structs: HashMap<(usize, String), StructDecl>,
+    pub enums: HashMap<(usize, String), EnumDecl>,
     /// The template and the arguments of `Vec__int`.
     pub instances: HashMap<(usize, String), (String, Vec<Type>)>,
     pub requests: RefCell<Vec<Request>>,

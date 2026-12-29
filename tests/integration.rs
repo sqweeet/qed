@@ -5410,6 +5410,8 @@ mod cli_stability;
 #[path = "integration/codegen_stability.rs"]
 mod codegen_stability;
 
+#[path = "integration/type_calls.rs"]
+mod type_calls;
 #[path = "integration/match_patterns.rs"]
 mod match_patterns;
 #[path = "integration/enum_fields.rs"]

@@ -37,7 +37,7 @@ impl<'a> FnChecker<'a> {
         self.generics.functions.get(&(module, name.clone())).map(|f| (module, f))
     }
 
-    fn module_of(&self, alias: &str) -> Option<usize> {
+    pub(super) fn module_of(&self, alias: &str) -> Option<usize> {
         let lowered = alias.strip_prefix("__m").and_then(|id| id.parse().ok());
         lowered.or_else(|| self.module.imports.get(alias).copied())
     }
@@ -124,6 +124,37 @@ impl<'a> FnChecker<'a> {
         }
         self.request(&known, name, &template.type_params, expr.span)?;
         Err(self.err(PENDING, expr.span, "the generic struct is not expanded yet"))
+    }
+
+    /// `Option.Some(1)` without a type from the context.
+    pub(super) fn check_generic_variant(
+        &mut self,
+        name: &str,
+        variant: &str,
+        payload: Option<&Expr>,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        let imported = self.module.imported_symbols.get(name).map(|(id, _)| *id);
+        let find = |id: usize| self.generics.enums.get(&(id, name.to_string()));
+        let Some(template) = find(self.module.id).or_else(|| find(imported?)) else { return Ok(()) };
+        let mut known = Bindings::new(self.generics, &template.type_params);
+        let Some(found) = template.variants.iter().find(|v| v.name == variant) else {
+            let names: Vec<&str> = template.variants.iter().map(|v| v.name.as_str()).collect();
+            return Err(self
+                .err("E0313", span, format!("enum '{name}' has no variant '{variant}'"))
+                .with_hint(format!("available variants: {}", names.join(", "))));
+        };
+        if let (Some(declared), Some(payload)) = (&found.payload, payload) {
+            known.learn(declared, &self.check_expr(payload)?.ty);
+        }
+        if let Some(param) = known.missing() {
+            let list = template.type_params.join(", ");
+            return Err(self
+                .err("E0322", span, format!("cannot tell the type '{param}' of '{name}<{list}>' from '{name}.{variant}'"))
+                .with_hint(format!("give the variable a type: `let x: {name}<...> = ...;`")));
+        }
+        self.request(&known, name, &template.type_params, span)?;
+        Err(self.err(PENDING, span, "the generic enum is not expanded yet"))
     }
 
     fn request(&self, known: &Bindings, name: &str, params: &[String], span: Span) -> Result<(), CompileError> {

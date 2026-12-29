@@ -153,7 +153,7 @@ let kind = match c {
 - Missing an enum variant without a wildcard `_ => { ... }` arm is a compile error (`E0319`).
 - An arm takes several values with `|` and, for `int` and `u8`, a range: `1..5` without the end, `1..=5` with it. A bitwise or in a pattern needs parentheses: `(1 | 2)`. Variants with payloads can share an arm that does not name them: `Shape.Circle(_) | Shape.Dot`.
 - `match` also works on `int`, `u8`, `bool`, and `str` (wildcard `_` recommended).
-- **Data-carrying enums** (`std.option.Option<T> = None | Some(T)`, `std.result.Result<T,E> = Ok(T) | Err(E)`, or custom `enum E<T> { A(T), B }`): constructors infer the concrete type from the expected variable/return/call context (`let o: Option<int> = Option.Some(0)`); patterns `Option.Some(x)` bind a payload scoped to that arm; integer casts are forbidden (`E0314`). Ordinary `match` borrows the payload; `match move r` moves it out; a borrowed payload cannot escape/return past its owner (`E0406`).
+- **Data-carrying enums** (`std.option.Option<T> = None | Some(T)`, `std.result.Result<T,E> = Ok(T) | Err(E)`, or custom `enum E<T> { A(T), B }`): constructors take the type from their payload, `let o = Option.Some(0)`, or from the context: `Option.None` and `Result.Ok(0)` need a variable, parameter or return value with a type (`E0322`); patterns `Option.Some(x)` bind a payload scoped to that arm; integer casts are forbidden (`E0314`). Ordinary `match` borrows the payload; `match move r` moves it out; a borrowed payload cannot escape/return past its owner (`E0406`).
 
 ### `if` and `match` as Values
 
@@ -182,6 +182,7 @@ fn load(path: str) -> Result<Config, str> {
 }
 ```
 
+- A function that only succeeds or fails returns `Result<void, E>`: `return Result.Ok;`, `match save() { Result.Ok => { ... } Result.Err(e) => { ... } }`, `save()?;`.
 - `e?` is the payload of `Ok` or `Some`. For `Err` or `None` the function returns at once; deferred statements run and owned values are freed as with `return`.
 - The function has to return a `Result` with the same error type, or an `Option` for an `Option` (`E0324`). `?` cannot stand inside of `defer`.
 - `r?` on a variable moves the payload out, so `r` cannot be used after it.
@@ -303,6 +304,7 @@ let d = a.add(b).len_sq(); // method chaining works directly
 
 - All fields must be specified in `new Struct { ... }`.
 - Inside `impl`, `self` without a type annotation automatically has type `*StructName`.
+- A method without `self` belongs to the type itself: `fn origin() -> *Vec2 { ... }` is called as `Vec2.origin()`. Enums can have them too, `Color.parse("red")`; generic types cannot be called this way.
 - Use `own self` if a method consumes/takes ownership of the receiver. Such a method needs a struct created with `new`; a struct stored by value has no owner to give away (`E0406`).
 - A method called on a struct stored by value gets its address. If the method returns or stores `self`, that is a borrow of the variable, object or buffer that holds the struct.
 - **Memory layout:** every ordinary struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`, slices, enums) occupies an 8-byte slot; an inline value-struct field occupies its full recursively computed size (8-byte aligned). Heap `*Struct` layouts remain C-compatible; by-value aggregates are internal ABI only (`extern fn` rejects them). Value-struct calls use a hidden destination pointer and explicit frame copies — no heap allocation.

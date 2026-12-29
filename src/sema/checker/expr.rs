@@ -6,6 +6,7 @@ use crate::sema::ir::*;
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
 use crate::syntax::ast::*;
 
+use super::typecall::call;
 use super::FnChecker;
 
 impl<'a> FnChecker<'a> {
@@ -413,14 +414,7 @@ impl<'a> FnChecker<'a> {
             .map(|name| (name, variant.clone(), args, expr.span)))
     }
 
-    /// A data enum of this module or an imported one, by its written name.
-    fn enum_in_scope(&self, name: &str) -> Option<&EnumDef> {
-        let imported = self.module.imported_symbols.get(name).map(|(module, _)| *module);
-        let find = |module| self.enums.get(&(module, name.to_string())).filter(|def| def.is_data);
-        find(self.module.id).or_else(|| find(imported?))
-    }
-
-    fn build_data_enum_ctor(
+    pub(super) fn build_data_enum_ctor(
         &mut self,
         edef: &EnumDef,
         expected_ty: Type,
@@ -866,22 +860,10 @@ impl<'a> FnChecker<'a> {
             }
         }
 
-        // 3b. Data enum constructor without an expected type: ask for annotation.
+        // 3b. Data enum constructor without an expected type.
         if let ExprKind::Var(ident) = &base.kind {
-            if self.lookup_var(ident).is_none() && self.find_data_enum_by_display(ident).is_some() {
-                return Err(self
-                    .err(
-                        "E0301",
-                        span,
-                        format!(
-                            "cannot infer the concrete enum type for constructor '{}.{}'",
-                            ident, field
-                        ),
-                    )
-                    .with_hint(format!(
-                        "add a type annotation such as `let x: {0}<...> = ...`",
-                        ident
-                    )));
+            if self.lookup_var(ident).is_none() {
+                self.check_generic_variant(ident, field, None, span)?;
             }
         }
 
@@ -1328,30 +1310,8 @@ impl<'a> FnChecker<'a> {
         args: &[Expr],
         span: Span,
     ) -> Result<TExpr, CompileError> {
-        if let ExprKind::Var(ident) = &base.kind {
-            if self.lookup_var(ident).is_none()
-                && self.find_data_enum_by_display(ident).is_some()
-                && !self.module.imports.contains_key(ident)
-            {
-                // An enum without type parameters needs no context.
-                if let (Some(def), [payload]) = (self.enum_in_scope(ident).cloned(), args) {
-                    let ty = Type::Enum(def.canonical_key.clone(), def.display_name.clone());
-                    return self.build_data_enum_ctor(&def, ty, name, Some(payload), span);
-                }
-                return Err(self
-                    .err(
-                        "E0301",
-                        span,
-                        format!(
-                            "cannot infer the concrete enum type for constructor '{}.{}'",
-                            ident, name
-                        ),
-                    )
-                    .with_hint(format!(
-                        "add a type annotation such as `let x: {0}<...> = ...`",
-                        ident
-                    )));
-            }
+        if let Some(value) = self.check_type_call(base, name, args, span)? {
+            return Ok(value);
         }
         // 1. Imported module call: `mod.func(args...)`
         if let ExprKind::Var(alias) = &base.kind {
@@ -1430,17 +1390,12 @@ impl<'a> FnChecker<'a> {
             ));
         };
 
-        let targs = self.check_args(&format!("{struct_name}.{name}"), sig, Some(tbase), args, span)?;
-        Ok(TExpr {
-            kind: TExprKind::Call {
-                target_sym: sig.sym_name.clone(),
-                callee_key: sig.key.clone(),
-                args: targs,
-                ret_is_i32: sig.ret_is_i32,
-                runtime_requires: Vec::new(),
-            },
-            ty: sig.return_type.clone(),
-            span,
-        })
+        if sig.params.first().is_none_or(|(param, _)| param != "self") {
+            return Err(self
+                .err("E0317", span, format!("'{struct_name}.{name}' has no 'self' and is not called on a value"))
+                .with_hint(format!("write `{struct_name}.{name}(...)`")));
+        }
+        let args = self.check_args(&format!("{struct_name}.{name}"), sig, Some(tbase), args, span)?;
+        Ok(call(sig, args, span))
     }
 }

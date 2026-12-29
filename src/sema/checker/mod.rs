@@ -10,6 +10,7 @@ mod matching;
 mod place;
 mod print;
 mod stmt;
+mod typecall;
 mod value;
 
 use std::collections::{HashMap, HashSet};

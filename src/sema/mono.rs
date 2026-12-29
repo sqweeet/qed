@@ -26,7 +26,6 @@ pub(crate) struct Monomorphizer {
     /// The function that is rewritten now.
     function: String,
     round: usize,
-    enum_templates: HashMap<(usize, String), EnumDecl>,
     impl_templates: HashMap<(usize, String), Vec<ImplDecl>>,
     instantiated_structs: HashSet<(usize, String)>,
     instantiated_enums: HashSet<(usize, String)>,
@@ -155,12 +154,16 @@ impl Monomorphizer {
         }
 
         Ok(Self {
-            generics: Generics { functions: fn_templates, structs: struct_templates, ..Default::default() },
+            generics: Generics {
+                functions: fn_templates,
+                structs: struct_templates,
+                enums: enum_templates,
+                ..Default::default()
+            },
             names: Names::default(),
             inferred: HashMap::new(),
             function: String::new(),
             round: 0,
-            enum_templates,
             impl_templates,
             instantiated_structs: HashSet::new(),
             instantiated_enums: HashSet::new(),
@@ -354,7 +357,7 @@ impl Monomorphizer {
                 let cmod = match mod_alias {
                     None => {
                         let tid = if self.generics.structs.contains_key(&(caller_mod, name.clone()))
-                            || self.enum_templates.contains_key(&(caller_mod, name.clone()))
+                            || self.generics.enums.contains_key(&(caller_mod, name.clone()))
                         {
                             caller_mod
                         } else {
@@ -386,10 +389,10 @@ impl Monomorphizer {
         new_structs: &mut Vec<(usize, StructDecl)>,
         new_impls: &mut Vec<(usize, ImplDecl)>,
     ) -> Result<(usize, String), CompileError> {
-        let is_local = self.enum_templates.contains_key(&(caller_mod, name.to_string()));
+        let is_local = self.generics.enums.contains_key(&(caller_mod, name.to_string()));
         let target_mod =
             self.resolve_target_mod_for_symbol(caller_mod, mod_alias, name, is_local, span)?;
-        let Some(tmpl) = self.enum_templates.get(&(target_mod, name.to_string())).cloned() else {
+        let Some(tmpl) = self.generics.enums.get(&(target_mod, name.to_string())).cloned() else {
             return Err(self.err(
                 caller_mod,
                 "E0322",
@@ -438,6 +441,8 @@ impl Monomorphizer {
                 if let Some(pt) = &mut v.payload {
                     *pt = subst_type(pt, &subst);
                 }
+                // `Result<void, E>`: there is nothing to say about success.
+                v.payload.take_if(|ty| *ty == Type::Void);
             }
             self.pending_enums.push((target_mod, concrete));
             self.instantiate_impls(target_mod, name, &mangled, &resolved_targs, new_impls);
@@ -540,6 +545,8 @@ impl Monomorphizer {
                 }
                 replace_self_generic(&mut method.return_type, name, mangled);
             }
+            // `unwrap_or(own fallback: void)` makes no sense.
+            concrete.methods.retain(|m| m.params.iter().all(|p| p.ty != Type::Void));
             new_impls.push((module, concrete));
         }
     }
@@ -629,14 +636,15 @@ impl Monomorphizer {
                 let name_clone = name.clone();
                 let args_clone = args.clone();
                 let is_enum_local = self
-                    .enum_templates
+                    .generics
+                    .enums
                     .contains_key(&(cur_mod, name_clone.clone()));
                 let is_enum_imported = mod_alias.is_none()
                     && self
                         .imported_symbols_by_mod
                         .get(cur_mod)
                         .and_then(|m| m.get(&name_clone))
-                        .map(|tid| self.enum_templates.contains_key(&(*tid, name_clone.clone())))
+                        .map(|tid| self.generics.enums.contains_key(&(*tid, name_clone.clone())))
                         .unwrap_or(false);
                 let is_enum_alias_imported = mod_alias
                     .as_ref()
@@ -650,7 +658,7 @@ impl Monomorphizer {
                                 .copied()
                         }
                     })
-                    .map(|tid| self.enum_templates.contains_key(&(tid, name_clone.clone())))
+                    .map(|tid| self.generics.enums.contains_key(&(tid, name_clone.clone())))
                     .unwrap_or(false);
                 if is_enum_local || is_enum_imported || is_enum_alias_imported {
                     let (target_mod, mangled) = self.instantiate_enum(
@@ -663,7 +671,8 @@ impl Monomorphizer {
                         new_impls,
                     )?;
                     let display = self
-                        .enum_templates
+                        .generics
+                    .enums
                         .get(&(target_mod, name_clone.clone()))
                         .map(|e| e.name.clone())
                         .unwrap_or_else(|| name_clone.clone());
@@ -1000,6 +1009,14 @@ impl Monomorphizer {
                                 new_fns,
                             )?;
                             *name = mangled;
+                            type_args.clear();
+                        } else {
+                            // `Option.Some(1)`, whose type the checker found.
+                            let (target, mangled) = self.instantiate_enum(
+                                cur_mod, &None, alias, type_args, span, new_structs, new_impls,
+                            )?;
+                            let module = Expr { kind: ExprKind::Var(format!("__m{target}")), span };
+                            base.kind = ExprKind::FieldAccess { base: Box::new(module), field: mangled };
                             type_args.clear();
                         }
                     }
