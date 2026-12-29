@@ -560,7 +560,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_inner(&mut self) -> Result<Type, CompileError> {
-        let mut ty = if self.eat(&TokenKind::Star) {
+        let ty = if self.eat(&TokenKind::Star) {
             let inner = self.parse_type()?;
             return Ok(Type::Pointer(Box::new(inner)));
         } else if self.eat(&TokenKind::Fn) {
@@ -586,7 +586,7 @@ impl<'a> Parser<'a> {
         } else {
             let name = self.expect_ident(
                 "E0207",
-                "expected type name (int, u8, float, bool, str, ptr, i32, void, *T, T[], or struct/enum name)",
+                "expected type name (int, u8, i32, u32, float, f32, bool, str, ptr, void, *T, T[], or struct/enum name)",
             )?;
             match name.as_str() {
                 "int" | "i64" => Type::Int,
@@ -595,9 +595,12 @@ impl<'a> Parser<'a> {
                 "bool" => Type::Bool,
                 "str" => Type::Str,
                 "ptr" => Type::Ptr,
-                "i32" => Type::CInt32,
                 "void" => Type::Void,
                 other => {
+                    let number = self.prelude.number(other);
+                    if let Some(number) = number.filter(|_| !self.check(&TokenKind::Dot)) {
+                        return self.slices_of(number);
+                    }
                     let (mod_opt, base_name) = if self.eat(&TokenKind::Dot) {
                         let sname = self.expect_ident("E0207", "expected type name after '.'")?;
                         (Some(other.to_string()), sname)
@@ -614,6 +617,10 @@ impl<'a> Parser<'a> {
             }
         };
 
+        self.slices_of(ty)
+    }
+
+    fn slices_of(&mut self, mut ty: Type) -> Result<Type, CompileError> {
         // Slice suffix `T[]` (only when `[` is immediately followed by `]`)
         while self.check(&TokenKind::LBracket) && self.peek_next_kind() == Some(&TokenKind::RBracket)
         {

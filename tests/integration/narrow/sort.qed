@@ -1,0 +1,13 @@
+import std.sort { sort, sort_vec };
+fn check<T>(seed: int, n: int) -> bool {
+    let a = make T[n]; let x = seed;
+    for i in 0..n { x = (x * 1103515245 + 12345) & 0x7fffffff; a[i] = (x - 1000000000) as T; }
+    sort<T>(a);
+    for i in 1..n { if a[i - 1] > a[i] { return false; } }
+    return true;
+}
+fn main() { let a: i32[] = [3, -1, 2, -7]; sort(a); println(a);
+ let z: f32 = 0; let b: f32[] = [3, z / z, -1.5, 2, -7, 0.1]; sort(b); println(b);
+ let c = new_vec<i8>(); c.push(4); c.push(-128); c.push(127); sort_vec(c); println(c);
+ let d: u8[] = [3, 255, 0]; sort(d); println(d); let e = [2.5, 0.1]; sort(e); println(e); let f = [5, -4]; sort(f); println(f);
+ println(check<i8>(1, 1000), check<i16>(2, 1000), check<u16>(3, 1000), check<i32>(4, 1000), check<u32>(5, 1000), check<f32>(6, 1000), check<float>(7, 1000), check<u8>(8, 1000), check<i32>(9, 0)); }

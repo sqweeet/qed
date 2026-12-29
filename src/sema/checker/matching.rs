@@ -23,7 +23,7 @@ impl FnChecker<'_> {
     ) -> Result<TStmt, CompileError> {
         let value = self.check_expr(scrutinee)?;
         let ty = value.ty.clone();
-        if !matches!(ty, Type::Int | Type::U8 | Type::Bool | Type::Str | Type::Enum(..)) {
+        if !matches!(ty, Type::Int | Type::U8 | Type::Narrow(_) | Type::Bool | Type::Str | Type::Enum(..)) {
             return Err(self
                 .err("E0319", scrutinee.span, format!("cannot match on value of type '{ty}'"))
                 .with_hint("match supports enum, int, u8, bool, and str"));

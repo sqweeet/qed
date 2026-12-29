@@ -2,16 +2,20 @@ use std::fmt;
 
 use crate::diagnostics::Span;
 
+pub use super::number::Narrow;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     Int,   // i64
     U8,    // unsigned byte (0..255)
+    /// `i8`, `i16`, `u16`, `i32`, `u32`: packed in memory, 64 bits elsewhere.
+    Narrow(Narrow),
     Float, // f64
+    F32,
     Bool,
     Str, // const char*
     Ptr, // opaque void*
     Void,
-    CInt32,
     Pointer(Box<Type>),
     /// Bounds-checked slice with `.len` and `.ptr` (`int[]`, `float[]`, `u8[]`)
     Slice(Box<Type>),
@@ -32,16 +36,50 @@ impl Type {
     }
 
     pub fn is_numeric(&self) -> bool {
-        matches!(self, Type::Int | Type::U8 | Type::Float)
+        self.is_integer() || self.is_float()
     }
 
     pub fn is_integer(&self) -> bool {
-        matches!(self, Type::Int | Type::U8)
+        matches!(self, Type::Int | Type::U8 | Type::Narrow(_))
+    }
+
+    pub fn is_float(&self) -> bool {
+        matches!(self, Type::Float | Type::F32)
+    }
+
+    /// The smallest and the largest number of an integer type.
+    pub fn int_range(&self) -> Option<(i64, i64)> {
+        match self {
+            Type::Int => Some((i64::MIN, i64::MAX)),
+            Type::U8 => Some((0, 255)),
+            Type::Narrow(n) => Some((n.min(), n.max())),
+            _ => None,
+        }
+    }
+
+    /// What an integer type keeps of a 64-bit result.
+    pub fn wrap_int(&self, v: i64) -> i64 {
+        match self {
+            Type::U8 => v & 255,
+            Type::Narrow(n) => n.wrap(v),
+            _ => v,
+        }
+    }
+
+    /// Bytes of a number that is packed in memory. Every other scalar takes a
+    /// word of eight bytes, a `bool` too.
+    pub fn packed_bytes(&self) -> Option<usize> {
+        match self {
+            Type::U8 => Some(1),
+            Type::Narrow(n) => Some(n.bytes()),
+            Type::F32 => Some(4),
+            _ => None,
+        }
     }
 
     /// Memory element stride in bytes when stored in a contiguous buffer (`*T` or `T[]`).
     pub fn elem_size_bytes(&self) -> usize {
-        if *self == Type::U8 { 1 } else { 8 }
+        self.packed_bytes().unwrap_or(8)
     }
 }
 
@@ -55,7 +93,8 @@ impl fmt::Display for Type {
             Type::Str => write!(f, "str"),
             Type::Ptr => write!(f, "ptr"),
             Type::Void => write!(f, "void"),
-            Type::CInt32 => write!(f, "i32"),
+            Type::Narrow(n) => write!(f, "{}", n.name()),
+            Type::F32 => write!(f, "f32"),
             Type::Pointer(inner) => write!(f, "*{}", inner),
             Type::Slice(inner) => write!(f, "{}[]", inner),
             Type::Struct(Some(m), name) => write!(f, "{}.{}", m, name),

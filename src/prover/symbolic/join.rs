@@ -95,7 +95,7 @@ impl FnVerifier<'_> {
                 SymVal::Obj(self.join_objects(out, (*x, then), (*y, other)))
             }
             (SymVal::Lin(x), SymVal::Lin(y)) => {
-                let range = if *ty == Type::U8 { MachineInt::U8 } else { MachineInt::I64 }.bounds();
+                let range = MachineInt::of(ty).bounds();
                 SymVal::Lin(either(self, x, y, name, range))
             }
             (SymVal::Slice(x), SymVal::Slice(y)) => {

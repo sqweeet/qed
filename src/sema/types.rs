@@ -19,7 +19,7 @@ pub fn check_param_count(
     let mut int_count = 0;
     let mut flt_count = 0;
     for p in params {
-        if p.ty == Type::Float {
+        if p.ty.is_float() {
             flt_count += 1;
         } else {
             int_count += 1;
@@ -44,7 +44,7 @@ pub fn validate_value_type(
     module: &LoadedModule,
     ty: &Type,
     span: Span,
-    allow_i32: bool,
+    foreign: bool,
 ) -> Result<(), CompileError> {
     if *ty == Type::Void {
         return Err(CompileError::with_span(
@@ -55,20 +55,8 @@ pub fn validate_value_type(
             "value cannot have type 'void'",
         ));
     }
-    if *ty == Type::CInt32 && !allow_i32 {
-        return Err(CompileError::with_span(
-            "E0301",
-            &module.display_name,
-            &module.source,
-            span,
-            "'i32' is only allowed in 'extern fn' FFI signatures",
-        )
-        .with_hint(
-            "use 'int' in QED code; 'i32' converts automatically when calling extern functions",
-        ));
-    }
     if let Type::Struct(_, name) = ty {
-        if allow_i32 {
+        if foreign {
             return Err(CompileError::with_span(
                 "E0301",
                 &module.display_name,
@@ -91,31 +79,20 @@ pub fn resolve_type(
     span: Span,
     struct_exists: &HashMap<(usize, String), Span>,
     enums: &HashMap<(usize, String), EnumDef>,
-    allow_i32: bool,
+    foreign: bool,
 ) -> Result<Type, CompileError> {
     match ty {
         Type::Int
         | Type::U8
+        | Type::Narrow(_)
         | Type::Float
+        | Type::F32
         | Type::Bool
         | Type::Str
         | Type::Ptr
         | Type::Void
         | Type::Null
         | Type::Enum(_, _) => Ok(ty.clone()),
-        Type::CInt32 => {
-            if !allow_i32 {
-                return Err(CompileError::with_span(
-                    "E0301",
-                    &module.display_name,
-                    &module.source,
-                    span,
-                    "'i32' is only valid in 'extern fn' signatures",
-                )
-                .with_hint("use 'int' instead"));
-            }
-            Ok(Type::CInt32)
-        }
         Type::Slice(inner) => {
             let resolved_inner = resolve_type(module, inner, span, struct_exists, enums, false)?;
             validate_value_type(module, &resolved_inner, span, false)?;
@@ -145,13 +122,13 @@ pub fn resolve_type(
         Type::Fn { params, ret } => {
             let mut rp = Vec::with_capacity(params.len());
             for p in params {
-                let t = resolve_type(module, p, span, struct_exists, enums, allow_i32)?;
-                validate_value_type(module, &t, span, allow_i32)?;
+                let t = resolve_type(module, p, span, struct_exists, enums, foreign)?;
+                validate_value_type(module, &t, span, foreign)?;
                 rp.push(t);
             }
-            let rt = resolve_type(module, ret, span, struct_exists, enums, allow_i32)?;
+            let rt = resolve_type(module, ret, span, struct_exists, enums, foreign)?;
             if rt != Type::Void {
-                validate_value_type(module, &rt, span, allow_i32)?;
+                validate_value_type(module, &rt, span, foreign)?;
             }
             Ok(Type::Fn { params: rp, ret: Box::new(rt) })
         }
@@ -209,7 +186,7 @@ fn resolve_named_type(
         span,
         format!("unknown type '{}'", sname),
     )
-    .with_hint("valid primitive types: int, u8, float, bool, str, ptr, void"))
+    .with_hint("valid primitive types: int, u8, i8, i16, u16, i32, u32, float, f32, bool, str, ptr, void"))
 }
 
 fn resolve_named_module(

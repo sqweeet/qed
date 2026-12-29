@@ -5396,3 +5396,5 @@ mod terminal_images;
 
 #[path = "integration/backend_audit.rs"]
 mod backend_audit;
+#[path = "integration/narrow.rs"]
+mod narrow;

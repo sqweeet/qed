@@ -182,7 +182,7 @@ impl Codegen {
             || self.cur_leaf_no_frame
             || func.zero_stack
             || export_global
-            || func.return_type == Type::Float
+            || func.return_type.is_float()
             || func.return_type == Type::Void
             || func.return_type.is_value_aggregate(&self.layouts)
             || func
@@ -221,7 +221,7 @@ impl Codegen {
         let mut param_reg: HashMap<usize, &'static str> = HashMap::new();
         let mut int_i = 0usize;
         for (_, slot, ty) in &func.params {
-            if *ty != Type::Float {
+            if !ty.is_float() {
                 if int_i < SYSV_INT_REGS.len() {
                     param_reg.insert(*slot, SYSV_INT_REGS[int_i]);
                 }
@@ -324,7 +324,7 @@ impl Codegen {
         let n_int_params = func
             .params
             .iter()
-            .filter(|(_, _, ty)| *ty != Type::Float)
+            .filter(|(_, _, ty)| !ty.is_float())
             .count();
         let saved_count = plan.saved_int_regs.len();
         let raw_spill_bytes = plan.spill_count * 8;
@@ -415,7 +415,7 @@ impl Codegen {
                 self.emit_copy_bytes_with("r11", "r10", size, "rax");
                 continue;
             }
-            if *ty == Type::Float {
+            if ty.is_float() {
                 if flt_idx < 8 {
                     if loc != SlotLoc::Unused {
                         self.emit_store_local_flt(*slot, &format!("xmm{}", flt_idx));
