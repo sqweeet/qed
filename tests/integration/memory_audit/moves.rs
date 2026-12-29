@@ -132,3 +132,43 @@ fn objects_behind_a_plain_field() {
         &["its owner 'v' went out of scope"],
     );
 }
+
+/// A container written by hand: its buffer is a plain `own data: *T`.
+const BAG: &str = r#"struct Bag<T> { own data: *T; len: int; }
+    fn bag<T>() -> *Bag<T> { return new Bag<T> { data: new T[4], len: 1 }; }
+"#;
+
+#[test]
+fn borrows_arrive_in_the_cell_of_a_buffer() {
+    let programs = [
+        (
+            "cell_local",
+            "fn main() { let b = bag<*Box>(); { let x = mk(1); let c = tagged(2, x.name); b.data[0] = c; } println(b.data[0].tag); }",
+            DEAD,
+        ),
+        (
+            "cell_new",
+            "fn main() { let b = bag<*Box>(); { let x = mk(1); b.data[0] = tagged(2, x.name); } println(b.data[0].tag); }",
+            DEAD,
+        ),
+        (
+            "cell_in_a_function",
+            "fn put(b: *Bag<*Box>, x: *Box) { b.data[0] = tagged(2, x.name); }
+             fn main() { let b = bag<*Box>(); { let x = mk(1); put(b, x); } println(b.data[0].tag); }",
+            DEAD,
+        ),
+        (
+            "cell_changed",
+            r#"fn main() { let x = mk(1); let b = bag<*Box>(); b.data[0] = tagged(2, x.name); x.name = "n"; println(b.data[0].tag); }"#,
+            DEAD,
+        ),
+        (
+            "cell_of_vec",
+            "fn main() { let v = one(1, \"\"); { let x = mk(5); v.data[0] = tagged(2, x.name); } show(v); }",
+            DEAD,
+        ),
+    ];
+    for (name, body, expected) in programs {
+        bad(name, &format!("{BAG}{body}"), &[expected]);
+    }
+}

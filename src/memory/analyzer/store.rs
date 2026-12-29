@@ -283,7 +283,16 @@ impl Analyzer<'_> {
             return Ok(val);
         }
         if owning && !self.moves_within(object, &val.val) {
-            return self.take(value, val, Taker::Element, out);
+            let given = self.take(value, val, Taker::Element, out)?;
+            // An element of any other buffer is read like one behind a plain field.
+            for loan in &object.loans {
+                let buffer = Val { id: object.id, ..Val::borrowed(vec![*loan]) };
+                match loan.reach {
+                    Reach::Cells => self.hold_part(&buffer, (None, self.ctx.types.id(elem_ty)), &given.val.held, span)?,
+                    _ => self.hold_value(&buffer, None, elem_ty, &given.val, &[], span)?,
+                }
+            }
+            return Ok(given);
         }
         if owning {
             return Ok(val);
