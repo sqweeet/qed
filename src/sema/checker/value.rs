@@ -171,6 +171,17 @@ impl FnChecker<'_> {
     }
 
     /// The enum behind a `Result` or `Option`, and the variant that `?` returns.
+    /// `save();` would lose the error without a word.
+    pub(super) fn reject_ignored_result(&self, value: &TExpr) -> Result<(), CompileError> {
+        let is_result = matches!(&value.ty, Type::Enum(_, name) if name == "Result");
+        if !is_result || self.outcome_enum(&value.ty).is_none() {
+            return Ok(());
+        }
+        Err(self
+            .err("E0325", value.span, format!("this '{}' may hold an error, and nothing looks at it", value.ty))
+            .with_hint("pass it on with `?`, use `match`, or drop it on purpose with `let _ = ...;`"))
+    }
+
     fn outcome_enum(&self, ty: &Type) -> Option<(EnumDef, usize)> {
         let Type::Enum(key, _) = ty else { return None };
         let def = self.find_enum_def_by_key(key).filter(|def| def.is_data && def.variants.len() == 2)?;

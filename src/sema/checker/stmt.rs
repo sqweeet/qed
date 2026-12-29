@@ -51,7 +51,9 @@ impl<'a> FnChecker<'a> {
                         return self.check_assert(args, *span);
                     }
                 }
-                Ok(TStmt::Expr(self.check_expr(expr)?))
+                let value = self.check_expr(expr)?;
+                self.reject_ignored_result(&value)?;
+                Ok(TStmt::Expr(value))
             }
             Stmt::If { cond, then_block, else_branch, span } => {
                 let tcond = self.check_expr(cond)?;
@@ -150,13 +152,9 @@ impl<'a> FnChecker<'a> {
                 body,
                 span,
             } => self.check_for_range(var, start, end, invariants, body, *span),
-            Stmt::ForIn {
-                var,
-                iter,
-                invariants,
-                body,
-                span,
-            } => self.check_for_in(var, iter, invariants, body, *span),
+            Stmt::ForIn { index, var, iter, invariants, body, span } => {
+                self.check_for_in((index.as_deref(), var), iter, invariants, body, *span)
+            }
             Stmt::Return { value, span } => self.check_return(value, *span),
             Stmt::Break { span } => {
                 if self.loop_depth == 0 {
@@ -1050,7 +1048,7 @@ impl<'a> FnChecker<'a> {
 
     fn check_for_in(
         &mut self,
-        var: &str,
+        (index, var): (Option<&str>, &str),
         iter: &Expr,
         invariants: &[ContractClause],
         body: &Block,
@@ -1064,6 +1062,9 @@ impl<'a> FnChecker<'a> {
             Vec { data_off: usize, len_off: usize },
         }
 
+        if self.map_layout(&titer.ty).is_some() {
+            return self.check_for_map((index, var), iter, invariants, body, span);
+        }
         let vec = self.vec_layout(&titer.ty);
         let (kind, elem_ty) = match (&titer.ty, vec) {
             (_, Some(vec)) => (IterKind::Vec { data_off: vec.data, len_off: vec.len }, vec.elem),
@@ -1163,6 +1164,7 @@ impl<'a> FnChecker<'a> {
         tinvs.extend(self.check_invariants(invariants)?);
 
         self.push_scope();
+        let index_slot = index.map(|name| self.declare_var(name, Type::Int, span)).transpose()?;
         let var_slot = self.declare_var(var, elem_ty.clone(), span)?;
         self.loop_depth += 1;
 
@@ -1238,7 +1240,11 @@ impl<'a> FnChecker<'a> {
             }
         };
 
-        let mut tbody = Vec::with_capacity(body.stmts.len() + 1);
+        let mut tbody = Vec::with_capacity(body.stmts.len() + 2);
+        if let Some(slot) = index_slot {
+            let value = TExpr { kind: TExprKind::LoadLocal(idx_slot), ty: Type::Int, span };
+            tbody.push(TStmt::StoreLocal { slot, value, span });
+        }
         tbody.push(TStmt::StoreLocal {
             slot: var_slot,
             value: elem_expr,

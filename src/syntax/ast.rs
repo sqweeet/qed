@@ -294,6 +294,8 @@ pub enum Stmt {
         span: Span,
     },
     ForIn {
+        /// `i` in `for i, x in arr`, the key in `for k, v in map`.
+        index: Option<String>,
         var: String,
         iter: Expr,
         invariants: Vec<ContractClause>,
@@ -347,6 +349,7 @@ pub enum AssignOp {
     SubAssign,
     MulAssign,
     DivAssign,
+    ModAssign,
     BitAndAssign,
     BitOrAssign,
     BitXorAssign,

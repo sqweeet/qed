@@ -77,6 +77,7 @@ pub enum TokenKind {
     MinusEq,
     StarEq,
     SlashEq,
+    PercentEq,
     AmpEq,
     PipeEq,
     CaretEq,

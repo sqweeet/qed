@@ -5,6 +5,7 @@ mod generic;
 mod index;
 mod lift;
 mod literal;
+mod map;
 mod place;
 mod print;
 mod stmt;
@@ -103,6 +104,10 @@ impl<'a> FnChecker<'a> {
             return Err(self
                 .err("E0301", span, format!("cannot infer concrete type for '{}'", name))
                 .with_hint("add an explicit type annotation, e.g. `let p: *float = null;`"));
+        }
+        // `_` takes a value that nobody reads, any number of times.
+        if name == "_" {
+            return Ok(self.alloc_anon_slot(name, ty));
         }
         let scope = self.scopes.last_mut().unwrap();
         if scope.contains_key(name) {
@@ -259,7 +264,8 @@ impl<'a> FnChecker<'a> {
                     span,
                 })
             }
-            AssignOp::BitAndAssign
+            AssignOp::ModAssign
+            | AssignOp::BitAndAssign
             | AssignOp::BitOrAssign
             | AssignOp::BitXorAssign
             | AssignOp::ShlAssign
@@ -269,12 +275,13 @@ impl<'a> FnChecker<'a> {
                         "E0301",
                         span,
                         format!(
-                            "bitwise compound assignment requires matching integer operands, found '{}' and '{}'",
+                            "this compound assignment requires matching integer operands, found '{}' and '{}'",
                             lhs_ty, rhs.ty
                         ),
                     ));
                 }
                 let bin_op = match op {
+                    AssignOp::ModAssign => BinOp::Mod,
                     AssignOp::BitAndAssign => BinOp::BitAnd,
                     AssignOp::BitOrAssign => BinOp::BitOr,
                     AssignOp::BitXorAssign => BinOp::BitXor,

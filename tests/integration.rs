@@ -5410,6 +5410,8 @@ mod cli_stability;
 #[path = "integration/codegen_stability.rs"]
 mod codegen_stability;
 
+#[path = "integration/everyday.rs"]
+mod everyday;
 #[path = "integration/default_args.rs"]
 mod default_args;
 #[path = "integration/test_runner.rs"]

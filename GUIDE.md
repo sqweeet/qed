@@ -69,7 +69,7 @@ QED never converts a value between the numeric types (`int`, `u8`, `float`) on i
 
 - Numeric ↔ numeric: `x as float`, `f as int`, `n as u8`, `b as int`
 - `bool` → integer: `flag as int`, `flag as u8`
-- `enum` ↔ `int`: `mode as int`, `1 as Mode`. The number has to be one of the variants: a constant that is not is an error (`E0314`), other numbers are an obligation like slice bounds
+- `enum` ↔ `int`: `mode as int`, `mode as u8`, `1 as Mode`. The number has to be one of the variants: a constant that is not is an error (`E0314`), other numbers are an obligation like slice bounds
 - Pointer ↔ pointer / `ptr` / `str`: `s as *u8`, `buf as str`, `p as ptr`, `raw as *float`
 
 ---
@@ -106,7 +106,7 @@ let p: *int = null;              // required when initializing with null
 12. Logical AND: `&&` (short-circuiting)
 13. Logical OR: `||` (short-circuiting)
 
-Compound assignments (`+=` also appends to a `str`): `=`, `+=`, `-=`, `*=`, `/=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
+Compound assignments (`+=` also appends to a `str`): `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
 
 An assignment evaluates the indices of its target from left to right, then the value, then the path to the object. Every part runs once, also in `get(x).n += 1`. In `b.data[i] = b.grow()` the element goes into the buffer that `grow` left behind, and the bounds check uses its length.
 
@@ -178,6 +178,8 @@ fn load(path: str) -> Result<Config, str> {
 - `r?` on a variable moves the payload out, so `r` cannot be used after it.
 - Operands still run from left to right: in `f(a(), b()?)` the call `a()` has run when `b()` fails.
 
+A call whose `Result` nobody looks at is an error (`E0325`). Pass the error on with `?`, use `match`, or write `let _ = save();` to drop it on purpose. `_` may be declared any number of times.
+
 ### Loops
 
 ```qed
@@ -205,6 +207,14 @@ while i < n
     i += 1;
 }
 ```
+
+```qed
+for i in 1..=n { ... }                 // the end belongs to the range
+for i, x in arr { arr[i] = x * 2; }    // index and element: slices, Vec, str
+for key, value in ages { ... }         // a Map in insertion order; `for key in ages` too
+```
+
+`i`, `x`, `key` and `value` are ordinary variables: assigning to them changes neither the loop nor the container.
 
 Both `break;` and `continue;` are supported (and run all active `defer` / RAII drops for exited scopes).
 
@@ -472,6 +482,7 @@ There is one case the compiler does not check. If you take single nodes out of a
 
 ### `Vec<T>` Bounds & Ownership
 
+- `m[key]` on a `Map` is `m.at(key)`: a missing key stops the program, so ask `m.contains(key)` or use `get` when it may be missing. `m[key] = value` inserts or replaces, `m[key] += 1` needs an existing key.
 - `v[i]` is `v.get(i)`, and `v[i] = x` is `v.set(i, x)`. An element that is a struct by value can be changed in place: `v[i].x = 5`, `v[i].move_by(2)`. `let p = v[i]` copies such a struct. A write that would only reach a copy nobody sees, like `make_point().x = 5`, is `E0301`.
 - `new_vec<T>()` establishes `len == 0`; `get`/`set` require `0 <= idx < self.len`; `pop` requires `self.len > 0`.
 - Verified effect summaries make `push` prove `len == old_len+1`, `pop` prove `len == old_len-1`, `clear` prove `len == 0`, and `set`/`get` preserve `len` across aliases (facts are invalidated by unknown calls, loop exits, and conflicting joins).
@@ -980,6 +991,6 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
 | `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
-| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option` |
+| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at |
 | `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |

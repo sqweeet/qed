@@ -1,4 +1,4 @@
-//! `base[index]` on slices, raw pointers and `std.vec.Vec`.
+//! `base[index]` on slices, raw pointers and `std.vec.Vec`. See `map.rs` for maps.
 //!
 //! `v[i]` is `v.get(i)` and `v[i] = x` is `v.set(i, x)`, so both have the
 //! contracts of these methods. An element that is a struct by value can also be
@@ -30,9 +30,13 @@ impl FnChecker<'_> {
 
     pub(super) fn check_index(&mut self, base: &Expr, index: &Expr, span: Span) -> Result<TExpr, CompileError> {
         let place = self.check_expr(base)?;
+        if let Some((key, _)) = self.map_layout(&place.ty) {
+            let key = self.check_map_key(index, &key)?;
+            return self.container_call("at", vec![place, key], span);
+        }
         let index = self.check_index_value(index)?;
         if self.vec_layout(&place.ty).is_some() {
-            return self.vec_call("get", vec![place, index], span);
+            return self.container_call("get", vec![place, index], span);
         }
         let (elem_ty, is_slice) = self.element_type(&place.ty, base.span)?;
         Ok(load(place, index, elem_ty, is_slice, span))
@@ -46,6 +50,10 @@ impl FnChecker<'_> {
         span: Span,
     ) -> Result<TStmt, CompileError> {
         let place = self.check_expr(base)?;
+        if let Some((key, value_ty)) = self.map_layout(&place.ty) {
+            let key = self.check_map_key(index, &key)?;
+            return self.check_map_assign(place, key, (op, value), &value_ty, span);
+        }
         let index = self.check_index_value(index)?;
         let vec = self.vec_layout(&place.ty);
         let (elem_ty, is_slice) = match &vec {
@@ -59,13 +67,13 @@ impl FnChecker<'_> {
         let index = self.settle_index(index, later, &mut setup);
         let (place, rhs) = self.settle_compound(place, op, rhs, &mut setup);
         let current = match &vec {
-            Some(_) => self.vec_call("get", vec![place.clone(), index.clone()], span)?,
+            Some(_) => self.container_call("get", vec![place.clone(), index.clone()], span)?,
             None => load(place.clone(), index.clone(), elem_ty.clone(), is_slice, span),
         };
         let value = self.build_assign_value(current, &elem_ty, op, rhs, span)?;
         let value = self.settle_value(value, &place, &elem_ty, &mut setup);
         let store = match vec {
-            Some(_) => TStmt::Expr(self.vec_call("set", vec![place, index, value], span)?),
+            Some(_) => TStmt::Expr(self.container_call("set", vec![place, index, value], span)?),
             None => TStmt::StoreIndex { base: place, index, elem_ty, is_slice, check_bounds: false, value, span },
         };
         Ok(after_setup(setup, store))
@@ -95,8 +103,8 @@ impl FnChecker<'_> {
         }
     }
 
-    /// Calls a method of `Vec`. The first argument is the vector.
-    fn vec_call(&self, method: &str, args: Vec<TExpr>, span: Span) -> Result<TExpr, CompileError> {
+    /// Calls a method of a `Vec` or a `Map`, which is the first argument.
+    pub(super) fn container_call(&self, method: &str, args: Vec<TExpr>, span: Span) -> Result<TExpr, CompileError> {
         let sig = match &args[0].ty {
             Type::Pointer(object) => match object.as_ref() {
                 Type::Struct(Some(module), name) => module[1..]
@@ -108,7 +116,7 @@ impl FnChecker<'_> {
             _ => None,
         };
         let Some(sig) = sig else {
-            return Err(self.err("E0317", span, format!("std.vec has no method '{method}'")));
+            return Err(self.err("E0317", span, format!("the container has no method '{method}'")));
         };
         let kind = TExprKind::Call {
             target_sym: sig.sym_name.clone(),
@@ -146,7 +154,7 @@ impl FnChecker<'_> {
             ty: data,
             span,
         };
-        let index = self.vec_call("check_index", args, span)?;
+        let index = self.container_call("check_index", args, span)?;
         *object = load(base, index, vec.elem, false, span);
         Ok(true)
     }

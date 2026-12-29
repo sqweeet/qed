@@ -117,7 +117,7 @@ impl<'a> FnChecker<'a> {
                 let valid = tinner.ty == resolved
                     || (tinner.ty.is_numeric() && resolved.is_numeric())
                     || (tinner.ty == Type::Bool && resolved.is_integer())
-                    || (matches!(tinner.ty, Type::Enum(_, _)) && resolved == Type::Int)
+                    || (matches!(tinner.ty, Type::Enum(_, _)) && resolved.is_integer())
                     || (tinner.ty == Type::Int && matches!(resolved, Type::Enum(_, _)))
                     || (tinner.ty.is_pointer_like() && resolved.is_pointer_like())
                     || (tinner.ty == Type::Str && resolved.is_pointer_like())
@@ -129,6 +129,14 @@ impl<'a> FnChecker<'a> {
                         span,
                         format!("cannot cast '{}' to '{}'", tinner.ty, resolved),
                     ));
+                }
+                let mut tinner = tinner;
+                if matches!(tinner.ty, Type::Enum(..)) && resolved == Type::U8 {
+                    tinner = TExpr {
+                        kind: TExprKind::Cast { from_ty: tinner.ty.clone(), to_ty: Type::Int, expr: Box::new(tinner) },
+                        ty: Type::Int,
+                        span,
+                    };
                 }
                 let from_ty = tinner.ty.clone();
                 Ok(TExpr {
@@ -1028,6 +1036,11 @@ impl<'a> FnChecker<'a> {
                     || (tlhs.ty.is_pointer_like() && trhs.ty.is_pointer_like())
                     || (tlhs.ty == Type::Str && trhs.ty == Type::Null)
                     || (tlhs.ty == Type::Null && trhs.ty == Type::Str);
+                if ok && tlhs.ty.is_value_aggregate(self.struct_layouts) {
+                    let err = self.err("E0301", span, format!("cannot compare two values of type '{}'", tlhs.ty));
+                    let is_struct = matches!(tlhs.ty, Type::Struct(..));
+                    return Err(err.with_hint(if is_struct { "compare their fields" } else { "use `match`" }));
+                }
                 if !ok {
                     let err = self.err("E0301", span, format!("cannot compare '{}' and '{}'", tlhs.ty, trhs.ty));
                     return Err(match self.mismatch_hint(&tlhs.ty, &trhs.ty) {

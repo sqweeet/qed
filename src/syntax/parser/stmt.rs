@@ -261,6 +261,7 @@ impl<'a> Parser<'a> {
             TokenKind::MinusEq => AssignOp::SubAssign,
             TokenKind::StarEq => AssignOp::MulAssign,
             TokenKind::SlashEq => AssignOp::DivAssign,
+            TokenKind::PercentEq => AssignOp::ModAssign,
             TokenKind::AmpEq => AssignOp::BitAndAssign,
             TokenKind::PipeEq => AssignOp::BitOrAssign,
             TokenKind::CaretEq => AssignOp::BitXorAssign,
@@ -311,13 +312,27 @@ impl<'a> Parser<'a> {
 
         // `for i in start..end { ... }` or `for x in arr { ... }`
         if matches!(self.peek_kind(), TokenKind::Ident(_))
-            && self.peek_next_kind() == Some(&TokenKind::In)
+            && matches!(self.peek_next_kind(), Some(TokenKind::In | TokenKind::Comma))
         {
-            let var = self.expect_ident("E0214", "expected loop variable name")?;
-            self.advance(); // consume `in`
+            let mut var = self.expect_ident("E0214", "expected loop variable name")?;
+            // `for i, x in arr` or `for key, value in map`
+            let mut index = None;
+            if self.eat(&TokenKind::Comma) {
+                index = Some(std::mem::replace(&mut var, self.expect_ident("E0214", "expected loop variable name")?));
+            }
+            self.expect_kind(&TokenKind::In, "E0214", "expected 'in' after the loop variables")?;
             let first = self.parse_expr_no_struct_lit()?;
+            if self.check(&TokenKind::DotDot) && index.is_some() {
+                return Err(self.error_here("E0214", "a range has only one loop variable"));
+            }
             if self.eat(&TokenKind::DotDot) {
-                let end = self.parse_expr_no_struct_lit()?;
+                let inclusive = self.eat(&TokenKind::Eq);
+                let mut end = self.parse_expr_no_struct_lit()?;
+                if inclusive {
+                    let one = Expr { kind: ExprKind::IntLit(1), span: end.span };
+                    let span = end.span;
+                    end = Expr { kind: ExprKind::Binary { op: BinOp::Add, lhs: Box::new(end), rhs: Box::new(one) }, span };
+                }
                 let invariants = self.parse_invariants()?;
                 let body = self.parse_block()?;
                 return Ok(Stmt::ForRange {
@@ -332,6 +347,7 @@ impl<'a> Parser<'a> {
             let invariants = self.parse_invariants()?;
             let body = self.parse_block()?;
             return Ok(Stmt::ForIn {
+                index,
                 var,
                 iter: first,
                 invariants,
