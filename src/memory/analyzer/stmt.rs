@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
-use crate::syntax::ast::{BinOp, Type};
+use crate::syntax::ast::{BinOp, Type, TUPLE_VAR};
 
 use super::super::build::{compare, field, int, null, store, store_field, when};
 use super::super::state::{end_loans_of, Except};
@@ -255,15 +255,33 @@ impl<'a> Analyzer<'a> {
         out
     }
 
+    /// `let (a, b) = f();` moves the members of an owned tuple into the names.
+    fn moved_member(&mut self, value: &TExpr, whole: usize, out: &mut Vec<TStmt>) -> Result<Option<Res>, CompileError> {
+        if self.state.slot(whole).owns != Owns::Yes || !self.ctx.types.has_drop(&value.ty) {
+            return Ok(None);
+        }
+        let member = self.expr(value, out)?;
+        self.take_field(value, member, out).map(Some)
+    }
+
+    /// The program cannot name this tuple, so nothing reads a member twice.
+    pub(super) fn is_tuple_var(&self, slot: usize) -> bool {
+        self.slots.names[slot].starts_with(TUPLE_VAR)
+    }
+
     /// `match` on an owned enum moves the payload into the arm's variable.
     fn moved_payload(&mut self, value: &TExpr, out: &mut Vec<TStmt>) -> Result<Option<Res>, CompileError> {
-        let TExprKind::FieldLoad { base, offset: 8, field_ty } = &value.kind else { return Ok(None) };
+        let TExprKind::FieldLoad { base, offset, field_ty } = &value.kind else { return Ok(None) };
         let TExprKind::LoadLocal(matched) = base.kind else { return Ok(None) };
+        if self.is_tuple_var(matched) {
+            return self.moved_member(value, matched, out);
+        }
         let whole = self.state.slot(matched);
         let is_text = *field_ty == Type::Str;
         let types = self.ctx.types;
         let owned = whole.owns == Owns::Yes || whole.text && (is_text || types.is_data_enum(field_ty));
         if !owned
+            || *offset != 8
             || self.slots.names[matched] != "__match"
             || !types.is_data_enum(&base.ty)
             || !types.has_drop(field_ty)

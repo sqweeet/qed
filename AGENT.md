@@ -55,6 +55,7 @@ src/
 │   └── parser/
 │       ├── mod.rs             # Верхний уровень (import, struct, extern fn, fn, test) + хелперы
 │       ├── stmt.rs            # Инструкции, блоки, контракты (requires/ensures/invariant/prove)
+│       ├── tuple.rs           # Кортежи: типы, значения, разбор на части в let, for и присваивании (структуры `std/tuple.qed`)
 │       ├── value.rs           # if и match как значения: ветки заканчиваются Stmt::Yield
 │       └── expr.rs            # Выражения, приоритеты, постфиксы, new, касты
 ├── sema/
@@ -82,6 +83,7 @@ src/
 │       ├── index.rs           # `base[index]`: срезы, указатели и `Vec`, запись в элемент на месте
 │       ├── typecall.rs        # Вызовы на имени типа: варианты enum, методы без `self`
 │       ├── matching.rs        # `match`: образцы, полнота, цепочка `if`
+│       ├── pattern.rs         # Кортежи и вложенные образцы: условия, переменные, полнота
 │       ├── range.rs           # `a[start..end]`: копия части среза, `Vec` или строки
 │       ├── show.rs            # Печать struct, enum и контейнеров: функции `__show_*`, которые пишет компилятор
 │       ├── clone.rs, key.rs   # `x.clone()` и хеш ключей `Map`: функции `__clone_*` и `__hash_*`, устроены так же
