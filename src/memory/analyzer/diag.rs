@@ -194,7 +194,9 @@ impl Analyzer<'_> {
     pub(super) fn return_local_error(&self, loan: &Loan, span: Span) -> CompileError {
         let owner = self.root_name(loan.root);
         let name = owner.trim_matches('\'');
+        let is_enum = matches!(loan.root, Root::Slot(slot) if self.ctx.types.is_data_enum(&self.slots.types[slot]));
         let hint = match loan.reach {
+            Reach::Inside if is_enum => format!("write `match move {name}`, so that the arm owns its value"),
             Reach::Whole => format!("return '{name}' itself, or `move {name}`"),
             _ => format!("return a copy, or take the part out of {owner} with `move`"),
         };

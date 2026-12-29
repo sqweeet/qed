@@ -264,3 +264,15 @@ fn objects_in_an_arena_do_not_own_their_fields() {
         &["cannot free 'v.next'"],
     );
 }
+
+#[test]
+fn an_owned_enum_gives_its_payload_away() {
+    let unwrap = |value: &str| {
+        format!(
+            "{HEAD}fn unwrap(own r: Option<str>) -> str {{ match {value} {{ Option.Some(t) => {{ return t; }} Option.None => {{ return \"none\"; }} }} }}
+         fn main() {{ println(unwrap(Option.Some(f\"a{{1}}\")), unwrap(Option.None)); }}"
+        )
+    };
+    rejected("payload_of_borrowed_enum", &unwrap("r"), "E0406", &["local 'r'", "write `match move r`"]);
+    runs("payload_of_moved_enum", &unwrap("move r"), "a1 none\n");
+}
