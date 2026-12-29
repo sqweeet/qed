@@ -81,6 +81,11 @@ impl Analyzer<'_> {
                     }
                 } else if !loan.reach.is_tied() {
                     out.add_loan(Loan { ty: id, ..*loan });
+                } else if types.is_data_enum(base_ty) && types.is_aggregate(ty) && !types.has_drop(ty) {
+                    // The enum has a copy of this payload and owns nothing in it.
+                    for (_, leaf) in types.leaves(ty) {
+                        self.load_plain(loan, None, types.id(&leaf), &mut out);
+                    }
                 } else if types.is_data_enum(base_ty) {
                     let pointer = matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Ptr) || types.is_owner(ty);
                     if !(pointer && self.lends_payload(loan.root)) {

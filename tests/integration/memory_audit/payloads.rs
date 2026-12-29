@@ -172,3 +172,58 @@ fn later_stores_reach_every_payload() {
         &["'s'"],
     );
 }
+
+const VIEWS: &str = "
+    struct P { n: int; }
+    struct View { p: *P; root: int; }
+    fn view(p: *P, n: int) -> Result<View, str> {
+        if n > 100 { return Err(\"big\"); }
+        return Ok(View { p: p, root: n });
+    }
+    fn nested(p: *P) -> Result<Option<View>, str> { return Ok(Some(View { p: p, root: 1 })); }
+";
+
+/// An enum with an owned payload used to count as the owner of what a small
+/// struct in another payload points to.
+#[test]
+fn a_struct_payload_with_a_plain_pointer_can_leave_its_enum() {
+    let main = "
+        fn both(p: *P, n: int) -> View { return view(p, n).get_or(View { p: p, root: 2 }); }
+        fn sum(p: *P) -> Result<int, str> { let v = view(p, 5)?; return Ok(v.root + v.p.n); }
+        fn main() {
+            let p = new P { n: 7 };
+            println(both(p, 1).root, both(p, 101).root, both(p, 1).p.n);
+            match sum(p) { Ok(n) => println(n), Err(e) => println(e) }
+            match nested(p).get_or(None) { Some(v) => println(v.p.n), None => println(0) }
+        }";
+    runs("struct_payload", &format!("{VIEWS}{main}"), "1 2 7\n12\n7\n");
+}
+
+#[test]
+fn a_struct_payload_still_borrows_what_it_points_to() {
+    let bad = |name: &str, body: &str| rejected(name, &format!("{VIEWS}{body}"), "E0406", &["'p'"]);
+    bad(
+        "struct_payload_local",
+        "fn f() -> View { let p = new P { n: 1 }; return view(p, 1).get_or(View { p: p, root: 2 }); }
+         fn main() { println(f().p.n); }",
+    );
+    bad(
+        "struct_payload_freed",
+        "fn main() {
+             let p = new P { n: 1 };
+             let d = new P { n: 3 };
+             let v = view(p, 1).get_or(View { p: d, root: 2 });
+             free(p);
+             println(v.p.n);
+         }",
+    );
+    bad(
+        "struct_payload_nested",
+        "fn main() {
+             let p = new P { n: 1 };
+             let o = nested(p).get_or(None);
+             free(p);
+             match o { Some(v) => println(v.p.n), None => println(0) }
+         }",
+    );
+}
