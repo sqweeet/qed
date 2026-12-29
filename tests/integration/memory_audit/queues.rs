@@ -110,6 +110,7 @@ fn a_pointer_of_unknown_origin_may_lead_anywhere() {
         ("lost_moved", "fn hold(q: *Queue, own n: *Node) { q.last = n; }", "let q = queue(); hold(q, node(3));"),
         ("lost_callback", "fn odd(q: *Queue) { q.last = node(3); } fn run(f: fn(*Queue) -> void, q: *Queue) { f(q); }", "let q = queue(); run(odd, q);"),
         ("lost_swapped", "fn swap(q: *Queue, r: *Queue) { q.last = r.last; }", "let q = queue(); let r = lost(); swap(q, r);"),
+        ("lost_array", "", "let q = queue(); let nodes = [node(3), node(4)]; q.last = nodes[0];"),
         ("lost_extern", "extern fn calloc(n: int, size: int) -> *Node;", "let q = queue(); q.last = calloc(1, 64);"),
         (
             "lost_extern_argument",
@@ -145,5 +146,45 @@ fn a_known_pointer_ends_with_its_owner() {
         ),
         "E0406",
         &["points to freed memory", "'q'"],
+    );
+}
+
+const GROW: &str = "fn grow(own q: *Queue, n: int) -> *Queue { if n == 0 { return q; } add(q, n); return grow(q, n - 1); }
+    fn end(own q: *Queue) { add(q, 1); show(q); }
+";
+
+#[test]
+fn a_function_that_owns_a_queue_links_its_nodes() {
+    good(
+        "queue_owned",
+        &format!("{GROW}fn main() {{ let q = grow(queue(), 3); show(q); let r = grow(q, 2); show(r); end(r); end(queue()); }}"),
+        "3 2 1 \n3 2 1 2 1 \n3 2 1 2 1 1 \n1 \n",
+    );
+    // The queue ends in the function, and `r.last` would lead to its node.
+    let programs = [
+        ("queue_leads_out", "let r = queue(); add(r, 7); let q = queue(); q.last = r.last; end(q); println(r.last.next.n);"),
+        ("queue_lost", "let r = queue(); let q = lost(); r.last = q.last; end(q); println(r.last.next.n);"),
+        (
+            "queue_neighbour",
+            "let v = new_vec<*Queue>(); v.push(queue()); v.push(queue()); add(v.get(0), 7); v.get(1).last = v.get(0).last;
+             end(v.pop()); println(v.get(0).last.next.n);",
+        ),
+    ];
+    for (name, body) in programs {
+        rejected(
+            name,
+            &format!("{HEAD}{GROW}fn main() {{ {body} }}"),
+            "E0406",
+            &["'end' stores a part of", "which may lead to another object"],
+        );
+    }
+    // What the function linked is known after it returns.
+    rejected(
+        "queue_shorter",
+        &format!(
+            "{HEAD}{GROW}fn main() {{ let q = queue(); add(q, 0); q = grow(q, 1); q.last = null; q.all.pop(); println(q.first.next.n); }}"
+        ),
+        "E0406",
+        &["points to freed memory"],
     );
 }

@@ -45,7 +45,8 @@ impl Analyzer<'_> {
         let parts = self.sequence(&sources, out)?;
         let arena_slot = self.arena_slot();
         let mut val = self.allocated(arena_slot, &whole.ty);
-        let parts = if self.ctx.types.owns_elements(&whole.ty) {
+        let owning = self.ctx.types.owns_elements(&whole.ty);
+        let parts = if owning {
             self.give_each(&sources, parts, out, &mut |this, index, part, setup| match arena_slot {
                 None => this.take(sources[index], part, Taker::Element, setup),
                 Some(_) => {
@@ -58,6 +59,11 @@ impl Analyzer<'_> {
         };
         let mut elems = Vec::with_capacity(parts.len());
         for part in parts {
+            if !owning && part.val.is_owned() {
+                // Nobody owns this element from now on.
+                self.forget_origins(&val);
+                val.known = false;
+            }
             self.keep_in_value(&mut val, arena_slot, (None, elem_ty), &part.val);
             elems.push(part.expr);
         }

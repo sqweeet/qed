@@ -5,11 +5,14 @@
 //! object that moved into a plain field and has no owner now. As long as none
 //! went into a local object, its other plain fields hold null.
 
+use crate::diagnostics::CompileError;
 use crate::sema::ir::TExpr;
 use crate::syntax::ast::Type;
 
 use super::super::summary::Summary;
-use super::super::value::{Loan, Root, Val};
+use super::super::types::UNKNOWN;
+use super::super::value::{Held, Loan, Root, Val};
+use super::super::walk::direct_local;
 use super::mapping::Args;
 use super::Analyzer;
 
@@ -42,6 +45,30 @@ impl Analyzer<'_> {
     pub(super) fn is_null_field(&self, object: &Val) -> bool {
         let is_plain = |l: &Loan| !l.reach.is_tied() && matches!(l.root, Root::Slot(_)) && self.state.root(l.root).known;
         !object.raw && !object.loans.is_empty() && object.loans.iter().all(is_plain)
+    }
+
+    /// `target` is what a plain pointer of an `own` parameter leads to, and
+    /// `loan` a part of the same parameter. The caller checks that the pointer
+    /// does not leave the object, see `check_links`.
+    pub(super) fn is_behind_itself(&self, target: &Loan, loan: &Loan) -> bool {
+        matches!((target.root, loan.root), (Root::Param(_), Root::Slot(_)))
+            && !target.reach.is_tied()
+            && self.origin(loan.root) == target.root
+            && self.state.root(loan.root).known
+    }
+
+    pub(super) fn check_links(&mut self, source: &TExpr, val: &Val, callee: &str) -> Result<(), CompileError> {
+        let text = self.ctx.types.id(&Type::Str);
+        let param = direct_local(source).and_then(|slot| self.func.params.iter().position(|p| p.1 == slot));
+        let is_caller = |l: &Loan| l.ty == UNKNOWN && param.is_some_and(|index| l.root == Root::Param(index));
+        let stays = |h: &Held| h.is_own() || h.ty == text || h.loan.as_ref().is_some_and(is_caller);
+        if !self.is_known(val, &source.ty) || !val.held.iter().all(stays) {
+            return Err(self.links_error(source, callee));
+        }
+        if let Some(index) = param {
+            self.summary.params[index].links = true;
+        }
+        Ok(())
     }
 
     /// An `extern` function may store any pointer in the objects it gets.

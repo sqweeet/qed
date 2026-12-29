@@ -213,6 +213,16 @@ impl Analyzer<'_> {
         )
     }
 
+    pub(super) fn links_error(&self, source: &TExpr, callee: &str) -> CompileError {
+        let place = self.quoted_place(source);
+        self.error(
+            "E0406",
+            source.span,
+            format!("'{callee}' stores a part of {place} behind a plain pointer of {place}, which may lead to another object"),
+            format!("reset the plain pointers of {place} before the call, or take the argument in '{callee}' without `own`"),
+        )
+    }
+
     pub(super) fn return_local_error(&self, loan: &Loan, span: Span) -> CompileError {
         let owner = self.root_name(loan.root);
         let name = owner.trim_matches('\'');

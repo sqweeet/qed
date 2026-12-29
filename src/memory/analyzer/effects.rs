@@ -96,6 +96,9 @@ impl Analyzer<'_> {
             if effect.fills {
                 self.lend_strings(source, &val, callee)?;
             }
+            if effect.links {
+                self.check_links(source, &val, callee)?;
+            }
             if val.tied().any(|l| self.is_arena(l.root)) && !effect.releases.is_empty() {
                 return Err(self.arena_release_error(source, callee));
             }

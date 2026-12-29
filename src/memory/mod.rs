@@ -5,10 +5,12 @@
 //! - `types`: what a type owns; `drops`: shared destructors
 //! - `part`: borrows that stay inside one part of an object
 //! - `summary`: what a call does to its arguments; `release`: memory it frees
+//! - `callgraph`: the order of the analysis, callees first
 //! - `analyzer`: checks and lowers one function
 
 mod analyzer;
 mod build;
+mod callgraph;
 mod drops;
 mod part;
 mod release;
@@ -44,7 +46,7 @@ pub fn analyze_and_lower(
 ) -> Result<(), CompileError> {
     let layouts = program.struct_layouts.clone();
     let types = types::Types::new(&layouts);
-    let (order, taken) = summary::call_order(program);
+    let (order, taken) = callgraph::call_order(program);
     let indirect = summary::IndirectCalls::new(program, &taken);
     let mut plans = vec![Plan::default(); program.functions.len()];
     loop {

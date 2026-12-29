@@ -162,7 +162,9 @@ impl Analyzer<'_> {
     pub(super) fn hold_entry(&mut self, object: &Val, entry: Held, span: Span) -> Result<(), CompileError> {
         self.check_hold(object, &entry, span)?;
         for target in &object.loans {
-            self.hold_at(target, object.id, entry.clone());
+            let is_own = entry.loan.is_some_and(|l| self.is_behind_itself(target, &l));
+            let root = if is_own { self.holder_root(target.root) } else { target.root };
+            self.hold_at(&Loan { root, ..*target }, object.id, entry.clone());
         }
         Ok(())
     }
@@ -186,9 +188,14 @@ impl Analyzer<'_> {
                     }
                 }
             }
-            let outlives = |target: &Loan| matches!((target.root, loan.root), (Root::Param(_), Root::Slot(_)));
-            if object.loans.iter().any(outlives) {
-                return Err(self.outlives_error(&loan, span));
+            for target in &object.loans {
+                match (target.root, loan.root) {
+                    (Root::Param(index), Root::Slot(_)) if self.is_behind_itself(target, &loan) => {
+                        self.summary.params[index].links = true;
+                    }
+                    (Root::Param(_), Root::Slot(_)) => return Err(self.outlives_error(&loan, span)),
+                    _ => {}
+                }
             }
         }
         Ok(())

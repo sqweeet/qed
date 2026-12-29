@@ -213,6 +213,10 @@ impl Analyzer<'_> {
         let place = Place { offset: field_in(object, offset), at: self.plain_field(object.ty, offset) };
         let holder = self.state.root(object.root);
         let mut known = self.load_entries(&holder.held, object.root, place, id, trusted, out);
+        let own = self.holder_root(object.root);
+        if own != object.root {
+            known |= self.load_entries(&self.state.root(own).held, own, place, id, trusted, out);
+        }
         if let Root::Param(index) = object.root {
             // Two parameters may be the same object.
             let ty = &self.func.params[index].2;
