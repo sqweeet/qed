@@ -180,12 +180,17 @@ fn contracts_hold_for_every_implementation() {
         ("elsewhere", "E0401", "impl One { fn next(self, by: int) -> int { return 0; } } impl Tally for One {} fn main() {}", "One.next"),
         ("caller", "E0402", &format!("{one} fn main() {{ let t: Tally = new One {{ n: 1 }}; println(t.next(0)); }}"), "Tally.next"),
         ("inherited", "E0402", &format!("{one} fn main() {{ println((new One {{ n: 1 }}).next(0)); }}"), "One.next"),
-        ("only_the_interface", "E0400", &format!("{two} fn f(t: Tally) {{ prove(t.next(1) == 2); }} fn main() {{ f(new Two {{ n: 1 }}); }}"), "== 2"),
         ("stronger", "E0326", "impl Tally for One { fn next(self, by: int) -> int requires by > 5 { return by; } } fn main() {}", "requires more than the interface 'Tally': `by > 5`"),
         ("object", "E0327", "interface Bad { fn f(self) ensures self.n > 0; } fn main() {}", "'self' cannot stand in the contract"),
     ] {
         rejected(&format!("interface_{name}"), &format!("{TALLY}{body}"), code, &[part]);
     }
+    // `Two` promises more than the interface, but a caller of `Tally` cannot
+    // use it. The program does not fail, so this is no counterexample.
+    let closed = format!("{TALLY}{two} fn f(t: Tally) {{ prove(t.next(1) == 2); }} fn main() {{ f(new Two {{ n: 1 }}); }}");
+    fs::write(&entry, closed).unwrap();
+    let error = qed::verify_file(&entry, VerifyMode::Strict, true).err().expect("only the interface contract counts");
+    assert_eq!(error.code, "E0400", "{error}");
     // The value and the variable are the same object.
     let alias = format!("{TALLY}{one} fn f(t: Tally, o: *One) {{ o.n = 1; let x = t.next(1); prove(o.n == 1); }} fn main() {{ let o = new One {{ n: 1 }}; f(o, o); }}");
     fs::write(&entry, alias).unwrap();

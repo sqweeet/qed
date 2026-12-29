@@ -1,7 +1,7 @@
 //! What a statement has to prove, and what happens when it cannot.
 use crate::diagnostics::{CompileError, Span};
-use crate::prover::checks::Check;
 use crate::prover::linear::Form;
+use crate::prover::replay::{Inputs, Replay, Site};
 use crate::prover::report::{ObligationStatus, ProofObligation};
 use crate::prover::solver::{Counterexample, ProveOutcome};
 use crate::prover::VerifyMode;
@@ -13,6 +13,8 @@ use super::{FnVerifier, SymState, SymVal};
 pub(super) enum Claim<'t> {
     Prove { text: &'t str, message: Option<&'t str> },
     Contract { code: &'static str, kind: &'t str, text: &'t str },
+    /// The contract behind `v[i]` of a `Vec` or a text, which follows the rule of slices.
+    Element { kind: &'t str, text: &'t str },
     Bounds,
     /// The ends or the step of a range: the condition and what a program says
     /// when it does not hold.
@@ -29,6 +31,7 @@ impl Claim<'_> {
         match self {
             Claim::Prove { .. } => "E0400",
             Claim::Contract { code, .. } => code,
+            Claim::Element { .. } => "E0402",
             Claim::Bounds | Claim::Range { .. } | Claim::Length => "E0405",
             Claim::Divisor => "E0404",
             Claim::Cast { .. } => "E0314",
@@ -40,7 +43,7 @@ impl Claim<'_> {
     fn title(&self) -> (&str, &str) {
         match self {
             Claim::Prove { text, .. } => ("prove", text),
-            Claim::Contract { kind, text, .. } => (kind, text),
+            Claim::Contract { kind, text, .. } | Claim::Element { kind, text } => (kind, text),
             Claim::Bounds => ("array bounds", "0 <= idx && idx < len"),
             Claim::Range { text, .. } => ("range bounds", text),
             Claim::Length => ("allocation size", "len >= 0"),
@@ -60,7 +63,7 @@ impl Claim<'_> {
                     "strengthen preconditions ('requires'), add a branch check, or fix the logic",
                 )
             }
-            Claim::Contract { kind, text, .. } => (
+            Claim::Contract { kind, text, .. } | Claim::Element { kind, text } => (
                 format!("{kind} '{text}' disproven in '{function}'"),
                 "fix the logic or strengthen preconditions to eliminate the counterexample",
             ),
@@ -91,7 +94,7 @@ impl Claim<'_> {
                 format!("proof obligation '{text}' could not be proven statically"),
                 "add linear 'requires'/'invariant' facts or use runtime 'assert(...)'",
             ),
-            Claim::Contract { kind, text, .. } => (
+            Claim::Contract { kind, text, .. } | Claim::Element { kind, text } => (
                 format!("{kind} '{text}' could not be statically proven in strict mode"),
                 "simplify to linear integer arithmetic or run without --strict",
             ),
@@ -132,7 +135,7 @@ impl FnVerifier<'_> {
         goal: Form,
         claim: Claim,
         span: Span,
-        site: (Span, Check),
+        site: Site,
     ) -> Result<(), CompileError> {
         // Nothing stops the program right after a cast that is wrong.
         let holds_after = !matches!(claim, Claim::Cast { .. });
@@ -144,33 +147,72 @@ impl FnVerifier<'_> {
         }
         let outcome = self.prove(state, &goal);
         self.checks.visit(site.0, site.1, matches!(outcome, ProveOutcome::Proven));
-        match outcome {
-            ProveOutcome::Proven => {
-                self.record(&claim, span, ObligationStatus::Proven, None);
-                if matches!(claim, Claim::Prove { .. }) {
-                    // Other goals follow from facts of the path. This one may
-                    // be the step a later proof needs.
-                    state.assume(goal);
-                }
-                return Ok(());
+        if matches!(outcome, ProveOutcome::Proven) {
+            self.record(&claim, span, ObligationStatus::Proven, None);
+            if matches!(claim, Claim::Prove { .. }) {
+                // Other goals follow from facts of the path. This one may be
+                // the step a later proof needs.
+                state.assume(goal);
             }
-            ProveOutcome::Disproven(model) if self.refutes(&model, &claim, state, &goal) => {
-                let values = self.format_model(&model, state);
-                self.record(&claim, span, ObligationStatus::Disproven, Some(values.clone()));
-                let (message, hint) = claim.refuted(&self.func.name);
-                let error = self.error(claim.code(), span, message);
-                return Err(error.with_counterexample(values).with_hint(hint));
-            }
-            _ if self.mode == VerifyMode::Strict => {
-                let (message, hint) = claim.unproven();
-                return Err(self.error(claim.code(), span, message).with_hint(hint));
-            }
-            _ => self.record(&claim, span, ObligationStatus::RuntimeChecked, None),
+            return Ok(());
         }
+        let mut allowed = Vec::new();
+        if let ProveOutcome::Disproven(model) = &outcome {
+            if self.refutes(model, &claim, state, &goal) {
+                if let Some(values) = self.replay(model, state, &goal, site) {
+                    self.record(&claim, span, ObligationStatus::Disproven, Some(values.clone()));
+                    let (message, hint) = claim.refuted(&self.func.name);
+                    let error = self.error(claim.code(), span, message);
+                    return Err(error.with_counterexample(values).with_hint(hint));
+                }
+            }
+            allowed = self.format_model(model, state);
+        }
+        if self.mode == VerifyMode::Strict {
+            let (message, hint) = claim.unproven();
+            let hint = match describe(&allowed) {
+                Some(values) => format!("what is known here still allows {values}; {hint}"),
+                None => hint.to_string(),
+            };
+            return Err(self.error(claim.code(), span, message).with_hint(hint));
+        }
+        self.record(&claim, span, ObligationStatus::RuntimeChecked, None);
         if holds_after {
             state.assume(goal);
         }
         Ok(())
+    }
+
+    /// The values with which the check really fails. Where the function cannot
+    /// be run here, the model has to be about its inputs alone, or the check
+    /// has to fail each time the program gets there, whatever the values are.
+    fn replay(&mut self, model: &Counterexample, state: &SymState, goal: &Form, site: Site) -> Option<Vec<(String, i64)>> {
+        let given = model.values.range(..self.inputs);
+        let inputs: Inputs = given.map(|(&var, &value)| (self.solver.symbol(var).name.clone(), value)).collect();
+        let shown = self.format_model(model, state);
+        match self.machine.as_mut()?.replay(self.func, &inputs, site) {
+            Replay::Holds => None,
+            Replay::Unknown if model.inputs_only && !state.skipped => Some(shown),
+            Replay::Unknown => self.proven(state, &goal.negate()).then(Vec::new),
+            Replay::Fails { inputs, locals } => {
+                let mut values = inputs;
+                values.retain(|(name, value)| *value != 0 || shown.iter().any(|(other, _)| other == name));
+                // A parameter may have another value by now than its input.
+                let is_param = |slot| self.func.params.iter().any(|(_, param, _)| *param == slot);
+                for (slot, value) in locals.into_iter().filter(|(slot, _)| !is_param(*slot)) {
+                    let name = &self.func.slot_names[slot];
+                    let name = match state.env.get(&slot) {
+                        Some(SymVal::Lin(_)) => name.clone(),
+                        Some(SymVal::Slice(_) | SymVal::Str(_)) => format!("{name}.len"),
+                        _ => continue,
+                    };
+                    if is_visible(&name) && values.iter().all(|(other, _)| *other != name) {
+                        values.push((name, value));
+                    }
+                }
+                Some(values)
+            }
+        }
     }
 
     /// Records a goal that holds by the way the compiler built the code.
@@ -180,7 +222,7 @@ impl FnVerifier<'_> {
         goal: Form,
         claim: Claim,
         span: Span,
-        site: (Span, Check),
+        site: Site,
     ) {
         if self.exits.is_none() {
             self.checks.visit(site.0, site.1, true);
@@ -203,12 +245,12 @@ impl FnVerifier<'_> {
         }
         match claim {
             // The caller cannot be blamed for a field of a borrowed object, nor
-            // for a value that a loop may never reach.
-            Claim::Contract { code: "E0402", .. } => !model.uses_fields && !model.uses_loops,
-            Claim::Prove { .. } | Claim::Contract { .. } => true,
-            Claim::Bounds | Claim::Range { .. } | Claim::Length | Claim::Divisor | Claim::Cast { .. } | Claim::Match { .. } => {
-                self.proven(state, &goal.negate())
+            // for a value that a loop may never reach, unless no value will do.
+            Claim::Contract { code: "E0402", .. } => {
+                !model.uses_fields && !model.uses_loops || self.proven(state, &goal.negate())
             }
+            Claim::Prove { .. } | Claim::Contract { .. } => true,
+            _ => self.proven(state, &goal.negate()),
         }
     }
 
@@ -272,7 +314,18 @@ impl FnVerifier<'_> {
         values
             .into_iter()
             .map(|(var, value)| (self.solver.symbol(var).name.clone(), value))
-            .filter(|(name, _)| !name.starts_with("__"))
+            .filter(|(name, _)| is_visible(name))
             .collect()
     }
+}
+
+/// `i = 5 and n = 4`, for the few values a reader can take in.
+fn describe(values: &[(String, i64)]) -> Option<String> {
+    let shown: Vec<String> = values.iter().take(6).map(|(name, value)| format!("{name} = {value}")).collect();
+    (!shown.is_empty()).then(|| shown.join(" and "))
+}
+
+/// A program can use the name. The compiler makes others up.
+fn is_visible(name: &str) -> bool {
+    !name.starts_with("__") && !name.contains(' ')
 }

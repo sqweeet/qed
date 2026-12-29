@@ -5387,6 +5387,8 @@ mod solver_stability;
 
 #[path = "integration/prover_audit.rs"]
 mod prover_audit;
+#[path = "integration/prover_replay.rs"]
+mod prover_replay;
 #[path = "integration/prover_places.rs"]
 mod prover_places;
 #[path = "integration/memory_audit.rs"]

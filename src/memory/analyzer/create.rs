@@ -142,7 +142,9 @@ impl Analyzer<'_> {
             let (offset, ty, source) = &field_inits[index];
             let is_owned = owned.iter().any(|(o, _)| o == offset);
             if is_enum {
-                return this.take_payload(source, part, &mut val, setup);
+                let given = this.take_payload(source, part, &mut val, setup)?;
+                val.carriers = Some(vec![types.id(ty)]);
+                return Ok(given);
             }
             let given = if is_owned && arena_slot.is_none() {
                 this.take(source, part, Taker::Field, setup)?
