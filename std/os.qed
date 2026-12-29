@@ -5,7 +5,7 @@ import std.result { Result };
 import std.vec { Vec, new_vec };
 
 extern "exit" fn c_exit(code: i32);
-extern "getenv" fn c_getenv(name: str) -> ptr;
+extern "qed_os_get_env" fn c_getenv(name: str) -> ptr;
 extern "time" fn c_time(t: ptr) -> int;
 extern "qed_os_args" fn c_args(count: *int) -> *str;
 extern "qed_os_set_env" fn c_set_env(name: str, value: ptr) -> i32;
@@ -49,17 +49,15 @@ fn env(name: str) -> Option<str> {
     if p == null {
         return Option.None;
     }
-    return Option.Some(f"{p as str}");
+    return Option.Some(adopt_text(p as *u8));
 }
 
-// Borrows the value from the environment, so it is only valid until the
-// variable changes. env returns a copy.
 fn getenv_or(name: str, fallback: str) -> str {
     let p = c_getenv(name);
     if p == null {
         return fallback;
     }
-    return p as str;
+    return adopt_text(p as *u8);
 }
 
 // Sets a variable for this program and the ones it starts. False for an empty

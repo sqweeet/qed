@@ -7,6 +7,7 @@ mod defaults;
 pub mod global_use;
 mod globals;
 mod infer;
+mod interface;
 pub mod ir;
 pub(crate) mod mono;
 pub mod names;
@@ -157,6 +158,9 @@ fn validate_selective_imports(program: &Program) -> Result<(), CompileError> {
             }
             for e in &m.ast.enums {
                 set.insert(e.name.as_str());
+            }
+            for i in &m.ast.interfaces {
+                set.insert(i.name.as_str());
             }
             for s in &m.ast.structs {
                 set.insert(s.name.as_str());

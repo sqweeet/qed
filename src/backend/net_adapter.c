@@ -24,6 +24,7 @@
 #include <io.h>
 #include <fcntl.h>
 #else
+#include <pthread.h>
 #include <unistd.h>
 #endif
 
@@ -250,6 +251,23 @@ static long long qed_http_finish_status(QedHttpCtx *ctx, CURL *h) {
     if (_qrc != CURLE_OK) return 4; \
 } while (0)
 
+/* The first handle also sets libcurl up, which older versions cannot do in two
+ * threads at once. */
+static CURL *qed_http_handle(void) {
+#ifdef _WIN32
+    static SRWLOCK gate = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&gate);
+    CURL *handle = curl_easy_init();
+    ReleaseSRWLockExclusive(&gate);
+#else
+    static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&gate);
+    CURL *handle = curl_easy_init();
+    pthread_mutex_unlock(&gate);
+#endif
+    return handle;
+}
+
 static long long qed_http_prepare(QedHttpCtx *ctx, const char *url,
                                   long long timeout_ms) {
     if (ctx->curl) {
@@ -265,7 +283,7 @@ static long long qed_http_prepare(QedHttpCtx *ctx, const char *url,
     ctx->hdr_status = 0;
     ctx->file_failed = 0;
 
-    CURL *h = curl_easy_init();
+    CURL *h = qed_http_handle();
     if (!h) return 4;
     ctx->curl = h;
 
