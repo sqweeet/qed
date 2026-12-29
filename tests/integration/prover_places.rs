@@ -238,3 +238,38 @@ fn main() {{ println(1); }}
         verify(&source, VerifyMode::Hybrid).unwrap_or_else(|e| panic!("{e}"));
     }
 }
+
+/// `r.items` kept its old length, so that an index into the empty slice that
+/// `move` leaves behind was proven.
+#[test]
+fn a_moved_field_is_empty() {
+    let shared = "
+struct Box { own items: int[]; own next: *Box; k: int; }
+fn mk(n: int) -> *Box requires n >= 0 { return new Box { items: make int[n], next: null, k: n }; }
+fn cut(b: *Box) -> int[] { return move b.items; }
+fn need(b: *Box) requires b.items.len > 3 { println(b.items[3]); }
+";
+    let never = [
+        ("E0405", "let r = mk(5); let x = move r.items; println(r.items[3]);"),
+        ("E0405", "let r = mk(5); let q = r; let x = move q.items; println(r.items[3]);"),
+        ("E0405", "let r = mk(5); let x = cut(r); println(r.items[3]);"),
+        ("E0402", "let r = mk(5); need(r); let x = move r.items; need(r);"),
+        ("E0409", "let r = mk(5); r.next = mk(2); let x = move r.next; println(r.next.k);"),
+    ];
+    for (code, body) in never {
+        refuses("moved_field", code, &format!("{shared}fn main() {{ {body} }}"));
+    }
+    traps("moved_in_loop", &format!("{shared}
+fn main() {{ let r = mk(5); for i in 0..3 {{ println(r.items[3]); let x = move r.items; }} }}
+"), "0\n");
+    traps("moved_element", "fn main() { let a = [[1, 2], [3]]; let b = move a[0]; println(b[1], a[0][1]); }", "");
+    // The value itself keeps what is known about it.
+    proves("moved_value", &format!("{shared}
+fn main() {{
+    let r = mk(5);
+    r.items = make int[8];
+    let x = move r.items;
+    println(x[7], r.items.len);
+}}
+"), "0 0\n");
+}

@@ -67,6 +67,9 @@ impl<'a> FnVerifier<'a> {
                 self.call(callee_key, args, &expr.ty, span, state)?
             }
             TExprKind::CallIndirect { callee, args } => {
+                if let Some(place) = expr.taken_place() {
+                    return self.take(place, state);
+                }
                 self.eval(callee, state)?;
                 self.call_blind(args, None, &expr.ty, self.world.indirect_effects(), state)?
             }

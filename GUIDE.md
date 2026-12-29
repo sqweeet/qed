@@ -664,7 +664,7 @@ Even without writing contracts, the prover automatically checks:
 
 ### What the Prover Knows About Memory
 
-- Facts about struct fields survive until some code may write the field: through any pointer that can refer to the same object, in a callee, in a loop, or in a `defer`. Copies of value structs are independent.
+- Facts about struct fields survive until some code may write the field: through any pointer that can refer to the same object, in a callee, in a loop, or in a `defer`. Copies of value structs are independent. After `move a.b` the field is known to be `null`, or a slice without elements.
 - `s.len` of a string is a stable, non-negative value until bytes may be written through a `*u8`.
 - A pointer that is also used with another type (`s as *int`, or `*T` passed as `ptr`) may change every field of the types involved.
 - An `extern fn` may write whatever its pointer parameters lead to. One without pointer parameters is assumed to leave the memory of the program alone, unless some `extern fn` takes a callback.

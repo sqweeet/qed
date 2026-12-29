@@ -117,7 +117,7 @@ fn other_objects_keep_their_borrows() {
     );
     bad(
         "parts_swapped_by_a_function",
-        r#"fn swap(a: *App, b: *App) { let t = move a.ui; a.ui.cur = null; a.ui = move b.ui; b.ui = t; }
+        r#"fn swap(a: *App, b: *App) { a.ui.cur = null; let t = move a.ui; a.ui = move b.ui; b.ui = t; }
          fn main() { let a = app(); let b = app(); a.pick(0); b.pick(1); swap(a, b); b.items.clear(); println(a.ui.title); }"#,
         &[DEAD, "'b'"],
     );

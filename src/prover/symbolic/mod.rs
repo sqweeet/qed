@@ -8,6 +8,7 @@ mod expr;
 mod induction;
 mod join;
 mod loops;
+mod moves;
 mod objects;
 mod obligation;
 mod state;

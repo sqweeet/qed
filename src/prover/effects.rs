@@ -260,9 +260,21 @@ impl<'a> World<'a> {
     pub(super) fn expr_effects(&self, expr: &TExpr, eff: &mut Effects) {
         each_expr(expr, &mut |e| match &e.kind {
             TExprKind::Call { callee_key, .. } => eff.extend(self.call_effects(callee_key)),
-            TExprKind::CallIndirect { .. } => eff.extend(&self.indirect),
+            TExprKind::CallIndirect { .. } => match e.taken_place() {
+                Some(place) => self.take_effects(place, eff),
+                None => eff.extend(&self.indirect),
+            },
             _ => {}
         });
+    }
+
+    /// `move a.b` empties the field.
+    fn take_effects(&self, place: &TExpr, eff: &mut Effects) {
+        match &place.kind {
+            TExprKind::FieldLoad { base, offset, field_ty } => self.store_field(&base.ty, *offset, field_ty, eff),
+            TExprKind::IndexLoad { elem_ty, .. } => self.store_elem(elem_ty, eff),
+            _ => {}
+        }
     }
 
     /// What a statement writes itself, without the statements inside of it.
@@ -324,7 +336,7 @@ impl<'a> World<'a> {
                 own_exprs(stmt, &mut |e| each_expr(e, &mut |e| match &e.kind {
                     TExprKind::FuncRef { target_sym } => drop(taken.insert(target_sym)),
                     TExprKind::Call { callee_key, .. } => calls.push(callee_key.as_str()),
-                    TExprKind::CallIndirect { .. } => indirect = true,
+                    TExprKind::CallIndirect { .. } => indirect |= e.taken_place().is_none(),
                     _ => {}
                 }));
             });
