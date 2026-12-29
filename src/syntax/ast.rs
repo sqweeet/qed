@@ -177,6 +177,8 @@ pub struct ImportDecl {
 pub struct ConstDecl {
     /// `let` outside of functions: a variable of the module.
     pub is_var: bool,
+    /// The first value is computed when the program starts, see `sema::globals`.
+    pub at_start: bool,
     pub name: String,
     pub ty: Option<Type>,
     pub value: Expr,
