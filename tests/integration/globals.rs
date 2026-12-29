@@ -241,3 +241,38 @@ fn main() { count(); println(through(), size(), pure(1), guarded(9)); indirect(c
     assert_eq!(of("indirect"), [(true, true)]);
     assert_eq!(of("size"), [(true, true)]);
 }
+
+/// Every implementation of an interface may run in a call through it.
+#[test]
+fn interfaces_and_tuples_use_variables() {
+    let head = r#"import std.vec { Vec };
+interface Act { fn go(self, n: int) -> int; }
+struct A { k: int; }
+struct Z { own name: str; }
+impl Act for Z { fn go(self, n: int) -> int { self.name = f"z{n}"; return n; } }
+let words: *Vec<str> = new_vec();
+let held: Act = new Z { name: "a" };
+"#;
+    let clear = "impl Act for A { fn go(self, n: int) -> int { words.clear(); return n; } }";
+    let replace = "impl Act for A { fn go(self, n: int) -> int { held = new A { k: 2 }; return self.k; } }";
+    for (methods, body, code) in [
+        (clear, "fn main() { words.push(f\"a{1}\"); let s = words[0]; let a: Act = new Z { name: \"\" }; a.go(1); println(s); }", "E0406"),
+        (clear, "fn main() { let a: Act = new Z { name: \"\" }; for s in words { println(s); a.go(1); } }", "E0410"),
+        (replace, "fn main() { println(held.go(3)); }", "E0406"),
+        (replace, "fn main() { let a: Act = new Z { name: \"\" }; let q = held; a.go(1); q.go(2); }", "E0406"),
+    ] {
+        let error = verify(&format!("{head}{methods}\n{body}"), VerifyMode::Hybrid).expect_err(body);
+        assert!(error.contains(code), "{body}\n{error}");
+    }
+    let keep = "fn f(a: Act) { let k = words.len; a.go(4); prove(words.len == k); }\nfn main() { f(new A { k: 1 }); }";
+    let error = verify(&format!("{head}{clear}\n{keep}"), VerifyMode::Strict).expect_err(keep);
+    assert!(error.contains("could not be proven"), "{error}");
+    let good = r#"impl Act for A { fn go(self, n: int) -> int { return self.k + n; } }
+let pair: (str, int) = ("p", 1);
+fn turn() { pair = (f"q{pair.1}", pair.1 + 1); }
+fn main() {
+    println(held.go(3)); held = new A { k: 5 }; println(held.go(3)); held = new Z { name: f"n{1}" };
+    turn(); turn(); println(pair.0, pair.1);
+}"#;
+    check_all("globals_interfaces", &format!("{head}{good}"), "3\n8\nq2 3\n");
+}

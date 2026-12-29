@@ -311,6 +311,10 @@ impl Analyzer<'_> {
 
     pub(super) fn no_empty_variant_error(&self, source: &TExpr, ty: &Type, span: Span) -> CompileError {
         let place = self.quoted_place(source);
+        if self.ctx.types.is_interface(ty) {
+            let message = format!("{place} cannot be moved out: a value of the interface '{ty}' is never empty, so nothing could stay there");
+            return self.error("E0406", span, message, format!("store an `Option<{ty}>`, or put another object there"));
+        }
         self.error(
             "E0406",
             span,

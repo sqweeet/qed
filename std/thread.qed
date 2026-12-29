@@ -1,0 +1,449 @@
+// QED Standard Library: threads, locks, atomic numbers and channels.
+//
+// What a thread gets is moved into it, so no two threads ever reach the same
+// memory except through the handles below. The compiler knows this module: it
+// checks what may cross to another thread (E0420), that no thread touches the
+// variables of a module (E0421) and that parallel loops only read what they
+// share (E0422).
+//
+// A handle ends by calling its `release`, which then frees the object.
+
+import std.option { Option };
+import std.vec { Vec };
+
+extern "qed_thread_cpus" fn c_cpus() -> int ensures result >= 1;
+extern "qed_thread_keep" fn c_keep(core: ptr);
+extern "qed_thread_free" fn c_free(object: ptr);
+
+extern "qed_thread_new" fn c_thread() -> ptr;
+extern "qed_thread_start" fn c_start(core: ptr, entry: fn(ptr) -> void, job: ptr);
+extern "qed_thread_finish" fn c_finish(core: ptr, result: ptr) -> bool;
+extern "qed_thread_join" fn c_join(core: ptr) -> ptr;
+extern "qed_thread_detach" fn c_detach(core: ptr) -> ptr;
+
+extern "qed_mutex_new" fn c_mutex() -> ptr;
+extern "qed_mutex_place" fn c_mutex_place(core: ptr) -> ptr;
+extern "qed_mutex_lock" fn c_lock(core: ptr) -> ptr;
+extern "qed_mutex_unlock" fn c_unlock(core: ptr);
+extern "qed_mutex_leave" fn c_mutex_leave(core: ptr) -> bool;
+extern "qed_mutex_free" fn c_mutex_free(core: ptr);
+
+extern "qed_atomic_new" fn c_atomic(value: int) -> ptr;
+extern "qed_atomic_leave" fn c_atomic_leave(core: ptr);
+extern "qed_atomic_load" fn c_load(core: ptr) -> int;
+extern "qed_atomic_store" fn c_store(core: ptr, value: int);
+extern "qed_atomic_add" fn c_add(core: ptr, value: int) -> int;
+extern "qed_atomic_swap" fn c_swap(core: ptr, value: int) -> int;
+extern "qed_atomic_replace" fn c_replace(core: ptr, old: int, value: int) -> bool;
+
+extern "qed_channel_new" fn c_channel(cap: int) -> ptr;
+extern "qed_channel_place" fn c_channel_place(core: ptr) -> ptr;
+extern "qed_channel_put" fn c_put(core: ptr) -> int;
+extern "qed_channel_filled" fn c_filled(core: ptr);
+extern "qed_channel_take" fn c_take(core: ptr, wait: bool) -> int;
+extern "qed_channel_emptied" fn c_emptied(core: ptr);
+extern "qed_channel_close" fn c_close(core: ptr);
+extern "qed_channel_len" fn c_len(core: ptr) -> int ensures result >= 0;
+extern "qed_channel_leave" fn c_channel_leave(core: ptr) -> bool;
+extern "qed_channel_free" fn c_channel_free(core: ptr);
+
+extern "qed_parallel_run" fn c_parallel(entry: fn(ptr) -> void, job: ptr, count: int);
+extern "qed_parallel_job" fn c_job(run: ptr) -> ptr;
+extern "qed_parallel_next" fn c_next(run: ptr) -> int;
+extern "qed_parallel_end" fn c_end(run: ptr, start: int) -> int;
+
+// The number of processors this program may use.
+fn cpu_count() -> int
+    ensures result >= 1
+{
+    return c_cpus();
+}
+
+// Takes a value out of memory that belongs to a handle.
+fn taken<T>(own value: T) -> T {
+    return value;
+}
+
+// The same value, still borrowed: storing it does not give it away.
+fn lent<T>(value: T) -> T {
+    return value;
+}
+
+// ---- Threads ----
+
+struct Outcome<R> {
+    own value: R;
+}
+
+struct Job<A, R> {
+    core: ptr;
+    entry: fn(A) -> R;
+    own arg: A;
+}
+
+struct Thread<R> {
+    core: ptr;
+    release: fn(ptr) -> void;
+}
+
+// Runs `entry(arg)` in a new thread. `join` waits for it and returns the
+// result. Without a join the thread goes on by itself until the program ends.
+fn spawn<A, R>(entry: fn(A) -> R, own arg: A) -> *Thread<R> {
+    let core = c_thread();
+    let handle = new Thread<R> { core: core, release: fn(raw: ptr) { release_thread<R>(raw); } };
+    let job = make *Job<A, R>[1];
+    job[0] = new Job<A, R> { core: core, entry: entry, arg: arg };
+    c_start(core, fn(raw: ptr) { run_job<A, R>(raw); }, job[0] as ptr);
+    return handle;
+}
+
+fn run_job<A, R>(raw: ptr) {
+    let core = (raw as *Job<A, R>).core;
+    let out = make *Outcome<R>[1];
+    out[0] = finish_job<A, R>(raw);
+    if !c_finish(core, out[0] as ptr) {
+        drop_outcome<R>(out[0] as ptr);
+    }
+}
+
+// The argument ends here, before anybody can see the result.
+fn finish_job<A, R>(raw: ptr) -> *Outcome<R> {
+    let job = taken<*Job<A, R>>(raw as *Job<A, R>);
+    let entry = job.entry;
+    return new Outcome<R> { value: entry(job.arg) };
+}
+
+fn drop_outcome<R>(raw: ptr) {
+    let out = taken<*Outcome<R>>(raw as *Outcome<R>);
+}
+
+fn release_thread<R>(raw: ptr) {
+    let core = (raw as *Thread<R>).core;
+    if core != null {
+        let out = c_detach(core);
+        if out != null {
+            drop_outcome<R>(out);
+        }
+    }
+    c_free(raw);
+}
+
+impl<R> Thread<R> {
+    fn join(own self) -> R {
+        let core = self.core;
+        self.core = null;
+        let out = c_join(core);
+        let value = taken<R>((out as *R)[0]);
+        c_free(out);
+        return value;
+    }
+}
+
+struct TaskJob<A> {
+    core: ptr;
+    entry: fn(A) -> void;
+    own arg: A;
+}
+
+struct Task {
+    core: ptr;
+    release: fn(ptr) -> void;
+}
+
+// Like `spawn` for a function without a result.
+fn start<A>(entry: fn(A) -> void, own arg: A) -> *Task {
+    let core = c_thread();
+    let handle = new Task { core: core, release: release_task };
+    let job = make *TaskJob<A>[1];
+    job[0] = new TaskJob<A> { core: core, entry: entry, arg: arg };
+    c_start(core, fn(raw: ptr) { run_task<A>(raw); }, job[0] as ptr);
+    return handle;
+}
+
+fn run_task<A>(raw: ptr) {
+    let core = (raw as *TaskJob<A>).core;
+    finish_task<A>(raw);
+    c_finish(core, null);
+}
+
+fn finish_task<A>(raw: ptr) {
+    let job = taken<*TaskJob<A>>(raw as *TaskJob<A>);
+    let entry = job.entry;
+    entry(job.arg);
+}
+
+fn release_task(raw: ptr) {
+    let core = (raw as *Task).core;
+    if core != null {
+        c_detach(core);
+    }
+    c_free(raw);
+}
+
+impl Task {
+    fn join(own self) {
+        let core = self.core;
+        self.core = null;
+        c_join(core);
+    }
+}
+
+// ---- Mutex ----
+
+struct Mutex<T> {
+    core: ptr;
+    release: fn(ptr) -> void;
+}
+
+// The value while it is locked. The lock opens when the guard ends.
+struct Guard<T> {
+    own value: T;
+    core: ptr;
+    release: fn(ptr) -> void;
+}
+
+fn new_mutex<T>(own value: T) -> *Mutex<T> {
+    let core = c_mutex();
+    let place = c_mutex_place(core) as **Guard<T>;
+    place[0] = new Guard<T> { value: value, core: core, release: fn(raw: ptr) { release_guard<T>(raw); } };
+    return new Mutex<T> { core: core, release: fn(raw: ptr) { release_mutex<T>(raw); } };
+}
+
+fn leave_mutex<T>(core: ptr) {
+    if c_mutex_leave(core) {
+        // The value is the first field of the guard.
+        let value = taken<T>((c_mutex_place(core) as **T)[0][0]);
+        c_mutex_free(core);
+    }
+}
+
+fn release_guard<T>(raw: ptr) {
+    let core = (raw as *Guard<T>).core;
+    c_unlock(core);
+    leave_mutex<T>(core);
+}
+
+fn release_mutex<T>(raw: ptr) {
+    leave_mutex<T>((raw as *Mutex<T>).core);
+    c_free(raw);
+}
+
+impl<T> Mutex<T> {
+    // Waits until no other thread holds the lock.
+    fn lock(self) -> *Guard<T> {
+        return taken<*Guard<T>>((c_lock(self.core) as **Guard<T>)[0]);
+    }
+
+    // A second handle for the same value.
+    fn clone(self) -> *Mutex<T> {
+        c_keep(self.core);
+        return new Mutex<T> { core: self.core, release: self.release };
+    }
+}
+
+impl<T> Guard<T> {
+    fn unlock(own self) {
+    }
+}
+
+// ---- Atomic numbers ----
+
+struct AtomicInt {
+    core: ptr;
+    release: fn(ptr) -> void;
+}
+
+fn new_atomic(value: int) -> *AtomicInt {
+    return new AtomicInt { core: c_atomic(value), release: release_atomic };
+}
+
+fn release_atomic(raw: ptr) {
+    c_atomic_leave((raw as *AtomicInt).core);
+    c_free(raw);
+}
+
+impl AtomicInt {
+    fn load(self) -> int {
+        return c_load(self.core);
+    }
+
+    fn store(self, value: int) {
+        c_store(self.core, value);
+    }
+
+    // Returns the new value.
+    fn add(self, n: int) -> int {
+        return c_add(self.core, n);
+    }
+
+    // Returns the old value.
+    fn swap(self, value: int) -> int {
+        return c_swap(self.core, value);
+    }
+
+    // Stores `value` if the number is still `old`.
+    fn compare_swap(self, old: int, value: int) -> bool {
+        return c_replace(self.core, old, value);
+    }
+
+    fn clone(self) -> *AtomicInt {
+        c_keep(self.core);
+        return new AtomicInt { core: self.core, release: self.release };
+    }
+}
+
+// ---- Channels ----
+
+struct Channel<T> {
+    core: ptr;
+    release: fn(ptr) -> void;
+}
+
+// A queue between threads with room for `capacity` values.
+fn new_channel<T>(capacity: int) -> *Channel<T>
+    requires capacity > 0
+{
+    let core = c_channel(capacity);
+    let place = c_channel_place(core) as **T;
+    place[0] = new T[capacity];
+    return new Channel<T> { core: core, release: fn(raw: ptr) { release_channel<T>(raw); } };
+}
+
+fn release_channel<T>(raw: ptr) {
+    let core = (raw as *Channel<T>).core;
+    if c_channel_leave(core) {
+        let data = (c_channel_place(core) as **T)[0];
+        let at = c_take(core, false);
+        while at >= 0 {
+            end_message<T>(taken<T>(data[at]));
+            c_emptied(core);
+            at = c_take(core, false);
+        }
+        c_free(data as ptr);
+        c_channel_free(core);
+    }
+    c_free(raw);
+}
+
+fn end_message<T>(own value: T) {
+}
+
+fn receive<T>(core: ptr, wait: bool) -> Option<T> {
+    let at = c_take(core, wait);
+    if at < 0 {
+        return Option.None;
+    }
+    let value = taken<T>((c_channel_place(core) as **T)[0][at]);
+    c_emptied(core);
+    return Option.Some(value);
+}
+
+impl<T> Channel<T> {
+    // Waits for room. False if the channel is closed; the value ends then.
+    fn send(self, own value: T) -> bool {
+        let at = c_put(self.core);
+        if at < 0 {
+            return false;
+        }
+        let data = (c_channel_place(self.core) as **T)[0];
+        data[at] = value;
+        c_filled(self.core);
+        return true;
+    }
+
+    // Waits for a value. `None` once the channel is closed and empty.
+    fn recv(self) -> Option<T> {
+        return receive<T>(self.core, true);
+    }
+
+    // `None` if no value is there right now.
+    fn try_recv(self) -> Option<T> {
+        return receive<T>(self.core, false);
+    }
+
+    // No more values. Those already sent can still be received.
+    fn close(self) {
+        c_close(self.core);
+    }
+
+    fn len(self) -> int
+        ensures result >= 0
+    {
+        return c_len(self.core);
+    }
+
+    fn clone(self) -> *Channel<T> {
+        c_keep(self.core);
+        return new Channel<T> { core: self.core, release: self.release };
+    }
+}
+
+// ---- Parallel loops ----
+
+// `shared` leads to a borrowed value of type S.
+struct Loop<S> {
+    shared: ptr;
+    body: fn(S, int) -> void;
+}
+
+struct Mapping<S, R> {
+    shared: ptr;
+    body: fn(S, int) -> R;
+    out: *R;
+}
+
+// Calls `body(shared, i)` for every i from 0 to `count` on all processors and
+// waits for the end. `body` may read `shared`, but not change it.
+fn parallel_for<S>(count: int, shared: S, body: fn(S, int) -> void) {
+    // As a `ptr`, only the cell itself is freed.
+    let hold = new S[1] as ptr;
+    (hold as *S)[0] = lent<S>(shared);
+    let job = new Loop<S> { shared: hold, body: body };
+    c_parallel(fn(run: ptr) { run_loop<S>(run); }, job as ptr, count);
+}
+
+fn run_loop<S>(run: ptr) {
+    let job = c_job(run) as *Loop<S>;
+    let shared = (job.shared as *S)[0];
+    let body = job.body;
+    let start = c_next(run);
+    while start >= 0 {
+        for i in start..c_end(run, start) {
+            body(shared, i);
+        }
+        start = c_next(run);
+    }
+}
+
+// The results of `body(shared, i)` for every i from 0 to `count`, in order.
+fn parallel_map<S, R>(count: int, shared: S, body: fn(S, int) -> R) -> *Vec<R> {
+    let room = 1;
+    if count > room {
+        room = count;
+    }
+    let out = new R[room];
+    // As a `ptr`, only the cell itself is freed.
+    let hold = new S[1] as ptr;
+    (hold as *S)[0] = lent<S>(shared);
+    let job = new Mapping<S, R> { shared: hold, body: body, out: out };
+    c_parallel(fn(run: ptr) { run_mapping<S, R>(run); }, job as ptr, count);
+    let len = room;
+    if count < 1 {
+        len = 0;
+    }
+    return new Vec<R> { data: out, len: len, cap: room };
+}
+
+fn run_mapping<S, R>(run: ptr) {
+    let job = c_job(run) as *Mapping<S, R>;
+    let shared = (job.shared as *S)[0];
+    let body = job.body;
+    let out = job.out;
+    let start = c_next(run);
+    while start >= 0 {
+        for i in start..c_end(run, start) {
+            out[i] = body(shared, i);
+        }
+        start = c_next(run);
+    }
+}
