@@ -196,3 +196,40 @@ fn a_struct_stored_by_value_cannot_be_given_away() {
         "4\n6\n7\n",
     );
 }
+
+/// A method called on a struct stored by value may return or keep `self`, which
+/// is an address inside of a frame, an object or a buffer.
+#[test]
+fn the_address_of_a_stored_struct_is_borrowed() {
+    let head = "struct X { n: int; }\nstruct B { n: int; q: *X; }\nstruct H { b: B; k: int; p: *B; }\n\
+                impl B { fn me(self) -> *B { return self; } fn put(self, h: *H) { h.p = self; } fn set(self, x: *X) { self.q = x; } \
+                fn get(self) -> *X { return self.q; } fn bump(self) -> int { self.n += 1; return self.n; } fn plus(self, k: int) -> int { return self.n + k; } }\n\
+                fn b(n: int) -> B { return B { n: n, q: null }; }\n\
+                fn holder() -> *H { return new H { b: b(1), k: 2, p: null }; }\n\
+                fn eat(own h: *H) -> int { return h.k; }\n";
+    let local = "borrowed from local";
+    let freed = "points to freed memory";
+    for (name, code, text) in [
+        ("address_returned", "fn f() -> *B { let v = b(4); return v.me(); }\nfn main() { println(f().n); }", local),
+        ("address_of_parameter", "fn f(v: B) -> *B { return v.me(); }\nfn main() { println(f(b(4)).n); }", local),
+        ("address_of_inline_field", "fn f() -> *B { let h = holder(); return h.b.me(); }\nfn main() { println(f().n); }", local),
+        ("address_stored", "fn f(h: *H) { let v = b(4); v.put(h); }\nfn main() { let h = holder(); f(h); }", "does not live long enough"),
+        ("address_left_block", "fn main() { let p: *B = null; if true { let v = b(4); p = v.me(); } if p != null { println(p.n); } }", freed),
+        ("address_left_iteration", "fn main() { let p: *B = null; for i in 0..3 { let v = b(i); if i == 0 { p = v.me(); } } if p != null { println(p.n); } }", freed),
+        ("object_freed", "fn main() { let h = holder(); let p = h.b.me(); free(h); println(p.n); }", freed),
+        ("buffer_replaced", "fn main() { let a = make B[3]; let p = a[1].me(); a = make B[1]; println(p.n); }", freed),
+        ("field_of_value_freed", "fn main() { let v = b(1); let x = new X { n: 5 }; v.set(x); free(x); let q = v.get(); if q != null { println(q.n); } }", freed),
+        ("later_argument_frees", "fn main() { let h = holder(); println(h.b.plus(eat(move h))); }", "before the same expression uses it"),
+    ] {
+        rejected(name, &format!("{head}{code}"), "E0406", &[text]);
+    }
+    runs(
+        "address_used_in_time",
+        &format!("{head}fn part(h: *H) -> *B {{ return h.b.me(); }}\nfn main() {{\n\
+            let h = holder(); let p = part(h); println(p.bump(), h.b.n);\n\
+            let v = b(1); let q = v.me(); v = b(7); println(q.n, b(3).me().n);\n\
+            let a = make B[2]; for i in 0..2 {{ let e = a[i].me(); e.n = i + 5; }} println(a[0].n, a[1].bump());\n\
+            v.put(h); println(h.p.bump(), v.n); h.p = null; }}"),
+        "2 2\n7 3\n5 7\n8 8\n",
+    );
+}

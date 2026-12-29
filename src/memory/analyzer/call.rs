@@ -22,16 +22,17 @@ impl Analyzer<'_> {
             None => target_sym.trim_start_matches('_').to_string(),
         };
         let sources: Vec<&TExpr> = args.iter().collect();
-        if let (Some(summary), Some(callee)) = (&summary, self.ctx.registry.get(callee_key)) {
-            // A method can be called on a struct stored by value. It gets the
-            // address inside of a stack frame or of another object.
-            for ((source, effect), param) in args.iter().zip(&summary.params).zip(&callee.param_types) {
-                if effect.consumes && source.ty.is_value_struct() && matches!(param, Type::Pointer(_)) {
-                    return Err(self.value_take_error(source, &name));
-                }
-            }
+        // A method can be called on a struct stored by value. It gets the
+        // address inside of a stack frame or of another object.
+        let params = self.ctx.registry.get(callee_key).map_or(&[][..], |callee| &callee.param_types);
+        let by_address = |index: usize| {
+            args[index].ty.is_value_struct() && matches!(params.get(index), Some(Type::Pointer(_)))
+        };
+        let consumes = |index: usize| summary.as_ref().is_some_and(|s| s.params.get(index).is_some_and(|p| p.consumes));
+        if let Some(index) = (0..args.len()).find(|&index| by_address(index) && consumes(index)) {
+            return Err(self.value_take_error(&args[index], &name));
         }
-        let parts = self.sequence(&sources, out)?;
+        let parts = self.sequence_by(&sources, &by_address, out)?;
         let parts = self.pass(&sources, parts, summary.as_ref(), &name, out)?;
         let (mut args, vals): (Vec<_>, Vec<_>) = parts.into_iter().map(|r| (r.expr, r.val)).unzip();
 

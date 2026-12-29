@@ -21,8 +21,18 @@ impl Analyzer<'_> {
         exprs: &[&TExpr],
         out: &mut Vec<TStmt>,
     ) -> Result<Vec<Res>, CompileError> {
+        self.sequence_by(exprs, &|_| false, out)
+    }
+
+    /// The same if some operands are structs passed by address.
+    pub(super) fn sequence_by(
+        &mut self,
+        exprs: &[&TExpr],
+        by_address: &dyn Fn(usize) -> bool,
+        out: &mut Vec<TStmt>,
+    ) -> Result<Vec<Res>, CompileError> {
         let first = self.pending.len();
-        let result = self.sequence_values(exprs, out);
+        let result = self.sequence_values(exprs, by_address, out);
         let vals = self.pending.split_off(first);
         let done = result?;
         let mut results = Vec::with_capacity(done.len());
@@ -40,12 +50,13 @@ impl Analyzer<'_> {
     fn sequence_values(
         &mut self,
         exprs: &[&TExpr],
+        by_address: &dyn Fn(usize) -> bool,
         out: &mut Vec<TStmt>,
     ) -> Result<Vec<TExpr>, CompileError> {
         let mut done: Vec<TExpr> = Vec::with_capacity(exprs.len());
-        for expr in exprs {
+        for (index, expr) in exprs.iter().enumerate() {
             let mut setup = Vec::new();
-            let res = self.expr(expr, &mut setup)?;
+            let res = if by_address(index) { self.address(expr, &mut setup)? } else { self.expr(expr, &mut setup)? };
             self.check_alive(&res.val, expr.span)?;
             if self.disturbs(&setup, &done) {
                 self.save_all(&mut done, out);

@@ -58,28 +58,10 @@ impl<'a> Analyzer<'a> {
                 self.free(ptr_expr, span, out)?;
                 Res { expr: int(0, span), val: Val::none() }
             }
-            TExprKind::IndexLoad { base, index, elem_ty, is_slice, check_bounds } => {
-                let [base, index] = self.reads([base, index], out)?;
-                let val = self.load_element(&base, elem_ty, *is_slice, span)?;
-                let kind = TExprKind::IndexLoad {
-                    base: Box::new(base.expr),
-                    index: Box::new(index.expr),
-                    elem_ty: elem_ty.clone(),
-                    is_slice: *is_slice,
-                    check_bounds: *check_bounds,
-                };
-                Res { expr: TExpr { kind, ty, span }, val }
-            }
-            TExprKind::FieldLoad { base, offset, field_ty } => {
-                let (source, at) = self.inner_field(base, *offset).unwrap_or((base, *offset));
-                let object = self.operand(source, out)?;
-                let val = self.load_field(&object, at, field_ty, span)?;
-                let kind = TExprKind::FieldLoad {
-                    base: Box::new(with_object(base, source, object.expr)),
-                    offset: *offset,
-                    field_ty: field_ty.clone(),
-                };
-                Res { expr: TExpr { kind, ty, span }, val }
+            TExprKind::IndexLoad { .. } => self.element_of(expr, out)?.0,
+            TExprKind::FieldLoad { base, offset, .. } => {
+                let source = self.inner_field(base, *offset).map_or(&**base, |(source, _)| source);
+                self.field_from(expr, out, &mut |this, out| this.operand(source, out))?
             }
             TExprKind::SliceLen { slice } => {
                 let slice = Box::new(self.operand(slice, out)?.expr);
@@ -117,6 +99,41 @@ impl<'a> Analyzer<'a> {
             TExprKind::ArrayLit { elem_ty, elems, .. } => self.array(elem_ty, elems, expr, out)?,
             TExprKind::NewStruct { .. } => self.new_struct(expr, out)?,
         })
+    }
+
+    /// An element, and the value of the buffer that holds it.
+    pub(super) fn element_of(&mut self, whole: &TExpr, out: &mut Vec<TStmt>) -> Result<(Res, Val), CompileError> {
+        let TExprKind::IndexLoad { base, index, elem_ty, is_slice, check_bounds } = &whole.kind else {
+            unreachable!("called for an element");
+        };
+        let [base, index] = self.reads([base, index], out)?;
+        let val = self.load_element(&base, elem_ty, *is_slice, whole.span)?;
+        let kind = TExprKind::IndexLoad {
+            base: Box::new(base.expr),
+            index: Box::new(index.expr),
+            elem_ty: elem_ty.clone(),
+            is_slice: *is_slice,
+            check_bounds: *check_bounds,
+        };
+        Ok((Res { expr: TExpr { kind, ..whole.clone() }, val }, base.val))
+    }
+
+    /// A field. `object` evaluates what `inner_field` finds.
+    pub(super) fn field_from(
+        &mut self,
+        whole: &TExpr,
+        out: &mut Vec<TStmt>,
+        object: &mut dyn FnMut(&mut Self, &mut Vec<TStmt>) -> Result<Res, CompileError>,
+    ) -> Result<Res, CompileError> {
+        let TExprKind::FieldLoad { base, offset, field_ty } = &whole.kind else {
+            unreachable!("called for a field");
+        };
+        let object = object(self, out)?;
+        let (source, at) = self.inner_field(base, *offset).unwrap_or((base, *offset));
+        let val = self.load_field(&object, at, field_ty, whole.span)?;
+        let base = Box::new(with_object(base, source, object.expr));
+        let kind = TExprKind::FieldLoad { base, offset: *offset, field_ty: field_ty.clone() };
+        Ok(Res { expr: TExpr { kind, ..whole.clone() }, val })
     }
 
     fn explicit_move(&mut self, slot: usize, expr: &TExpr, out: &mut Vec<TStmt>) -> Result<Res, CompileError> {

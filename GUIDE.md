@@ -238,7 +238,8 @@ let d = a.add(b).len_sq(); // method chaining works directly
 
 - All fields must be specified in `new Struct { ... }`.
 - Inside `impl`, `self` without a type annotation automatically has type `*StructName`.
-- Use `own self` if a method consumes/takes ownership of the receiver.
+- Use `own self` if a method consumes/takes ownership of the receiver. Such a method needs a struct created with `new`; a struct stored by value has no owner to give away (`E0406`).
+- A method called on a struct stored by value gets its address. If the method returns or stores `self`, that is a borrow of the variable, object or buffer that holds the struct.
 - **Memory layout:** every ordinary struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`, slices, enums) occupies an 8-byte slot; an inline value-struct field occupies its full recursively computed size (8-byte aligned). Heap `*Struct` layouts remain C-compatible; by-value aggregates are internal ABI only (`extern fn` rejects them). Value-struct calls use a hidden destination pointer and explicit frame copies — no heap allocation.
 
 ### Enums

@@ -5,6 +5,7 @@
 //! The input is never changed, so a function can be analyzed again when later
 //! code shows that a slot needs a hidden owner or a parameter is consumed.
 
+mod address;
 mod borrow;
 mod call;
 mod create;
