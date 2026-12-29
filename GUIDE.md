@@ -333,7 +333,16 @@ free(y);
 println(m.n);         // E0406: 'm' points to freed memory
 ```
 
-An `Option`, `Result`, enum or struct value whose payload is borrowed is a borrow as well: `fn find(v: *Vec<*User>, id: int) -> Option<*User>` returns a view into `v`, and nothing is freed twice.
+An `Option`, `Result`, enum or struct value whose payload is borrowed is a borrow as well: `fn find(v: *Vec<*User>, id: int) -> Option<*User>` returns a view into `v`, and nothing is freed twice. To move the payload of an `own` enum out, write `match move r { ... }`.
+
+The same object may be passed twice. The call is an error only if the function uses one argument after it releases that memory through the other:
+
+```qed
+fn rename(a: *G, b: *G) { let old = a.name; b.name = "new"; println(old); }
+
+rename(x, y);
+rename(x, x); // E0406: 'rename' may release 'x' and use it after that
+```
 
 ### Struct Field Ownership (`own` vs Raw `*T`)
 
@@ -349,7 +358,14 @@ struct Holder {
   1. Recursively freed automatically when the parent struct is dropped.
   2. Automatically freed whenever overwritten (`h.raw = new_ptr;`, with an `old != new` self-assignment guard).
 - **Plain `field: *T` (without `own`)** is a **non-owning raw pointer** and is NOT freed when the struct drops.
-- Storing an owned local into a struct field (`h.raw = tmp;`) moves ownership out of `tmp`. Storing a borrowed alias into an external struct field or outer variable is rejected at compile time (`E0406`).
+- Storing an owned local into an `own` field (`h.raw = tmp;`) moves ownership out of `tmp`. A plain field that receives a local borrows it if the local is used later (`let v = View { s: name }; println(name);`), otherwise the value moves there. Storing a borrow where it may outlive its owner is `E0406`.
+- **Borrows in plain fields are followed**, also when the object borrows from itself, moves to another owner or passes through a call. Reading such a field after its owner released the value is `E0406`. Give it a new value or `null` first:
+  ```qed
+  lexer.word = lexer.text;  // `word: str` borrows from `own text: str`
+  lexer.text = next;        // frees the old text
+  lexer.word = "";          // without this line, reading `word` is E0406
+  ```
+- **A `ptr` that comes from C code is a handle.** The compiler does not know what it points to and does not check its lifetime. A `ptr` cast from a QED value is followed like that value.
 - **Strings are copied when an owner needs one:** a literal or a borrowed string stored in an `own str` field, an `own` parameter, an enum payload or an element of `str[]` becomes a new owned string, so a literal is never passed to `free`. Use `move` to hand over a string without the copy. Slices and `*T` are never copied silently: storing a borrowed one where ownership is needed is `E0406`.
 - **`str[]` owns its strings.** Other slices of pointers (`*T[]`) only refer to their elements.
 - **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. Mark the field `own`, or keep the owner somewhere else.
@@ -385,6 +401,10 @@ impl Stack {
 }
 ```
 
+Nodes may also point at each other through plain fields (`tail`, `prev`, `parent`). Set these pointers to `null` or to another node when you free the chain they lead into: after `list.head = null;`, reading `list.tail` is `E0406`.
+
+There is one case the compiler does not check. If you take single nodes out of a chain (`let n = move list.head; list.head = move n.next;`) and free them, it does not know which of these plain pointers led to `n`, and trusts them. Reset them yourself, as in `if list.head == null { list.tail = null; }`.
+
 ### `Vec<T>` Bounds & Ownership
 
 - `new_vec<T>()` establishes `len == 0`; `get`/`set` require `0 <= idx < self.len`; `pop` requires `self.len > 0`.
@@ -395,7 +415,7 @@ impl Stack {
 
 | Error | Caught Condition |
 | :--- | :--- |
-| `E0406` | Use after free or move on any path (branches, loop iterations, `break`, `continue`), a borrow whose owner freed, replaced or moved that part, a borrow that would outlive its owner, a borrowed value where ownership is needed |
+| `E0406` | Use after free or move on any path (branches, loop iterations, `break`, `continue`), a borrow whose owner freed, replaced or moved that part, a borrow that would outlive its owner, a borrowed value where ownership is needed, a call that releases one argument and then uses another that depends on it |
 | `E0407` | Double free, freeing a borrowed value or a literal, freeing a value of an `arena` |
 | `E0408` | Returning an arena-allocated value or storing it into a variable declared outside the `arena` |
 | `E0410` | Changing or releasing a container while a `for` loop goes over it, also through a call |
