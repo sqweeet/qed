@@ -189,6 +189,12 @@ pub(super) fn to_source(ty: &Type) -> Type {
         Type::Struct(Some(module), name) if !module.starts_with("__") => {
             Type::Struct(Some(format!("__{module}")), name.clone())
         }
+        // Written types name an enum like a struct, unless it is an instance of
+        // a generic one: `Option.Some(item)` has to be the same `Option<Item>`.
+        Type::Enum(key, _) => match key.split_once("::") {
+            Some((module, name)) if !name.contains("__") => Type::Struct(Some(format!("__{module}")), name.to_string()),
+            _ => ty.clone(),
+        },
         Type::Fn { params, ret } => {
             Type::Fn { params: params.iter().map(to_source).collect(), ret: Box::new(to_source(ret)) }
         }

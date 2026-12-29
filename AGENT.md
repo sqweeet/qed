@@ -322,7 +322,7 @@ cargo test && cargo build --release
 ./target/release/qedc run examples/c_ffi/main.qed examples/c_ffi/native.c -lm --strict
 ./target/release/qedc run examples/neural_net/xor_net.qed -lm
 
-# 4. После правок src/memory/: случайные программы под контролем каждого free (только macOS)
+# 4. После правок src/memory/: случайные программы под контролем каждого free (macOS и Linux)
 python3 tests/ownership.py --cases 200
 python3 tests/prover_fuzz.py --seed 1 --cases 2000 --native 0.05   # вердикты прувера против настоящих запусков
 ```
