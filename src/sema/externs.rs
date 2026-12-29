@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::syntax::ast::{ExternFnDecl, Type};
+use crate::syntax::ast::{ExternFnDecl, Narrow, Type};
 use crate::syntax::loader::LoadedModule;
 
 use super::ir::EnumDef;
@@ -73,7 +73,7 @@ pub(super) fn extern_sig(
         param_owned: ext.params.iter().map(|p| p.is_owned).collect(),
         param_inferred_consumed: vec![false; params.len()],
         params,
-        ret_is_i32: ret == Type::CInt32,
+        ret_is_i32: ret == Type::Narrow(Narrow::I32),
         return_type: as_value(&ret),
         is_extern: true,
         variadic: ext.variadic,
@@ -82,10 +82,12 @@ pub(super) fn extern_sig(
     })
 }
 
-/// The QED type of a C type: `i32` is an `int` everywhere but at the boundary.
-pub(super) fn as_value(ty: &Type) -> Type {
+/// The type of the arguments and the result of an extern function: an `i32`
+/// in its signature takes and gives an `int`. Where the program has or wants an
+/// `i32` instead, the checker converts it, see `checker/narrow.rs`.
+pub(crate) fn as_value(ty: &Type) -> Type {
     match ty {
-        Type::CInt32 => Type::Int,
+        Type::Narrow(Narrow::I32) => Type::Int,
         Type::Fn { params, ret } => {
             Type::Fn { params: params.iter().map(as_value).collect(), ret: Box::new(as_value(ret)) }
         }
@@ -93,8 +95,15 @@ pub(super) fn as_value(ty: &Type) -> Type {
     }
 }
 
+impl FuncSig {
+    /// The type that a declared parameter has in a call and in a contract.
+    pub(super) fn value_type(&self, declared: &Type) -> Type {
+        if self.is_extern { as_value(declared) } else { declared.clone() }
+    }
+}
+
 /// C leaves the upper bits of these parameters undefined, so a QED function
 /// that receives them needs an adapter.
 pub(crate) fn is_narrow(ty: &Type) -> bool {
-    matches!(ty, Type::CInt32 | Type::U8 | Type::Bool)
+    matches!(ty, Type::Narrow(_) | Type::U8 | Type::Bool)
 }

@@ -51,7 +51,7 @@ impl Codegen {
         }
         for (i, value) in template.values.iter().enumerate() {
             self.emit_expr(value, slot_types);
-            let reg = if value.ty == Type::Float { "d0" } else { "x0" };
+            let reg = if value.ty.is_float() { "d0" } else { "x0" };
             if i * 8 <= 32760 {
                 self.ins(&format!("str {}, [sp, #{}]", reg, i * 8));
             } else {

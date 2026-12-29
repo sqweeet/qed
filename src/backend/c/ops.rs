@@ -23,12 +23,12 @@ impl CGen<'_> {
             return self.object(expr);
         }
         let v = self.expr(expr);
-        let is_number = matches!(from, Type::Int | Type::U8 | Type::Bool | Type::Enum(_, _));
+        let is_number = from.is_integer() || matches!(from, Type::Bool | Type::Enum(_, _));
         let s = match (from, to) {
             _ if from == to => return v,
             (Type::Float, Type::Int) => format!("qed_f2i({})", v.s),
             (Type::Float, Type::U8) => format!("((u8)qed_f2i({}))", v.s),
-            (_, Type::Float) => format!("((double){})", v.s),
+            (_, Type::Float | Type::F32 | Type::Narrow(_)) => format!("(({}){})", self.ctype(to), v.s),
             (_, Type::Bool) => format!("({} != 0)", v.s),
             (_, Type::U8) => format!("((u8)(i64){})", v.s),
             (_, Type::Int | Type::Enum(_, _)) => format!("((i64){})", v.s),
@@ -63,7 +63,7 @@ impl CGen<'_> {
         let mut v = self.seq(&[lhs, rhs]);
         let (mut r, l) = (v.pop().unwrap(), v.pop().unwrap());
         let volatile = l.volatile || r.volatile;
-        if check_zero && matches!(op, BinOp::Div | BinOp::Mod) && lhs.ty != Type::Float {
+        if check_zero && matches!(op, BinOp::Div | BinOp::Mod) && !lhs.ty.is_float() {
             r = self.to_atom(r, &rhs.ty);
             self.violation_unless(&format!("{} != 0", r.s), "division by zero");
         }
@@ -76,7 +76,7 @@ impl CGen<'_> {
         // Only a divisor of -1 can overflow, and zero is checked above.
         let safe_divisor = byte || matches!(rhs.kind, TExprKind::IntLit(k) if k != 0 && k != -1);
         let s = match op {
-            BinOp::Div if !safe_divisor && lhs.ty != Type::Float => format!("qed_div({l}, {r})"),
+            BinOp::Div if !safe_divisor && !lhs.ty.is_float() => format!("qed_div({l}, {r})"),
             BinOp::Mod if !safe_divisor => format!("qed_mod({l}, {r})"),
             BinOp::Shl => format!("qed_shl({l}, {r})"),
             BinOp::Shr => format!("qed_shr({l}, {r})"),

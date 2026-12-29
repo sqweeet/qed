@@ -246,23 +246,29 @@ impl Analyzer<'_> {
         let types = self.ctx.types;
         let result = &summary.result;
         let mut found = Val::none();
+        // What an object owns is alive whenever it is read. Only a pointer from
+        // a plain field may lead to something that was released before.
+        let mut unknown = Val::none();
         for loan in &result.loans {
-            self.map_loan(loan, args, None, &mut found);
+            let out = if summary.reads.contains(loan) { &mut unknown } else { &mut found };
+            self.map_loan(loan, args, None, out);
         }
         let mut out = Val {
             owns: result.owns,
             text: result.text,
-            raw: result.raw || found.raw,
-            literal: result.literal || found.literal,
+            raw: result.raw || found.raw || unknown.raw,
+            literal: result.literal || found.literal || unknown.literal,
             lent: result.lent,
             ..Val::none()
         };
-        for loan in found.loans {
+        found.loans.into_iter().for_each(|loan| out.add_loan(loan));
+        for loan in unknown.loans {
             self.read_unknown(loan, &mut out);
         }
         for held in &result.held {
             self.map_held(held, args).into_iter().for_each(|entry| out.hold(entry));
         }
+        out.carriers = result.carriers.clone();
         if out.owns == Owns::Yes {
             self.parts_from_args(summary, args, ty, span).into_iter().for_each(|entry| out.hold(entry));
             if !types.has_drop(ty) {

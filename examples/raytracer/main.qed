@@ -1,0 +1,48 @@
+// raytracer <scene.obj> <image.png> [width height samples]
+import std.bytes;
+import std.os;
+import std.time;
+import vec3 { v3 };
+import obj { load };
+import render { Camera, new_scene, render };
+import png { encode };
+
+fn number(args: *Vec<str>, i: int, fallback: int, most: int) -> int
+    requires i >= 0 && fallback > 0 && fallback <= most
+    ensures result > 0 && result <= most
+{
+    if i >= args.len { return fallback; }
+    return match args[i].parse_int() {
+        Ok(n) => if n > 0 && n <= most { n } else { fallback },
+        Err(e) => fallback,
+    };
+}
+
+fn main() -> int {
+    let args = os.args();
+    if args.len < 2 {
+        eprintln("usage: raytracer <scene.obj> <image.png> [width height samples]");
+        return 2;
+    }
+    let width = number(args, 2, 320, 16384);
+    let height = number(args, 3, 320, 16384);
+    let samples = number(args, 4, 32, 1000000);
+    match load(args[0]) {
+        Err(e) => {
+            eprintln(f"{args[0]}: {e}");
+            return 1;
+        }
+        Ok(mesh) => {
+            let begin = time.monotonic_ms();
+            let scene = new_scene(mesh, v3(0.0, 0.0, 0.0));
+            let camera = Camera { from: v3(0.0, 1.0, 3.8), to: v3(0.0, 1.0, 0.0), angle: 40.0 };
+            let image = render(scene, camera, width, height, samples);
+            eprintln(f"{scene.mesh.triangles.len} triangles, {width} x {height}, {samples} samples: {time.monotonic_ms() - begin} ms");
+            if !bytes.write_file(args[1], encode(image, width, height)) {
+                eprintln(f"cannot write {args[1]}");
+                return 1;
+            }
+        }
+    }
+    return 0;
+}

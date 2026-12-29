@@ -1,0 +1,153 @@
+// Wavefront OBJ with materials from an MTL file.
+import std.fs;
+import std.path;
+import vec3 { Vec3, v3, sub, cross, length };
+
+enum Surface { Matte, Mirror, Glass }
+
+struct Material {
+    own name: str;
+    color: Vec3;         // Kd
+    light: Vec3;         // Ke
+    surface: Surface;    // from illum: 3 is a mirror, 4 and more are glass
+    index: float;        // Ni
+}
+
+struct Triangle { a: Vec3; b: Vec3; c: Vec3; material: int; }
+
+struct Mesh {
+    own triangles: *Vec<Triangle>;
+    own materials: *Vec<Material>;
+}
+
+enum ObjError { CannotRead(str), BadNumber(int), BadIndex(int), BadFace(int) }
+
+fn number(words: *Vec<str>, i: int, line: int) -> Result<float, ObjError> {
+    if i >= words.len { return Err(ObjError.BadNumber(line)); }
+    return match words[i].parse_float() {
+        Ok(x) => Ok(x),
+        Err(e) => Err(ObjError.BadNumber(line)),
+    };
+}
+
+fn triple(words: *Vec<str>, line: int) -> Result<Vec3, ObjError> {
+    return Ok(v3(number(words, 1, line)?, number(words, 2, line)?, number(words, 3, line)?));
+}
+
+fn new_mesh() -> *Mesh {
+    let plain = Material {
+        name: "", color: v3(0.8, 0.8, 0.8), light: v3(0.0, 0.0, 0.0), surface: Surface.Matte, index: 1.5,
+    };
+    let mesh = new Mesh { triangles: new_vec(), materials: new_vec() };
+    mesh.materials.push(plain);
+    return mesh;
+}
+
+fn read_materials(text: str, into: *Vec<Material>) -> Result<void, ObjError> {
+    for i, line in text.lines() {
+        let words = line.words();
+        if words.len < 2 { continue; }
+        let last = into.len - 1;
+        match words[0] {
+            "newmtl" => {
+                into.push(Material {
+                    name: words[1], color: v3(0.8, 0.8, 0.8), light: v3(0.0, 0.0, 0.0),
+                    surface: Surface.Matte, index: 1.5,
+                });
+            }
+            "Kd" => { into[last].color = triple(words, i + 1)?; }
+            "Ke" => { into[last].light = triple(words, i + 1)?; }
+            "Ni" => { into[last].index = number(words, 1, i + 1)?; }
+            "illum" => {
+                let model = number(words, 1, i + 1)?;
+                into[last].surface = if model >= 4.0 { Surface.Glass } else if model == 3.0 { Surface.Mirror } else { Surface.Matte };
+            }
+            _ => {}
+        }
+    }
+    return Ok;
+}
+
+// The vertex of `7`, `7/1`, `7/1/3` or `-1`.
+fn corner(word: str, points: *Vec<Vec3>, line: int) -> Result<Vec3, ObjError> {
+    let slash = word.find("/");
+    let text = if slash < 0 { word[..] } else { word[..slash] };
+    return match text.parse_int() {
+        Ok(n) => {
+            let i = if n < 0 { points.len + n } else { n - 1 };
+            if n == 0 || i < 0 || i >= points.len { return Err(ObjError.BadIndex(line)); }
+            Ok(points[i])
+        }
+        Err(e) => Err(ObjError.BadIndex(line)),
+    };
+}
+
+fn parse(text: str, folder: str, mesh: *Mesh) -> Result<void, ObjError> {
+    let points: *Vec<Vec3> = new_vec();
+    let material = 0;
+    for i, line in text.lines() {
+        let words = line.words();
+        if words.len == 0 { continue; }
+        match words[0] {
+            "v" => { points.push(triple(words, i + 1)?); }
+            "f" => {
+                if words.len < 4 { return Err(ObjError.BadFace(i + 1)); }
+                let first = corner(words[1], points, i + 1)?;
+                let last = corner(words[2], points, i + 1)?;
+                for k in 3..words.len {
+                    let next = corner(words[k], points, i + 1)?;
+                    let area = length(cross(sub(last, first), sub(next, first)));
+                    if area > 0.0 {
+                        mesh.triangles.push(Triangle { a: first, b: last, c: next, material: material });
+                    }
+                    last = next;
+                }
+            }
+            "mtllib" => {
+                if words.len < 2 { continue; }
+                let file = path.join(folder, words[1]);
+                match fs.try_read_file(file) {
+                    Ok(more) => { read_materials(more, mesh.materials)?; }
+                    Err(e) => { return Err(ObjError.CannotRead(file)); }
+                }
+            }
+            "usemtl" => {
+                material = 0;
+                for m, known in mesh.materials {
+                    if words.len > 1 && known.name == words[1] { material = m; }
+                }
+            }
+            _ => {}
+        }
+    }
+    return Ok;
+}
+
+fn load(file: str) -> Result<*Mesh, ObjError> {
+    let mesh = new_mesh();
+    match fs.try_read_file(file) {
+        Ok(text) => { parse(text, path.dirname(file), mesh)?; }
+        Err(e) => { return Err(ObjError.CannotRead(file)); }
+    }
+    return Ok(mesh);
+}
+
+test "faces and materials" {
+    let mesh = new_mesh();
+    assert(read_materials("newmtl red\nKd 1 0 0\n\nnewmtl lamp\nKe 5 5 5\nillum 1\nnewmtl ball\nillum 4\nNi 1.3\n", mesh.materials).is_ok(), "materials");
+    assert(mesh.materials.len == 4, "four materials");
+    let text = "# a square and a triangle\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nusemtl red\nf 1 2 3 4\nusemtl ball\nf -4/1 -3/2/2 -2//3\nusemtl nothing\nf 1 1 2\n";
+    assert(parse(text, "", mesh).is_ok(), "mesh");
+    assert(mesh.triangles.len == 3, "the flat face is left out");
+    assert(mesh.triangles[1].b == v3(1.0, 1.0, 0.0) && mesh.triangles[1].material == 1, "fan");
+    assert(mesh.triangles[2].material == 3, "ball");
+    assert(mesh.materials[3].index == 1.3 && mesh.materials[3].surface == Surface.Glass, "glass");
+}
+
+test "errors name the line" {
+    let mesh = new_mesh();
+    assert(parse("v 0 0\n", "", mesh) == Err(ObjError.BadNumber(1)), "missing number");
+    assert(parse("v 0 0 zero\n", "", mesh) == Err(ObjError.BadNumber(1)), "word");
+    assert(parse("v 0 0 0\nf 1 2 3\n", "", mesh) == Err(ObjError.BadIndex(2)), "index");
+    assert(parse("v 0 0 0\nf 1 1\n", "", mesh) == Err(ObjError.BadFace(2)), "short face");
+}

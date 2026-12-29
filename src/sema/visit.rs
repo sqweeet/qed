@@ -61,6 +61,32 @@ fn stmt_mut(s: &mut TStmt, f: &mut dyn FnMut(&mut TExpr)) {
     }
 }
 
+/// Do the statements store into the slot, also inside of other statements?
+pub fn stores_into(stmts: &[TStmt], slot: usize) -> bool {
+    let any = |body: &[TStmt]| stores_into(body, slot);
+    stmts.iter().any(|stmt| match stmt {
+        TStmt::StoreLocal { slot: to, .. } | TStmt::DropPtr { slot: to, .. } | TStmt::DropSlice { slot: to, .. } => {
+            *to == slot
+        }
+        TStmt::If { then_body, else_body, .. } => any(then_body) || else_body.as_deref().is_some_and(any),
+        TStmt::While { body, .. } | TStmt::Block(body) | TStmt::Arena { body, .. } => any(body),
+        TStmt::For { init, step, body, .. } => {
+            init.iter().chain(step).any(|s| any(std::slice::from_ref(s))) || any(body)
+        }
+        TStmt::Defer { stmt, .. } => any(std::slice::from_ref(stmt)),
+        TStmt::StateMachine { .. } => true,
+        TStmt::Expr(_)
+        | TStmt::Prove { .. }
+        | TStmt::Assert { .. }
+        | TStmt::StoreField { .. }
+        | TStmt::StoreIndex { .. }
+        | TStmt::Return { .. }
+        | TStmt::Break
+        | TStmt::Continue
+        | TStmt::ArenaDestroy { .. } => false,
+    })
+}
+
 pub fn expr_mut(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
     f(e);
     operands_mut(e, &mut |operand| expr_mut(operand, f));

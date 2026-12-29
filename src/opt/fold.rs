@@ -216,7 +216,7 @@ pub fn fold_expr(expr: &mut TExpr) {
                         rhs,
                         check_div_zero,
                     },
-                ) if lhs.ty != Type::Float => {
+                ) if !lhs.ty.is_float() => {
                     let inv = match *cmp_op {
                         BinOp::Eq => Some(BinOp::Neq),
                         BinOp::Neq => Some(BinOp::Eq),
@@ -274,10 +274,10 @@ pub fn fold_expr(expr: &mut TExpr) {
                     | BinOp::BitXor
                     | BinOp::Eq
                     | BinOp::Neq => Some(*op),
-                    BinOp::Lt if lhs.ty != Type::Float => Some(BinOp::Gt),
-                    BinOp::Lte if lhs.ty != Type::Float => Some(BinOp::Gte),
-                    BinOp::Gt if lhs.ty != Type::Float => Some(BinOp::Lt),
-                    BinOp::Gte if lhs.ty != Type::Float => Some(BinOp::Lte),
+                    BinOp::Lt if !lhs.ty.is_float() => Some(BinOp::Gt),
+                    BinOp::Lte if !lhs.ty.is_float() => Some(BinOp::Gte),
+                    BinOp::Gt if !lhs.ty.is_float() => Some(BinOp::Lt),
+                    BinOp::Gte if !lhs.ty.is_float() => Some(BinOp::Lte),
                     _ => None,
                 };
                 if let Some(new_op) = flipped {
@@ -511,6 +511,30 @@ pub fn fold_expr(expr: &mut TExpr) {
                 }
                 (TExprKind::IntLit(v), Type::U8, Type::Int) => {
                     expr.kind = TExprKind::IntLit(*v & 255);
+                }
+                (TExprKind::IntLit(v), Type::Int, Type::Narrow(n)) => {
+                    expr.kind = TExprKind::IntLit(n.wrap(*v));
+                }
+                (TExprKind::IntLit(v), Type::Narrow(_), Type::Int) => {
+                    expr.kind = TExprKind::IntLit(*v);
+                }
+                (TExprKind::IntLit(v), Type::Int | Type::U8 | Type::Narrow(_), Type::F32) => {
+                    expr.kind = TExprKind::FloatLit(f64::from(*v as f32));
+                }
+                (TExprKind::FloatLit(v), Type::Float, Type::F32) => {
+                    expr.kind = TExprKind::FloatLit(f64::from(*v as f32));
+                }
+                (TExprKind::FloatLit(v), Type::F32, Type::Float) => {
+                    expr.kind = TExprKind::FloatLit(*v);
+                }
+                // `x as int as i32` for an `i32`, and `f32` in the same way.
+                (TExprKind::Cast { expr: first, from_ty: Type::Narrow(n), .. }, Type::Int, Type::Narrow(m)) if n == m => {
+                    let kept = first.kind.clone();
+                    expr.kind = kept;
+                }
+                (TExprKind::Cast { expr: first, from_ty: Type::F32, .. }, Type::Float, Type::F32) => {
+                    let kept = first.kind.clone();
+                    expr.kind = kept;
                 }
                 _ => {}
             }

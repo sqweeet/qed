@@ -74,7 +74,7 @@ pub(super) fn variant(ty: &Type, bytes: usize, tag: i64, payload: Option<Type>, 
     let Type::Enum(key, _) = ty else { unreachable!("called for an enum") };
     let zero = |ty: &Type| match ty {
         Type::Bool => TExpr { kind: TExprKind::BoolLit(false), ty: Type::Bool, span },
-        Type::Float => TExpr { kind: TExprKind::FloatLit(0.0), ty: Type::Float, span },
+        Type::Float | Type::F32 => TExpr { kind: TExprKind::FloatLit(0.0), ty: ty.clone(), span },
         _ => TExpr { ty: ty.clone(), ..int(0, span) },
     };
     let payload = payload.map(|ty| (8, ty.clone(), zero(&ty)));

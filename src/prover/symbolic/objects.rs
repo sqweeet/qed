@@ -1,4 +1,5 @@
 //! Struct objects: which pointers may be equal, and what their fields hold.
+use crate::sema::collect::is_memory;
 use crate::prover::effects::{Effects, StructId};
 use crate::prover::hash::HashSet;
 use crate::prover::linear::LinExpr;
@@ -45,7 +46,13 @@ impl<'a> FnVerifier<'a> {
             (Type::Pointer(object), Some(_)) => {
                 let Some(id) = self.world.struct_id(object) else { return SymVal::Opaque };
                 let known = self.variables.get(sym).copied();
-                let obj = known.unwrap_or_else(|| self.new_object(id, Identity::Param));
+                // An argument may be a struct inside of a variable that can
+                // hold memory. Nothing leads to the other variables.
+                let identity = match is_memory(object) {
+                    true => Identity::Unknown { held: false },
+                    false => Identity::Param,
+                };
+                let obj = known.unwrap_or_else(|| self.new_object(id, identity));
                 self.variables.insert(sym, obj);
                 SymVal::Obj(obj)
             }
@@ -301,9 +308,14 @@ impl<'a> FnVerifier<'a> {
 
     /// Everything a callee can reach from its arguments.
     pub(super) fn reach(&self, state: &SymState, args: &[(SymVal, Type)]) -> Reach {
-        // Any function may use the variables of modules.
-        let mut reach = Reach { objects: self.variables.values().copied().collect(), ..Reach::default() };
+        let mut reach = Reach::default();
         let mut work: Vec<(SymVal, Type)> = args.to_vec();
+        // Any function may use the variables of modules and what they lead to,
+        // even if this one does not mention them.
+        work.extend(self.variables.values().map(|&obj| (SymVal::Obj(obj), Type::Void)));
+        for ty in &self.world.memory {
+            reach.types.extend(self.world.reachable(ty));
+        }
         while let Some((val, ty)) = work.pop() {
             let SymVal::Obj(obj) = val else {
                 match self.world.struct_id(&ty) {

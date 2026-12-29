@@ -3,6 +3,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{Expr, ExprKind, FmtPart, FmtSpec, FmtStyle, Type};
 
+use super::narrow::convert;
 use super::FnChecker;
 
 impl FnChecker<'_> {
@@ -56,6 +57,12 @@ impl FnChecker<'_> {
                         spec.style = FmtStyle::Plain;
                     }
                     self.check_spec(&value, &spec)?;
+                    // The digits of a negative number are those of its own width.
+                    let digits = matches!(spec.style, FmtStyle::Hex | FmtStyle::UpperHex | FmtStyle::Binary);
+                    let value = match value.ty {
+                        Type::Narrow(n) if digits && n.is_signed() => convert(value, &n.unsigned()),
+                        _ => value,
+                    };
                     (value, spec)
                 }
             };
@@ -87,15 +94,15 @@ impl FnChecker<'_> {
     }
 
     fn check_spec(&self, value: &TExpr, spec: &FmtSpec) -> Result<(), CompileError> {
-        let whole = matches!(value.ty, Type::Int | Type::U8);
-        let number = whole || value.ty == Type::Float;
+        let whole = value.ty.is_integer();
+        let number = whole || value.ty.is_float();
         let slice = matches!(value.ty, Type::Slice(_));
         let problem = if matches!(spec.style, FmtStyle::Hex | FmtStyle::UpperHex | FmtStyle::Binary) && !whole {
-            "the layouts 'x', 'X' and 'b' need an 'int' or 'u8' value"
+            "the layouts 'x', 'X' and 'b' need a whole number"
         } else if spec.style == FmtStyle::Joined && !(slice && self.prints_itself(&value.ty)) {
             "the layout ',' needs a slice or a Vec of numbers or text"
-        } else if spec.precision.is_some() && value.ty != Type::Float {
-            "a precision needs a 'float' value"
+        } else if spec.precision.is_some() && !value.ty.is_float() {
+            "a precision needs a 'float' or 'f32' value"
         } else if spec.zeros && !number {
             "zero padding needs a number"
         } else if slice && (FmtSpec { style: FmtStyle::Plain, ..*spec }) != FmtSpec::default() {

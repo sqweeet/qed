@@ -71,7 +71,9 @@ impl Analyzer<'_> {
         if types.is_aggregate(base_ty) {
             out.literal = base.val.literal;
             let whole = types.id(base_ty);
-            for loan in &base.val.loans {
+            // What another payload borrows does not matter here.
+            let other = types.is_data_enum(base_ty) && base.val.is_other_payload(id);
+            for loan in base.val.loans.iter().filter(|l| !other || l.ty == whole) {
                 if loan.ty != whole {
                     let fits = loan.reach.is_tied() || types.is_data_enum(base_ty) || self.related(loan.ty, id);
                     if fits {
@@ -79,6 +81,11 @@ impl Analyzer<'_> {
                     }
                 } else if !loan.reach.is_tied() {
                     out.add_loan(Loan { ty: id, ..*loan });
+                } else if types.is_data_enum(base_ty) && types.is_aggregate(ty) && !types.has_drop(ty) {
+                    // The enum has a copy of this payload and owns nothing in it.
+                    for (_, leaf) in types.leaves(ty) {
+                        self.load_plain(loan, None, types.id(&leaf), &mut out);
+                    }
                 } else if types.is_data_enum(base_ty) {
                     let pointer = matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Ptr) || types.is_owner(ty);
                     if !(pointer && self.lends_payload(loan.root)) {
@@ -112,9 +119,11 @@ impl Analyzer<'_> {
         }
     }
 
+    /// `source` is the expression that `base` came from.
     pub(super) fn load_element(
         &mut self,
         base: &Res,
+        source: &TExpr,
         ty: &Type,
         is_slice: bool,
         span: Span,
@@ -129,6 +138,12 @@ impl Analyzer<'_> {
         out.literal = base.val.literal && matches!(ty, Type::Slice(_));
         for loan in &base.val.loans {
             match loan.reach {
+                // Behind a plain pointer, but it belongs to what holds it.
+                Reach::Via | Reach::Beyond
+                    if types.is_owning_slice(loan.ty) || types.has_drop(ty) && self.is_cells(source) =>
+                {
+                    out.add_loan(loan.part(None, types.id(ty)));
+                }
                 Reach::Via | Reach::Beyond => self.load_plain(loan, None, types.id(ty), &mut out),
                 Reach::Cells if types.has_drop(ty) => {
                     out.cell |= self.manages_cells;
@@ -146,6 +161,12 @@ impl Analyzer<'_> {
             }
         }
         self.live_value(out, span)
+    }
+
+    /// True for the element buffer of a `Vec` or `Map`.
+    fn is_cells(&self, buffer: &TExpr) -> bool {
+        matches!(&buffer.kind, TExprKind::FieldLoad { base, offset, .. }
+            if self.ctx.types.is_cell_buffer(&base.ty, *offset))
     }
 
     /// True for an enum variable that borrows its pointer payload.

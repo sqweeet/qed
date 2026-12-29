@@ -15,6 +15,8 @@ use std::process::Command;
 mod aliasing;
 #[path = "memory_audit/arenas.rs"]
 mod arenas;
+#[path = "memory_audit/behind.rs"]
+mod behind;
 #[path = "memory_audit/borrows.rs"]
 mod borrows;
 #[path = "memory_audit/calls.rs"]
@@ -31,6 +33,8 @@ mod inline;
 mod moves;
 #[path = "memory_audit/parts.rs"]
 mod parts;
+#[path = "memory_audit/payloads.rs"]
+mod payloads;
 #[path = "memory_audit/plain_fields.rs"]
 mod plain_fields;
 #[path = "memory_audit/queues.rs"]

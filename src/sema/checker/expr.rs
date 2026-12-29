@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
-use crate::sema::externs::as_value;
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::*;
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
 use crate::syntax::ast::*;
 
+use super::narrow;
 use super::typecall::call;
 use super::FnChecker;
 
@@ -48,19 +48,15 @@ impl<'a> FnChecker<'a> {
                 let tinner = self.check_expr(inner)?;
                 match op {
                     UnaryOp::Neg => {
-                        if !matches!(tinner.ty, Type::Int | Type::Float) {
+                        let signed = matches!(tinner.ty.int_range(), Some((min, _)) if min < 0);
+                        if !signed && !tinner.ty.is_float() {
                             return Err(self.err(
                                 "E0301",
                                 span,
-                                format!("unary '-' requires 'int' or 'float', found '{}'", tinner.ty),
+                                format!("unary '-' requires a signed number, found '{}'", tinner.ty),
                             ));
                         }
-                        let ty = tinner.ty.clone();
-                        Ok(TExpr {
-                            kind: TExprKind::Unary { op: UnaryOp::Neg, expr: Box::new(tinner) },
-                            ty,
-                            span,
-                        })
+                        Ok(narrow::unary(UnaryOp::Neg, tinner, span))
                     }
                     UnaryOp::Not => {
                         if tinner.ty != Type::Bool {
@@ -81,15 +77,10 @@ impl<'a> FnChecker<'a> {
                             return Err(self.err(
                                 "E0301",
                                 span,
-                                format!("unary '~' requires 'int' or 'u8', found '{}'", tinner.ty),
+                                format!("unary '~' requires a whole number, found '{}'", tinner.ty),
                             ));
                         }
-                        let ty = tinner.ty.clone();
-                        Ok(TExpr {
-                            kind: TExprKind::Unary { op: UnaryOp::BitNot, expr: Box::new(tinner) },
-                            ty,
-                            span,
-                        })
+                        Ok(narrow::unary(UnaryOp::BitNot, tinner, span))
                     }
                 }
             }
@@ -135,13 +126,12 @@ impl<'a> FnChecker<'a> {
                         format!("cannot cast '{}' to '{}'", tinner.ty, resolved),
                     ));
                 }
-                let mut tinner = tinner;
-                if matches!(tinner.ty, Type::Enum(..)) && resolved == Type::U8 {
-                    tinner = TExpr {
-                        kind: TExprKind::Cast { from_ty: tinner.ty.clone(), to_ty: Type::Int, expr: Box::new(tinner) },
-                        ty: Type::Int,
-                        span,
+                if resolved.is_numeric() && (tinner.ty.packed_bytes().is_some() || resolved.packed_bytes().is_some()) {
+                    let value = match tinner.ty {
+                        Type::Enum(..) => narrow::convert(tinner, &Type::Int),
+                        _ => tinner,
                     };
+                    return Ok(TExpr { span, ..narrow::convert(value, &resolved) });
                 }
                 let from_ty = tinner.ty.clone();
                 Ok(TExpr {
@@ -617,7 +607,7 @@ impl<'a> FnChecker<'a> {
         }
         let mut params = Vec::with_capacity(sig.params.len());
         for (_, pty) in &sig.params {
-            let p = as_value(pty);
+            let p = sig.value_type(pty);
             if matches!(p, Type::Void | Type::Null) {
                 return Err(self.err(
                     "E0301",
@@ -881,7 +871,7 @@ impl<'a> FnChecker<'a> {
                         "E0301",
                         span,
                         format!(
-                            "integer/bitwise operator requires matching 'int' or 'u8' operands, found '{}' and '{}'",
+                            "integer/bitwise operator requires matching whole numbers, found '{}' and '{}'",
                             tlhs.ty, trhs.ty
                         ),
                     );
@@ -937,6 +927,9 @@ impl<'a> FnChecker<'a> {
                 Type::Bool
             }
         };
+        if ty != Type::Bool {
+            return Ok(narrow::arith(op, tlhs, trhs, span));
+        }
         Ok(TExpr {
             kind: TExprKind::Binary {
                 op,
@@ -1000,14 +993,15 @@ impl<'a> FnChecker<'a> {
             let mut_te_expected = expected_ty.clone();
             let mut te = self.check_expr_expected(fexpr, Some(&mut_te_expected))?;
             if !self.types_compatible(expected_ty, &te.ty) {
-                let mut err = self.err(
-                    "E0301",
-                    fexpr.span,
-                    format!(
-                        "field '{}' of '{}' expects '{}', found '{}'",
-                        fname, layout.display_name, expected_ty, te.ty
-                    ),
-                );
+                let part = match fname.strip_prefix('_') {
+                    Some(at) if name.starts_with(TUPLE) => format!("member {at}"),
+                    _ => format!("field '{fname}'"),
+                };
+                let message = format!("{part} of '{}' expects '{expected_ty}', found '{}'", layout.display_name, te.ty);
+                let mut err = self.err("E0301", fexpr.span, message);
+                if name.starts_with(TUPLE) {
+                    err = err.with_hint("change the value, or the type of the tuple");
+                }
                 if let Some(h) = self.mismatch_hint(expected_ty, &te.ty) {
                     err = err.with_hint(h);
                 }
@@ -1166,6 +1160,12 @@ impl<'a> FnChecker<'a> {
         };
 
         let Some(sig) = self.sigs[target_mod_id].get(name) else {
+            // A variable of a module that holds a function.
+            let consts = self.consts;
+            if let Some(value @ ConstVal::Var { ty: Type::Fn { params, ret }, .. }) = consts.get(&(target_mod_id, name.to_string())) {
+                let callee = self.const_val_to_expr(value, span);
+                return self.check_indirect_call(callee, params, ret, args, span);
+            }
             let label = match module {
                 Some(m) => format!("{}.{}", m, name),
                 None => name.to_string(),

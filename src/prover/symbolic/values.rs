@@ -2,7 +2,7 @@
 use crate::prover::linear::{Form, LinExpr};
 use crate::prover::solver::{Origin, Symbol};
 use crate::sema::ir::TFunction;
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{BinOp, Type};
 
 use super::objects::Identity;
 use super::{FnVerifier, MachineInt, SymState, SymVal};
@@ -29,10 +29,7 @@ impl FnVerifier<'_> {
     /// Any value of the type.
     pub(super) fn fresh(&mut self, name: String, ty: &Type, origin: Origin) -> SymVal {
         match ty {
-            Type::U8 => SymVal::Lin(self.symbol(name, MachineInt::U8.bounds(), origin)),
-            Type::Int | Type::CInt32 => {
-                SymVal::Lin(self.symbol(name, MachineInt::I64.bounds(), origin))
-            }
+            ty if ty.is_integer() => SymVal::Lin(self.symbol(name, MachineInt::of(ty).bounds(), origin)),
             Type::Enum(_, _) if !ty.is_data_enum_with(&self.world.layouts) => {
                 SymVal::Lin(self.symbol(name, MachineInt::I64.bounds(), origin))
             }
@@ -159,21 +156,37 @@ impl FnVerifier<'_> {
 
     // ---- casts ----
 
+    /// `e` plus or minus the number of values of the type, if that is always
+    /// what wrapping gives.
+    fn one_turn(&mut self, e: &LinExpr, state: &SymState, width: MachineInt) -> Option<LinExpr> {
+        let (min, max) = width.bounds();
+        let turn = LinExpr::constant(max - min + 1);
+        [e.sub(&turn), e.add(&turn)].into_iter().flatten().find(|turned| self.in_range(turned, state, width))
+    }
+
     pub(super) fn cast(&mut self, state: &mut SymState, val: SymVal, from: &Type, to: &Type) -> SymVal {
-        let whole = |ty: &Type| matches!(ty, Type::Int | Type::U8 | Type::Enum(_, _));
+        let whole = |ty: &Type| ty.is_integer() || matches!(ty, Type::Enum(_, _));
         if from == to {
             return val;
         }
         if whole(from) && whole(to) {
-            let narrow = *to == Type::U8;
+            let width = MachineInt::of(to);
+            let narrow = width != MachineInt::I64;
             return match val {
-                SymVal::Lin(e) if !narrow || self.in_range(&e, state, MachineInt::U8) => SymVal::Lin(e),
+                SymVal::Lin(e) if !narrow || self.in_range(&e, state, width) => SymVal::Lin(e),
                 SymVal::Lin(e) if e.as_const().is_some() => {
-                    SymVal::Lin(LinExpr::constant(MachineInt::U8.wrap(e.constant)))
+                    SymVal::Lin(LinExpr::constant(width.wrap(e.constant)))
                 }
+                // One turn away from the range, the result is still exact.
+                // Otherwise the same number gives the same bits each time.
+                SymVal::Lin(e) => match self.one_turn(&e, state, width) {
+                    Some(turned) => SymVal::Lin(turned),
+                    None => self.wrapped(BinOp::Add, width, e, LinExpr::constant(0)),
+                },
                 SymVal::Diff(..) if !narrow => val,
-                _ if narrow || *from == Type::U8 => {
-                    SymVal::Lin(self.symbol("__byte".into(), MachineInt::U8.bounds(), Origin::Lost))
+                _ if narrow || MachineInt::of(from) != MachineInt::I64 => {
+                    let range = if narrow { width } else { MachineInt::of(from) }.bounds();
+                    SymVal::Lin(self.symbol("__cast".into(), range, Origin::Lost))
                 }
                 _ => SymVal::Opaque,
             };

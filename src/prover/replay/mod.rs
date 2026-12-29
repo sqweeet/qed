@@ -166,8 +166,10 @@ impl<'a> Machine<'a> {
 
     fn input(&mut self, given: &mut Given, name: &str, ty: &Type, depth: usize) -> Run<Value> {
         Ok(match ty {
-            Type::Int | Type::CInt32 => Value::Int(given.number(name.into(), i64::MIN, i64::MAX)),
-            Type::U8 => Value::Int(given.number(name.into(), 0, 255)),
+            Type::Int | Type::U8 | Type::Narrow(_) => {
+                let (min, max) = ty.int_range().expect("an integer type");
+                Value::Int(given.number(name.into(), min, max))
+            }
             Type::Enum(key, _) => match self.world.enums.first(key) {
                 Some(tag) if !ty.is_data_enum_with(self.world.layouts) => match given.model.get(name) {
                     Some(v) => Value::Int(*v),
