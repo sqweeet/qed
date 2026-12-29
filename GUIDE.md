@@ -55,7 +55,7 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 ### Compound Types
 
 - **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` uses 1-byte stride for `*u8` and 8-byte stride for all other types. There are no runtime bounds checks on raw pointers. Where the allocation is visible in the same function (`let p = new T[n]`), the prover checks accesses like those of a slice and rejects a definite violation (`E0405`); all others are counted as `unchecked raw accesses` in reports.
-- **Safe slices (`T[]`):** e.g. `int[]`, `float[]`, `u8[]`. Length-tracked heap buffers created with `[a, b, c]` or `make T[n]`.
+- **Safe slices (`T[]`):** e.g. `int[]`, `float[]`, `u8[]`. Length-tracked heap buffers created with `[a, b, c]` or `make T[n]`. `make T[h][w]` makes `h` rows of `w` elements each, `make T[h][w][d]` one level more, and `make T[][n]` makes `n` empty rows.
   - `arr.len` → `int` (always `>= 0`)
   - `arr.ptr` → `*T` (direct pointer for C FFI)
   - `arr[i]` is bounds-checked (`0 <= i < arr.len`), proven statically when possible.
@@ -503,7 +503,7 @@ struct Holder {
   ```
 - **A `ptr` that comes from C code is a handle.** The compiler does not know what it points to and does not check its lifetime. A `ptr` cast from a QED value is followed like that value.
 - **Strings are copied when an owner needs one:** a literal or a borrowed string stored in an `own str` field, an `own` parameter, an enum payload or an element of `str[]` becomes a new owned string, so a literal is never passed to `free`. Use `move` to hand over a string without the copy. Slices and `*T` are never copied silently: storing a borrowed one where ownership is needed is `E0406`.
-- **`str[]` owns its strings.** Other slices of pointers (`make *T[n]`, `[a, b]`) only refer to their elements.
+- **`str[]` owns its strings and `T[][]` its rows.** Storing a new element frees the old one. A row is never copied behind your back: `rows[0] = r;` moves `r`, `rows[0] = r[..];` stores a copy, and `move rows[0]` takes the row out and leaves an empty one there. To swap two rows write `let t = move g[0]; g[0] = move g[1]; g[1] = t;`. Other slices of pointers (`make *T[n]`, `[a, b]`) only refer to their elements.
 - **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. Mark the field `own`, or keep the owner somewhere else.
 
 ### Linked Structures

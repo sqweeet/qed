@@ -189,36 +189,7 @@ impl<'a> FnChecker<'a> {
                     span,
                 })
             }
-            ExprKind::MakeSlice { elem_ty, len } => {
-                let resolved_elem = resolve_type(
-                    self.module,
-                    elem_ty,
-                    span,
-                    self.struct_exists,
-                    self.enums,
-                    false,
-                )?;
-                validate_value_type(self.module, &resolved_elem, span, false)?;
-                self.ensure_value_copyable(&resolved_elem, span)?;
-                let tlen = self.check_expr(len)?;
-                if tlen.ty != Type::Int {
-                    return Err(self.err(
-                        "E0301",
-                        len.span,
-                        format!("slice length must be 'int', found '{}'", tlen.ty),
-                    ));
-                }
-                Ok(TExpr {
-                    kind: TExprKind::MakeSlice {
-                        elem_ty: resolved_elem.clone(),
-                        len: Box::new(tlen),
-                        check_non_neg: false,
-                        arena_slot: None,
-                    },
-                    ty: Type::Slice(Box::new(resolved_elem)),
-                    span,
-                })
-            }
+            ExprKind::MakeSlice { elem_ty, lens } => self.check_make(elem_ty, lens, span),
             ExprKind::ArrayLit { elems } => self.check_array(elems, None, span),
             ExprKind::NewStruct { module: mod_alias, name, fields, is_heap, .. } => {
                 self.check_generic_struct(expr, None)?;
@@ -256,11 +227,14 @@ impl<'a> FnChecker<'a> {
                         span,
                     }),
                     TExprKind::FieldLoad { ref base, offset, .. } if self.is_owned_field(&base.ty, offset) => {
-                        Ok(TExpr::take_field(tinner, span))
+                        Ok(TExpr::take_place(tinner, span))
+                    }
+                    TExprKind::IndexLoad { ref base, .. } if base.ty.owned_elements().is_some() => {
+                        Ok(TExpr::take_place(tinner, span))
                     }
                     _ => Err(self
-                        .err("E0321", inner.span, "'move' can only be applied to a local variable or an owned field")
-                        .with_hint("bind the value to a variable first or pass it directly")),
+                        .err("E0321", inner.span, "'move' takes a local variable, an owned field, or an element of a 'str[]' or 'T[][]'")
+                        .with_hint("remove `move`: this value is copied, or refers to something that has another owner")),
                 }
             }
             ExprKind::FormatStr { parts } => self.check_format_str(parts, span),

@@ -191,13 +191,13 @@ impl Analyzer<'_> {
         let at = self.keep_temp(at, out);
         let mut args = [buffer.expr, at.expr];
         let object = buffer.val;
-        let strings = *elem_ty == Type::Str
-            && (is_slice || object.loans.iter().any(|l| self.ctx.types.is_str_slice(l.ty)));
-        if strings && !self.only_in_arena(&object, base)? {
+        let owning = matches!(elem_ty, Type::Str | Type::Slice(_))
+            && (is_slice || object.loans.iter().any(|l| self.ctx.types.is_owning_slice(l.ty)));
+        if owning && !self.only_in_arena(&object, base)? {
             self.save_all(&mut args, out);
             let [buffer, at] = args;
-            let place = (buffer, at, is_slice, check_bounds);
-            return self.store_string(&object, place, value, val, span, out);
+            let place = (buffer, at, elem_ty, is_slice, check_bounds);
+            return self.store_owned(&object, place, value, val, span, out);
         }
         let mut setup = Vec::new();
         let val = if !self.ctx.types.tracks(elem_ty) {
@@ -224,49 +224,6 @@ impl Analyzer<'_> {
             value: val.expr,
             span,
         });
-        Ok(())
-    }
-
-    /// `words[i] = s` in a `str[]`: the slice owns its strings, so it gets its
-    /// own copy and the old string is freed.
-    fn store_string(
-        &mut self,
-        object: &Val,
-        (base, index, is_slice, check_bounds): (TExpr, TExpr, bool, bool),
-        value: &TExpr,
-        val: Res,
-        span: Span,
-        out: &mut Vec<TStmt>,
-    ) -> Result<(), CompileError> {
-        self.pending.push(object.clone().into());
-        let given = self.take(value, val, Taker::Element, out);
-        let object = self.pending.pop().expect("the slice");
-        let given = given?.expr;
-        self.check_alive(&object, span)?;
-        let new = self.spill(given, out);
-        let place = TExprKind::IndexLoad {
-            base: Box::new(base.clone()),
-            index: Box::new(index.clone()),
-            elem_ty: Type::Str,
-            is_slice,
-            check_bounds,
-        };
-        let old = self.spill(TExpr { kind: place, ty: Type::Str, span }, out);
-        let list = base.ty.clone();
-        out.push(TStmt::StoreIndex {
-            base,
-            index,
-            elem_ty: Type::Str,
-            is_slice,
-            check_bounds: false,
-            value: new,
-            span,
-        });
-        let old = direct_local(&old).expect("a temporary");
-        out.extend(self.drop_code(old));
-        let text = [self.ctx.types.id(&Type::Str)];
-        self.release(&object, None, &text, Cause::Overwritten, span, Except::default());
-        self.lose(&object, (&list, None), &Type::Str, Cause::Overwritten, span);
         Ok(())
     }
 

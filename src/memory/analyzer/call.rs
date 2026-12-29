@@ -66,7 +66,10 @@ impl Analyzer<'_> {
         whole: &TExpr,
         out: &mut Vec<TStmt>,
     ) -> Result<Res, CompileError> {
-        if let Some(source) = whole.taken_field() {
+        if let Some(source) = whole.taken_place() {
+            if let TExprKind::IndexLoad { .. } = source.kind {
+                return self.take_element(source, out);
+            }
             let field = self.expr(source, out)?;
             return self.take_field(source, field, out);
         }

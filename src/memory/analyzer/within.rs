@@ -65,7 +65,7 @@ impl Analyzer<'_> {
             TExprKind::LoadLocal(other) => {
                 (*other == slot).then(|| vec![Loan::new(Root::Holder, Reach::Whole, object.ty, None)])
             }
-            TExprKind::IndexLoad { base, .. } if types.owns_elements(&base.ty) => {
+            TExprKind::IndexLoad { base, .. } if base.ty.owned_elements().is_some() => {
                 let from = self.path_loans(slot, object, base)?;
                 Some(from.iter().map(|l| l.part(None, ty)).collect())
             }

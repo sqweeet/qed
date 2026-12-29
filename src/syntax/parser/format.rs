@@ -190,8 +190,7 @@ fn relocate(expr: &mut Expr, locate: &impl Fn(Span) -> Span) {
     let rec = |e: &mut Expr| relocate(e, locate);
     match &mut expr.kind {
         ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Move(expr) | ExprKind::Try(expr)
-        | ExprKind::FieldAccess { base: expr, .. } | ExprKind::NewArray { len: expr, .. }
-        | ExprKind::MakeSlice { len: expr, .. } => rec(expr),
+        | ExprKind::FieldAccess { base: expr, .. } | ExprKind::NewArray { len: expr, .. } => rec(expr),
         ExprKind::Binary { lhs, rhs, .. } | ExprKind::Index { base: lhs, index: rhs } => {
             rec(lhs);
             rec(rhs);
@@ -204,7 +203,7 @@ fn relocate(expr: &mut Expr, locate: &impl Fn(Span) -> Span) {
             rec(base);
             args.iter_mut().for_each(rec);
         }
-        ExprKind::Call { args, .. } | ExprKind::ArrayLit { elems: args } => args.iter_mut().for_each(rec),
+        ExprKind::Call { args, .. } | ExprKind::ArrayLit { elems: args } | ExprKind::MakeSlice { lens: args, .. } => args.iter_mut().for_each(rec),
         ExprKind::NewStruct { fields, .. } => {
             for (_, value, span) in fields {
                 *span = locate(*span);

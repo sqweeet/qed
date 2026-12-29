@@ -122,8 +122,8 @@ impl Analyzer<'_> {
             ),
             Cause::Overwritten => (
                 "E0406",
-                format!("line {line} may replace this string in {owner}"),
-                "copy the string first, for example with an f-string".to_string(),
+                format!("line {line} may replace this element of {owner}"),
+                "copy the element first: a string with an f-string, a row with `[..]`".to_string(),
             ),
             Cause::Changed => (
                 "E0406",
@@ -162,6 +162,15 @@ impl Analyzer<'_> {
 
     pub(super) fn operand_released_error(&self, source: &TExpr, dead: &Dead) -> CompileError {
         let place = self.quoted_place(source);
+        if matches!(source.ty, Type::Slice(_)) && dead.cause == Cause::Moved && place == dead.owner {
+            let name = self.place_name(source).unwrap_or_default();
+            return self.error(
+                "E0406",
+                source.span,
+                format!("{place} is given away twice in the same expression"),
+                format!("a slice owns its rows, so give it a copy: `{name}[..]`"),
+            );
+        }
         self.error(
             "E0406",
             source.span,
@@ -289,6 +298,9 @@ impl Analyzer<'_> {
             }
             (_, Root::Slot(slot)) if loan.reach == Reach::Whole && !self.is_temp(slot) => {
                 format!("give ownership away with `move {}`", self.slots.names[slot])
+            }
+            _ if matches!(source.ty, Type::Slice(_)) => {
+                "add `[..]` to copy the row, or write `move` before it to leave an empty one there".to_string()
             }
             _ => "take the value out of its owner first, or make a copy".to_string(),
         };

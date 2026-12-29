@@ -127,6 +127,7 @@ let text = read(path)?; // Err/None returns from this function, which must retur
 ```
 let nums = [10, 20, 30];       // int[], nums.len == 3 — auto-freed on scope exit / early return!
 let buf = make float[16];      // zeroed float[], buf.ptr is *float for C FFI — auto-freed!
+let grid = make int[h][w];     // h rows of w zeros; the outer slice owns its rows, `move grid[0]` takes one out, `grid[0][..]` copies it
 let raw = new u8[64];          // raw *u8 (1-byte elements, calloc) — auto-freed!
 let moved = move nums;         // transfers ownership (using `nums` after move is E0406!)
 let node = move list.head;     // takes the value of an `own` field and leaves null there (an enum field: its empty variant)

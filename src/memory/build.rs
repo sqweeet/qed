@@ -51,6 +51,24 @@ pub(super) fn empty_slice(elem: &Type, span: Span) -> TExpr {
     TExpr { kind, ty: Type::Slice(Box::new(elem.clone())), span }
 }
 
+pub(super) fn slice_len(slice: TExpr) -> TExpr {
+    let span = slice.span;
+    TExpr { kind: TExprKind::SliceLen { slice: Box::new(slice) }, ty: Type::Int, span }
+}
+
+/// `slice[index]` for an index that is known to be inside.
+pub(super) fn slice_element(slice: TExpr, index: TExpr, elem: &Type) -> TExpr {
+    let span = slice.span;
+    let kind = TExprKind::IndexLoad {
+        base: Box::new(slice),
+        index: Box::new(index),
+        elem_ty: elem.clone(),
+        is_slice: true,
+        check_bounds: false,
+    };
+    TExpr { kind, ty: elem.clone(), span }
+}
+
 /// An enum value with this tag, its payload is zero.
 pub(super) fn variant(ty: &Type, bytes: usize, tag: i64, payload: Option<Type>, span: Span) -> TExpr {
     let Type::Enum(key, _) = ty else { unreachable!("called for an enum") };

@@ -215,14 +215,9 @@ impl<'a> Types<'a> {
         self.drop_kind(ty).is_some()
     }
 
-    /// `str[]` owns its strings. Other slices only refer to their elements.
-    pub fn owns_elements(&self, ty: &Type) -> bool {
-        matches!(ty, Type::Slice(inner) if **inner == Type::Str)
-    }
-
-    /// The same question for the type of a loan.
-    pub fn is_str_slice(&self, ty: TyId) -> bool {
-        self.ids.borrow().get(&Type::Slice(Box::new(Type::Str))) == Some(&ty)
+    /// True for a loan of a slice that owns its elements.
+    pub fn is_owning_slice(&self, ty: TyId) -> bool {
+        self.names.borrow()[ty as usize].owned_elements().is_some()
     }
 
     /// Element buffers of `Vec` and `Map`, whose loops remember their length.
@@ -337,8 +332,8 @@ impl<'a> Types<'a> {
                 self.collect_released(payload, out);
             }
         }
-        if self.owns_elements(ty) {
-            self.collect_released(&Type::Str, out);
+        if let Some(elem) = ty.owned_elements() {
+            self.collect_released(elem, out);
         }
         let Some(layout) = self.pointee(ty) else { return };
         let cells = layout.live_elems.iter().map(|(_, _, elem)| elem);

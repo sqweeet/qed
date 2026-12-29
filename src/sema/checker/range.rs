@@ -4,7 +4,7 @@ use crate::sema::infer::to_source;
 use crate::sema::ir::*;
 use crate::syntax::ast::*;
 
-use super::FnChecker;
+use super::{make, FnChecker};
 
 /// Names that a program cannot write.
 const BASE: &str = "base of the range";
@@ -72,13 +72,17 @@ impl FnChecker<'_> {
                 expr(ExprKind::MethodCall { base, name: "slice".to_string(), type_args: Vec::new(), args })
             }
             Some(elem) => {
-                let size = Box::new(binary(BinOp::Sub, var(END), var(START)));
-                stmts.push(bind(COPY, None, expr(ExprKind::MakeSlice { elem_ty: to_source(&elem), len: size })));
+                stmts.push(bind(make::LEN, Some(Type::Int), binary(BinOp::Sub, var(END), var(START))));
+                stmts.push(bind(COPY, None, expr(ExprKind::MakeSlice { elem_ty: to_source(&elem), lens: vec![var(make::LEN)] })));
                 let from = Box::new(binary(BinOp::Add, var(START), var(AT)));
+                let value = expr(ExprKind::Index { base: Box::new(var(BASE)), index: from });
                 let copy = Stmt::Assign {
                     target: AssignTarget::Index { base: var(COPY), index: var(AT) },
                     op: AssignOp::Assign,
-                    value: expr(ExprKind::Index { base: Box::new(var(BASE)), index: from }),
+                    value: match elem {
+                        Type::Slice(_) => expr(ExprKind::Range { base: Box::new(value), start: None, end: None }),
+                        _ => value,
+                    },
                     span,
                 };
                 stmts.push(Stmt::ForRange {

@@ -158,7 +158,7 @@ fn main() {
          fn view(s: str, n: int) -> View { return View { s: s, n: n }; }
          fn main() { let w = [f"p{1}", f"q{2}"]; let v = view(w[1], 3); w[0] = w[1]; println(v.s); }"#,
         "E0406",
-        &["'v' points to freed memory", "may replace this string in 'w'"],
+        &["'v' points to freed memory", "may replace this element of 'w'"],
     );
     rejected(
         "string_of_freed_slice",

@@ -234,7 +234,7 @@ impl Analyzer<'_> {
 
         let types = self.ctx.types.released_with(&field_ty);
         let object = self.peek(&source_object)?;
-        let held = self.held_by_field(&object, (&source_object.ty, offset), &res.val, &field_ty, span);
+        let held = self.held_by_place(&object, (&source_object.ty, Some(offset)), &res.val, &field_ty, span);
         // The object itself stays: it cannot be a part of its own field.
         let except = match holder {
             Some(slot) => Except { slot: Some(slot), id: self.state.slot(slot).id },

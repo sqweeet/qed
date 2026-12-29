@@ -24,7 +24,7 @@ pub(super) fn call_order(program: &CheckedProgram) -> (Vec<(Vec<usize>, bool)>, 
         each_expr_in(&func.body, &mut |e| match &e.kind {
             TExprKind::Call { callee_key, .. } => out.extend(by_key.get(callee_key.as_str())),
             TExprKind::FuncRef { target_sym } => taken.extend(by_symbol.get(target_sym.as_str())),
-            TExprKind::CallIndirect { .. } if e.taken_field().is_none() => has_indirect = true,
+            TExprKind::CallIndirect { .. } if e.taken_place().is_none() => has_indirect = true,
             _ => {}
         });
         out.sort_unstable();

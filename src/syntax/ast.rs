@@ -31,6 +31,15 @@ impl Type {
         matches!(self, Type::Ptr | Type::Pointer(_) | Type::Null)
     }
 
+    /// The elements that die with a slice: a `str[]` owns its strings and a
+    /// `T[][]` its rows. Other slices only refer to their elements.
+    pub fn owned_elements(&self) -> Option<&Type> {
+        match self {
+            Type::Slice(inner) if matches!(**inner, Type::Str | Type::Slice(_)) => Some(inner),
+            _ => None,
+        }
+    }
+
     pub fn is_numeric(&self) -> bool {
         matches!(self, Type::Int | Type::U8 | Type::Float)
     }
@@ -445,9 +454,10 @@ pub enum ExprKind {
         elem_ty: Type,
         len: Box<Expr>,
     },
+    /// `make T[n]`. `make T[h][w]` makes `h` rows of `w` elements each.
     MakeSlice {
         elem_ty: Type,
-        len: Box<Expr>,
+        lens: Vec<Expr>,
     },
     ArrayLit {
         elems: Vec<Expr>,

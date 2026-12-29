@@ -190,7 +190,7 @@ impl Analyzer<'_> {
 
     /// The callee stores strings it does not own through this pointer.
     fn lend_strings(&mut self, source: &TExpr, target: &Val, callee: &str) -> Result<(), CompileError> {
-        if target.loans.iter().any(|l| self.ctx.types.is_str_slice(l.ty)) {
+        if target.loans.iter().any(|l| self.ctx.types.is_owning_slice(l.ty)) {
             return Err(self.fill_error(source, callee));
         }
         for loan in &target.loans {

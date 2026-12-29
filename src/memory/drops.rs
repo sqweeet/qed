@@ -30,8 +30,8 @@ impl DropGlue {
         match types.drop_kind(&ty) {
             None => Vec::new(),
             Some(DropKind::Ptr { zero_bytes }) => vec![self.free(slot, zero_bytes)],
-            Some(DropKind::Slice { .. }) if types.owns_elements(&ty) => {
-                let name = self.strings_function();
+            Some(DropKind::Slice { .. }) if ty.owned_elements().is_some() => {
+                let name = self.elements_function(types, &ty);
                 let value = slots.load(slot, Span::dummy());
                 vec![TStmt::Expr(call(&name, vec![value], Type::Void, Span::dummy()))]
             }
@@ -81,47 +81,39 @@ impl DropGlue {
         TStmt::DropPtr { slot, zero_bytes: bytes.filter(|_| self.zeroize) }
     }
 
-    /// Frees the strings of a `str[]` and the slice itself.
-    fn strings_function(&mut self) -> String {
-        const NAME: &str = "_qed_drop_strings";
-        if self.names.insert(NAME.to_string(), NAME.to_string()).is_some() {
-            return NAME.to_string();
+    /// Frees the strings of a `str[]` or the rows of a `T[][]`, and the slice
+    /// itself.
+    fn elements_function(&mut self, types: &Types, ty: &Type) -> String {
+        let elem = ty.owned_elements().expect("a slice that owns its elements");
+        let key = ty.to_string();
+        if let Some(known) = self.names.get(&key) {
+            return known.clone();
         }
+        let name = match elem {
+            Type::Str => "_qed_drop_strings".to_string(),
+            _ => format!("_qed_drop_rows{}", self.names.len()),
+        };
+        self.names.insert(key, name.clone());
         let span = Span::dummy();
         let mut slots = Slots::default();
-        let ty = Type::Slice(Box::new(Type::Str));
         let slice = slots.add("slice", ty.clone());
         let index = slots.add("__index", Type::Int);
-        let item = slots.add("__item", Type::Str);
+        let item = slots.add("__item", elem.clone());
         let (all, at) = (slots.load(slice, span), slots.load(index, span));
-        let part = |kind, ty| TExpr { kind, ty, span };
-        let len = part(TExprKind::SliceLen { slice: Box::new(all.clone()) }, Type::Int);
-        let load = part(
-            TExprKind::IndexLoad {
-                base: Box::new(all.clone()),
-                index: Box::new(at.clone()),
-                elem_ty: Type::Str,
-                is_slice: true,
-                check_bounds: false,
-            },
-            Type::Str,
-        );
-        let body = vec![
-            store(item, load),
-            self.free(item, None),
-            store(index, binary(BinOp::Add, at.clone(), int(1, span), Type::Int)),
-        ];
+        let mut body = vec![store(item, slice_element(all.clone(), at.clone(), elem))];
+        body.extend(self.drop_slot(types, &mut slots, item));
+        body.push(store(index, binary(BinOp::Add, at.clone(), int(1, span), Type::Int)));
         let body = vec![when(
-            not_null(all),
+            not_null(all.clone()),
             vec![
                 store(index, int(0, span)),
-                repeat(compare(BinOp::Lt, at, len), body),
+                repeat(compare(BinOp::Lt, at, slice_len(all)), body),
                 TStmt::DropSlice { slot: slice, elem_size: 8, zeroize: self.zeroize },
             ],
             None,
         )];
-        self.functions.push(function(NAME, 1, Type::Void, slots, body));
-        NAME.to_string()
+        self.functions.push(function(&name, 1, Type::Void, slots, body));
+        name
     }
 
     fn owns_contents(types: &Types, key: &str) -> bool {

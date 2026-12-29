@@ -303,16 +303,13 @@ impl<'a> Parser<'a> {
     fn parse_make_expr(&mut self) -> Result<Expr, CompileError> {
         let span = self.expect_kind(&TokenKind::Make, "E0220", "expected 'make'")?.span;
         let elem_ty = self.parse_type()?;
-        self.expect_kind(&TokenKind::LBracket, "E0220", "expected '[' after type in 'make T[len]'")?;
-        let len = self.parse_expr()?;
-        self.expect_kind(&TokenKind::RBracket, "E0220", "expected ']' after slice length")?;
-        Ok(Expr {
-            kind: ExprKind::MakeSlice {
-                elem_ty,
-                len: Box::new(len),
-            },
-            span,
-        })
+        let mut lens = Vec::new();
+        while lens.is_empty() || self.check(&TokenKind::LBracket) {
+            self.expect_kind(&TokenKind::LBracket, "E0220", "expected '[' after type in 'make T[len]'")?;
+            lens.push(self.parse_expr()?);
+            self.expect_kind(&TokenKind::RBracket, "E0220", "expected ']' after slice length")?;
+        }
+        Ok(Expr { kind: ExprKind::MakeSlice { elem_ty, lens }, span })
     }
 
     fn parse_array_lit(&mut self) -> Result<Expr, CompileError> {

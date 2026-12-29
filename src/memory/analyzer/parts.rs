@@ -116,11 +116,12 @@ impl Analyzer<'_> {
         Ok(())
     }
 
-    /// The borrows of a value that `move a.b` takes out of the field.
-    pub(super) fn held_by_field(
+    /// The borrows of a value that `move a.b` takes out of the field, or
+    /// `move a[i]` out of the slice.
+    pub(super) fn held_by_place(
         &self,
         object: &Val,
-        (owner, offset): (&Type, usize),
+        (owner, field): (&Type, Option<usize>),
         val: &Val,
         ty: &Type,
         span: Span,
@@ -131,9 +132,9 @@ impl Analyzer<'_> {
         let mut out = Vec::new();
         for from in val.tied() {
             let chain = self.trusted_nodes(from).contains(&part);
-            let loss = Loss { owner, field: Some(offset), part, moved: true, chain, outer, out: false };
+            let loss = Loss { owner, field, part, moved: true, chain, outer, out: false };
             let effect = ParamEffect { losses: [(loss, BTreeSet::new())].into(), ..Default::default() };
-            out.extend(self.held_by_part(from, goal, &effect, outer, span));
+            out.extend(self.held_by_part(from, goal, &effect, outer && field.is_some(), span));
         }
         out
     }

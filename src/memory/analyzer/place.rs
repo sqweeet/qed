@@ -131,7 +131,7 @@ impl Analyzer<'_> {
                     out.cell |= self.manages_cells;
                     out.add_loan(Loan { reach: Reach::Inside, ty: types.id(ty), ..*loan });
                 }
-                Reach::Whole | Reach::Inside if types.is_str_slice(loan.ty) => {
+                Reach::Whole | Reach::Inside if types.is_owning_slice(loan.ty) => {
                     out.add_loan(Loan { reach: Reach::Inside, ty: types.id(ty), ..*loan });
                 }
                 _ => {

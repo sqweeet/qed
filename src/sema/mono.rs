@@ -937,9 +937,13 @@ impl Monomorphizer {
             ExprKind::FieldAccess { base, .. } => {
                 self.rewrite_expr(cur_mod, base, new_structs, new_impls, new_fns)
             }
-            ExprKind::NewArray { elem_ty, len } | ExprKind::MakeSlice { elem_ty, len } => {
+            ExprKind::NewArray { elem_ty, len } => {
                 self.rewrite_type(cur_mod, elem_ty, span, new_structs, new_impls)?;
                 self.rewrite_expr(cur_mod, len, new_structs, new_impls, new_fns)
+            }
+            ExprKind::MakeSlice { elem_ty, lens } => {
+                self.rewrite_type(cur_mod, elem_ty, span, new_structs, new_impls)?;
+                lens.iter_mut().try_for_each(|len| self.rewrite_expr(cur_mod, len, new_structs, new_impls, new_fns))
             }
             ExprKind::ArrayLit { elems } => {
                 for e in elems {
@@ -1309,9 +1313,13 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
             *target_ty = subst_type(target_ty, map);
         }
         ExprKind::FieldAccess { base, .. } => subst_expr(base, map),
-        ExprKind::NewArray { elem_ty, len } | ExprKind::MakeSlice { elem_ty, len } => {
+        ExprKind::NewArray { elem_ty, len } => {
             *elem_ty = subst_type(elem_ty, map);
             subst_expr(len, map);
+        }
+        ExprKind::MakeSlice { elem_ty, lens } => {
+            *elem_ty = subst_type(elem_ty, map);
+            lens.iter_mut().for_each(|len| subst_expr(len, map));
         }
         ExprKind::ArrayLit { elems } => {
             for e in elems {
