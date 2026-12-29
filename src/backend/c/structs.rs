@@ -1,0 +1,48 @@
+//! `extern struct` as a C type of its own. The C compiler then passes and
+//! returns the value as the ABI of the target asks, and confirms the layout
+//! QED computed.
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use crate::sema::ir::StructLayout;
+use crate::syntax::ast::Type;
+
+use super::CGen;
+
+#[derive(Default)]
+pub(super) struct CStructs {
+    names: HashMap<String, String>,
+    /// The declarations. A struct follows the structs inside of it.
+    pub text: String,
+}
+
+impl CGen<'_> {
+    pub(super) fn c_struct(&mut self, ty: &Type) -> Option<String> {
+        let layouts: &HashMap<String, StructLayout> = self.layouts;
+        let Type::Struct(Some(module), name) = ty else { return None };
+        let layout = ty.struct_layout(layouts).filter(|l| l.c_align.is_some())?;
+        let key = format!("{module}::{name}");
+        if let Some(name) = self.c_structs.names.get(&key) {
+            return Some(name.clone());
+        }
+        let mut fields = String::new();
+        let mut checks = String::new();
+        for (i, (_, ty, offset)) in layout.fields.iter().enumerate() {
+            let c = match ty {
+                Type::Bool => "u8".to_string(),
+                _ => self.ctype(ty),
+            };
+            write!(fields, " {c} f{i};").unwrap();
+            write!(checks, " && __builtin_offsetof(CS, f{i}) == {offset}").unwrap();
+        }
+        let name = format!("cs{}", self.c_structs.names.len());
+        writeln!(
+            self.c_structs.text,
+            "typedef struct QANY {{{fields} }} {name};\n_Static_assert(sizeof({name}) == {}{}, \"C layout\");",
+            layout.size_bytes,
+            checks.replace("CS", &name),
+        ).unwrap();
+        self.c_structs.names.insert(key, name.clone());
+        Some(name)
+    }
+}

@@ -17,6 +17,7 @@ mod print;
 mod reach;
 mod statics;
 mod stmt;
+mod structs;
 mod value;
 
 use std::collections::{BTreeSet, HashMap};
@@ -41,6 +42,7 @@ struct CGen<'a> {
     extern_decls: String,
     /// Value struct sizes that need a C type.
     agg_sizes: BTreeSet<usize>,
+    c_structs: structs::CStructs,
     slot_types: &'a [Type],
     slot_names: Vec<String>,
     result_slot: Option<usize>,
@@ -63,6 +65,7 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
         externs: HashMap::new(),
         extern_decls: String::new(),
         agg_sizes: BTreeSet::new(),
+        c_structs: structs::CStructs::default(),
         slot_types: &[],
         slot_names: Vec::new(),
         result_slot: None,
@@ -98,6 +101,7 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
         writeln!(c, "typedef struct QANY {{ i64 w[{}]; }} ag{size};", size / 8).unwrap();
     }
     c.push_str(alias::element_types(program, functions.iter().copied().chain(tests)));
+    c.push_str(&g.c_structs.text);
     statics::emit(&program.statics, &mut c);
     c.push_str(&g.extern_decls);
     c.push_str(&protos);
@@ -127,6 +131,9 @@ impl<'a> CGen<'a> {
     }
 
     fn ctype(&mut self, ty: &Type) -> String {
+        if let Some(name) = self.c_struct(ty) {
+            return name;
+        }
         if self.is_agg(ty) {
             let size = ty.size_bytes_with(self.layouts).max(8);
             self.agg_sizes.insert(size);
@@ -137,6 +144,7 @@ impl<'a> CGen<'a> {
             Type::U8 => "u8",
             Type::Narrow(n) => match n {
                 Narrow::I8 => "signed char",
+                Narrow::U8 => "u8",
                 Narrow::I16 => "short",
                 Narrow::U16 => "unsigned short",
                 Narrow::I32 => "int",

@@ -66,9 +66,7 @@ impl CGen<'_> {
             self.line(&format!("{c} {t} = {{{{0}}}};"));
             format!("&{t}")
         } else {
-            let written: BTreeMap<usize, usize> =
-                inits.iter().map(|(at, ty, _)| (*at, ty.size_bytes_with(self.layouts).max(8))).collect();
-            let storage = self.object_storage(size, written.values().sum::<usize>() == size, arena);
+            let storage = self.object_storage(size, self.fills(ty, size, inits), arena);
             self.line(&format!("void *{t} = {storage};"));
             t.clone()
         };
@@ -78,5 +76,20 @@ impl CGen<'_> {
             self.line(&format!("{place} = {};", v.s));
         }
         Val::atom(t)
+    }
+
+    /// Whether storing the fields writes every byte of an object. The rest of a
+    /// word stays free behind a narrow number, and C may read the padding of
+    /// an `extern struct`, so that memory has to be zero.
+    fn fills(&self, ty: &Type, size: usize, inits: &[(usize, Type, TExpr)]) -> bool {
+        let is_c = |ty: &Type| ty.struct_layout(self.layouts).is_some_and(|l| l.c_align.is_some());
+        if is_c(ty) || inits.iter().any(|(_, ty, _)| self.is_agg(ty) && is_c(ty)) {
+            return false;
+        }
+        let written: BTreeMap<usize, usize> = inits.iter().map(|(at, ty, _)| (*at, match ty {
+            Type::U8 | Type::Bool => 8,
+            _ => ty.size_bytes_with(self.layouts),
+        })).collect();
+        written.values().sum::<usize>() == size
     }
 }

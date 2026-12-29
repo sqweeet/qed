@@ -101,8 +101,12 @@ impl<'a> Parser<'a> {
                 TokenKind::Import => imports.push(self.parse_import()?),
                 TokenKind::Const | TokenKind::Let => consts.push(self.parse_const()?),
                 TokenKind::Enum => enums.push(self.parse_enum()?),
-                TokenKind::Struct => structs.push(self.parse_struct()?),
+                TokenKind::Struct => structs.push(self.parse_struct(false)?),
                 TokenKind::Impl => impls.push(self.parse_impl()?),
+                TokenKind::Extern if self.peek_next_kind() == Some(&TokenKind::Struct) => {
+                    self.advance();
+                    structs.push(self.parse_struct(true)?);
+                }
                 TokenKind::Extern => externs.push(self.parse_extern_fn()?),
                 TokenKind::Fn => functions.push(self.parse_function(None)?),
                 TokenKind::Test => tests.push(self.parse_test()?),
@@ -113,7 +117,7 @@ impl<'a> Parser<'a> {
                             "expected 'import', 'const', 'let', 'enum', 'struct', 'impl', 'extern', 'fn', or 'test' at top level",
                         )
                         .with_hint(
-                            "top-level items must start with import, const, let, enum, struct, impl, extern fn, fn, or test",
+                            "top-level items must start with import, const, let, enum, struct, impl, extern fn, extern struct, fn, or test",
                         ));
                 }
             }
@@ -291,7 +295,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_struct(&mut self) -> Result<StructDecl, CompileError> {
+    fn parse_struct(&mut self, is_extern: bool) -> Result<StructDecl, CompileError> {
         let span = self.expect_kind(&TokenKind::Struct, "E0203", "expected 'struct'")?.span;
         let name = self.expect_ident("E0203", "expected struct name")?;
         let type_params = self.parse_type_params()?;
@@ -325,6 +329,7 @@ impl<'a> Parser<'a> {
             name,
             type_params,
             fields,
+            is_extern,
             span,
             used_at: None,
         })
@@ -415,7 +420,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        self.expect_kind(&TokenKind::Fn, "E0204", "expected 'fn' after 'extern'")?;
+        self.expect_kind(&TokenKind::Fn, "E0204", "expected 'fn' or 'struct' after 'extern'")?;
         let name = self.expect_ident("E0204", "expected extern function name")?;
         let (params, variadic) = self.parse_param_list(None, true)?;
         let return_type = if self.eat(&TokenKind::Arrow) {

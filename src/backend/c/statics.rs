@@ -4,6 +4,7 @@ use std::fmt::Write;
 use crate::sema::ir::{Static, StaticValue};
 use crate::syntax::ast::Type;
 
+use super::alias;
 use super::names::{c_string, func_name};
 use super::value::Val;
 use super::CGen;
@@ -19,7 +20,7 @@ pub(super) fn emit(statics: &[Static], out: &mut String) {
                 writeln!(out, "static i64 {name}[] = {{ {values} }};").unwrap();
                 continue;
             }
-            Some(Type::U8) => "u8",
+            Some(elem) => alias::element(elem),
         };
         writeln!(out, "static const {ty} {name}_data[] = {{ {values} }};").unwrap();
         writeln!(out, "static const Sl {name} = {{ (void *){name}_data, {} }};", data.values.len()).unwrap();
@@ -36,6 +37,15 @@ fn value(value: &StaticValue, elem: Option<&Type>) -> String {
                 _ if x.is_infinite() => format!("{sign}__builtin_inf()"),
                 // The shortest text that reads back as the same number.
                 _ => format!("{x:e}"),
+            }
+        }
+        StaticValue::Word(bits) if elem == Some(&Type::F32) => {
+            let x = f32::from_bits(*bits as u32);
+            let sign = if x.is_sign_negative() { "-" } else { "" };
+            match x {
+                _ if x.is_nan() => format!("{sign}__builtin_nanf(\"{:#x}\")", *bits & 0x3f_ffff),
+                _ if x.is_infinite() => format!("{sign}__builtin_inff()"),
+                _ => format!("{x:e}f"),
             }
         }
         // The smallest number has no literal of its own.

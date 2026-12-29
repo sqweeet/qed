@@ -147,6 +147,7 @@ fn check_program(
         line: test.span.line,
     }).collect();
     backend::adapters::add_adapters(&mut checked);
+    backend::clayout::pack_fields(&mut checked);
     Ok((checked, report))
 }
 
@@ -160,6 +161,7 @@ fn emit_asm(
     protect_cfg: &ProtectConfig,
 ) -> Result<(String, VerificationReport), CompileError> {
     let (mut checked, report) = check_program(program, mode, !test_mode, keep_checks, protect_cfg)?;
+    backend::clayout::reject_by_value(&mut checked).map_err(|error| checked.names.fix(error))?;
     opt::optimize_program(&mut checked, opt_cfg);
     backend::widen::widen_numbers(&mut checked);
     protect::apply_protection(&mut checked, protect_cfg);

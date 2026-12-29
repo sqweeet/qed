@@ -1,0 +1,11 @@
+-14 254
+min digit none end seven -5
+(-3, 0.1, 4294967295, Rgb { r: 1, g: 2, b: 3 }) 3 16 16
+[(0, -1), (0, -32768)]
+down -7
+up 7
+2 Rgb { r: 1, g: 2, b: 3 }
+0.05
+no
+Some(0.3) None
+(Rgb { r: 1, g: 2, b: 3 }, true) true

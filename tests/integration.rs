@@ -5418,5 +5418,7 @@ mod c_codegen;
 mod tuples;
 #[path = "integration/narrow.rs"]
 mod narrow;
+#[path = "integration/cstruct.rs"]
+mod cstruct;
 #[path = "integration/given_operands.rs"]
 mod given_operands;

@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* `u64` and `shortest` come from runtime/float.h, which goes in front. */
+/* `u64` and `shortest_double` come from runtime/float.h, which goes in front. */
 
 static int64_t qed_fmt_dot(char *text, int64_t length) {
     const char *point = localeconv()->decimal_point;
@@ -50,7 +50,7 @@ int64_t qed_fmt_number(double value, char *out) {
     }
     if (bits >> 52 == 0x7ff) return w - out + (int64_t)strlen(strcpy(w, "inf"));
     if (bits >> 52 == 0) return qed_fmt_search(value, out);
-    for (u64 d = shortest(bits, &exponent); d; d /= 10) {
+    for (u64 d = shortest_double(value, &exponent); d; d /= 10) {
         if (n || d % 10) digits[19 - n++] = (char)('0' + d % 10);
         else exponent++;
     }

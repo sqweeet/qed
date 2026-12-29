@@ -1,0 +1,147 @@
+//! `extern struct`: the layout of C, checked against the C compiler. The
+//! programs and what they print are in `cstruct/`.
+use super::backend_audit::{check_all, modes};
+use super::narrow::{check_c, lines};
+use super::prover_audit::{proves, verify};
+use super::*;
+
+fn write(dir: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        fs::write(dir.join(name), text).unwrap();
+    }
+}
+
+/// `pointer.txt` starts with `sizeof` and `offsetof` as C sees them.
+#[test]
+fn c_and_qed_share_memory_through_pointers() {
+    check_c("cstruct_pointer", include_str!("cstruct/pointer.qed"), include_str!("cstruct/pointer.c"),
+        &lines(include_str!("cstruct/pointer.txt")));
+}
+
+/// Only the C backend knows how each system passes a struct in registers.
+/// The assembly backends must refuse, not guess.
+#[test]
+fn structs_cross_by_value_with_the_c_backend_only() {
+    let dir = temp_test_dir("cstruct_value");
+    write(&dir, &[
+        ("value.qed", include_str!("cstruct/value.qed")), ("value.c", include_str!("cstruct/value.c")),
+        ("calls.qed", include_str!("cstruct/calls.qed")), ("calls.c", include_str!("cstruct/calls.c")),
+        ("shapes.qed", include_str!("cstruct/shapes.qed")),
+        ("shared.qed", include_str!("cstruct/shared.qed")), ("shared.c", include_str!("cstruct/shared.c")),
+    ]);
+    for (name, expected) in [
+        ("value", include_str!("cstruct/value.txt")),
+        ("calls", include_str!("cstruct/calls.txt")),
+        ("shared", include_str!("cstruct/shared.txt")),
+    ] {
+        let main = format!("{name}.qed");
+        for (mode, mut opts) in modes() {
+            opts.extra_c_files = vec![dir.join(format!("{name}.c"))];
+            if mode.starts_with('c') {
+                assert_eq!(compile_and_run(&dir, &main, opts), (0, lines(expected)), "{name}, {mode}");
+            } else {
+                let out = dir.join("refused");
+                let error = qed::compile_to_binary(&dir.join(&main), &out, &opts).expect_err(mode);
+                assert_eq!(error.code, "E0326", "{name}, {mode}: {error}");
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// In enums, lists, maps, arenas, generic code and variables of a module.
+#[test]
+fn a_c_layout_works_wherever_a_struct_does() {
+    check_all("cstruct_mixed", include_str!("cstruct/mixed.qed"), &lines(include_str!("cstruct/mixed.txt")));
+    check_all("cstruct_variables", include_str!("cstruct/variables.qed"), &lines(include_str!("cstruct/variables.txt")));
+}
+
+#[test]
+fn size_of_counts_the_bytes_of_an_element() {
+    check_all("cstruct_size", "extern struct Rgb { r: u8; g: u8; b: u8; }
+extern struct Pair<T> { a: T; b: u8; }
+struct Slots { a: u8; b: bool; c: Rgb; }
+fn bytes<T>(items: T[]) -> int { return items.len * size_of<T>(); }
+fn main() {
+    println(size_of<Rgb>(), size_of<Pair<i16>>(), size_of<Pair<float>>(), size_of<Slots>(), size_of<int>());
+    println(size_of<u8>(), size_of<f32>(), size_of<*Rgb>(), bytes([1.5]), bytes(make Rgb[5]));
+    prove(size_of<Rgb>() == 3);
+    let n: i32 = size_of<Rgb>();
+    println(n);
+}", "3 4 16 24 8\n1 4 8 8 15\n3\n");
+    // It is not a reserved word.
+    check_all("cstruct_own_size", "fn size_of<T>(x: T) -> int { return 77; }
+fn main() { let n = size_of<u8>(4); let size_of = 3; println(n, size_of < 4); }", "77 true\n");
+}
+
+#[test]
+fn the_prover_knows_the_fields_and_their_ranges() {
+    proves("cstruct_fields", "extern struct Box { v: i32; tag: u8; flag: bool; }
+fn set(b: *Box) ensures b.tag == 4 && b.flag && b.v == 7 { b.tag = 4; b.flag = true; b.v = 7; }
+fn tag(b: *Box) -> int ensures result >= 0 && result <= 255 { return b.tag as int; }
+fn main() { let b = new Box { v: 1, tag: 255, flag: false }; println(tag(b)); set(b); println(b.v); }
+", "255\n7\n");
+    for source in [
+        // C reaches the box through the pointer inside of the struct.
+        "extern struct Box { v: i32; } extern struct Ref { at: *Box; n: int; } extern fn poke(r: Ref) -> void;
+fn f(b: *Box) -> i32 requires b != null ensures result == 1 { b.v = 1; poke(Ref { at: b, n: 1 }); return b.v; }",
+        "extern struct Box { v: i32; } extern struct Ref { at: ptr; } extern fn poke(r: Ref) -> void;
+fn f(b: *Box) -> i32 requires b != null ensures result == 1 { b.v = 1; poke(Ref { at: b }); return b.v; }",
+        "extern struct Box { v: i32; } extern struct Ref { at: *Box; } extern fn poke(r: Ref) -> void;
+let b: *Box = new Box { v: 1 };
+fn f() -> i32 ensures result == 1 { b.v = 1; poke(Ref { at: b }); return b.v; }",
+        "extern struct Rgb { r: u8; g: u8; b: u8; } let c: Rgb = Rgb { r: 1, g: 1, b: 1 };
+fn f(p: *Rgb) -> u8 ensures result == 1 { c.r = 1; p.r = 2; return c.r; }",
+        "extern struct Box { v: bool; }
+fn f(a: *Box, b: *Box) -> bool requires a != null && b != null ensures result { a.v = true; b.v = false; return a.v; }",
+        "extern struct Box { v: u8; }
+fn f(a: *Box) -> bool requires a != null ensures result { let old = a.v; a.v += 1; return a.v > old; }",
+    ] {
+        let error = verify(&format!("{source}\nfn main() {{}}\n"), VerifyMode::Strict).expect_err(source);
+        assert!(["E0401", "E0402"].contains(&error.code), "{source}\n{error}");
+    }
+}
+
+#[test]
+fn memory_behind_a_struct_passed_to_c_stays_tracked() {
+    let error = verify("extern struct Box { v: i32; }
+extern struct Ref { at: *Box; }
+fn main() { let b = new Box { v: 1 }; let r = Ref { at: b }; free(b); println(r.at.v); }
+extern fn free(p: ptr) -> void;", VerifyMode::Hybrid).unwrap_err();
+    assert_eq!(error.code, "E0406", "{error}");
+}
+
+#[test]
+fn types_without_a_c_layout_are_refused() {
+    for (source, part) in [
+        ("extern struct A { }", "no fields"),
+        ("extern struct A { own s: str; }", "cannot own"),
+        ("extern struct A { s: int[]; }", "int[]"),
+        ("enum E { X, Y } extern struct A { e: E; }", "i32"),
+        ("struct O { x: int; } extern struct A { o: O; }", "no C layout"),
+        ("extern struct A { f: fn(int) -> int; }", "no C layout"),
+        ("struct O { x: int; } extern fn f(o: O) -> void;", "'O' by value"),
+        ("struct O { x: int; } extern fn f() -> O;", "'O' by value"),
+        ("extern struct A { a: A; }", "infinite size"),
+    ] {
+        let error = verify(&format!("{source}\nfn main() {{}}\n"), VerifyMode::Hybrid).expect_err(source);
+        assert_eq!(error.code, "E0301", "{source}: {error}");
+        assert!(error.message.contains(part), "{source}: {error}");
+    }
+}
+
+/// `--safe` clears memory before it gives it back, whatever the element size.
+/// The C code replaces `free`, which only glibc allows this simply.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn safe_mode_clears_whole_slices() {
+    let dir = temp_test_dir("cstruct_wiped");
+    write(&dir, &[("main.qed", include_str!("cstruct/wiped.qed")), ("wiped.c", include_str!("cstruct/wiped.c"))]);
+    let opts = BuildOptions {
+        protect: ProtectConfig { enabled: true, seed: Some(7) },
+        extra_c_files: vec![dir.join("wiped.c")],
+        ..Default::default()
+    };
+    assert_eq!(compile_and_run(&dir, "main.qed", opts), (0, "true\ntrue\n".into()));
+    let _ = fs::remove_dir_all(&dir);
+}
