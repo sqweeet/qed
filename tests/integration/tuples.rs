@@ -145,6 +145,21 @@ fn main() {
 }
 
 #[test]
+fn slices_own_their_tuples() {
+    all("tuple_slices", r#"
+struct Holder { own rows: (str, int)[]; }
+fn rows(k: int) -> (str, *Node)[] { return [(f"k{k}", node(k)), (f"l{k}", node(k + 1))]; }
+fn total(a: (str, int)[]) -> int { let t = 0; for (s, i) in a { t += s.len * i; } return t; }
+fn main() {
+    let a = rows(3); println(a[1].0, a[1].1.name); a = rows(4); a[0] = (f"new{1}", node(9)); println(a[0].1.name, a.len);
+    println(total([(f"ab{1}", 2), (f"c{1}", 5)]));
+    let o: Option<(str, int)>[] = [Some((f"a{1}", 1)), None]; o[1] = Some((f"b{2}", 2)); println(o);
+    let h = new Holder { rows: [(f"x{1}", 1)] }; h.rows = [(f"y{1}", 2)]; println(h, h.clone().rows);
+    for k in 0..3 { let b = [((f"x{k}", 1), node(k)), ((f"y{k}", 2), node(k))]; if k == 1 { continue; } println(b[1].0.0); if k == 2 { return; } }
+}"#, "l3 n4\nn9 2\n16\n[Some((\"a1\", 1)), Some((\"b2\", 2))]\nHolder { rows: [(\"y1\", 2)] } [(\"y1\", 2)]\ny0\ny2\n");
+}
+
+#[test]
 fn the_prover_knows_the_members() {
     all("tuple_prover", r#"
 fn order(a: int, b: int) -> (int, int) ensures result.0 >= result.1 { if a > b { return (a, b); } return (b, a); }
