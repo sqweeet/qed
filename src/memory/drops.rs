@@ -8,19 +8,61 @@ use crate::sema::ir::{TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::build::*;
+use super::deep::{Chain, DeepTypes};
 use super::links::{links, Link};
 use super::types::{DropKind, Types};
 
 pub(super) struct DropGlue {
     zeroize: bool,
     names: HashMap<String, String>,
-    pub functions: Vec<TFunction>,
+    functions: Vec<TFunction>,
     copies_strings: bool,
+    deep: DeepTypes,
+    /// Set while the body of a destructor of a deep type is built.
+    chain: Option<Chain>,
 }
 
 impl DropGlue {
     pub fn new(zeroize: bool) -> Self {
-        Self { zeroize, names: HashMap::new(), functions: Vec::new(), copies_strings: false }
+        Self {
+            zeroize,
+            names: HashMap::new(),
+            functions: Vec::new(),
+            copies_strings: false,
+            deep: DeepTypes::default(),
+            chain: None,
+        }
+    }
+
+    pub fn finish(mut self) -> Vec<TFunction> {
+        self.functions.extend(self.deep.drain(self.zeroize));
+        self.functions
+    }
+
+    /// Calls the destructor `name` with the value in `slot`.
+    fn release(&mut self, types: &Types, slots: &Slots, slot: usize, name: &str) -> Vec<TStmt> {
+        let chain = self.chain.filter(|_| self.deep.contains(types, &slots.types[slot]));
+        vec![self.deep.call(name, slots.load(slot, Span::dummy()), chain)]
+    }
+
+    /// Builds the destructor `name` for the type `ty`.
+    fn define(
+        &mut self,
+        types: &Types,
+        name: &str,
+        ty: &Type,
+        body: impl FnOnce(&mut Self, &mut Slots, usize) -> Vec<TStmt>,
+    ) {
+        let mut slots = Slots::default();
+        let object = slots.add("object", ty.clone());
+        let chain = self.deep.contains(types, ty).then(|| self.deep.enter(&mut slots));
+        let outer = std::mem::replace(&mut self.chain, chain);
+        let body = body(self, &mut slots, object);
+        self.chain = outer;
+        match chain {
+            Some(chain) => self.functions.extend(self.deep.functions(name, ty, chain, slots, body)),
+            None => self.functions.push(function(name, 1, Type::Void, slots, body)),
+        }
     }
 
     /// Statements that release the value in `slot`. Null is allowed. The slot
@@ -32,8 +74,7 @@ impl DropGlue {
             Some(DropKind::Ptr { zero_bytes }) => vec![self.free(slot, zero_bytes)],
             Some(DropKind::Slice { .. }) if ty.owned_elements(types.layouts).is_some() => {
                 let name = self.elements_function(types, &ty);
-                let value = slots.load(slot, Span::dummy());
-                vec![TStmt::Expr(call(&name, vec![value], Type::Void, Span::dummy()))]
+                self.release(types, slots, slot, &name)
             }
             Some(DropKind::Slice { elem_size }) => {
                 vec![TStmt::DropSlice { slot, elem_size, zeroize: self.zeroize }]
@@ -41,16 +82,14 @@ impl DropGlue {
             Some(DropKind::DataEnum { key }) => self.drop_payload(types, slots, slot, &key, false),
             Some(DropKind::Inline { key }) => {
                 let name = self.parts_function(types, &key, &ty);
-                let value = slots.load(slot, Span::dummy());
-                vec![TStmt::Expr(call(&name, vec![value], Type::Void, Span::dummy()))]
+                self.release(types, slots, slot, &name)
             }
             Some(DropKind::Struct { key, size_bytes }) => {
                 if !Self::owns_contents(types, &key) {
                     return vec![self.free(slot, Some(size_bytes))];
                 }
                 let name = self.function_for(types, &key, &ty);
-                let value = slots.load(slot, Span::dummy());
-                vec![TStmt::Expr(call(&name, vec![value], Type::Void, Span::dummy()))]
+                self.release(types, slots, slot, &name)
             }
         }
     }
@@ -100,24 +139,24 @@ impl DropGlue {
         };
         self.names.insert(key, name.clone());
         let span = Span::dummy();
-        let mut slots = Slots::default();
-        let slice = slots.add("slice", ty.clone());
-        let index = slots.add("__index", Type::Int);
-        let item = slots.add("__item", elem.clone());
-        let (all, at) = (slots.load(slice, span), slots.load(index, span));
-        let mut body = vec![store(item, slice_element(all.clone(), at.clone(), elem))];
-        body.extend(self.drop_slot(types, &mut slots, item));
-        body.push(store(index, binary(BinOp::Add, at.clone(), int(1, span), Type::Int)));
-        let body = vec![when(
-            not_null(all.clone()),
-            vec![
-                store(index, int(0, span)),
-                repeat(compare(BinOp::Lt, at, slice_len(all)), body),
-                TStmt::DropSlice { slot: slice, elem_size: elem.size_bytes_with(types.layouts), zeroize: self.zeroize },
-            ],
-            None,
-        )];
-        self.functions.push(function(&name, 1, Type::Void, slots, body));
+        self.define(types, &name, ty, |glue, slots, slice| {
+            let index = slots.add("__index", Type::Int);
+            let item = slots.add("__item", elem.clone());
+            let (all, at) = (slots.load(slice, span), slots.load(index, span));
+            let mut body = vec![store(item, slice_element(all.clone(), at.clone(), elem))];
+            body.extend(glue.drop_slot(types, slots, item));
+            body.push(store(index, binary(BinOp::Add, at.clone(), int(1, span), Type::Int)));
+            let elem_size = elem.size_bytes_with(types.layouts);
+            vec![when(
+                not_null(all.clone()),
+                vec![
+                    store(index, int(0, span)),
+                    repeat(compare(BinOp::Lt, at, slice_len(all)), body),
+                    TStmt::DropSlice { slot: slice, elem_size, zeroize: glue.zeroize },
+                ],
+                None,
+            )]
+        });
         name
     }
 
@@ -171,10 +210,7 @@ impl DropGlue {
         let name = format!("_qed_drop_{}", self.names.len());
         // Registered before the body is built: the type may contain itself.
         self.names.insert(key.to_string(), name.clone());
-        let mut slots = Slots::default();
-        let object = slots.add("object", ty.clone());
-        let body = self.struct_body(types, &mut slots, object, key);
-        self.functions.push(function(&name, 1, Type::Void, slots, body));
+        self.define(types, &name, ty, |glue, slots, object| glue.struct_body(types, slots, object, key));
         name
     }
 
@@ -186,12 +222,11 @@ impl DropGlue {
         }
         let name = format!("_qed_drop_parts{}", self.names.len());
         self.names.insert(known, name.clone());
-        let mut slots = Slots::default();
-        let object = slots.add("object", ty.clone());
-        let load = slots.load(object, Span::dummy());
         let owned: Vec<_> = types.layouts[key].owned_fields.iter().collect();
-        let body = self.drop_fields(types, &mut slots, &load, &owned);
-        self.functions.push(function(&name, 1, Type::Void, slots, body));
+        self.define(types, &name, ty, |glue, slots, object| {
+            let load = slots.load(object, Span::dummy());
+            glue.drop_fields(types, slots, &load, &owned)
+        });
         name
     }
 

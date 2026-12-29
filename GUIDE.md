@@ -389,7 +389,7 @@ impl HttpCode {
 let name = find_name(id).unwrap_or("nobody"); // Option and Result
 ```
 
-An enum with memory inside (`str`, slices, pointers) is stored in an `own` field. This is how trees are written; long ones are freed without recursion:
+An enum with memory inside (`str`, slices, pointers) is stored in an `own` field. This is how trees are written; deep ones are freed without a stack overflow, also when the way back to a node leads through other types:
 
 ```qed
 enum Expr { Num(int), Var(str), Add(*Pair) }

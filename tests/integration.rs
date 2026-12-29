@@ -5280,6 +5280,8 @@ mod path;
 
 #[path = "integration/fs.rs"]
 mod fs_tests;
+#[path = "integration/deep_drops.rs"]
+mod deep_drops;
 #[path = "integration/text_blocks.rs"]
 mod text_blocks;
 #[path = "integration/time.rs"]
