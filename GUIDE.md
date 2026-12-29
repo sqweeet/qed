@@ -569,6 +569,21 @@ let first = rows.remove(0);        // `first` owns the row now
 - A variable has to own its struct on every path or on none. `let b = a; if c { b = load(2); }` is an error: use `move a`.
 - A `Vec` or a `Map` itself is not stored by value. Keep it behind a pointer: `own items: *Vec<T>`.
 
+### Copies With `clone()`
+
+`x.clone()` copies a value together with everything it owns: strings, slices, `own` pointers, lists, trees, `Vec`, `Map` and enum payloads. After that the two values have nothing owned in common:
+
+```qed
+let a = rows[0].clone();   // a full copy, `rows` may change or go away
+a.city = "Omsk";
+backup.push(row.clone());
+```
+
+- Plain `*T` and `str` fields are not owned, so the copy refers to the same objects. A `prev` or `parent` pointer of a copied structure still leads into the original.
+- A method `fn clone(self) -> T` of the type itself comes first.
+- An owned pointer to a raw buffer (`own data: *int` from `new int[n]`) does not know its length, so a type with one needs its own `clone` (`E0317`). Use a slice instead.
+- Numbers, `bool` and structs without owned fields are copied by `=` already. `clone()` works on them too, which helps in generic functions.
+
 ### Linked Structures
 
 Owned links need no manual `free`. Dropping the head frees the whole structure, and a list of millions of nodes does not overflow the stack:
@@ -875,7 +890,15 @@ Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqr
 
 ### Hash maps
 
-Keys can be `int`, `u8`, `bool`, `str` and ordinary enums. Float and data-enum keys are rejected (`E0301`). String keys are compared by content.
+Keys can be `int`, `u8`, `bool`, `str`, enums, and structs of these, compared by content:
+
+```qed
+struct Cell { x: int; y: int; }
+let seen: *Map<Cell, str> = new_map();
+seen[Cell { x: 3, y: 4 }] = "start";
+```
+
+A type with its own `equals` also needs `fn hash(self) -> int`, which must return the same number for equal values. A `float`, a slice or a pointer in a key is `E0301`. The map owns its keys: write `m[key.clone()] = v` if you need a key with owned fields again.
 
 ```qed
 import std.map as map;

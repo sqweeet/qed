@@ -83,6 +83,7 @@ src/
 │       ├── matching.rs        # `match`: образцы, полнота, цепочка `if`
 │       ├── range.rs           # `a[start..end]`: копия части среза, `Vec` или строки
 │       ├── show.rs            # Печать struct, enum и контейнеров: функции `__show_*`, которые пишет компилятор
+│       ├── clone.rs, key.rs   # `x.clone()` и хеш ключей `Map`: функции `__clone_*` и `__hash_*`, устроены так же
 │       ├── text.rs            # Методы `str`: функции `std/str`, которые загружаются по требованию
 │       ├── list.rs            # Методы срезов и `Vec`: функции `std/sort`, `std/vec` и `std/str`, развёрнутые под тип элемента
 │       ├── map.rs             # `m[key]` и `for key, value in map`
@@ -222,7 +223,7 @@ src/
 - **Расширение `--safe`:** anti-debug / integrity checks, полиморфная перегенерация ключей.
 - **Расширение стандартной библиотеки (`std/`):** один модуль на тему, тесты в `tests/integration/std_core/`. Каждый модуль обязан проходить `qedc verify --strict` при импорте. Операции на `==` и `<` для `Vec<T>` и `Map<K,V>` пиши свободными generic-функциями: методы generic-структуры инстанцируются все сразу для каждого `T`.
 - **C-части `std/` (`src/backend/*_adapter.c`):** модуль подключает свой файл через `NativeModules` в `src/syntax/loader.rs` и список в `src/backend/embedded.rs`. Код обязан собираться на macOS, Linux и MinGW, без функций libm: программы на Linux линкуются без `-lm`. `std/json_text.qed`, `std/json_parse.qed` и `std/sort_text.qed` — внутренние части `json` и `sort`, их API может меняться.
-- **Интринсики для `std/` (`check_map_intrinsic` в `src/sema/checker/expr.rs`):** `__qed_hash`, `__qed_eq`, `__qed_clone` выбирают операцию по типу; `__qed_offset(p, n) -> ptr` и `__qed_address(p) -> int` дают байтовую арифметику указателей для вызовов libc. Это касты, поэтому бэкенды о них не знают. В пользовательском коде их не используй.
+- **Интринсики для `std/` (`check_map_intrinsic` в `src/sema/checker/expr.rs`, ключи — в `key.rs`):** `__qed_hash`, `__qed_eq`, `__qed_clone` выбирают операцию по типу; `__qed_offset(p, n) -> ptr` и `__qed_address(p) -> int` дают байтовую арифметику указателей для вызовов libc. Это касты, поэтому бэкенды о них не знают. В пользовательском коде их не используй.
 - **Новые теории прувера (`src/prover/`):** нелинейная арифметика, bitvectors.
 
 ---

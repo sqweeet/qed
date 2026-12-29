@@ -1,9 +1,11 @@
 mod expr;
 mod args;
+pub(crate) mod clone;
 pub(crate) mod equal;
 mod foreign;
 mod generic;
 mod index;
+pub(crate) mod key;
 mod list;
 mod lift;
 mod literal;

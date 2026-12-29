@@ -5330,6 +5330,8 @@ mod codegen_stability;
 mod leaks;
 #[path = "integration/prelude.rs"]
 mod prelude;
+#[path = "integration/clones.rs"]
+mod clones;
 #[path = "integration/equality.rs"]
 mod equality;
 #[path = "integration/loops.rs"]
@@ -5360,6 +5362,8 @@ mod enum_methods;
 mod everyday;
 #[path = "integration/default_args.rs"]
 mod default_args;
+#[path = "integration/struct_keys.rs"]
+mod struct_keys;
 #[path = "integration/test_runner.rs"]
 mod test_runner;
 #[path = "integration/vec_index.rs"]

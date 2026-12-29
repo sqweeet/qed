@@ -33,6 +33,18 @@ fn from_slice<T>(items: T[]) -> *Vec<T> {
     return v;
 }
 
+// `v.clone()`: the new Vec owns copies of what the elements own.
+fn clone_vec<T>(v: *Vec<T>) -> *Vec<T> {
+    if v == null {
+        return null;
+    }
+    let out = with_capacity<T>(v.len);
+    for x in v {
+        out.push(x.clone());
+    }
+    return out;
+}
+
 fn extend_slice<T>(v: *Vec<T>, items: T[]) {
     v.reserve(items.len);
     for x in items {

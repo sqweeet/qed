@@ -5,7 +5,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::{Block, FunctionDecl, TestDecl, Type};
 use crate::syntax::loader::{LoadedModule, Program};
 
-use super::checker::{FnChecker, Tables};
+use super::checker::{key::check_keys, FnChecker, Tables};
 use super::ir::*;
 use super::mono;
 
@@ -15,6 +15,10 @@ pub(super) fn check_all_bodies(
     tables: &Tables,
     registry: &HashMap<String, TFuncRef>,
 ) -> Result<(Vec<TFunction>, Vec<TFunction>), CompileError> {
+    // The functions of a map would repeat these errors.
+    if let Some(error) = CompileError::all(check_keys(program, tables)) {
+        return Err(error);
+    }
     let (mut functions, mut tests, mut errors) = (Vec::new(), Vec::new(), Vec::new());
     for module in &program.modules {
         for func in &module.ast.functions {

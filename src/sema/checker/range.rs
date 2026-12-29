@@ -81,6 +81,11 @@ impl FnChecker<'_> {
                     op: AssignOp::Assign,
                     value: match elem {
                         Type::Slice(_) => expr(ExprKind::Range { base: Box::new(value), start: None, end: None }),
+                        // What the elements own is copied too, as it is for strings and rows.
+                        _ if elem.is_owning_struct(self.struct_layouts) => {
+                            let (name, type_args, args) = ("clone".to_string(), Vec::new(), Vec::new());
+                            expr(ExprKind::MethodCall { base: Box::new(value), name, type_args, args })
+                        }
                         _ => value,
                     },
                     span,

@@ -177,7 +177,7 @@ impl<K, V> Map<K, V> {
             release_value<V>(v);
             return i;
         }
-        self.append(__qed_clone(k), v, hash);
+        self.append(k.clone(), v, hash);
         return self.used - 1;
     }
 
@@ -414,6 +414,18 @@ impl<K, V> Map<K, V> {
 fn add<K>(m: *Map<K, int>, k: K, delta: int) {
     let i = m.entry(k, 0);
     m.set_at(i, m.value_at(i) + delta);
+}
+
+// `m.clone()`: the new map owns copies of what the entries own.
+fn clone_map<K, V>(m: *Map<K, V>) -> *Map<K, V> {
+    if m == null {
+        return null;
+    }
+    let out = map_with_capacity<K, V>(m.len);
+    for (let i = m.first(); i >= 0; i = m.next(i)) {
+        out.insert(m.keys[i].clone(), m.vals[i].clone());
+    }
+    return out;
 }
 
 // Copies of all keys in insertion order.

@@ -469,7 +469,7 @@ impl<'a> FnChecker<'a> {
         })
     }
 
-    fn local_helper_call(
+    pub(super) fn local_helper_call(
         &self,
         helper_name: &str,
         args: Vec<TExpr>,
@@ -496,35 +496,6 @@ impl<'a> FnChecker<'a> {
         })
     }
 
-    fn check_supported_key_type(&self, ty: &Type, span: Span) -> Result<(), CompileError> {
-        match ty {
-            Type::Int | Type::U8 | Type::Bool | Type::Str => Ok(()),
-            Type::Enum(key, name) => {
-                if self
-                    .find_enum_def_by_key(key)
-                    .map(|e| e.is_data)
-                    .unwrap_or(false)
-                {
-                    return Err(self
-                        .err(
-                            "E0301",
-                            span,
-                            format!("data enum '{}' cannot be used as a Map/Set key", name),
-                        )
-                        .with_hint("only int, u8, bool, ordinary enums, and str keys are supported"));
-                }
-                Ok(())
-            }
-            other => Err(self
-                .err(
-                    "E0301",
-                    span,
-                    format!("unsupported Map/Set key type '{}'", other),
-                )
-                .with_hint("supported key types: int, u8, bool, str, ordinary enum (float keys are rejected)")),
-        }
-    }
-
     /// Whether a plain copy of the value would be freed a second time.
     pub(super) fn has_one_owner(&self, ty: &Type) -> bool {
         match ty {
@@ -541,61 +512,8 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> Result<TExpr, CompileError> {
         match name {
-            "__qed_hash" => {
-                if args.len() != 1 {
-                    return Err(self.err("E0318", span, "__qed_hash expects 1 argument"));
-                }
-                let ta = self.check_expr(&args[0])?;
-                self.check_supported_key_type(&ta.ty, args[0].span)?;
-                let key_ty = ta.ty.clone();
-                if key_ty == Type::Str {
-                    self.local_helper_call("hash_str_key", vec![ta], Type::Int, span)
-                } else {
-                    let as_int = if key_ty == Type::Int {
-                        ta
-                    } else {
-                        TExpr {
-                            kind: TExprKind::Cast {
-                                expr: Box::new(ta),
-                                from_ty: key_ty,
-                                to_ty: Type::Int,
-                            },
-                            ty: Type::Int,
-                            span,
-                        }
-                    };
-                    self.local_helper_call("hash_int_key", vec![as_int], Type::Int, span)
-                }
-            }
-            "__qed_eq" => {
-                if args.len() != 2 {
-                    return Err(self.err("E0318", span, "__qed_eq expects 2 arguments"));
-                }
-                let a = self.check_expr(&args[0])?;
-                let b = self.check_expr_expected(&args[1], Some(&a.ty))?;
-                self.check_supported_key_type(&a.ty, args[0].span)?;
-                if a.ty != b.ty {
-                    return Err(self.err(
-                        "E0301",
-                        args[1].span,
-                        format!("key equality requires matching types, found '{}' and '{}'", a.ty, b.ty),
-                    ));
-                }
-                if a.ty == Type::Str {
-                    self.local_helper_call("keys_equal_str", vec![a, b], Type::Bool, span)
-                } else {
-                    Ok(TExpr {
-                        kind: TExprKind::Binary {
-                            op: BinOp::Eq,
-                            lhs: Box::new(a),
-                            rhs: Box::new(b),
-                            check_div_zero: false,
-                        },
-                        ty: Type::Bool,
-                        span,
-                    })
-                }
-            }
+            "__qed_hash" => self.check_hash(args, span),
+            "__qed_eq" => self.check_key_equality(args, span),
             "__qed_clone" => {
                 if args.len() != 1 {
                     return Err(self.err("E0318", span, "__qed_clone expects 1 argument"));
@@ -603,6 +521,13 @@ impl<'a> FnChecker<'a> {
                 let a = self.check_expr(&args[0])?;
                 match &a.ty {
                     Type::Str => self.local_helper_call("clone_str_val", vec![a], Type::Str, span),
+                    // A new container gets values of its own.
+                    ty if self.has_one_owner(ty)
+                        && !matches!(ty, Type::Pointer(_) | Type::Slice(_))
+                        && self.lookup_var("self").is_none() =>
+                    {
+                        Ok(self.check_clone(&a, span)?.unwrap_or(a))
+                    }
                     // A method returns the element itself, and the memory pass
                     // checks that this borrow ends before its container
                     // changes. A function that fills a second container with
@@ -1288,6 +1213,11 @@ impl<'a> FnChecker<'a> {
         // 2. Struct method call: `receiver.method(args...)` -> `__impl_Struct__method(receiver, args...)`
         let mut tbase = self.check_expr(base)?;
         self.reach_in_place(&mut tbase)?;
+        if name == "clone" && args.is_empty() {
+            if let Some(copy) = self.check_clone(&tbase, span)? {
+                return Ok(copy);
+            }
+        }
         if tbase.ty == Type::Str {
             return self.check_text_method(tbase, name, args, span);
         }

@@ -77,7 +77,7 @@ impl Analyzer<'_> {
             );
         }
         let hint = if gone.always {
-            format!("use '{name}' before line {line}, or pass a copy there")
+            format!("use '{name}' before line {line}, or pass a copy there: `{name}.clone()`")
         } else {
             format!("assign a new value to '{name}' after line {line}, or leave the block right after moving it")
         };
@@ -297,7 +297,7 @@ impl Analyzer<'_> {
             _ if matches!(source.ty, Type::Slice(_)) => {
                 "add `[..]` to copy the row, or write `move` before it to leave an empty one there".to_string()
             }
-            _ => "take the value out of its owner first, or make a copy".to_string(),
+            _ => "take the value out of its owner first, or make a copy with `.clone()`".to_string(),
         };
         self.error("E0406", span, format!("{place} is borrowed from {owner} and cannot be given to {target}"), hint)
     }

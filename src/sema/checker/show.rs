@@ -40,7 +40,7 @@ impl FnChecker<'_> {
         let Some(sig) = self.sigs[module].get(&name) else {
             let body = self.show_body(&value.ty);
             let text = format!("fn {name}(value: int, depth: int) -> str {{ {body} }}");
-            self.generics.written.borrow_mut().insert((module, name), Written { ty: source, typed: 1, text });
+            self.generics.written.borrow_mut().insert((module, name), Written { ty: source, typed: 1, returns: false, text });
             return Ok(TExpr { kind: TExprKind::StrLit(String::new()), ty: Type::Str, span });
         };
         let expr = |kind| Expr { kind, span };

@@ -162,6 +162,9 @@ pub struct StructDecl {
     pub type_params: Vec<String>,
     pub fields: Vec<StructField>,
     pub span: Span,
+    /// The place of the program that made this instance of a generic struct:
+    /// a module and a position in it.
+    pub used_at: Option<(usize, Span)>,
 }
 
 #[derive(Debug, Clone)]

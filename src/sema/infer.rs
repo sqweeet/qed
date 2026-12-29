@@ -21,12 +21,14 @@ pub(crate) struct Place {
     pub start: usize,
 }
 
-/// A function that the compiler writes for a type, see `checker/show.rs` and
-/// `checker/equal.rs`.
+/// A function that the compiler writes for a type, see `checker/show.rs`,
+/// `checker/{equal,clone,key}.rs`.
 pub(crate) struct Written {
     pub ty: Type,
     /// So many of the first parameters have the type `ty` instead.
     pub typed: usize,
+    /// It returns a value of the type `ty` too.
+    pub returns: bool,
     pub text: String,
 }
 

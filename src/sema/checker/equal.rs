@@ -33,7 +33,7 @@ impl FnChecker<'_> {
             Some(sig) => call(sig, vec![a, b], span),
             None => {
                 let text = format!("fn {name}(a: int, b: int) -> bool {{ {} }}", self.same_body(&ty));
-                self.generics.written.borrow_mut().insert((module, name), Written { ty: source, typed: 2, text });
+                self.generics.written.borrow_mut().insert((module, name), Written { ty: source, typed: 2, returns: false, text });
                 TExpr { kind: TExprKind::BoolLit(true), ty: Type::Bool, span }
             }
         };

@@ -212,7 +212,7 @@ impl Analyzer<'_> {
             "E0406",
             span,
             format!("{place} is only a copy of a struct with another owner, so it cannot be given to {target}"),
-            "take the struct out of its place with `move`, or build a new one".to_string(),
+            "take the struct out of its place with `move`, or give a full copy of it with `.clone()`".to_string(),
         )
     }
 

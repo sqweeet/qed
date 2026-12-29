@@ -70,6 +70,9 @@ impl Monomorphizer {
             for param in &mut ast.functions[0].params[..new.typed] {
                 param.ty = new.ty.clone();
             }
+            if new.returns {
+                ast.functions[0].return_type = new.ty.clone();
+            }
             program.modules[module].ast.functions.append(&mut ast.functions);
         }
         self.inferred = requests.iter().map(|r| (r.place.clone(), r.args.clone())).collect();
@@ -554,6 +557,7 @@ impl Monomorphizer {
             let mut concrete = tmpl.clone();
             concrete.name = mangled.clone();
             concrete.type_params.clear();
+            concrete.used_at = Some((caller_mod, span));
             for f in &mut concrete.fields {
                 f.is_buffer = matches!(&f.ty, Type::Pointer(elem)
                     if matches!(&**elem, Type::Struct(None, name) if subst.contains_key(name)));

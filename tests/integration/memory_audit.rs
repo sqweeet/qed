@@ -46,7 +46,7 @@ mod values;
 
 /// Compiles and runs a program, checks its output, and that it frees all of
 /// its memory exactly once.
-fn runs(name: &str, source: &str, expected: &str) {
+pub(super) fn runs(name: &str, source: &str, expected: &str) {
     for optimize in [true, false] {
         let mut opts = BuildOptions::default();
         opts.opt.enabled = optimize;
@@ -72,7 +72,7 @@ fn runs_with(name: &str, source: &str, expected: &str, opts: BuildOptions) {
 
 /// The program must be rejected with this code and with a message that has
 /// all of `parts`, and the error must come with a hint.
-fn rejected(name: &str, source: &str, code: &str, parts: &[&str]) {
+pub(super) fn rejected(name: &str, source: &str, code: &str, parts: &[&str]) {
     let dir = TestDir(temp_test_dir(&format!("audit_{name}")));
     let entry = dir.0.join("main.qed");
     fs::write(&entry, source).unwrap();

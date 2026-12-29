@@ -6,11 +6,14 @@ use crate::diagnostics::CompileError;
 use crate::syntax::ast::{Type, FN_VALUE};
 use crate::syntax::loader::Program;
 
+use super::checker::clone::CLONE;
 use super::checker::equal::SAME;
+use super::checker::key::HASH;
 use super::checker::show::SHOW;
 
-/// The functions that print or compare structs and enums, see `checker/show.rs`.
-const WRITTEN: [(&str, &str); 2] = [(SHOW, "<print>"), (SAME, "<compare>")];
+/// The functions that print, compare, copy or hash values, see `checker/show.rs`.
+const WRITTEN: [(&str, &str); 4] =
+    [(SHOW, "<print>"), (SAME, "<compare>"), (CLONE, "<clone>"), (HASH, "<hash>")];
 
 /// Did the compiler write the function with this shown name?
 pub(crate) fn is_written(name: &str) -> bool {

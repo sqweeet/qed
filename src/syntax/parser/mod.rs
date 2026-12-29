@@ -321,6 +321,7 @@ impl<'a> Parser<'a> {
             type_params,
             fields,
             span,
+            used_at: None,
         })
     }
 
