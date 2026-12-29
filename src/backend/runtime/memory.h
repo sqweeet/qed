@@ -14,6 +14,12 @@ static inline void *qed_calloc(u64 n, u64 size) {
     if (!QLIKELY(p != 0)) qed_die("RUNTIME CONTRACT VIOLATION: allocation failed\n");
     return p;
 }
+/* Storage that the caller fills completely. */
+static inline void *qed_malloc(u64 size) {
+    void *p = malloc(size);
+    if (!QLIKELY(p != 0)) qed_die("RUNTIME CONTRACT VIOLATION: allocation failed\n");
+    return p;
+}
 
 /* Bump arena: { prev, cursor, capacity } header, then zeroed payload. */
 typedef struct Arena { struct Arena *prev; i64 cur, cap; } Arena;

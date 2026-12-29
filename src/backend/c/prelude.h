@@ -39,7 +39,7 @@ static __attribute__((noinline)) void *qed_join(void **slot, i64 k, const char *
         total += (u64)n[i];
         if ((i64)total < 0) qed_die("RUNTIME CONTRACT VIOLATION: allocation size overflow\n");
     }
-    char *r = slot ? qed_arena_alloc(slot, total) : qed_calloc(1, total), *w = r;
+    char *r = slot ? qed_arena_alloc(slot, total) : qed_malloc(total), *w = r;
     for (i64 i = 0; i < k; i++) { if (n[i]) memcpy(w, p[i], n[i]); w += n[i]; }
     *w = 0;
     return r;

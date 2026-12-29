@@ -15,6 +15,7 @@ typedef void *QANY mptr;
 
 int printf(const char *, ...);
 void *calloc(qsize, qsize);
+void *malloc(qsize);
 void free(void *);
 void *memcpy(void *, const void *, qsize);
 qsize strlen(const char *);

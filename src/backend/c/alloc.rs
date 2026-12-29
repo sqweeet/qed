@@ -1,4 +1,6 @@
 //! Heap and arena values: arrays, slices, structs and built strings.
+use std::collections::BTreeMap;
+
 use crate::sema::ir::TExpr;
 use crate::syntax::ast::Type;
 
@@ -29,14 +31,16 @@ impl CGen<'_> {
 
     pub(super) fn slice(&mut self, data: String, len: String, arena: Option<usize>) -> Val {
         let t = self.temp();
-        let header = self.object_storage(16, arena);
+        let header = self.object_storage(16, true, arena);
         self.line(&format!("Sl *{t} = {header};"));
         self.line(&format!("{t}->p = {data}; {t}->n = {len};"));
         Val { parts: Some((data, len)), ..Val::atom(t) }
     }
 
-    fn object_storage(&self, size: usize, arena: Option<usize>) -> String {
+    /// Memory for one object: zeroed unless every byte is about to be written.
+    fn object_storage(&self, size: usize, filled: bool, arena: Option<usize>) -> String {
         match arena {
+            None if filled => format!("qed_malloc({size})"),
             Some(s) => format!("qed_arena_alloc(&{}, {size})", self.slot_names[s]),
             None => format!("qed_calloc(1, {size})"),
         }
@@ -62,7 +66,9 @@ impl CGen<'_> {
             self.line(&format!("{c} {t} = {{{{0}}}};"));
             format!("&{t}")
         } else {
-            let storage = self.object_storage(size, arena);
+            let written: BTreeMap<usize, usize> =
+                inits.iter().map(|(at, ty, _)| (*at, ty.size_bytes_with(self.layouts).max(8))).collect();
+            let storage = self.object_storage(size, written.values().sum::<usize>() == size, arena);
             self.line(&format!("void *{t} = {storage};"));
             t.clone()
         };
