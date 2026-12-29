@@ -16,6 +16,7 @@ use super::{Analyzer, Res};
 pub(super) enum Taker<'t> {
     Field,
     Element,
+    Slice,
     Payload,
     Argument(&'t str),
 }
@@ -24,7 +25,7 @@ impl Taker<'_> {
     pub fn name(&self) -> String {
         match self {
             Taker::Field => "an owned field".to_string(),
-            Taker::Element => "an owned buffer".to_string(),
+            Taker::Element | Taker::Slice => "an owned buffer".to_string(),
             Taker::Payload => "an owned value".to_string(),
             Taker::Argument(callee) => format!("'{callee}', which takes ownership"),
         }
@@ -92,6 +93,10 @@ impl Analyzer<'_> {
         }
         if !self.ctx.types.has_drop(&ty) {
             return Ok(res);
+        }
+        if matches!(taker, Taker::Slice) && !res.val.is_nothing() && self.ctx.types.is_text_enum(&ty) {
+            let expr = self.ctx.glue.borrow_mut().copy_enum(self.ctx.types, res.expr);
+            return Ok(Res { expr, val: Val::owned() });
         }
         if res.val.literal {
             return Err(self.constant_take_error(span));

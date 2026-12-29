@@ -5348,6 +5348,8 @@ mod statics;
 mod threads;
 #[path = "integration/rows.rs"]
 mod rows;
+#[path = "integration/enum_rows.rs"]
+mod enum_rows;
 #[path = "integration/show.rs"]
 mod show;
 #[path = "integration/ranges.rs"]

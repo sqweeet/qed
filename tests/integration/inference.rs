@@ -107,3 +107,31 @@ test "t" { zzz(); }
     // The second one in `b` may only follow from the first.
     assert!(err.more.iter().all(|e| !e.message.contains("also_nope")), "{err}");
 }
+
+/// The compiler used to make two types of `Option<Item>`, one for the written
+/// type and one for the inferred one.
+#[test]
+fn an_inferred_enum_argument_gives_the_written_type() {
+    backend_audit::check_all(
+        "inferred_enum",
+        r#"
+import std.option { Option };
+import std.map { Map, new_map };
+enum Item { Nil, Text(str) }
+enum Kind { A, B }
+fn show(o: Option<Item>, k: Option<Kind>) { println(o, k); }
+fn main() {
+    let list: Option<Item>[] = [Option.None];
+    let x = Option.Some(Item.Text(f"a{1}"));
+    list[0] = x;
+    let deep = Option.Some(Option.Some(Item.Nil));
+    let same: Option<Option<Item>> = deep;
+    let map: *Map<Kind, int> = new_map();
+    map.insert(Kind.B, 2);
+    show(list[0], Option.Some(Kind.B));
+    println(same, map);
+}
+"#,
+        "Some(Text(\"a1\")) Some(B)\nSome(Some(Nil)) {B: 2}\n",
+    );
+}
