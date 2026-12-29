@@ -260,6 +260,25 @@ fn an_object_moved_into_a_plain_field_keeps_its_borrows() {
 }
 
 #[test]
+fn a_handle_in_a_plain_field_is_not_taken_for_a_node() {
+    // The tabs are plain nodes, and each term keeps a `ptr` to the album.
+    good(
+        "handle_beside_nodes",
+        r#"struct Album { n: int; }
+         struct Term { rows: int; target: ptr; }
+         struct Tab { id: int; own term: *Term; next: *Tab; }
+         struct App { album: *Album; first: *Tab; }
+         fn free_tab(own t: *Tab) { }
+         impl App {
+             fn open(self, id: int) { let t = new Tab { id: id, term: new Term { rows: 2, target: null }, next: null }; t.term.target = self.album as ptr; t.next = self.first; self.first = t; }
+         }
+         fn step(a: *App) { a.open(1); a.open(2); let t = a.first; a.first = null; while t != null { let next = t.next; print(t.id, ""); free_tab(t); t = next; } println(a.first == null); }
+         fn main() { let s = new Album { n: 7 }; let a = new App { album: s, first: null }; step(a); println(s.n); }"#,
+        "2 1 true\n7\n",
+    );
+}
+
+#[test]
 fn nodes_may_be_taken_one_after_another() {
     let list = "struct N { v: int; own next: *N; prev: *N; }
          struct L { own head: *N; tail: *N; }

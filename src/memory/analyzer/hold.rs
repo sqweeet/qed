@@ -6,7 +6,7 @@
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::Type;
 
-use super::super::types::{ANY, UNKNOWN};
+use super::super::types::UNKNOWN;
 use super::super::value::{may_match, Held, Loan, Reach, Root, Val, BEYOND};
 use super::place::field_in;
 use super::Analyzer;
@@ -237,5 +237,5 @@ impl Analyzer<'_> {
 /// caller knows. They count as pointers read from this parameter.
 pub(super) fn from_caller(param: usize) -> Held {
     let loan = Loan::new(Root::Param(param), Reach::Via, UNKNOWN, None);
-    Held { offset: None, ty: ANY, loan: Some(loan), dead: None }
+    Held { offset: None, ty: UNKNOWN, loan: Some(loan), dead: None }
 }

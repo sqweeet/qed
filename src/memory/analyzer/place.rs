@@ -240,7 +240,7 @@ impl Analyzer<'_> {
             _ => false,
         };
         for entry in held.iter().filter(|h| !left_out(h)) {
-            if may_match(entry.offset, offset) && self.related(entry.ty, id) {
+            if may_match(entry.offset, offset) && self.readable(entry.ty, id) {
                 known = true;
                 if let Some(mut loan) = entry.loan {
                     if loan.root == Root::Holder {
@@ -257,6 +257,16 @@ impl Analyzer<'_> {
             }
         }
         known
+    }
+
+    /// Can a field of type `stored` be read as `read`? A `ptr` field is only
+    /// read as `ptr`, while the types of a caller's fields may be unknown.
+    fn readable(&self, stored: TyId, read: TyId) -> bool {
+        match stored {
+            UNKNOWN => true,
+            ANY => read == ANY || self.ctx.types.pointers_in(read).contains(&ANY),
+            _ => self.related(stored, read),
+        }
     }
 
     /// Can a value stored as one type be read as the other? Structs stored by
