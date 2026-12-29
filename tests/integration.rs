@@ -5398,5 +5398,7 @@ mod terminal_images;
 
 #[path = "integration/backend_audit.rs"]
 mod backend_audit;
+#[path = "integration/interfaces.rs"]
+mod interfaces;
 #[path = "integration/tuples.rs"]
 mod tuples;

@@ -119,6 +119,10 @@ impl<'a> FnChecker<'a> {
                         )
                         .with_hint("use `match` to inspect a data-carrying enum variant"));
                 }
+                if tinner.ty == resolved && resolved.is_pointer_like() {
+                    // Such a cast has a meaning of its own, see `dynamic.rs`.
+                    return Ok(tinner);
+                }
                 let valid = tinner.ty == resolved
                     || (tinner.ty.is_numeric() && resolved.is_numeric())
                     || (tinner.ty == Type::Bool && resolved.is_integer())
@@ -255,7 +259,7 @@ impl<'a> FnChecker<'a> {
         }
         if let Some(expected_ty @ Type::Enum(key, _)) = expected {
             if let Some(edef) = self.find_enum_def_by_key(key).cloned() {
-                if edef.is_data {
+                if edef.is_data && !edef.is_interface {
                     if let Some((ename, variant, args, shape_span)) =
                         self.data_enum_ctor_shape(expr, &edef)?
                     {
@@ -293,6 +297,7 @@ impl<'a> FnChecker<'a> {
         };
         if let Some(want) = expected {
             self.fit_literal(&mut value, want)?;
+            value = self.to_interface(value, want);
         }
         Ok(value)
     }
@@ -345,7 +350,8 @@ impl<'a> FnChecker<'a> {
         expected: &EnumDef,
     ) -> Result<Option<String>, CompileError> {
         match &base.kind {
-            ExprKind::Var(ident) if self.lookup_var(ident).is_none() => Ok(Some(ident.clone())),
+            // The compiler matches on an interface, where a parameter may have its name.
+            ExprKind::Var(ident) if self.lookup_var(ident).is_none() || expected.is_interface => Ok(Some(ident.clone())),
             ExprKind::FieldAccess { base: module, field } => {
                 let ExprKind::Var(alias) = &module.kind else { return Ok(None) };
                 if self.lookup_var(alias).is_some() {
@@ -389,6 +395,9 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> Result<TExpr, CompileError> {
         let Some(idx) = edef.variants.iter().position(|(n, _)| n == variant) else {
+            if edef.is_interface {
+                return Err(self.no_variants_error(edef, span));
+            }
             let avail: Vec<&str> = edef.variants.iter().map(|(n, _)| n.as_str()).collect();
             return Err(self.err(
                 "E0313",
@@ -680,6 +689,7 @@ impl<'a> FnChecker<'a> {
             if ta.ty == Type::Null {
                 ta.ty = expected.clone();
             }
+            self.lend_to_interface(&mut ta);
             targs.push(ta);
         }
         Ok(TExpr {
@@ -837,6 +847,13 @@ impl<'a> FnChecker<'a> {
         let want = compares.then(|| tlhs.ty.clone());
         let mut trhs = self.check_expr_expected(rhs, want.as_ref())?;
         self.fit_operands(&mut tlhs, &mut trhs)?;
+        if is_equality {
+            // `circle == shape` as well as `shape == circle`.
+            tlhs = self.to_interface(tlhs, &trhs.ty);
+            self.lend_to_interface(&mut tlhs);
+            self.lend_to_interface(&mut trhs);
+        }
+        let compares = is_equality && self.compares_content(&tlhs.ty);
         if compares && tlhs.ty == trhs.ty {
             return Ok(self.same(op, tlhs, trhs, span));
         }
@@ -1227,12 +1244,12 @@ impl<'a> FnChecker<'a> {
                         .unwrap_or(self.module.id);
                     (mid, sname.clone())
                 }
-                _ => {
-                    return Err(self.err(
-                        "E0317",
-                        span,
-                        format!("type '{}' has no method '{}'", tbase.ty, name),
-                    ));
+                object => {
+                    let error = self.err("E0317", span, format!("type '{}' has no method '{}'", tbase.ty, name));
+                    return Err(match self.interface_of(object) {
+                        Some(def) => error.with_hint(format!("write the type without '*': `{}`", def.display_name)),
+                        None => error,
+                    });
                 }
             },
             Type::Struct(Some(m_str), sname) => {
@@ -1284,7 +1301,10 @@ impl<'a> FnChecker<'a> {
             return Err(self.err(
                 "E0317",
                 span,
-                format!("struct '{}' has no method '{}'", struct_name, name),
+                match self.interface_of(&tbase.ty) {
+                    Some(def) => format!("interface '{}' has no method '{name}'", def.display_name),
+                    None => format!("struct '{}' has no method '{}'", struct_name, name),
+                },
             ));
         };
 

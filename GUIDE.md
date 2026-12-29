@@ -456,6 +456,36 @@ let v = pick_second<int>(10, 99);
 - Types are always written in full: `*Vec<int>`, `Pair<int, float>`.
 - Generics are monomorphized at compile time with zero runtime overhead.
 
+### Interfaces
+
+An interface is a set of methods. A struct or an enum gets it with `impl ... for`:
+
+```qed
+interface Shape {
+    fn area(self, scale: int) -> int requires scale > 0 ensures result >= 0;
+    fn name(self) -> str;
+}
+struct Circle { own tag: str; r: int; }
+impl Shape for Circle {
+    fn area(self, scale: int) -> int { if self.r < 0 { return 0; } return self.r; }
+    fn name(self) -> str { return self.tag; }
+}
+
+fn twice<T: Shape>(s: T) -> int { return s.area(2); }    // compiled for each type, a direct call
+fn show(s: Shape) { println(s.name(), s.area(1)); }      // one function, the object decides
+let shapes = new_vec<Shape>();                           // objects of different types
+shapes.push(new Circle { tag: "c", r: 1 });
+```
+
+- Every method has `self` or `own self`, ends with `;` and has no body, no default arguments and no type parameters. An interface has no type parameters either (`E0233`). `interface` is still an ordinary name elsewhere.
+- **Implementing:** the block stands in the module of the type; the interface may come from another one: `impl shapes.Shape for Circle`. Parameter names may differ, but their types, `own` and the result have to be the same. Missing, extra and different methods are `E0326`. A method that the type already has in a plain `impl` counts, so two interfaces can share one. `int`, `str`, slices and other built-in types cannot have interfaces.
+- **Bounds:** `fn f<T: Shape + Named>(x: T)`, also on structs and enums. They are checked where the type arguments are known (`E0326`). As with every generic function, the body is checked for each type it is used with, so a method outside of the bound is found only then. In a bound a generic type works too: `impl<T> Shape for Box<T> { ... }`.
+- **`Self`** is the type that has the interface: `fn before(self, other: *Self) -> bool;`. Such an interface can only be a bound (`E0327`).
+- **Values:** `Shape` is a type for variables, parameters, fields, `Vec<Shape>`, `Shape[]`, `Map<str, Shape>`, `Option<Shape>` and tuples. `let s: Shape = circle;`, a field, an element and an `own` parameter take the object; dropping the value drops the object. An ordinary parameter borrows it: after `show(circle)` you still have `circle`. If the function keeps the value, declare the parameter `own`. A field of this type is always `own`.
+- A value is never `null` or empty, use `Option<Shape>`. It is written without `*`. Printing shows the object, `clone()` copies it, `==` tells if both are the same object (enums compare their content). There is no way back to the concrete type: declare a method for what you need.
+- **How it works:** a value of an interface is not a pointer with a table of methods, as in Go. The compiler makes an enum of all types in the program that have the interface (16 bytes: a number and the object), and a call selects the method by the number. So the prover and the memory checks see every call. The costs: all types have to be known at compile time, and **a generic type works only through a bound**: `let s: Shape = new Box<int> { ... };` is `E0301`. Put it into a plain struct that has the interface. An enum that has an interface cannot hold a value of the same interface directly, only in a struct behind a pointer.
+- **Contracts:** each implementation is checked against `requires` and `ensures` of the interface, and gets them as its own. It may add an `ensures`, but not a `requires` (`E0326`). Whoever calls through `Shape` knows only the contract of the interface. It can use the parameters, `result`, literals and operators, but not `self`, constants or calls (`E0327`).
+
 ---
 
 ## 7. Strings & Format Strings
@@ -591,7 +621,7 @@ struct Holder {
 - **A `ptr` that comes from C code is a handle.** The compiler does not know what it points to and does not check its lifetime. A `ptr` cast from a QED value is followed like that value.
 - **Strings are copied when an owner needs one:** a literal or a borrowed string stored in an `own str` field, an `own` parameter, an enum payload or an element of `str[]` becomes a new owned string, so a literal is never passed to `free`. Use `move` to hand over a string without the copy. Slices and `*T` are never copied silently: storing a borrowed one where ownership is needed is `E0406`.
 - **`str[]` owns its strings and `T[][]` its rows.** Storing a new element frees the old one. A row is never copied behind your back: `rows[0] = r;` moves `r`, `rows[0] = r[..];` stores a copy, and `move rows[0]` takes the row out and leaves an empty one there. To swap two rows write `let t = move g[0]; g[0] = move g[1]; g[1] = t;`. Other slices of pointers (`make *T[n]`, `[a, b]`) only refer to their elements.
-- **A slice owns the enums in it** if a payload has memory of its own: a string, a slice, a struct with owning fields, or such an enum again. So `Option<str>[]` and `Result<Row, str>[]` free their payloads, a new element frees the old one, and `move items[0]` leaves the empty variant there. An enum whose payloads hold nothing but strings is copied where a string would be: `items[1] = items[0];`. Any other borrowed enum needs `items[1] = items[0].clone();`, else it is `E0406`. If the only memory behind an enum are plain pointers (`Option<*Node>[]`), the slice just refers to them, as a slice of pointers does.
+- **A slice owns the enums in it** if a payload has memory of its own: a string, a slice, a struct with owning fields, or such an enum again. So `Option<str>[]` and `Result<Row, str>[]` free their payloads, a new element frees the old one, and `move items[0]` leaves the empty variant there. An enum whose payloads hold nothing but strings is copied where a string would be: `items[1] = items[0];`. Any other borrowed enum needs `items[1] = items[0].clone();`, else it is `E0406`. If the only memory behind an enum are plain pointers (`Option<*Node>[]`), the slice just refers to them, as a slice of pointers does. A slice of an interface always owns its objects.
 - **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. Mark the field `own`, or keep the owner somewhere else.
 
 ### Structs That Own Memory, Stored by Value
@@ -1184,7 +1214,7 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | Range | Category | Key Codes |
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
-| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
-| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at |
+| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0233` wrong declaration of an interface; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
+| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at; `E0326` a type does not have an interface, or a method does not fit it; `E0327` an interface used as something it is not, or a contract in it that names more than the parameters |
 | `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |

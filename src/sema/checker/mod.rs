@@ -1,3 +1,4 @@
+mod dynamic;
 mod expr;
 mod args;
 pub(crate) mod clone;
@@ -161,7 +162,7 @@ impl<'a> FnChecker<'a> {
             (Type::Pointer(_), Type::Ptr) => {
                 Some(format!("cast raw pointer explicitly with `as {}`", expected))
             }
-            _ => None,
+            _ => self.interface_hint(expected, actual),
         }
     }
 

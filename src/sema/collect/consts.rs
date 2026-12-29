@@ -81,6 +81,7 @@ pub(crate) fn collect_consts(
                 live_elems: None,
                 is_copyable: true,
                 is_data_enum: false,
+                is_interface: false,
                 enum_variants: Vec::new(),
                 map_drop: None,
             });

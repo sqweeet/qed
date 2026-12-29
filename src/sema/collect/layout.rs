@@ -120,6 +120,7 @@ impl Pending<'_> {
             live_elems: None,
             is_copyable: true,
             is_data_enum: self.data_enum.is_some(),
+            is_interface: self.data_enum.is_some_and(|def| def.is_interface),
             enum_variants: Vec::new(),
             map_drop: None,
         };

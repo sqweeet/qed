@@ -7,6 +7,7 @@ use crate::syntax::loader::Program;
 use crate::syntax::parser::Parser;
 
 use super::infer::{Generics, Method, Place};
+use super::interface::Interfaces;
 use super::names::Names;
 
 // Bound both depth and breadth. A recursive template can grow its arguments
@@ -29,6 +30,7 @@ pub(crate) struct Monomorphizer {
     function: String,
     round: usize,
     impl_templates: HashMap<(usize, String), Vec<ImplDecl>>,
+    interfaces: Interfaces,
     instantiated_structs: HashSet<(usize, String)>,
     instantiated_enums: HashSet<(usize, String)>,
     pending_enums: Vec<(usize, EnumDecl)>,
@@ -46,7 +48,8 @@ pub(crate) fn test_name(index: usize) -> String {
 impl Monomorphizer {
     /// Expands the program as far as its own type arguments go.
     pub fn expand(program: &mut Program) -> Result<Self, CompileError> {
-        let mut mono = Self::new(program)?;
+        let interfaces = Interfaces::lower(program)?;
+        let mut mono = Self { interfaces, ..Self::new(program)? };
         mono.run(program)?;
         lower_concrete_impls(program);
         Ok(mono)
@@ -213,6 +216,7 @@ impl Monomorphizer {
             function: String::new(),
             round: 0,
             impl_templates,
+            interfaces: Interfaces::default(),
             instantiated_structs: HashSet::new(),
             instantiated_enums: HashSet::new(),
             pending_enums: Vec::new(),
@@ -226,6 +230,57 @@ impl Monomorphizer {
     fn err(&self, mod_id: usize, code: &'static str, span: Span, msg: impl Into<String>) -> CompileError {
         let (file, src) = &self.mod_meta[mod_id];
         CompileError::with_span(code, file, src, span, msg)
+    }
+
+    /// The type arguments have the interfaces that the declaration asks for.
+    fn check_bounds(
+        &self,
+        module: usize,
+        bounds: &[Bound],
+        params: &[String],
+        args: &[Type],
+        caller: usize,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        for bound in bounds {
+            let at = params.iter().position(|p| *p == bound.param).expect("the parser saw the parameter");
+            let wanted = &bound.interface;
+            let target = self.resolve_target_mod_for_symbol(
+                module, &wanted.module, &wanted.name, self.interfaces.is_known(module, &wanted.name), wanted.span,
+            )?;
+            if !self.interfaces.is_known(target, &wanted.name) {
+                let message = format!("unknown interface '{}'", wanted.name);
+                return Err(self.err(module, "E0307", wanted.span, message)
+                    .with_hint("a bound names an interface: `fn total<T: Shape>(shape: T)`"));
+            }
+            let Some(owner) = self.declared_type(&args[at]) else {
+                let message = format!("'{}' cannot have the interface '{}'", self.names.shown(&args[at]), wanted.name);
+                return Err(self.err(caller, "E0326", span, message)
+                    .with_hint("only structs and enums have interfaces: put the value into one"));
+            };
+            if !self.interfaces.has(&owner, &(target, wanted.name.clone())) {
+                let message = format!("'{}' does not have the interface '{}'", owner.1, wanted.name);
+                return Err(self.err(caller, "E0326", span, message)
+                    .with_hint(format!("write `impl {} for {} {{ ... }}` next to the type", wanted.name, owner.1)));
+            }
+        }
+        Ok(())
+    }
+
+    /// The module and the name in the declaration of a struct or an enum.
+    fn declared_type(&self, ty: &Type) -> Option<(usize, String)> {
+        let owner = match ty.pointee() {
+            Type::Struct(Some(alias), name) => (alias.strip_prefix("__m")?.parse().ok()?, name.clone()),
+            Type::Enum(key, _) => {
+                let (module, name) = key.strip_prefix('m')?.split_once("::")?;
+                (module.parse().ok()?, name.to_string())
+            }
+            _ => return None,
+        };
+        Some(match self.generics.instances.get(&owner) {
+            Some((template, _)) => (owner.0, template.clone()),
+            None => owner,
+        })
     }
 
     fn check_growth(&self, module: usize, span: Span, name: &str, symbol: &str) -> Result<(), CompileError> {
@@ -470,6 +525,7 @@ impl Monomorphizer {
             self.rewrite_type(caller_mod, &mut ca, span, new_structs, new_impls)?;
             resolved_targs.push(ca);
         }
+        self.check_bounds(target_mod, &tmpl.bounds, &tmpl.type_params, &resolved_targs, caller_mod, span)?;
         let mangled = mangle_name(name, &resolved_targs);
         if self
             .instantiated_enums
@@ -542,6 +598,7 @@ impl Monomorphizer {
             self.rewrite_type(caller_mod, &mut ca, span, new_structs, new_impls)?;
             resolved_targs.push(ca);
         }
+        self.check_bounds(target_mod, &tmpl.bounds, &tmpl.type_params, &resolved_targs, caller_mod, span)?;
 
         let mangled = mangle_name(name, &resolved_targs);
         if self
@@ -647,6 +704,7 @@ impl Monomorphizer {
             self.rewrite_type(caller_mod, &mut ca, span, new_structs, new_impls)?;
             resolved_targs.push(ca);
         }
+        self.check_bounds(target_mod, &tmpl.bounds, &tmpl.type_params, &resolved_targs, caller_mod, span)?;
 
         let mangled = mangle_name(name, &resolved_targs);
         if self.generics.expanded.insert((target_mod, mangled.clone())) {

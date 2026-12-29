@@ -91,6 +91,8 @@ impl FnChecker<'_> {
         }
         for ((variant, _), payload) in def.variants.iter().zip(&def.payloads) {
             let arm = match payload {
+                // An interface shows its object.
+                Some(_) if def.is_interface => format!("{name}.{variant}(x) => {{ return f\"{{x:?}}\"; }} "),
                 Some(_) => format!("{name}.{variant}(x) => {{ return f\"{variant}({{x:?}})\"; }} "),
                 None => format!("{name}.{variant} => {{ return \"{variant}\"; }} "),
             };

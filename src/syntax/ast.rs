@@ -118,6 +118,7 @@ pub struct ModuleAst {
     pub imports: Vec<ImportDecl>,
     pub consts: Vec<ConstDecl>,
     pub enums: Vec<EnumDecl>,
+    pub interfaces: Vec<InterfaceDecl>,
     pub structs: Vec<StructDecl>,
     pub impls: Vec<ImplDecl>,
     pub externs: Vec<ExternFnDecl>,
@@ -144,6 +145,34 @@ pub struct ConstDecl {
     pub span: Span,
 }
 
+/// The type that has the interface, inside of the interface.
+pub const SELF_TYPE: &str = "Self";
+
+/// `interface Shape { fn area(self) -> float; }`. The bodies are empty.
+#[derive(Debug, Clone)]
+pub struct InterfaceDecl {
+    pub name: String,
+    pub methods: Vec<FunctionDecl>,
+    pub span: Span,
+    /// No value can have the interface as its type: some method uses `Self`.
+    pub bound_only: bool,
+}
+
+/// `shapes.Shape` in `impl shapes.Shape for Circle` and in `<T: shapes.Shape>`.
+#[derive(Debug, Clone)]
+pub struct InterfaceRef {
+    pub module: Option<String>,
+    pub name: String,
+    pub span: Span,
+}
+
+/// `T: Shape` in a list of type parameters.
+#[derive(Debug, Clone)]
+pub struct Bound {
+    pub param: String,
+    pub interface: InterfaceRef,
+}
+
 #[derive(Debug, Clone)]
 pub struct EnumVariant {
     pub name: String,
@@ -157,6 +186,9 @@ pub struct EnumDecl {
     pub name: String,
     pub display_name: Option<String>,
     pub type_params: Vec<String>,
+    pub bounds: Vec<Bound>,
+    /// The values of an interface: one variant for each type that has it.
+    pub is_interface: bool,
     pub variants: Vec<EnumVariant>,
     pub span: Span,
 }
@@ -176,6 +208,7 @@ pub struct StructField {
 pub struct StructDecl {
     pub name: String,
     pub type_params: Vec<String>,
+    pub bounds: Vec<Bound>,
     pub fields: Vec<StructField>,
     pub span: Span,
     /// The place of the program that made this instance of a generic struct:
@@ -185,6 +218,8 @@ pub struct StructDecl {
 
 #[derive(Debug, Clone)]
 pub struct ImplDecl {
+    /// `impl Shape for Circle`.
+    pub interface: Option<InterfaceRef>,
     pub type_params: Vec<String>,
     pub struct_name: String,
     pub struct_type_args: Vec<Type>,
@@ -226,6 +261,7 @@ pub struct ExternFnDecl {
 pub struct FunctionDecl {
     pub name: String,
     pub type_params: Vec<String>,
+    pub bounds: Vec<Bound>,
     pub params: Vec<Param>,
     pub return_type: Type,
     pub requires: Vec<ContractClause>,
