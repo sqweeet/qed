@@ -65,6 +65,11 @@ impl Analyzer<'_> {
         }
         if let Root::Param(index) = root {
             self.state.replaced.insert((index, offset));
+            for ((param, _), fresh) in &mut self.state.dropped {
+                if *param == index {
+                    fresh.insert(offset);
+                }
+            }
         }
     }
 

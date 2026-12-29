@@ -7,7 +7,7 @@ use crate::diagnostics::CompileError;
 use crate::sema::ir::TExpr;
 use crate::syntax::ast::Type;
 
-use super::super::state::{Ending, Except, Fate};
+use super::super::state::{add_drop, Ending, Except, Fate};
 use super::super::summary::{param_of, Exit, Summary};
 use super::super::types::{ANY, UNKNOWN};
 use super::super::value::{Cause, Held, Loan, Owns, Reach, Release, Root, Val, BEYOND};
@@ -30,6 +30,7 @@ impl Analyzer<'_> {
         let span = whole.span;
         let tracked = self.ctx.types.tracks(&whole.ty);
         let Some(summary) = summary else {
+            self.state.empty.clear();
             // An `extern` function: nothing is known about its result.
             let id = self.fresh_id();
             return Ok(if tracked { Val { id, ..Val::raw() } } else { Val::none() });
@@ -61,6 +62,7 @@ impl Analyzer<'_> {
         for (at, types, except) in releases {
             self.release_at(at, &types, Cause::Changed, span, except);
         }
+        self.call_fields(summary, &args.vals, span);
         for (object, entry) in stores {
             self.hold_seen(&object, entry, &|target, own| target.outside(own), span)?;
         }
@@ -269,6 +271,9 @@ impl Analyzer<'_> {
             }
         }
         self.summary.leave(&exit);
+        for ((param, field), fresh) in &self.state.dropped {
+            add_drop(&mut self.summary.params[*param].drops, *field, fresh);
+        }
     }
 
     fn note_kept(&mut self, index: usize, entry: Held, exit: &mut Exit) {

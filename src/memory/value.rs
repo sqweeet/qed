@@ -202,6 +202,8 @@ pub(super) struct Val {
     pub dead: Option<Rc<Dead>>,
     /// Equal nonzero ids mean the same pointer.
     pub id: u32,
+    /// This is all that an `own` field held before a `move a.b`.
+    pub taken: Option<(Root, usize)>,
 }
 
 impl Val {
@@ -219,6 +221,7 @@ impl Val {
             gone: None,
             dead: None,
             id: 0,
+            taken: None,
         }
     }
 
@@ -308,6 +311,7 @@ impl Val {
             },
             dead: self.dead.clone().or_else(|| other.dead.clone()),
             id: if self.id == other.id { self.id } else { 0 },
+            taken: self.taken.filter(|_| self.taken == other.taken),
         };
         for loan in &other.loans {
             out.add_loan(*loan);

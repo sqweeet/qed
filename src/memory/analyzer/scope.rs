@@ -129,6 +129,7 @@ impl<'a> Analyzer<'a> {
         let dead = Rc::new(Dead { owner: self.root_name(root), cause, span });
         self.end_loans(&RootGone(root), &dead, Except::default());
         self.unroot(root);
+        self.forget_fields(root);
     }
 
     pub(super) fn unroot(&mut self, root: Root) {
@@ -152,6 +153,7 @@ impl<'a> Analyzer<'a> {
 
     /// Frees what `slot` owns.
     pub(super) fn drop_owner(&mut self, slot: usize, out: &mut Vec<TStmt>) {
+        self.taken_gone(slot, Cause::LeftScope, Span::dummy());
         if self.state.slot(slot).owns == Owns::No {
             let types = self.ctx.types;
             let code = self.ctx.glue.borrow_mut().drop_text(types, &mut self.slots, slot);

@@ -188,6 +188,7 @@ impl Analyzer<'_> {
         }
         let TExprKind::FieldLoad { base, offset, field_ty } = &place.kind else { return Ok(res) };
         let holder = direct_local(base);
+        let source_object = (**base).clone();
         let shared = self.in_arena(base)?;
         let object = self.reusable((**base).clone(), out);
         let (offset, field_ty) = (*offset, field_ty.clone());
@@ -211,8 +212,10 @@ impl Analyzer<'_> {
             Some(slot) => Except { slot: Some(slot), id: self.state.slot(slot).id },
             None => Except::default(),
         };
+        let object = self.peek(&source_object)?;
+        let whole = self.note_taken(&object, offset);
         self.release(&res.val, None, &types, Cause::Taken, span, except);
-        let mut val = Val { id: self.fresh_id(), ..Val::owned() };
+        let mut val = Val { id: self.fresh_id(), taken: whole, ..Val::owned() };
         held.into_iter().for_each(|entry| val.hold(entry));
         Ok(Res { expr, val })
     }

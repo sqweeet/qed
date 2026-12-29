@@ -191,3 +191,60 @@ fn main() { let l = new List { head: null }; push(l); }"),
         &["contract"],
     );
 }
+
+#[test]
+fn pointers_into_a_freed_chain_end() {
+    let queue = r#"
+struct Item { own name: str; own next: *Item; peer: *Item; }
+struct Queue { own head: *Item; tail: *Item; }
+fn item(n: int) -> *Item { return new Item { name: f"i{n}", next: null, peer: null }; }
+impl Queue {
+    fn put(self, n: int) {
+        let i = item(n);
+        if self.head == null { self.head = i; self.tail = self.head; } else { self.tail.next = i; self.tail = self.tail.next; }
+    }
+    fn take(self) -> *Item {
+        if self.head == null { return null; }
+        let i = move self.head;
+        self.head = move i.next;
+        if self.head == null { self.tail = null; }
+        return i;
+    }
+    fn forget(self) { if self.head == null { return; } self.head = null; }
+    fn eat(self) { let all = move self.head; if all != null { println(all.name); } }
+    fn clear(self) { if self.head == null { return; } self.head = null; self.tail = null; }
+}
+fn queue(n: int) -> *Queue { let q = new Queue { head: null, tail: null }; for i in 0..n { q.put(i); } return q; }
+"#;
+    let dangling = ["points to freed memory"];
+    for (name, body) in [
+        ("head_set_to_null", "q.head = null;"),
+        ("head_replaced", "q.head = item(7);"),
+        ("head_freed", "free(q.head);"),
+        ("head_moved_and_dropped", "{ let all = move q.head; }"),
+        ("head_moved_and_freed", "let all = move q.head; free(all);"),
+        ("in_a_method", "q.forget();"),
+        ("moved_in_a_method", "q.eat();"),
+    ] {
+        let source = format!("{queue}fn main() {{ let q = queue(3); {body} println(q.tail.name); }}");
+        rejected(name, &source, "E0406", &dangling);
+    }
+    runs(
+        "tail_follows_the_chain",
+        &format!(
+            r#"{queue}fn main() {{
+             let q = queue(4);
+             for i in 0..3 {{ let i = q.take(); print(i.name, ""); }}
+             println(q.tail.name);
+             q.clear(); q.put(8); println(q.tail.name, q.head.name);
+             q.take(); println(q.tail == null); q.put(9); println(q.tail.name);
+         }}"#
+        ),
+        "i0 i1 i2 i3\ni8 i8\ntrue\ni9\n",
+    );
+    runs(
+        "chain_moves_back",
+        &format!("{queue}fn main() {{ let q = queue(3); let all = move q.head; q.head = all; println(q.tail.name); q.head = move q.head.next; println(q.tail.name); }}"),
+        "i2\ni2\n",
+    );
+}

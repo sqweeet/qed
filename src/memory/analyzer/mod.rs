@@ -12,6 +12,7 @@ mod diag;
 mod diag_free;
 mod effects;
 mod expr;
+mod fields;
 mod free;
 mod hold;
 mod loops;

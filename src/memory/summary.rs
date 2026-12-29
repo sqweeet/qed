@@ -1,11 +1,12 @@
 //! What a call does to its arguments, and the analysis order that makes every
 //! callee known before its callers.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::sema::ir::{CheckedProgram, TExprKind, TFunction};
 use crate::syntax::ast::Type;
 
+use super::state::add_drop;
 use super::types::{add_types, TyId};
 use super::value::{Clash, Held, Loan, Owns, Release, Val};
 use super::walk::each_expr_in;
@@ -21,6 +22,11 @@ pub(super) struct ParamEffect {
     pub consumes: bool,
     /// Owned contents that may be released.
     pub releases: BTreeSet<Part>,
+    /// `own` fields whose whole chain of nodes may be freed, with the plain
+    /// fields that surely have a new value then.
+    pub drops: BTreeMap<usize, BTreeSet<usize>>,
+    /// `own` fields that may lose some nodes of their chain to another owner.
+    pub splits: BTreeSet<usize>,
     /// The same for objects reached through plain pointers stored in it. The
     /// field is the plain one.
     pub releases_via: BTreeSet<Part>,
@@ -95,6 +101,8 @@ impl Summary {
             mine.leaks |= theirs.leaks;
             mine.fills |= theirs.fills;
             mine.releases.extend(&theirs.releases);
+            theirs.drops.iter().for_each(|(field, fresh)| add_drop(&mut mine.drops, *field, fresh));
+            mine.splits.extend(&theirs.splits);
             mine.releases_via.extend(&theirs.releases_via);
             add_types(&mut mine.changes, &theirs.changes);
         }

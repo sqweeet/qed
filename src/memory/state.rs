@@ -1,6 +1,6 @@
 //! The abstract state at one program point.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 use super::value::{Dead, Held, Loan, Owns, Root, Val};
@@ -20,7 +20,17 @@ pub(super) struct State {
     pub replaced: BTreeSet<(usize, usize)>,
     /// Releases of parameter memory so far: numbers of `Analyzer::doubts`.
     pub released: BTreeSet<u16>,
+    /// `own` fields that hold null.
+    pub empty: BTreeSet<Field>,
+    /// `own` fields that lost some nodes of their chain to another owner.
+    pub split: BTreeSet<Field>,
+    /// Chains of a parameter that some path freed: (parameter, field), with
+    /// the plain fields that got a new value on each of these paths.
+    pub dropped: BTreeMap<(usize, usize), BTreeSet<usize>>,
 }
+
+/// An `own` field of the object that a root surely points to.
+pub(super) type Field = (Root, usize);
 
 /// Which borrowers survive when contents of an object are released.
 #[derive(Debug, Clone, Copy, Default)]
@@ -39,6 +49,9 @@ impl State {
             params: vec![none; params],
             replaced: BTreeSet::new(),
             released: BTreeSet::new(),
+            empty: BTreeSet::new(),
+            split: BTreeSet::new(),
+            dropped: BTreeMap::new(),
         }
     }
 
@@ -158,6 +171,9 @@ impl State {
         }
         self.replaced.retain(|field| other.replaced.contains(field));
         self.released.extend(&other.released);
+        self.empty.retain(|field| other.empty.contains(field));
+        self.split.extend(&other.split);
+        other.dropped.iter().for_each(|(field, fresh)| add_drop(&mut self.dropped, *field, fresh));
     }
 }
 
@@ -183,7 +199,17 @@ pub(super) trait Ending {
     fn loan(&self, loan: &Loan) -> Fate;
 
     /// The same for a borrow stored in the object at `place`.
-    fn entry(&self, place: Root, loan: &Loan) -> Fate;
+    fn entry(&self, place: Root, held: &Held) -> Fate;
+}
+
+/// Fields that are fresh on one path only do not count.
+pub(super) fn add_drop<K: Ord>(
+    drops: &mut BTreeMap<K, BTreeSet<usize>>,
+    field: K,
+    fresh: &BTreeSet<usize>,
+) {
+    let known = drops.entry(field).or_insert_with(|| fresh.clone());
+    known.retain(|at| fresh.contains(at));
 }
 
 /// Applies `ending` to the loans of `val` and to the borrows it holds.
@@ -195,7 +221,7 @@ pub(super) fn end_loans_of(
     spare: bool,
 ) {
     let own = !spare && val.loans.iter().any(|l| ending.loan(l) != Fate::Keep);
-    let changes = |h: &Held| h.loan.is_some_and(|l| ending.entry(place, &l) != Fate::Keep);
+    let changes = |h: &Held| ending.entry(place, h) != Fate::Keep;
     let held = val.held.iter().any(changes);
     if !own && !held {
         return;
@@ -220,8 +246,7 @@ pub(super) fn end_loans_of(
     }
     if held {
         for entry in std::mem::take(&mut val.held) {
-            let fate = entry.loan.map_or(Fate::Keep, |l| ending.entry(place, &l));
-            match fate {
+            match ending.entry(place, &entry) {
                 Fate::Keep => val.hold(entry),
                 Fate::End => val.hold(Held { loan: None, dead: Some(dead.clone()), ..entry }),
                 Fate::Doubt(doubt) => {

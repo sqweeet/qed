@@ -124,8 +124,11 @@ impl<'a> Analyzer<'a> {
         else_body: Option<&'a [TStmt]>,
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
+        let (if_so, if_not) = (self.null_fields(cond, true), self.null_fields(cond, false));
         let cond = self.condition(cond, out)?;
-        let before = self.state.clone();
+        let mut before = self.state.clone();
+        before.empty.extend(if_not);
+        self.state.empty.extend(if_so);
         let then_out = self.block(then_body)?;
         let after_then = std::mem::replace(&mut self.state, before);
         let else_out = match else_body {
@@ -209,6 +212,7 @@ impl<'a> Analyzer<'a> {
             val.id = self.fresh_id();
         }
         val.gone = None;
+        self.forget_fields(Root::Slot(slot));
         self.state.set(slot, val);
         Ok(())
     }

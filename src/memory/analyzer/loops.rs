@@ -122,6 +122,9 @@ impl<'a> Analyzer<'a> {
             None => None,
         };
         let mut after = self.state.clone();
+        if let Some(cond) = parts.cond {
+            after.empty.extend(self.null_fields(cond, false));
+        }
         if cond.as_ref().is_none_or(|c| matches!(c.kind, TExprKind::BoolLit(true))) {
             after.live = false;
         }

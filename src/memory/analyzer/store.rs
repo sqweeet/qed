@@ -86,8 +86,13 @@ impl Analyzer<'_> {
         }
         out.push(store_field(target.clone(), offset, new));
 
-        let except = Except { slot: direct_local(&target), id: object.id };
-        self.release(&object, Some(offset), &types.released_with(ty), Cause::Changed, span, except);
+        let released = types.released_with(ty);
+        if self.overwrite(&object, offset, given.val.is_nothing(), span) {
+            let except = Except { slot: direct_local(&target), id: object.id };
+            self.release(&object, Some(offset), &released, Cause::Changed, span, except);
+        } else {
+            object.loans.iter().for_each(|l| self.note_release(&l.part(Some(offset), l.ty), &released));
+        }
         if let Some(root) = self.exact_root(&object) {
             self.replace_field(root, offset);
         }

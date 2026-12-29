@@ -7,7 +7,7 @@ use crate::syntax::ast::Type;
 
 use super::super::state::{Ending, Except, Fate};
 use super::super::types::{TyId, Types, ANY};
-use super::super::value::{may_match, Cause, Clash, Dead, Loan, Reach, Release, Root, Val};
+use super::super::value::{may_match, Cause, Clash, Dead, Held, Loan, Reach, Release, Root, Val};
 use super::Analyzer;
 
 /// Memory of some types is released. `at` tells where it was: owned by the
@@ -47,7 +47,8 @@ impl Ending for Released<'_> {
         }
     }
 
-    fn entry(&self, place: Root, loan: &Loan) -> Fate {
+    fn entry(&self, place: Root, held: &Held) -> Fate {
+        let Some(loan) = &held.loan else { return Fate::Keep };
         match loan.root {
             Root::Holder if place == self.at.root && self.nodes.contains(&loan.ty) => Fate::Keep,
             Root::Holder => self.loan(&Loan { root: place, ..*loan }),
@@ -65,8 +66,8 @@ impl Ending for RootGone {
     }
 
     /// Borrows of the holder itself go where the holder goes.
-    fn entry(&self, _: Root, loan: &Loan) -> Fate {
-        self.loan(loan)
+    fn entry(&self, _: Root, held: &Held) -> Fate {
+        held.loan.map_or(Fate::Keep, |loan| self.loan(&loan))
     }
 }
 
@@ -168,12 +169,10 @@ impl Analyzer<'_> {
         if types.is_empty() {
             return;
         }
+        self.note_release(&at, types);
         let mut doubt = 0;
         if let Root::Param(param) = at.root {
             let via = !at.reach.is_tied();
-            let effect = &mut self.summary.params[param];
-            let parts = if via { &mut effect.releases_via } else { &mut effect.releases };
-            parts.extend(types.iter().map(|ty| (at.field, *ty)));
             doubt = self.doubt_of(Release { param, via, field: at.field });
             self.state.released.insert(doubt);
         }
@@ -181,6 +180,15 @@ impl Analyzer<'_> {
         let nodes = self.trusted_nodes(&at);
         let released = Released { at, types, doubt, nodes, table: self.ctx.types };
         self.end_loans(&released, &dead, except);
+    }
+
+    /// Tells the callers that this memory may get released or replaced.
+    pub(super) fn note_release(&mut self, at: &Loan, types: &[TyId]) {
+        if let Root::Param(param) = at.root {
+            let effect = &mut self.summary.params[param];
+            let parts = if at.reach.is_tied() { &mut effect.releases } else { &mut effect.releases_via };
+            parts.extend(types.iter().map(|ty| (at.field, *ty)));
+        }
     }
 
     pub(super) fn trusted_nodes(&self, at: &Loan) -> Vec<TyId> {

@@ -1,5 +1,7 @@
 //! `free(x)`: what may be freed by hand, and what the variables hold then.
 
+use std::collections::BTreeSet;
+
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
@@ -95,6 +97,7 @@ impl Analyzer<'_> {
         if let Some(&hidden) = self.hidden.get(&slot) {
             out.push(self.clear_slot(hidden, span));
         }
+        self.taken_gone(slot, Cause::Freed, span);
         self.end_root(slot, Cause::Freed, span);
         let gone = Gone { freed: true, span, always: true };
         self.state.set(slot, Val { gone: Some(gone), ..Val::none() });
@@ -122,7 +125,11 @@ impl Analyzer<'_> {
         res: Res,
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
+        let place = self.owned_place(target);
         let taken = self.take_field(target, res, out)?;
+        if let Some(field) = place {
+            self.chain_gone(field, &BTreeSet::new(), Cause::Freed, target.span);
+        }
         self.drop_loaded(&taken.expr, out);
         Ok(())
     }
