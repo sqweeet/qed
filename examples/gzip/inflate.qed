@@ -1,0 +1,232 @@
+// Reads DEFLATE data (RFC 1951).
+import huffman { Decoder, new_decoder, FAST_BITS, MAX_BITS };
+
+enum InflateError { Truncated, BadBlock, BadCode, BadDistance, BadLength }
+
+const LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+                     35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+                      3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const DISTANCE_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+                       257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+const DISTANCE_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+                        7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+// Code lengths of a dynamic block come in this order.
+const LENGTH_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+const END_OF_BLOCK = 256;
+
+struct Reader {
+    data: u8[];          // moved in, and moved out again by the caller
+    pos: int;
+    bits: int;           // the next bits, lowest first
+    count: int;
+    out: u8[];
+    len: int;
+}
+
+fn new_reader(own data: u8[], start: int) -> *Reader {
+    return new Reader { data: data, pos: start, bits: 0, count: 0, out: make u8[65536], len: 0 };
+}
+
+impl Reader {
+    // Zeros follow the end of the data. `take` notices when they are used.
+    fn fill(self) {
+        while self.count <= 48 {
+            if self.pos < self.data.len { self.bits |= self.data[self.pos] as int << self.count; }
+            self.pos += 1;
+            self.count += 8;
+        }
+    }
+
+    // At most 16 bits.
+    fn take(self, n: int) -> int {
+        if self.count < n { self.fill(); }
+        let value = self.bits & ((1 << n) - 1);
+        self.bits >>= n;
+        self.count -= n;
+        return value;
+    }
+
+    // Were more bits used than there are?
+    fn overrun(self) -> bool { return self.pos - self.count / 8 > self.data.len; }
+
+    // Give whole bytes back and drop the rest of the current one.
+    fn align(self) {
+        self.pos -= self.count / 8;
+        self.bits = 0;
+        self.count = 0;
+    }
+
+    fn symbol(self, d: *Decoder) -> int {
+        if self.count < MAX_BITS { self.fill(); }
+        let entry = d.fast[self.bits & ((1 << FAST_BITS) - 1)];
+        if entry != 0 {
+            self.bits >>= entry & 15;
+            self.count -= entry & 15;
+            return entry >> 4;
+        }
+        // Longer codes: compare with the first code of every length.
+        let code = 0;
+        let first = 0;
+        let index = 0;
+        let bits = self.bits;
+        for width in 1..=MAX_BITS {
+            code |= bits & 1;
+            bits >>= 1;
+            let n = d.counts[width];
+            if code - n < first {
+                self.bits = bits;
+                self.count -= width;
+                return d.symbols[index + code - first];
+            }
+            index += n;
+            first = (first + n) << 1;
+            code <<= 1;
+        }
+        return -1;
+    }
+
+    fn reserve(self, extra: int) {
+        if self.out.len - self.len >= extra { return; }
+        let size = self.out.len * 2;
+        if size < self.len + extra { size = self.len + extra; }
+        let bigger = make u8[size];
+        for i in 0..self.len { bigger[i] = self.out[i]; }
+        self.out = bigger;
+    }
+
+    fn stored(self) -> Result<void, InflateError> {
+        self.align();
+        if self.pos + 4 > self.data.len { return Err(InflateError.Truncated); }
+        let n = self.take(16);
+        if self.take(16) != n ^ 0xFFFF { return Err(InflateError.BadLength); }
+        self.align();
+        if self.pos + n > self.data.len { return Err(InflateError.Truncated); }
+        self.reserve(n);
+        for i in 0..n { self.out[self.len + i] = self.data[self.pos + i]; }
+        self.len += n;
+        self.pos += n;
+        return Ok;
+    }
+
+    fn compressed(self, literals: *Decoder, distances: *Decoder) -> Result<void, InflateError> {
+        loop {
+            let s = self.symbol(literals);
+            if s < 0 { return Err(InflateError.BadCode); }
+            if s < END_OF_BLOCK {
+                if self.len == self.out.len {
+                    // Behind the end of the data, zeros could go on forever.
+                    if self.overrun() { return Err(InflateError.Truncated); }
+                    self.reserve(1);
+                }
+                self.out[self.len] = s as u8;
+                self.len += 1;
+                continue;
+            }
+            if self.overrun() { return Err(InflateError.Truncated); }
+            if s == END_OF_BLOCK { return Ok; }
+            if s > 285 { return Err(InflateError.BadCode); }
+            let length = LENGTH_BASE[s - 257] + self.take(LENGTH_EXTRA[s - 257]);
+            let d = self.symbol(distances);
+            if d < 0 || d > 29 { return Err(InflateError.BadCode); }
+            let distance = DISTANCE_BASE[d] + self.take(DISTANCE_EXTRA[d]);
+            if distance > self.len { return Err(InflateError.BadDistance); }
+            self.reserve(length);
+            let out = self.out;
+            let at = self.len;
+            // The two parts may overlap: then the bytes repeat.
+            for i in at..at + length { out[i] = out[i - distance]; }
+            self.len = at + length;
+        }
+    }
+
+    fn dynamic(self) -> Result<void, InflateError> {
+        let n_literals = self.take(5) + 257;
+        let n_distances = self.take(5) + 1;
+        let n_codes = self.take(4) + 4;
+        if n_literals > 286 || n_distances > 30 { return Err(InflateError.BadBlock); }
+        let short = make int[19];
+        for i in 0..n_codes { short[LENGTH_ORDER[i]] = self.take(3); }
+        let Some(reader) = new_decoder(short) else { return Err(InflateError.BadCode); };
+        let lengths = make int[n_literals + n_distances];
+        let i = 0;
+        while i < lengths.len {
+            let s = self.symbol(reader);
+            if s < 0 { return Err(InflateError.BadCode); }
+            if s < 16 {
+                lengths[i] = s;
+                i += 1;
+                continue;
+            }
+            let value = 0;
+            let times = 0;
+            match s {
+                16 => {
+                    if i == 0 { return Err(InflateError.BadCode); }
+                    value = lengths[i - 1];
+                    times = 3 + self.take(2);
+                }
+                17 => { times = 3 + self.take(3); }
+                _ => { times = 11 + self.take(7); }
+            }
+            if i + times > lengths.len { return Err(InflateError.BadLength); }
+            for k in 0..times { lengths[i + k] = value; }
+            i += times;
+        }
+        if lengths[END_OF_BLOCK] == 0 { return Err(InflateError.BadCode); }
+        let Some(literals) = new_decoder(lengths[..n_literals]) else { return Err(InflateError.BadCode); };
+        let Some(distances) = new_decoder(lengths[n_literals..]) else { return Err(InflateError.BadCode); };
+        return self.compressed(literals, distances);
+    }
+
+    fn fixed(self) -> Result<void, InflateError> {
+        let lengths = make int[288];
+        for i in 0..288 {
+            lengths[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 };
+        }
+        let distances = make int[32];
+        for i in 0..32 { distances[i] = 5; }
+        let Some(a) = new_decoder(lengths) else { return Err(InflateError.BadCode); };
+        let Some(b) = new_decoder(distances) else { return Err(InflateError.BadCode); };
+        return self.compressed(a, b);
+    }
+
+    // Read all blocks. Afterwards `pos` is the byte behind the data.
+    fn run(self) -> Result<void, InflateError> {
+        loop {
+            let last = self.take(1);
+            match self.take(2) {
+                0 => { self.stored()?; }
+                1 => { self.fixed()?; }
+                2 => { self.dynamic()?; }
+                _ => { return Err(InflateError.BadBlock); }
+            }
+            if self.overrun() { return Err(InflateError.Truncated); }
+            if last == 1 { break; }
+        }
+        self.align();
+        return Ok;
+    }
+}
+
+fn inflate(data: u8[], start: int = 0) -> Result<u8[], InflateError> {
+    let r = new_reader(data[..], start);
+    r.run()?;
+    return Ok(r.out[..r.len]);
+}
+
+test "a fixed block" {
+    // zlib.compressobj(wbits=-15) on "hello hello hello hello\n"
+    let packed: u8[] = [0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0x40, 0x27, 0xb9, 0x00];
+    match inflate(packed) {
+        Ok(out) => assert(out == "hello hello hello hello\n".bytes(), "text"),
+        Err(e) => assert(false, "valid data"),
+    }
+    for cut in 0..packed.len { assert(inflate(packed[..cut]).is_err(), "cut data is refused"); }
+}
+
+test "bad data" {
+    assert(inflate([7]).is_err(), "block type 3");
+    assert(inflate([1, 5, 0, 0, 0]).is_err(), "stored length");
+    assert(inflate([1, 1, 0, 254, 255, 9]) == Ok([9]), "stored");
+}

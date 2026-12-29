@@ -2,16 +2,20 @@ use std::fmt;
 
 use crate::diagnostics::Span;
 
+pub use super::number::Narrow;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     Int,   // i64
     U8,    // unsigned byte (0..255)
+    /// `i8`, `i16`, `u16`, `i32`, `u32`: packed in memory, 64 bits elsewhere.
+    Narrow(Narrow),
     Float, // f64
+    F32,
     Bool,
     Str, // const char*
     Ptr, // opaque void*
     Void,
-    CInt32,
     Pointer(Box<Type>),
     /// Bounds-checked slice with `.len` and `.ptr` (`int[]`, `float[]`, `u8[]`)
     Slice(Box<Type>),
@@ -26,22 +30,72 @@ pub enum Type {
     Null,
 }
 
+/// The structs of `std/tuple.qed` are called `__Tuple2` and so on.
+pub const TUPLE: &str = "__Tuple";
+
+/// Variables that hold a tuple only to take it apart. No program can write
+/// such a name.
+pub const TUPLE_VAR: &str = "__tuple ";
+
+pub fn tuple_name(count: usize) -> String {
+    format!("{TUPLE}{count}")
+}
+
 impl Type {
     pub fn is_pointer_like(&self) -> bool {
         matches!(self, Type::Ptr | Type::Pointer(_) | Type::Null)
     }
 
+    /// What a pointer leads to, or the type itself.
+    pub fn pointee(&self) -> &Type {
+        if let Type::Pointer(inner) = self { inner } else { self }
+    }
+
     pub fn is_numeric(&self) -> bool {
-        matches!(self, Type::Int | Type::U8 | Type::Float)
+        self.is_integer() || self.is_float()
     }
 
     pub fn is_integer(&self) -> bool {
-        matches!(self, Type::Int | Type::U8)
+        matches!(self, Type::Int | Type::U8 | Type::Narrow(_))
+    }
+
+    pub fn is_float(&self) -> bool {
+        matches!(self, Type::Float | Type::F32)
+    }
+
+    /// The smallest and the largest number of an integer type.
+    pub fn int_range(&self) -> Option<(i64, i64)> {
+        match self {
+            Type::Int => Some((i64::MIN, i64::MAX)),
+            Type::U8 => Some((0, 255)),
+            Type::Narrow(n) => Some((n.min(), n.max())),
+            _ => None,
+        }
+    }
+
+    /// What an integer type keeps of a 64-bit result.
+    pub fn wrap_int(&self, v: i64) -> i64 {
+        match self {
+            Type::U8 => v & 255,
+            Type::Narrow(n) => n.wrap(v),
+            _ => v,
+        }
+    }
+
+    /// Bytes of a number that is packed in memory. Every other scalar takes a
+    /// word of eight bytes, a `bool` too.
+    pub fn packed_bytes(&self) -> Option<usize> {
+        match self {
+            Type::U8 => Some(1),
+            Type::Narrow(n) => Some(n.bytes()),
+            Type::F32 => Some(4),
+            _ => None,
+        }
     }
 
     /// Memory element stride in bytes when stored in a contiguous buffer (`*T` or `T[]`).
     pub fn elem_size_bytes(&self) -> usize {
-        if *self == Type::U8 { 1 } else { 8 }
+        self.packed_bytes().unwrap_or(8)
     }
 }
 
@@ -55,7 +109,8 @@ impl fmt::Display for Type {
             Type::Str => write!(f, "str"),
             Type::Ptr => write!(f, "ptr"),
             Type::Void => write!(f, "void"),
-            Type::CInt32 => write!(f, "i32"),
+            Type::Narrow(n) => write!(f, "{}", n.name()),
+            Type::F32 => write!(f, "f32"),
             Type::Pointer(inner) => write!(f, "*{}", inner),
             Type::Slice(inner) => write!(f, "{}[]", inner),
             Type::Struct(Some(m), name) => write!(f, "{}.{}", m, name),
@@ -122,6 +177,8 @@ pub struct ImportDecl {
 pub struct ConstDecl {
     /// `let` outside of functions: a variable of the module.
     pub is_var: bool,
+    /// The first value is computed when the program starts, see `sema::globals`.
+    pub at_start: bool,
     pub name: String,
     pub ty: Option<Type>,
     pub value: Expr,
@@ -255,15 +312,42 @@ pub struct PatternPart {
     pub end: Option<Expr>,
     /// `..=`: the end belongs to the range.
     pub inclusive: bool,
+    /// The patterns inside of this one.
+    pub inner: Option<Inner>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Inner {
+    /// `(1, _)`. The value of the part means nothing.
+    Tuple(Vec<MatchPattern>),
+    /// `Some((a, b))`. The value of the part names the variant.
+    Payload(Box<MatchPattern>),
 }
 
 impl MatchPattern {
-    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        let parts = match self {
-            Self::Wildcard => &mut [][..],
-            Self::Any(parts) => parts.as_mut_slice(),
-        };
-        parts.iter_mut().flat_map(|p| std::iter::once(&mut p.value).chain(&mut p.end))
+    /// Every expression in the pattern.
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        let mut out = Vec::new();
+        self.collect_exprs(&mut out);
+        out
+    }
+
+    fn collect_exprs<'p>(&'p mut self, out: &mut Vec<&'p mut Expr>) {
+        let Self::Any(parts) = self else { return };
+        for PatternPart { value, end, inner, .. } in parts {
+            out.push(value);
+            out.extend(end);
+            match inner {
+                Some(Inner::Tuple(parts)) => parts.iter_mut().for_each(|p| p.collect_exprs(out)),
+                Some(Inner::Payload(payload)) => payload.collect_exprs(out),
+                None => {}
+            }
+        }
+    }
+
+    /// Does it look into tuples or payloads?
+    pub fn is_deep(&self) -> bool {
+        matches!(self, Self::Any(parts) if parts.iter().any(|p| p.inner.is_some()))
     }
 }
 

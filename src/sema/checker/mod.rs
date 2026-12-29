@@ -9,11 +9,13 @@ mod index;
 pub(crate) mod key;
 mod list;
 mod lift;
-mod literal;
+pub(crate) mod literal;
 mod make;
 mod map;
 mod matching;
 mod moves;
+mod narrow;
+mod pattern;
 mod place;
 mod print;
 mod range;
@@ -154,10 +156,9 @@ impl<'a> FnChecker<'a> {
 
     pub(super) fn mismatch_hint(&self, expected: &Type, actual: &Type) -> Option<String> {
         match (expected, actual) {
-            (Type::Float, Type::Int) => Some("convert explicitly with `as float`".to_string()),
-            (Type::Int, Type::Float) => Some("convert explicitly with `as int`".to_string()),
-            (Type::U8, Type::Int) => Some("convert explicitly with `as u8`".to_string()),
-            (Type::Int, Type::U8) => Some("convert explicitly with `as int`".to_string()),
+            (expected, actual) if expected.is_numeric() && actual.is_numeric() => {
+                Some(format!("convert explicitly with `as {expected}`"))
+            }
             (Type::Pointer(_), Type::Ptr) => {
                 Some(format!("cast raw pointer explicitly with `as {}`", expected))
             }
@@ -191,6 +192,8 @@ impl<'a> FnChecker<'a> {
         match cv {
             ConstVal::Int(n) => TExpr { kind: TExprKind::IntLit(*n), ty: Type::Int, span },
             ConstVal::U8(b) => TExpr { kind: TExprKind::IntLit(*b as i64), ty: Type::U8, span },
+            ConstVal::Narrow(_, n) => TExpr { kind: TExprKind::IntLit(*n), ty: cv.ty(), span },
+            ConstVal::F32(f) => TExpr { kind: TExprKind::FloatLit(*f), ty: Type::F32, span },
             ConstVal::Float(f) => TExpr { kind: TExprKind::FloatLit(*f), ty: Type::Float, span },
             ConstVal::Bool(b) => TExpr { kind: TExprKind::BoolLit(*b), ty: Type::Bool, span },
             ConstVal::Str(s) => TExpr { kind: TExprKind::StrLit(s.clone()), ty: Type::Str, span },
@@ -261,16 +264,7 @@ impl<'a> FnChecker<'a> {
                     AssignOp::DivAssign => BinOp::Div,
                     _ => unreachable!(),
                 };
-                Ok(TExpr {
-                    kind: TExprKind::Binary {
-                        op: bin_op,
-                        lhs: Box::new(lhs_load),
-                        rhs: Box::new(rhs),
-                        check_div_zero: false,
-                    },
-                    ty: lhs_ty.clone(),
-                    span,
-                })
+                Ok(narrow::arith(bin_op, lhs_load, rhs, span))
             }
             AssignOp::ModAssign
             | AssignOp::BitAndAssign
@@ -297,16 +291,7 @@ impl<'a> FnChecker<'a> {
                     AssignOp::ShrAssign => BinOp::Shr,
                     _ => unreachable!(),
                 };
-                Ok(TExpr {
-                    kind: TExprKind::Binary {
-                        op: bin_op,
-                        lhs: Box::new(lhs_load),
-                        rhs: Box::new(rhs),
-                        check_div_zero: false,
-                    },
-                    ty: lhs_ty.clone(),
-                    span,
-                })
+                Ok(narrow::arith(bin_op, lhs_load, rhs, span))
             }
         }
     }
@@ -326,6 +311,17 @@ impl<'a> FnChecker<'a> {
         field: &str,
         span: Span,
     ) -> Result<(usize, Type), CompileError> {
+        let (field, parts) = field.split_once('/').map_or((field, None), |(field, parts)| (field, parts.parse().ok()));
+        let tuple = self.tuple_parts(base_ty.pointee());
+        if let (Some(parts), Some(members)) = (parts, &tuple) {
+            if members.len() != parts {
+                return Err(self.wrong_count(parts, members.len(), &base_ty.to_string(), span));
+            }
+        } else if parts.is_some() {
+            return Err(self
+                .err("E0313", span, format!("the pattern of a tuple cannot match '{base_ty}'"))
+                .with_hint("write one name for the whole value"));
+        }
         let key = match base_ty {
             Type::Pointer(inner) => match inner.as_ref() {
                 Type::Struct(Some(m), sname) => format!("{}::{}", m, sname),
@@ -356,6 +352,12 @@ impl<'a> FnChecker<'a> {
             if fname == field {
                 return Ok((*offset, fty.clone()));
             }
+        }
+        if let Some(members) = tuple {
+            let field = field.trim_start_matches('_');
+            return Err(self
+                .err("E0313", span, format!("the tuple '{}' has no member '{field}'", base_ty.pointee()))
+                .with_hint(format!("its members are 0 to {}", members.len() - 1)));
         }
         let available: Vec<&str> = layout.fields.iter().map(|(n, _, _)| n.as_str()).collect();
         Err(self

@@ -20,6 +20,13 @@ pub(super) fn emit(statics: &[Static], out: &mut String) {
                 continue;
             }
             Some(Type::U8) => "u8",
+            Some(Type::Narrow(n)) => match n.bytes() {
+                1 => "signed char",
+                2 => "unsigned short",
+                _ => "unsigned",
+            },
+            // The bits of the number.
+            Some(Type::F32) => "unsigned",
             Some(Type::Str | Type::Slice(_)) => "void *const",
             Some(_) => "i64",
         };

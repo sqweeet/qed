@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use crate::diagnostics::Span;
-use crate::sema::externs::is_narrow;
+use crate::sema::externs::{as_value, is_narrow};
 use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::sema::visit::exprs_mut;
 use crate::syntax::ast::{BinOp, Type};
@@ -56,7 +56,7 @@ impl<'a> Adapters<'a> {
             }
             TExprKind::FuncRef { target_sym } => {
                 let ret = self.target(target_sym).filter(|(_, f)| f.is_extern).map(|(_, f)| (f.ret_is_i32, &f.return_type));
-                if matches!(ret, Some((true, _) | (_, Type::Bool | Type::U8))) {
+                if matches!(ret, Some((true, _) | (_, Type::Bool | Type::U8 | Type::Narrow(_)))) {
                     *target_sym = self.adapter(target_sym, &[]);
                 }
             }
@@ -83,7 +83,7 @@ impl<'a> Adapters<'a> {
         let mut slot_types = Vec::new();
         let mut args = Vec::new();
         for (slot, ty) in target.param_types.iter().enumerate() {
-            let ty = if *ty == Type::CInt32 { &Type::Int } else { ty };
+            let ty = if target.is_extern { as_value(ty) } else { ty.clone() };
             let narrow = declared.get(slot).filter(|d| is_narrow(d));
             let raw = if narrow.is_some() { Type::Int } else { ty.clone() };
             let load = expr(TExprKind::LoadLocal(slot), &raw);
@@ -92,14 +92,14 @@ impl<'a> Adapters<'a> {
             let binary = |op, lhs, rhs, ty: &Type| {
                 expr(TExprKind::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs), check_div_zero: false }, ty)
             };
+            let cast = |value: TExpr, to: &Type| {
+                let from_ty = value.ty.clone();
+                expr(TExprKind::Cast { expr: Box::new(value), from_ty, to_ty: to.clone() }, to)
+            };
             args.push(match narrow {
-                Some(Type::CInt32) => {
-                    let high = binary(BinOp::Shl, load, int(32), &Type::Int);
-                    binary(BinOp::Shr, high, int(32), &Type::Int)
-                }
-                Some(Type::U8) => {
-                    let kind = TExprKind::Cast { expr: Box::new(load), from_ty: Type::Int, to_ty: Type::U8 };
-                    expr(kind, &Type::U8)
+                Some(c @ (Type::Narrow(_) | Type::U8)) => {
+                    let value = cast(load, c);
+                    if ty == *c { value } else { cast(value, &ty) }
                 }
                 Some(_) => binary(BinOp::Neq, binary(BinOp::BitAnd, load, int(255), &Type::Int), int(0), &Type::Bool),
                 None => load,
@@ -111,6 +111,7 @@ impl<'a> Adapters<'a> {
                 callee_key: key.clone(),
                 args,
                 ret_is_i32: target.ret_is_i32,
+                by_index: false,
                 runtime_requires: Vec::new(),
             },
             &target.return_type,

@@ -1,0 +1,16 @@
+// QED Standard Library: the types behind `(int, str)`.
+//
+// `(a, b)` is a value of `__Tuple2`, and `t.0` is its field `_0`. A tuple owns
+// its members. A module that writes a tuple imports this file by itself.
+
+struct __Tuple2<A, B> { own _0: A; own _1: B; }
+struct __Tuple3<A, B, C> { own _0: A; own _1: B; own _2: C; }
+struct __Tuple4<A, B, C, D> { own _0: A; own _1: B; own _2: C; own _3: D; }
+struct __Tuple5<A, B, C, D, E> { own _0: A; own _1: B; own _2: C; own _3: D; own _4: E; }
+struct __Tuple6<A, B, C, D, E, F> { own _0: A; own _1: B; own _2: C; own _3: D; own _4: E; own _5: F; }
+struct __Tuple7<A, B, C, D, E, F, G> {
+    own _0: A; own _1: B; own _2: C; own _3: D; own _4: E; own _5: F; own _6: G;
+}
+struct __Tuple8<A, B, C, D, E, F, G, H> {
+    own _0: A; own _1: B; own _2: C; own _3: D; own _4: E; own _5: F; own _6: G; own _7: H;
+}

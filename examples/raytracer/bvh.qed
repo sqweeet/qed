@@ -1,0 +1,271 @@
+// A tree of boxes around the triangles, built with the surface area heuristic.
+import std.math { MAX_FLOAT };
+import vec3 { Vec3, v3, add, sub, scale, dot, cross, axis, low, high };
+import obj { Triangle, Mesh };
+
+const BINS = 12;
+const LEAF = 2;
+const MAX_STACK = 128;
+
+struct Box { low: Vec3; high: Vec3; }
+
+struct Node {
+    box: Box;
+    first: int;          // left child, or first triangle of a leaf
+    count: int;          // triangles of a leaf, 0 for an inner node
+}
+
+struct Ray { origin: Vec3; way: Vec3; inverse: Vec3; }
+
+struct Hit { distance: float; triangle: int; }
+
+// Prepared for the intersection test.
+struct Face { a: Vec3; ab: Vec3; ac: Vec3; }
+
+struct Bvh {
+    nodes: Node[];
+    used: int;
+    order: int[];        // triangles, leaf by leaf
+    faces: Face[];       // in this order
+    boxes: Box[];        // by triangle
+    centers: Vec3[];
+    stack: int[];
+}
+
+fn new_ray(origin: Vec3, way: Vec3) -> Ray {
+    return Ray { origin: origin, way: way, inverse: v3(1.0 / way.x, 1.0 / way.y, 1.0 / way.z) };
+}
+
+fn empty_box() -> Box {
+    return Box { low: v3(MAX_FLOAT, MAX_FLOAT, MAX_FLOAT), high: v3(-MAX_FLOAT, -MAX_FLOAT, -MAX_FLOAT) };
+}
+
+fn join(a: Box, b: Box) -> Box { return Box { low: low(a.low, b.low), high: high(a.high, b.high) }; }
+
+fn area(b: Box) -> float {
+    let d = sub(b.high, b.low);
+    if d.x < 0.0 { return 0.0; }
+    return d.x * d.y + d.y * d.z + d.z * d.x;
+}
+
+struct Bin { box: Box; count: int; }
+
+struct Split { axis: int; at: int; low: float; step: float; cost: float; }
+
+fn bin_of(x: float, low: float, step: float) -> int {
+    let i = ((x - low) * step) as int;
+    return if i < 0 { 0 } else if i >= BINS { BINS - 1 } else { i };
+}
+
+impl Bvh {
+    fn bounds(self, start: int, end: int) -> Box {
+        let b = empty_box();
+        for i in start..end { b = join(b, self.boxes[self.order[i]]); }
+        return b;
+    }
+
+    fn find_split(self, start: int, end: int) -> Split {
+        let best = Split { axis: -1, at: 0, low: 0.0, step: 0.0, cost: MAX_FLOAT };
+        let centers = empty_box();
+        for i in start..end {
+            let c = self.centers[self.order[i]];
+            centers = Box { low: low(centers.low, c), high: high(centers.high, c) };
+        }
+        let right = make float[BINS];
+        for k in 0..3 {
+            let from = axis(centers.low, k);
+            let width = axis(centers.high, k) - from;
+            if width <= 0.0 { continue; }
+            let step = BINS as float / width;
+            let bins = make Bin[BINS];
+            for i in 0..BINS { bins[i].box = empty_box(); }
+            for i in start..end {
+                let t = self.order[i];
+                let b = bin_of(axis(self.centers[t], k), from, step);
+                bins[b].count += 1;
+                bins[b].box = join(bins[b].box, self.boxes[t]);
+            }
+            let sum = empty_box();
+            let n = 0;
+            for i in BINS - 1..=1 step -1 {
+                sum = join(sum, bins[i].box);
+                n += bins[i].count;
+                right[i] = area(sum) * n as float;
+            }
+            sum = empty_box();
+            n = 0;
+            for i in 1..BINS {
+                sum = join(sum, bins[i - 1].box);
+                n += bins[i - 1].count;
+                let cost = area(sum) * n as float + right[i];
+                if n > 0 && n < end - start && cost < best.cost {
+                    best = Split { axis: k, at: i, low: from, step: step, cost: cost };
+                }
+            }
+        }
+        return best;
+    }
+
+    fn build(self, node: int, start: int, end: int, depth: int) {
+        let box = self.bounds(start, end);
+        let count = end - start;
+        self.nodes[node] = Node { box: box, first: start, count: count };
+        if count <= LEAF || depth >= MAX_STACK - 2 { return; }
+        let split = self.find_split(start, end);
+        // Testing a box costs about as much as testing a triangle.
+        if split.axis < 0 || split.cost >= area(box) * (count as float - 1.0) { return; }
+
+        let i = start;
+        let j = end - 1;
+        while i <= j {
+            let t = self.order[i];
+            if bin_of(axis(self.centers[t], split.axis), split.low, split.step) < split.at {
+                i += 1;
+            } else {
+                self.order[i] = self.order[j];
+                self.order[j] = t;
+                j -= 1;
+            }
+        }
+        let left = self.used;
+        self.used += 2;
+        self.nodes[node].first = left;
+        self.nodes[node].count = 0;
+        self.build(left, start, i, depth + 1);
+        self.build(left + 1, i, end, depth + 1);
+    }
+
+    // The nearest triangle closer than `limit`. `any` stops at the first one.
+    fn hit(self, ray: Ray, limit: float, any: bool = false) -> Hit {
+        let best = Hit { distance: limit, triangle: -1 };
+        if self.faces.len == 0 { return best; }
+        let nodes = self.nodes;
+        let stack = self.stack;
+        let depth = 0;
+        let at = 0;
+        loop {
+            let count = nodes[at].count;
+            let first = nodes[at].first;
+            if count > 0 {
+                for i in first..first + count {
+                    let d = meet(self.faces[i], ray, best.distance);
+                    if d > 0.0 {
+                        best = Hit { distance: d, triangle: self.order[i] };
+                        if any { return best; }
+                    }
+                }
+            } else {
+                let near = first;
+                let far = first + 1;
+                let a = enter(nodes[near].box, ray, best.distance);
+                let b = enter(nodes[far].box, ray, best.distance);
+                if b < a {
+                    near = first + 1;
+                    far = first;
+                    let t = a; a = b; b = t;
+                }
+                if a < MAX_FLOAT {
+                    if b < MAX_FLOAT {
+                        stack[depth] = far;
+                        depth += 1;
+                    }
+                    at = near;
+                    continue;
+                }
+            }
+            if depth == 0 { return best; }
+            depth -= 1;
+            at = stack[depth];
+        }
+    }
+}
+
+// Where the ray enters a box, or MAX_FLOAT if it passes by.
+fn enter(b: Box, ray: Ray, limit: float) -> float {
+    let x0 = (b.low.x - ray.origin.x) * ray.inverse.x;
+    let x1 = (b.high.x - ray.origin.x) * ray.inverse.x;
+    let from = if x0 < x1 { x0 } else { x1 };
+    let to = if x0 < x1 { x1 } else { x0 };
+    let y0 = (b.low.y - ray.origin.y) * ray.inverse.y;
+    let y1 = (b.high.y - ray.origin.y) * ray.inverse.y;
+    let y_low = if y0 < y1 { y0 } else { y1 };
+    let y_high = if y0 < y1 { y1 } else { y0 };
+    if y_low > from { from = y_low; }
+    if y_high < to { to = y_high; }
+    let z0 = (b.low.z - ray.origin.z) * ray.inverse.z;
+    let z1 = (b.high.z - ray.origin.z) * ray.inverse.z;
+    let z_low = if z0 < z1 { z0 } else { z1 };
+    let z_high = if z0 < z1 { z1 } else { z0 };
+    if z_low > from { from = z_low; }
+    if z_high < to { to = z_high; }
+    if to < from || to < 0.0 || from > limit { return MAX_FLOAT; }
+    return from;
+}
+
+// The distance to a triangle (Möller and Trumbore), or 0.
+fn meet(f: Face, ray: Ray, limit: float) -> float {
+    let p = cross(ray.way, f.ac);
+    let det = dot(f.ab, p);
+    if det > -1e-14 && det < 1e-14 { return 0.0; }
+    let k = 1.0 / det;
+    let s = sub(ray.origin, f.a);
+    let u = dot(s, p) * k;
+    if u < 0.0 || u > 1.0 { return 0.0; }
+    let q = cross(s, f.ab);
+    let v = dot(ray.way, q) * k;
+    if v < 0.0 || u + v > 1.0 { return 0.0; }
+    let d = dot(f.ac, q) * k;
+    return if d > 1e-7 && d < limit { d } else { 0.0 };
+}
+
+fn new_bvh(mesh: *Mesh) -> *Bvh {
+    let n = mesh.triangles.len;
+    let tree = new Bvh {
+        nodes: make Node[2 * n + 1], used: 1, order: make int[n], faces: make Face[n],
+        boxes: make Box[n], centers: make Vec3[n], stack: make int[MAX_STACK],
+    };
+    for i, t in mesh.triangles {
+        tree.order[i] = i;
+        tree.boxes[i] = Box { low: low(t.a, low(t.b, t.c)), high: high(t.a, high(t.b, t.c)) };
+        tree.centers[i] = scale(add(tree.boxes[i].low, tree.boxes[i].high), 0.5);
+    }
+    if n > 0 { tree.build(0, 0, n, 0); }
+    for i in 0..n {
+        let t = mesh.triangles[tree.order[i]];
+        tree.faces[i] = Face { a: t.a, ab: sub(t.b, t.a), ac: sub(t.c, t.a) };
+    }
+    return tree;
+}
+
+test "the tree finds what a full search finds" {
+    let mesh = new Mesh { triangles: new_vec(), materials: new_vec() };
+    let seed = 7;
+    let values = make float[2000 * 9 + 3000 * 6];
+    for i in 0..values.len {
+        seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF;
+        values[i] = (seed >> 8) as float / 8388608.0 - 0.5;
+    }
+    for i in 0..2000 {
+        let k = i * 9;
+        let a = scale(v3(values[k], values[k + 1], values[k + 2]), 10.0);
+        mesh.triangles.push(Triangle {
+            a: a, b: add(a, v3(values[k + 3], values[k + 4], values[k + 5])),
+            c: add(a, v3(values[k + 6], values[k + 7], values[k + 8])), material: 0,
+        });
+    }
+    let tree = new_bvh(mesh);
+    let hits = 0;
+    for i in 0..3000 {
+        let k = 18000 + i * 6;
+        let ray = new_ray(scale(v3(values[k], values[k + 1], values[k + 2]), 12.0), v3(values[k + 3], values[k + 4], values[k + 5]));
+        let best = Hit { distance: MAX_FLOAT, triangle: -1 };
+        for t in 0..tree.faces.len {
+            let d = meet(tree.faces[t], ray, best.distance);
+            if d > 0.0 { best = Hit { distance: d, triangle: tree.order[t] }; }
+        }
+        assert(tree.hit(ray, MAX_FLOAT) == best, "same triangle");
+        assert((tree.hit(ray, MAX_FLOAT, true).triangle >= 0) == (best.triangle >= 0), "any hit");
+        if best.triangle >= 0 { hits += 1; }
+    }
+    assert(hits > 500, "rays meet triangles");
+}

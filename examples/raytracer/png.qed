@@ -1,0 +1,139 @@
+// PNG files with 8 bits per channel, packed by the compressor of ../gzip.
+import std.bytes;
+import "../gzip/checksum.qed" { Crc, new_crc };
+import "../gzip/format.qed" { zlib };
+import "../gzip/inflate.qed" { inflate };
+
+fn put_big(out: u8[], at: int, value: int)
+    requires at >= 0 && at <= out.len - 4
+{
+    for i in 0..4 { out[at + i] = (value >> (24 - 8 * i)) as u8; }
+}
+
+fn chunk(crc: *Crc, kind: str, data: u8[]) -> u8[]
+    requires kind.len == 4 && crc.tables.len == 2048
+{
+    let out = make u8[data.len + 12];
+    put_big(out, 0, data.len);
+    for i, c in kind { out[4 + i] = c; }
+    for i in 0..data.len { out[8 + i] = data[i]; }
+    put_big(out, data.len + 8, crc.update(0, out, 4, data.len + 8));
+    return out;
+}
+
+fn paeth(a: int, b: int, c: int) -> int {
+    let p = a + b - c;
+    let pa = if p > a { p - a } else { a - p };
+    let pb = if p > b { p - b } else { b - p };
+    let pc = if p > c { p - c } else { c - p };
+    return if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c };
+}
+
+// Every row starts with its filter. The one with the smallest sum of
+// differences usually packs best.
+fn filter_rows(rgb: u8[], width: int, height: int) -> u8[]
+    requires width > 0 && height > 0 && rgb.len == width * height * 3
+{
+    let stride = width * 3;
+    let out = make u8[(stride + 1) * height];
+    let row = make u8[5][stride];
+    for y in 0..height {
+        let best = 0;
+        let best_sum = -1;
+        for f in 0..5 {
+            let sum = 0;
+            for i in 0..stride {
+                let at = y * stride + i;
+                let left = if i >= 3 { rgb[at - 3] as int } else { 0 };
+                let above = if y > 0 { rgb[at - stride] as int } else { 0 };
+                let corner = if i >= 3 && y > 0 { rgb[at - stride - 3] as int } else { 0 };
+                let guess = match f {
+                    0 => 0,
+                    1 => left,
+                    2 => above,
+                    3 => (left + above) / 2,
+                    _ => paeth(left, above, corner),
+                };
+                let d = (rgb[at] as int - guess) as u8;
+                row[f][i] = d;
+                sum += if d < 128 { d as int } else { 256 - d as int };
+            }
+            if best_sum < 0 || sum < best_sum {
+                best = f;
+                best_sum = sum;
+            }
+        }
+        let start = y * (stride + 1);
+        out[start] = best as u8;
+        for i in 0..stride { out[start + 1 + i] = row[best][i]; }
+    }
+    return out;
+}
+
+fn encode(rgb: u8[], width: int, height: int) -> u8[]
+    requires width > 0 && height > 0 && rgb.len == width * height * 3
+{
+    let crc = new_crc();
+    let header = make u8[13];
+    put_big(header, 0, width);
+    put_big(header, 4, height);
+    header[8] = 8;       // bits per channel
+    header[9] = 2;       // RGB
+    let start: u8[] = [137, 80, 78, 71, 13, 10, 26, 10];
+    let a = bytes.concat(start, chunk(crc, "IHDR", header));
+    let b = bytes.concat(a, chunk(crc, "IDAT", zlib(filter_rows(rgb, width, height), 9)));
+    return bytes.concat(b, chunk(crc, "IEND", make u8[0]));
+}
+
+// The pixels behind the filters.
+fn unfilter(rows: u8[], width: int, height: int) -> u8[]
+    requires width > 0 && height > 0 && rows.len == (width * 3 + 1) * height
+{
+    let stride = width * 3;
+    let out = make u8[stride * height];
+    for y in 0..height {
+        let filter = rows[y * (stride + 1)];
+        for i in 0..stride {
+            let at = y * stride + i;
+            let left = if i >= 3 { out[at - 3] as int } else { 0 };
+            let above = if y > 0 { out[at - stride] as int } else { 0 };
+            let corner = if i >= 3 && y > 0 { out[at - stride - 3] as int } else { 0 };
+            let guess = match filter {
+                0 => 0,
+                1 => left,
+                2 => above,
+                3 => (left + above) / 2,
+                _ => paeth(left, above, corner),
+            };
+            out[at] = (rows[y * (stride + 1) + 1 + i] as int + guess) as u8;
+        }
+    }
+    return out;
+}
+
+test "an image comes back" {
+    let width = 61;
+    let height = 40;
+    let rgb = make u8[width * height * 3];
+    let seed = 1;
+    for i in 0..rgb.len {
+        seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF;
+        rgb[i] = (if i < 3000 { seed >> 16 } else { i / 7 + i % 3 * 50 }) as u8;
+    }
+    let file = encode(rgb, width, height);
+    // 8 bytes of signature, 25 of IHDR, 8 before the data, 16 behind it.
+    let size = file.len - 57;
+    assert(size > 6, "there is data");
+    match inflate(file[43..41 + size - 4]) {
+        Ok(rows) => {
+            assert(rows.len == (width * 3 + 1) * height, "all rows");
+            assert(unfilter(rows, width, height) == rgb, "same pixels");
+        }
+        Err(e) => assert(false, "valid data"),
+    }
+}
+
+test "the empty chunk every PNG ends with" {
+    let end: u8[] = [0, 0, 0, 0, 73, 69, 78, 68, 0xAE, 0x42, 0x60, 0x82];
+    assert(chunk(new_crc(), "IEND", make u8[0]) == end, "IEND");
+}

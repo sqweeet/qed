@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::CompileError;
-use crate::syntax::ast::{Type, FN_VALUE};
+use crate::syntax::ast::{Type, FN_VALUE, TUPLE};
 use crate::syntax::loader::Program;
 
 use super::checker::clone::CLONE;
@@ -32,7 +32,9 @@ impl Names {
     /// Remembers the name of a generic instance.
     pub(super) fn add(&mut self, symbol: &str, template: &str, args: &[Type]) {
         let args = args.iter().map(|ty| self.shown(ty)).collect::<Vec<_>>();
-        self.instances.insert(symbol.to_string(), format!("{template}<{}>", args.join(", ")));
+        let args = args.join(", ");
+        let shown = if template.starts_with(TUPLE) { format!("({args})") } else { format!("{template}<{args}>") };
+        self.instances.insert(symbol.to_string(), shown);
     }
 
     pub(super) fn with_types(&self, program: &Program) -> Self {

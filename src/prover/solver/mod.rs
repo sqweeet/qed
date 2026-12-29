@@ -32,6 +32,8 @@ pub struct Counterexample {
     pub uses_fields: bool,
     /// It picks a value that a loop has at some turn, see `Origin::Loop`.
     pub uses_loops: bool,
+    /// Every value is one of an input, so nothing else has to happen first.
+    pub inputs_only: bool,
 }
 
 /// Holds the unknowns of the current function and everything decided about
@@ -60,6 +62,10 @@ impl Solver {
     pub fn add_symbol(&mut self, symbol: Symbol) -> usize {
         self.symbols.push(symbol);
         self.symbols.len() - 1
+    }
+
+    pub fn symbol_count(&self) -> usize {
+        self.symbols.len()
     }
 
     pub fn symbol(&self, id: usize) -> &Symbol {
@@ -124,7 +130,9 @@ impl Solver {
         let uses = |origin| model.keys().any(|&v| self.symbols[v].origin == origin);
         let (uses_fields, uses_loops) = (uses(Origin::Field), uses(Origin::Loop));
         values.extend(model);
-        ProveOutcome::Disproven(Counterexample { values, uses_fields, uses_loops })
+        let given = |v: &usize| matches!(self.symbols[*v].origin, Origin::Free | Origin::Field);
+        let inputs_only = values.keys().all(given);
+        ProveOutcome::Disproven(Counterexample { values, uses_fields, uses_loops, inputs_only })
     }
 
     pub fn is_unsat(&mut self, path: &[Cond]) -> bool {

@@ -19,10 +19,6 @@ pub(super) struct Term {
     args: (LinExpr, LinExpr),
 }
 
-fn width_of(ty: &Type) -> MachineInt {
-    if *ty == Type::U8 { MachineInt::U8 } else { MachineInt::I64 }
-}
-
 impl FnVerifier<'_> {
     pub(super) fn in_range(&mut self, e: &LinExpr, state: &SymState, width: MachineInt) -> bool {
         let (min, max) = width.bounds();
@@ -39,7 +35,7 @@ impl FnVerifier<'_> {
         sym
     }
 
-    fn wrapped(&mut self, op: BinOp, width: MachineInt, a: LinExpr, b: LinExpr) -> SymVal {
+    pub(super) fn wrapped(&mut self, op: BinOp, width: MachineInt, a: LinExpr, b: LinExpr) -> SymVal {
         let commutes = matches!(
             op,
             BinOp::Add | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
@@ -77,9 +73,9 @@ impl FnVerifier<'_> {
                     val => val,
                 }
             }
-            // ~x == MAX + MIN - x for both widths, and never overflows.
+            // ~x == MAX + MIN - x for every width, and never overflows.
             UnaryOp::BitNot => {
-                let (min, max) = width_of(ty).bounds();
+                let (min, max) = MachineInt::of(ty).bounds();
                 let flipped = |e: LinExpr| LinExpr::constant(min + max).sub(&e);
                 self.settle(&val).and_then(flipped).map_or(SymVal::Opaque, SymVal::Lin)
             }
@@ -123,7 +119,7 @@ impl FnVerifier<'_> {
             (BinOp::BitAnd, Some(x), Some(y)) => x & y,
             (BinOp::BitOr, Some(x), Some(y)) => x | y,
             (BinOp::BitXor, Some(x), Some(y)) => x ^ y,
-            _ => return self.wrapped(op, width_of(ty), a, b),
+            _ => return self.wrapped(op, MachineInt::of(ty), a, b),
         };
         SymVal::Lin(LinExpr::constant(folded))
     }
@@ -136,7 +132,7 @@ impl FnVerifier<'_> {
         rv: SymVal,
         state: &SymState,
     ) -> SymVal {
-        let width = width_of(ty);
+        let width = MachineInt::of(ty);
         let (Some(a), Some(b)) = (self.settle(&lv), self.settle(&rv)) else {
             return SymVal::Opaque;
         };
@@ -192,7 +188,7 @@ impl FnVerifier<'_> {
         rv: &SymVal,
         state: &mut SymState,
     ) -> SymVal {
-        let width = width_of(ty);
+        let width = MachineInt::of(ty);
         let (Some(a), Some(mut b)) = (self.settle(lv), self.settle(rv)) else {
             return SymVal::Opaque;
         };

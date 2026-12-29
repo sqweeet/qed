@@ -1,4 +1,5 @@
 use crate::opt::regalloc::SlotLoc;
+use crate::syntax::ast::{Narrow, Type};
 
 use super::Codegen;
 
@@ -221,5 +222,80 @@ impl Codegen {
         self.ins("ldp x29, x30, [sp], #16");
         self.ins("ret");
         self.line("");
+    }
+}
+
+/// Loads and stores of single values, each at its size in memory.
+impl Codegen {
+    fn load_mnemonic(ty: &Type) -> &'static str {
+        match ty {
+            Type::Float => "ldr d0",
+            Type::F32 => "ldr s0",
+            Type::U8 => "ldrb w0",
+            Type::Narrow(Narrow::I8) => "ldrsb x0",
+            Type::Narrow(Narrow::I16) => "ldrsh x0",
+            Type::Narrow(Narrow::U16) => "ldrh w0",
+            Type::Narrow(Narrow::I32) => "ldrsw x0",
+            Type::Narrow(Narrow::U32) => "ldr w0",
+            _ => "ldr x0",
+        }
+    }
+
+    fn store_mnemonic(ty: &Type) -> &'static str {
+        match (ty, ty.elem_size_bytes()) {
+            (Type::Float, _) => "str d0",
+            (Type::F32, _) => "str s0",
+            (_, 1) => "strb w0",
+            (_, 2) => "strh w0",
+            (_, 4) => "str w0",
+            _ => "str x0",
+        }
+    }
+
+    /// `[base + offset]`. May use x9 and x10.
+    fn emit_access(&mut self, mnemonic: &str, ty: &Type, base: &str, offset: usize) {
+        let size = ty.elem_size_bytes();
+        if offset % size == 0 && offset / size <= 4095 {
+            self.ins(&format!("{mnemonic}, [{base}, #{offset}]"));
+        } else {
+            self.emit_load_imm("x10", offset as i64);
+            self.ins(&format!("add x9, {base}, x10"));
+            self.ins(&format!("{mnemonic}, [x9]"));
+        }
+    }
+
+    fn emit_indexed(&mut self, mnemonic: &str, ty: &Type, base: &str, index: &str) {
+        match ty.elem_size_bytes() {
+            1 => self.ins(&format!("{mnemonic}, [{base}, {index}]")),
+            size => self.ins(&format!("{mnemonic}, [{base}, {index}, lsl #{}]", size.trailing_zeros())),
+        }
+    }
+
+    /// Loads into `x0`, `d0` or `s0`.
+    pub(super) fn emit_load_at(&mut self, ty: &Type, base: &str, offset: usize) {
+        self.emit_access(Self::load_mnemonic(ty), ty, base, offset);
+    }
+
+    pub(super) fn emit_store_at(&mut self, ty: &Type, base: &str, offset: usize) {
+        self.emit_access(Self::store_mnemonic(ty), ty, base, offset);
+    }
+
+    pub(super) fn emit_load_elem(&mut self, ty: &Type, base: &str, index: &str) {
+        self.emit_indexed(Self::load_mnemonic(ty), ty, base, index);
+    }
+
+    pub(super) fn emit_store_elem(&mut self, ty: &Type, base: &str, index: &str) {
+        self.emit_indexed(Self::store_mnemonic(ty), ty, base, index);
+    }
+
+    /// Extends the lowest bits of `x0`.
+    pub(super) fn emit_narrow(&mut self, n: Narrow) {
+        self.ins(match n {
+            Narrow::I8 => "sxtb x0, w0",
+            Narrow::I16 => "sxth x0, w0",
+            Narrow::U16 => "uxth w0, w0",
+            Narrow::I32 => "sxtw x0, w0",
+            Narrow::U32 => "mov w0, w0",
+        });
     }
 }

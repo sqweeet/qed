@@ -141,7 +141,9 @@ impl Analyzer<'_> {
         Ok(match ty {
             Type::Slice(elem) => empty_slice(elem, span),
             Type::Enum(..) if types.is_data_enum(ty) => {
-                let Some((tag, payload)) = types.empty_variant(ty) else {
+                let from_tuple = matches!(&source.kind, TExprKind::FieldLoad { base, .. }
+                    if direct_local(base).is_some_and(|slot| self.is_tuple_var(slot)));
+                let Some((tag, payload)) = types.empty_variant(ty).or(from_tuple.then_some((-1, None))) else {
                     return Err(self.no_empty_variant_error(source, ty, span));
                 };
                 variant(ty, ty.size_bytes_with(types.layouts), tag, payload, span)
@@ -158,8 +160,8 @@ impl Analyzer<'_> {
                 TExpr { kind, ty: ty.clone(), span }
             }
             Type::Bool => TExpr { kind: TExprKind::BoolLit(false), ty: Type::Bool, span },
-            Type::Float => TExpr { kind: TExprKind::FloatLit(0.0), ty: Type::Float, span },
-            Type::Int | Type::U8 | Type::CInt32 | Type::Enum(..) => TExpr { ty: ty.clone(), ..int(0, span) },
+            Type::Float | Type::F32 => TExpr { kind: TExprKind::FloatLit(0.0), ty: ty.clone(), span },
+            Type::Int | Type::U8 | Type::Narrow(_) | Type::Enum(..) => TExpr { ty: ty.clone(), ..int(0, span) },
             _ => null(ty.clone(), span),
         })
     }

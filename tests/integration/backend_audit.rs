@@ -26,7 +26,7 @@ pub(crate) fn check_all(name: &str, source: &str, expected: &str) {
     }
 }
 
-fn modes() -> Vec<(&'static str, BuildOptions)> {
+pub(crate) fn modes() -> Vec<(&'static str, BuildOptions)> {
     let base = BuildOptions::default;
     let no_opt = || OptConfig { enabled: false };
     vec![

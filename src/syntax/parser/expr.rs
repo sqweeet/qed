@@ -143,6 +143,13 @@ impl<'a> Parser<'a> {
                     span,
                 };
             } else if self.eat(&TokenKind::Dot) {
+                if let TokenKind::Int(at) = *self.peek_kind() {
+                    self.advance();
+                    let span = expr.span;
+                    expr = Expr { kind: ExprKind::FieldAccess { base: Box::new(expr), field: format!("_{at}") }, span };
+                    self.wrap_node()?;
+                    continue;
+                }
                 let member =
                     self.expect_member("E0217", "expected field or function name after '.'")?;
                 let type_args = self.try_parse_call_type_args();
@@ -249,16 +256,7 @@ impl<'a> Parser<'a> {
             TokenKind::If | TokenKind::Match => self.parse_value(),
             TokenKind::Fn => self.parse_function_value(),
             TokenKind::LBracket => self.parse_array_lit(),
-            TokenKind::LParen => {
-                self.advance();
-                let saved = self.allow_struct_lit;
-                self.allow_struct_lit = true;
-                let expr = self.parse_expr();
-                self.allow_struct_lit = saved;
-                let expr = expr?;
-                self.expect_kind(&TokenKind::RParen, "E0218", "expected ')' after expression")?;
-                Ok(expr)
-            }
+            TokenKind::LParen => self.parse_paren_expr(),
             TokenKind::Ident(name) => {
                 self.advance();
                 let type_args = self.try_parse_call_type_args();
