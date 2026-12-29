@@ -6,7 +6,8 @@
 pub enum Origin {
     /// An input or an unconstrained local: any value in range is possible.
     Free,
-    /// A field of an object the function borrowed.
+    /// A field of an object the function borrowed, or a result about which the
+    /// called function promises nothing: such a value may never come up.
     Field,
     /// A variable that a loop changes: some values may never come up.
     Loop,

@@ -730,6 +730,7 @@ Even without writing contracts, the prover automatically checks:
 - **Hybrid mode (default):**
   - `Proven` → zero runtime overhead.
   - `Disproven` (with concrete counterexample) → **compile error**.
+  - A `requires` that only fails for some field of a borrowed object, for a result about which the called function promises nothing, or for a value that a loop may never reach, is `Unknown`: the values may never come up.
   - `Unknown` (e.g. nonlinear math, floats, unannotated loops) → emits a fast runtime check.
 - **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
 

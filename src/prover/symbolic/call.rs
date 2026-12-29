@@ -49,7 +49,7 @@ impl<'a> FnVerifier<'a> {
         };
         let result = result.unwrap_or_else(|| {
             // The contract of the callee is all a caller may rely on.
-            self.havoc_value(&format!("__ret_{}", callee.display_name), ret_ty, Origin::Free)
+            self.havoc_value(&format!("__ret_{}", callee.display_name), ret_ty, Origin::Field)
         });
 
         if let Some(slot) = callee.result_slot {
