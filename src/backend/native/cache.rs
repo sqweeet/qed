@@ -29,6 +29,7 @@ const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 pub(super) struct Cache {
     dir: PathBuf,
     compiler: Hash,
+    toolchain: Option<String>,
 }
 
 pub(super) struct Entry<'a> {
@@ -97,11 +98,13 @@ impl Cache {
             return None;
         }
         compiler.add(&version.stdout);
-        compiler.add(&file_stamp(&find_program(cc.program())?)?);
+        let program = find_program(cc.program())?;
+        compiler.add(&file_stamp(&program)?);
         for name in TRACKED {
             compiler.add(std::env::var_os(name).unwrap_or_default().as_encoded_bytes());
         }
-        Some(Self { dir, compiler })
+        let toolchain = if cfg!(windows) { deps::windows_toolchain(&program) } else { None };
+        Some(Self { dir, compiler, toolchain })
     }
 
     /// Keeps embedded C under a fixed path, so its objects can be cached too.
@@ -127,6 +130,16 @@ impl Cache {
         let absolute = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
         hash.add(absolute.as_os_str().as_encoded_bytes());
         Entry { cache: self, key: hash.hex() }
+    }
+
+    fn add_file(&self, state: &mut Hash, path: &Path, content: Option<Vec<u8>>) -> Option<()> {
+        state.add(path.as_os_str().as_encoded_bytes());
+        if deps::is_system(path, self.toolchain.as_deref()) {
+            state.add(&file_stamp(path)?);
+        } else {
+            state.add(&content.or_else(|| fs::read(path).ok())?);
+        }
+        Some(())
     }
 
     /// Drops what no build has used for a month.
@@ -157,7 +170,7 @@ impl Entry<'_> {
             match line.strip_prefix('!') {
                 Some(absent) if Path::new(absent).exists() => return None,
                 Some(absent) => state.add(absent.as_bytes()),
-                None => add_file(&mut state, Path::new(line), None)?,
+                None => self.cache.add_file(&mut state, Path::new(line), None)?,
             }
         }
         let object = self.object(&state);
@@ -181,13 +194,13 @@ impl Entry<'_> {
             if fs::metadata(file).ok()?.modified().ok()? >= started {
                 return None;
             }
-            if deps::is_system(file) {
+            if deps::is_system(file, self.cache.toolchain.as_deref()) {
                 absent.extend(deps::local_override(file));
-                add_file(&mut state, file, None)?;
+                self.cache.add_file(&mut state, file, None)?;
             } else {
                 let content = fs::read(file).ok()?;
                 absent.extend(deps::quoted_includes(file, &String::from_utf8_lossy(&content))?);
-                add_file(&mut state, file, Some(content))?;
+                self.cache.add_file(&mut state, file, Some(content))?;
             }
             manifest.push_str(line_safe(file)?);
             manifest.push('\n');
@@ -212,16 +225,6 @@ impl Entry<'_> {
 /// One line of the manifest: a path that needs no escaping.
 fn line_safe(path: &Path) -> Option<&str> {
     path.to_str().filter(|p| !p.contains(['\n', '\r']) && !p.starts_with('!'))
-}
-
-fn add_file(state: &mut Hash, path: &Path, content: Option<Vec<u8>>) -> Option<()> {
-    state.add(path.as_os_str().as_encoded_bytes());
-    if deps::is_system(path) {
-        state.add(&file_stamp(path)?);
-    } else {
-        state.add(&content.or_else(|| fs::read(path).ok())?);
-    }
-    Some(())
 }
 
 fn file_stamp(path: &Path) -> Option<Vec<u8>> {

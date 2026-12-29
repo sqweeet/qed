@@ -80,8 +80,24 @@ const SYSTEM: &[&str] = &[
     "/opt/homebrew", "/opt/local", "/nix/store", "/snap",
 ];
 
-pub(super) fn is_system(path: &Path) -> bool {
+/// On Windows the headers come with the compiler, which can be anywhere:
+/// `C:/msys64/ucrt64` for `C:/msys64/ucrt64/bin/gcc.exe`. A compiler right
+/// under the root of a drive tells nothing.
+pub(super) fn windows_toolchain(compiler: &Path) -> Option<String> {
+    let text = plain_path(compiler);
+    let (dir, _) = text.rsplit_once('/')?;
+    let (root, _) = dir.rsplit_once('/')?;
+    root.contains('/').then(|| format!("{root}/"))
+}
+
+/// Windows ignores case and accepts both separators.
+fn plain_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+pub(super) fn is_system(path: &Path, toolchain: Option<&str>) -> bool {
     SYSTEM.iter().any(|dir| path.starts_with(dir))
+        || toolchain.is_some_and(|dir| plain_path(path).starts_with(dir))
 }
 
 /// /usr/local/include comes before the system headers in the search path.
@@ -102,11 +118,16 @@ mod tests {
     #[test]
     fn only_installed_headers_count_as_system() {
         for path in ["/usr/include/stdio.h", "/usr/lib/gcc/x86_64-linux-gnu/14/include/stddef.h", "/opt/homebrew/include/z.h"] {
-            assert!(is_system(Path::new(path)), "{path}");
+            assert!(is_system(Path::new(path), None), "{path}");
         }
         for path in ["/opt/work/app/config.h", "/usr/local/src/app/config.h", "/usr/src/app/config.h", "src/config.h"] {
-            assert!(!is_system(Path::new(path)), "{path}");
+            assert!(!is_system(Path::new(path), None), "{path}");
         }
+        let toolchain = windows_toolchain(Path::new(r"D:\a\_temp\msys64\ucrt64\bin\gcc.exe"));
+        assert_eq!(toolchain.as_deref(), Some("d:/a/_temp/msys64/ucrt64/"));
+        assert!(is_system(Path::new("D:/a/_temp/msys64/ucrt64/bin/../lib/gcc/include/stddef.h"), toolchain.as_deref()));
+        assert!(!is_system(Path::new(r"D:\a\_temp\msys64\ucrt64-app\config.h"), toolchain.as_deref()));
+        assert_eq!(windows_toolchain(Path::new(r"C:\bin\gcc.exe")), None);
     }
 
     #[test]
