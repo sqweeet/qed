@@ -1,0 +1,121 @@
+//! Names of the standard library that need no import.
+//!
+//! `Some(x)` reads as `Option.Some(x)`, and a module that uses `Option` without
+//! an import gets one. A name that the module declares or imports is its own.
+use std::collections::BTreeMap;
+
+use crate::diagnostics::Span;
+use crate::syntax::ast::{ImportDecl, ModuleAst};
+use crate::syntax::token::{Token, TokenKind};
+
+const NAMES: [(&str, &str); 10] = [
+    ("Option", "std/option"),
+    ("Result", "std/result"),
+    ("Vec", "std/vec"),
+    ("new_vec", "std/vec"),
+    ("Map", "std/map"),
+    ("new_map", "std/map"),
+    ("Set", "std/set"),
+    ("new_set", "std/set"),
+    ("StrBuf", "std/strbuf"),
+    ("new_strbuf", "std/strbuf"),
+];
+
+const VARIANTS: [(&str, &str); 4] = [("Some", "Option"), ("None", "Option"), ("Ok", "Result"), ("Err", "Result")];
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct Prelude {
+    /// Variants whose names mean something else in this module.
+    taken: Vec<&'static str>,
+    /// Where the module uses a name of the library for the first time.
+    used: BTreeMap<&'static str, Span>,
+}
+
+impl Prelude {
+    /// Finds the variants that the module uses as names of its own.
+    pub fn new(tokens: &[Token]) -> Self {
+        let mut taken = Vec::new();
+        let mut in_import = false;
+        for (i, token) in tokens.iter().enumerate() {
+            match &token.kind {
+                TokenKind::Import => in_import = true,
+                TokenKind::Semicolon => in_import = false,
+                TokenKind::Ident(name) => {
+                    let before = |n: usize| i.checked_sub(n).map(|at| &tokens[at].kind);
+                    let declared = match before(1) {
+                        Some(TokenKind::Fn | TokenKind::Const | TokenKind::Struct | TokenKind::Enum) => true,
+                        // `if let None = x` has a pattern there.
+                        Some(TokenKind::Let) => !matches!(before(2), Some(TokenKind::If | TokenKind::While)),
+                        _ => false,
+                    };
+                    if in_import || declared {
+                        taken.extend(VARIANTS.iter().map(|(variant, _)| *variant).filter(|variant| variant == name));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self { taken, used: BTreeMap::new() }
+    }
+
+    /// Writes the enum before a variant that stands alone.
+    pub fn expand(&mut self, tokens: Vec<Token>) -> Vec<Token> {
+        let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
+        // Variants are declared between the braces of an `enum`.
+        let mut in_enum = false;
+        let mut tokens = tokens.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            match &token.kind {
+                TokenKind::Enum => in_enum = true,
+                TokenKind::RBrace => in_enum = false,
+                TokenKind::Ident(name) if !matches!(out.last(), Some(Token { kind: TokenKind::Dot, .. })) => {
+                    let is_field = matches!(tokens.peek(), Some(Token { kind: TokenKind::Colon, .. }));
+                    let variant = VARIANTS.iter().find(|(variant, _)| variant == name);
+                    let owner = variant.filter(|(variant, _)| !in_enum && !is_field && !self.taken.contains(variant));
+                    if let Some((_, owner)) = owner {
+                        out.push(Token { kind: TokenKind::Ident(owner.to_string()), span: token.span });
+                        out.push(Token { kind: TokenKind::Dot, span: token.span });
+                    }
+                    let used = owner.map_or(name.as_str(), |(_, owner)| owner);
+                    if let Some((known, _)) = NAMES.iter().find(|(known, _)| *known == used) {
+                        self.used.entry(known).or_insert(token.span);
+                    }
+                }
+                _ => {}
+            }
+            out.push(token);
+        }
+        out
+    }
+
+    /// Takes over what the text between the braces of `f"{...}"` uses.
+    pub fn merge(&mut self, inner: Self, span: Span) {
+        for name in inner.used.into_keys() {
+            self.used.entry(name).or_insert(span);
+        }
+    }
+
+    /// Imports the names that the module uses and does not have.
+    pub fn import(self, module: &mut ModuleAst) {
+        let missing: Vec<_> = self.used.into_iter().filter(|(name, _)| !has(module, name)).collect();
+        for (name, span) in missing {
+            let target = NAMES.iter().find(|(known, _)| *known == name).map(|(_, target)| target.to_string());
+            module.imports.push(ImportDecl {
+                target: target.unwrap_or_default(),
+                is_string_path: false,
+                alias: None,
+                symbols: vec![(name.to_string(), span)],
+                span,
+            });
+        }
+    }
+}
+
+fn has(module: &ModuleAst, name: &str) -> bool {
+    module.imports.iter().any(|i| i.alias.as_deref() == Some(name) || i.symbols.iter().any(|(s, _)| s == name))
+        || module.structs.iter().any(|s| s.name == name)
+        || module.enums.iter().any(|e| e.name == name)
+        || module.functions.iter().any(|f| f.name == name)
+        || module.externs.iter().any(|f| f.name == name)
+        || module.consts.iter().any(|c| c.name == name)
+}

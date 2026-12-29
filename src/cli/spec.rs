@@ -59,6 +59,7 @@ import std.strbuf { StrBuf, new_strbuf }; // linear text building: strbuf_with_c
 import std.sort as sort;                // sort<T>(T[]) for int/float/u8 (radix; NaN last), sort_by<T>(items, fn(a:T,b:T)->int) stable, reverse<T>, is_sorted<T>, min<T>/max<T> [require len>0]
 // sort.lower_bound<T>(sorted,x)->int, binary_search<T>(sorted,x)->int (-1 if absent); for a Vec: sort_vec<T>, sort_vec_by<T>, sort_strings(*Vec<str>), lower_bound_vec<T>, binary_search_vec<T>, min_vec<T>, max_vec<T>. Struct elements need *T: value structs do not fit function values
 import std.fmt as fmt;                  // number(float)->str (shortest text that reads back), fixed(x,decimals), hex(n), binary(n), thousands(n), zero_pad(n,width), pad_left(s,width,fill_byte), pad_right (width in characters)
+// No import needed: Option, Result, Vec, new_vec, Map, new_map, Set, new_set, StrBuf, new_strbuf. Some(x), None, Ok(x), Err(e) are short for Option.Some(x) ...
 import std/option { Option };           // enum Option<T> { None, Some(T) }: is_some(), is_none(), get_or(fallback) (reads), unwrap_or(own fallback) (takes the payload)
 import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }: is_ok(), is_err(), get_or(fallback), unwrap_or(own fallback)
 import std/map { Map, new_map };        // hash map in insertion order, keys int/u8/bool/str/plain enum: new_map<K,V>(), map_with_capacity<K,V>(n), len, insert(own k, own v)->bool (true if new), get(k)->Option<V>, get_or(k, fallback), at(k) (borrowed, k must exist), contains(k), remove(k)->bool, is_empty(), clear()
@@ -108,14 +109,14 @@ match mode {
 match c { 'a'..='z' | '_' => { println("word"); } 1 | 2 | 5..9 => { } _ => { } } // alternatives, ranges on int/u8; bitwise or: `(1 | 2)`
 // `n as Mode` must be a variant: proven, or checked by the matches on Mode (E0314 / E0319 under --strict)
 
-let o: Option<int> = Option.Some(0);
+let o: Option<int> = Some(0);
 match o {
-    Option.Some(x) => { println(x); } // x is scoped to this arm only
-    Option.None => { println(-1); }
+    Some(x) => { println(x); } // x is scoped to this arm only
+    None => { println(-1); }
 }
 
 let size = if n > 10 { "big" } else { "small" };               // blocks end with a value without `;`, else is required
-let v = match o { Option.Some(x) => x, Option.None => return 1 }; // arms: `pat => value,` or a block; a branch may leave
+let v = match o { Some(x) => x, None => return 1 }; // arms: `pat => value,` or a block; a branch may leave
 let text = read(path)?; // Err/None returns from this function, which must return a Result with the same error type (or an Option)
 ```
 - `if`/`match` values and `?` are not allowed in contracts or in the condition/step of `for (;;)`. A local declared in a branch is given away, an outer one is borrowed (`move x` takes it). `r?` moves the payload out of `r`.
@@ -146,7 +147,7 @@ let node = move list.head;     // takes the value of an `own` field and leaves n
 
 ### Loops, Strings, Methods & Generics
 - **Range, slice, Vec, Map and string loops (auto-proven bounds!):** `for i in 0..arr.len { ... }`, `for i in 1..=n` (inclusive), `for i in 0..n step 2`, `for i in n - 1..=0 step -1` (down), `for i, x in arr` (index and element), `for k, v in map` / `for k in map`, `for x in arr { ... }`, `for x in vec { ... }` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8" { ... }` (bytes `u8` up to the first NUL) automatically synthesize `invariant` facts. Sources are evaluated once, lengths once, and mutating/moving/freeing a live `Vec` source (including aliases or mutating calls) is rejected (`E0410`).
-- **Loops and patterns:** `loop { ... }` runs until `break`/`return`; `outer: for ...` with `break outer;` / `continue outer;`; `if let Option.Some(v) = x { ... } else { ... }` (also as a value) and `while let Option.Some(v) = next() { ... }`.
+- **Loops and patterns:** `loop { ... }` runs until `break`/`return`; `outer: for ...` with `break outer;` / `continue outer;`; `if let Some(v) = x { ... } else { ... }` (also as a value) and `while let Some(v) = next() { ... }`.
 - **Printing:** `print`/`println`/`f"{x}"` show every value: `Green`, `P { x: 1, name: "a" }`, `Some(1)`, `[1, 2]` for slices and `Vec`, `{"a": 1}` for `Map`. A method `fn to_str(self) -> str` replaces the text of its type. The number of an enum is `c as int`, the address of an object `p as ptr`.
 - **Strings out-of-the-box:** `s.len`, `"a" + "b"` concatenation, and `f"x={x}, name={name}"` format strings (auto-freed via RAII or allocated in active `arena`). Layouts: `{x:.2}` digits after the point, `{n:5}` width, `{n:05}` zeros, `{s:<10}`/`{s:>10}` alignment `{n:x}`/`{n:X}`/`{n:b}` hexadecimal and binary digits, `{s:?}` quoted, `{names:,}` elements joined with commas (`[<|>][0][width][.precision][x|X|b|?|,]`, bad ones are `E0229`/`E0301`).
 - **Methods (`impl`)** on structs and enums (an enum passes `self` by value)**:** `impl Vec2 { fn len_sq(self) -> float { return self.x * self.x + self.y * self.y; } }` called as `v.len_sq()` (supports `own self`, contracts, methods without `self` called as `Vec2.origin()`, and chaining `v.add(u).len_sq()`).

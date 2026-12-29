@@ -111,7 +111,7 @@ impl Parser<'_> {
             let tokens = Lexer::new(self.file, inner).tokenize().map_err(original_error)?;
             // Keep lexical spans local until parsing finishes: a nested
             // format string needs its own unescaped source for the same step.
-            let mut child = Parser::new(self.file, inner, tokens);
+            let mut child = Parser::with_prelude(self.file, inner, tokens, self.prelude.clone());
             child.depth = self.depth;
             child.in_format = true;
             let mut expr = child.parse_expr().map_err(original_error)?;
@@ -122,6 +122,7 @@ impl Parser<'_> {
                 ));
             }
             self.height = self.height.max(child.height);
+            self.prelude.merge(child.prelude, span);
             relocate(&mut expr, &locate);
             let spec = match colon {
                 None => FmtSpec::default(),

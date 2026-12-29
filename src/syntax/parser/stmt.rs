@@ -82,7 +82,7 @@ impl<'a> Parser<'a> {
             TokenKind::Return => self.parse_return_stmt(),
             TokenKind::Break | TokenKind::Continue => {
                 let jump = self.parse_jump()?;
-                self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after 'break' or 'continue'")?;
+                self.end_stmt("expected ';' after 'break' or 'continue'")?;
                 Ok(jump)
             }
             TokenKind::Ident(_) if self.peek_next_kind() == Some(&TokenKind::Colon) => self.parse_labelled_loop(),
@@ -110,8 +110,23 @@ impl<'a> Parser<'a> {
                 return p.parse_block();
             }
             let span = p.peek().span;
-            Ok(Block { stmts: vec![p.parse_stmt()?], span })
+            let outer = std::mem::replace(&mut p.arm, p.depth + 1);
+            let stmt = p.parse_stmt();
+            p.arm = outer;
+            Ok(Block { stmts: vec![stmt?], span })
         })
+    }
+
+    /// `;` after a statement. The only statement of a match arm may go without.
+    fn end_stmt(&mut self, message: &str) -> Result<(), CompileError> {
+        if !self.ends_arm() {
+            self.expect_kind(&TokenKind::Semicolon, "E0202", message)?;
+        }
+        Ok(())
+    }
+
+    fn ends_arm(&self) -> bool {
+        self.arm == self.depth && (self.check(&TokenKind::Comma) || self.check(&TokenKind::RBrace))
     }
 
     pub(super) fn parse_match(
@@ -250,7 +265,7 @@ impl<'a> Parser<'a> {
             };
             let value = self.parse_expr()?;
             if require_semi {
-                self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after assignment")?;
+                self.end_stmt("expected ';' after assignment")?;
             }
             return Ok(Stmt::Assign {
                 target,
@@ -262,7 +277,7 @@ impl<'a> Parser<'a> {
 
         let span = lhs.span;
         if require_semi {
-            self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after expression")?;
+            self.end_stmt("expected ';' after expression")?;
         }
         Ok(Stmt::Expr { expr: lhs, span })
     }
@@ -337,11 +352,11 @@ impl<'a> Parser<'a> {
 
     fn parse_return_stmt(&mut self) -> Result<Stmt, CompileError> {
         let span = self.expect_kind(&TokenKind::Return, "E0215", "expected 'return'")?.span;
-        if self.eat(&TokenKind::Semicolon) {
+        if self.ends_arm() || self.eat(&TokenKind::Semicolon) {
             return Ok(Stmt::Return { value: None, span });
         }
         let value = self.parse_expr()?;
-        self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after return value")?;
+        self.end_stmt("expected ';' after return value")?;
         Ok(Stmt::Return {
             value: Some(value),
             span,

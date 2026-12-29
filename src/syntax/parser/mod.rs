@@ -6,6 +6,7 @@ mod value;
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
+use crate::syntax::prelude::Prelude;
 use crate::syntax::token::{Token, TokenKind};
 
 const MAX_DEPTH: usize = 256;
@@ -21,6 +22,9 @@ pub struct Parser<'a> {
     pub(super) in_format: bool,
     /// The loops around this place, see `loops.rs`.
     loops: Vec<loops::Loop>,
+    prelude: Prelude,
+    /// The depth of a statement that is all of a match arm, see `end_stmt`.
+    arm: usize,
     // Bound both parser recursion and the trees built by iterative syntax,
     // e.g. a + b + ... or x.a.b.c. Siblings share the same budget.
     depth: usize,
@@ -29,6 +33,12 @@ pub struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     pub fn new(file: &'a str, src: &'a str, tokens: Vec<Token>) -> Self {
+        let prelude = Prelude::new(&tokens);
+        Self::with_prelude(file, src, tokens, prelude)
+    }
+
+    fn with_prelude(file: &'a str, src: &'a str, tokens: Vec<Token>, mut prelude: Prelude) -> Self {
+        let tokens = prelude.expand(tokens);
         Self {
             file,
             src,
@@ -38,6 +48,8 @@ impl<'a> Parser<'a> {
             allow_struct_lit: true,
             in_format: false,
             loops: Vec::new(),
+            prelude,
+            arm: 0,
             depth: 0,
             height: 0,
         }
@@ -103,16 +115,9 @@ impl<'a> Parser<'a> {
             }
         }
 
-        Ok(ModuleAst {
-            imports,
-            consts,
-            enums,
-            structs,
-            impls,
-            externs,
-            functions,
-            tests,
-        })
+        let mut module = ModuleAst { imports, consts, enums, structs, impls, externs, functions, tests };
+        self.prelude.import(&mut module);
+        Ok(module)
     }
 
     fn parse_const(&mut self) -> Result<ConstDecl, CompileError> {

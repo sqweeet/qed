@@ -155,16 +155,17 @@ let kind = match c {
 
 - Missing an enum variant without a wildcard `_ => { ... }` arm is a compile error (`E0319`).
 - An arm takes several values with `|` and, for `int` and `u8`, a range: `1..5` without the end, `1..=5` with it. A bitwise or in a pattern needs parentheses: `(1 | 2)`. Variants with payloads can share an arm that does not name them: `Shape.Circle(_) | Shape.Dot`.
+- An arm is a block or one statement that ends with `;` or `,`: `None => break,`.
 - `match` also works on `int`, `u8`, `bool`, and `str` (wildcard `_` recommended).
-- **Data-carrying enums** (`std.option.Option<T> = None | Some(T)`, `std.result.Result<T,E> = Ok(T) | Err(E)`, or custom `enum E<T> { A(T), B }`): constructors take the type from their payload, `let o = Option.Some(0)`, or from the context: `Option.None` and `Result.Ok(0)` need a variable, parameter or return value with a type (`E0322`); patterns `Option.Some(x)` bind a payload scoped to that arm; integer casts are forbidden (`E0314`). Ordinary `match` borrows the payload; `match move r` moves it out; a borrowed payload cannot escape/return past its owner (`E0406`).
+- **Data-carrying enums** (`std.option.Option<T> = None | Some(T)`, `std.result.Result<T,E> = Ok(T) | Err(E)`, or custom `enum E<T> { A(T), B }`): constructors take the type from their payload, `let o = Some(0)`, or from the context: `None` and `Ok(0)` need a variable, parameter or return value with a type (`E0322`); patterns `Some(x)` bind a payload scoped to that arm; integer casts are forbidden (`E0314`). Ordinary `match` borrows the payload; `match move r` moves it out; a borrowed payload cannot escape/return past its owner (`E0406`).
 
 ### `if` and `match` as Values
 
 ```qed
 let size = if n > 10 { "big" } else if n > 0 { "small" } else { "none" };
 let port = match find_port(name) {
-    Option.Some(p) => p,
-    Option.None => { println("no port, using the default"); 8080 }
+    Some(p) => p,
+    None => { println("no port, using the default"); 8080 }
 };
 ```
 
@@ -176,16 +177,14 @@ let port = match find_port(name) {
 ### `?` for `Result` and `Option`
 
 ```qed
-import std.result { Result };
-
 fn load(path: str) -> Result<Config, str> {
     let text = read(path)?;          // Err: return it from `load`
     let port = parse_port(text)?;    // Ok: the payload
-    return Result.Ok(Config { port: port });
+    return Ok(Config { port: port });
 }
 ```
 
-- A function that only succeeds or fails returns `Result<void, E>`: `return Result.Ok;`, `match save() { Result.Ok => { ... } Result.Err(e) => { ... } }`, `save()?;`.
+- A function that only succeeds or fails returns `Result<void, E>`: `return Ok;`, `match save() { Ok => { ... } Err(e) => { ... } }`, `save()?;`.
 - `e?` is the payload of `Ok` or `Some`. For `Err` or `None` the function returns at once; deferred statements run and owned values are freed as with `return`.
 - The function has to return a `Result` with the same error type, or an `Option` for an `Option` (`E0324`). `?` cannot stand inside of `defer`.
 - `r?` on a variable moves the payload out, so `r` cannot be used after it.
@@ -248,9 +247,9 @@ outer: for y in 0..h {
 `if let` and `while let` run a block only if the value matches a pattern of `match`:
 
 ```qed
-if let Option.Some(user) = find(name) { println(user.name); } else { println("nobody"); }
-while let Option.Some(job) = queue.pop() { run(job); }
-let size = if let Option.Some(text) = word { text.len } else { 0 };
+if let Some(user) = find(name) { println(user.name); } else { println("nobody"); }
+while let Some(job) = queue.pop() { run(job); }
+let size = if let Some(text) = word { text.len } else { 0 };
 ```
 
 ---
@@ -281,7 +280,7 @@ serve("0.0.0.0", 80);
 ```
 
 - The last parameters may have default values. A call leaves arguments out from the end. Methods and generic functions have them too, an `extern fn` does not.
-- A default is a constant: a number, a string, a named constant of the module that declares the function, an enum variant, `null`, `Option.None`, a function (`E0320` otherwise). For anything else take an `Option` and compute the value inside.
+- A default is a constant: a number, a string, a named constant of the module that declares the function, an enum variant, `null`, `None`, a function (`E0320` otherwise). For anything else take an `Option` and compute the value inside.
 - The contracts of the function hold for default values as well. A function value (`let f = serve;`) takes all arguments.
 
 ### Entry Point (`main`)
@@ -698,6 +697,8 @@ import mydep.submod { helper };     // submodule inside a dependency
 
 Importing a non-existent symbol in `{ ... }` fails with `E0253`.
 
+These names need no import: `Option`, `Result`, `Vec`, `new_vec`, `Map`, `new_map`, `Set`, `new_set`, `StrBuf` and `new_strbuf`. `Some(x)`, `None`, `Ok(x)` and `Err(e)` are short for `Option.Some(x)`, `Option.None`, `Result.Ok(x)` and `Result.Err(e)`, also in patterns. A name that the module declares or imports itself comes first.
+
 ### Resolution Order
 
 For `import a/b;` (or `import a.b;`):
@@ -837,7 +838,6 @@ Keys can be `int`, `u8`, `bool`, `str` and ordinary enums. Float and data-enum k
 
 ```qed
 import std.map as map;
-import std.map { Map, new_map };
 
 let counts = new_map<str, int>();
 for w in words { map.add<str>(counts, w, 1); }
@@ -889,22 +889,21 @@ println(w.to_str());
 
 ```qed
 import std.io;
-import std.option { Option };
 
 while true {
     match io.next_line() {
-        Option.Some(line) => { println(line.len); }
-        Option.None => { break; } // end of the input
+        Some(line) => println(line.len),
+        None => break, // end of the input
     }
 }
 
 let made = io.create("table.txt");
 match move made {
-    Result.Ok(out) => {
+    Ok(out) => {
         for i in 0..1000 { out.write_int(i); out.write("\n"); }
         if !out.close() { io.eprintln("cannot write table.txt"); }
     }
-    Result.Err(e) => { io.eprintln("cannot create table.txt"); }
+    Err(e) => { io.eprintln("cannot create table.txt"); }
 }
 ```
 
@@ -948,11 +947,10 @@ fn upload(endpoint: str, filename: str) -> bool {
 
 ```qed
 import std.os;
-import std.result { Result };
 
 match os.run(["git", "status", "--short"]) {
-    Result.Ok(done) => { println(done.status, done.out); }
-    Result.Err(e) => { println("git cannot be started"); }
+    Ok(done) => println(done.status, done.out),
+    Err(e) => println("git cannot be started"),
 }
 ```
 
@@ -971,12 +969,12 @@ import result { Result };
 fn main() -> int {
     let input = bytes.read_file("input.bin");
     match input {
-        Result.Ok(data) => {
+        Ok(data) => {
             let hex = bytes.to_hex(data);
             println(data.len, hex);
             if !bytes.write_file("copy.bin", data) { return 2; }
         }
-        Result.Err(e) => { return 1; }
+        Err(e) => { return 1; }
     }
     return 0;
 }
