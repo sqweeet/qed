@@ -104,9 +104,9 @@ fn print_usage() {
     eprintln!("  qedc new    <name> [--lib]");
     eprintln!("  qedc init   [--lib]");
     eprintln!("  qedc verify [file.qed] [--strict] [--json]");
-    eprintln!("  qedc build  [file.qed] [extra.c ...] [-o <out>] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-L<dir>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--backend c|asm] [-g] [--json]");
-    eprintln!("  qedc run    [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json] [-- <program args...>]");
-    eprintln!("  qedc test   [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--filter <text>] [--json]");
+    eprintln!("  qedc build  [file.qed] [extra.c ...] [-o <out>] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-L<dir>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json]");
+    eprintln!("  qedc run    [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json] [-- <program args...>]");
+    eprintln!("  qedc test   [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--filter <text>] [--json]");
     eprintln!("  qedc asm    [file.qed] [--target <t>] [--strict] [--safe] [--safe-seed <N>] [--no-opt]");
     eprintln!("  qedc spec   (prints compact LLM reference specification)");
     eprintln!("  qedc runtime  (prints the C file that assembly from `qedc asm` links with)");
@@ -363,6 +363,7 @@ fn cmd_build(args: &[String]) {
         keep_asm_path: parsed.emit_asm,
         codegen: parsed.codegen,
         debug: parsed.debug,
+        keep_checks: parsed.keep_checks,
     };
     let t0 = Instant::now();
     match crate::compile_to_binary(&resolved.input, &out, &opts) {
@@ -419,6 +420,7 @@ fn cmd_exec(args: &[String], is_test: bool) {
         keep_asm_path: None,
         codegen: parsed.codegen,
         debug: parsed.debug,
+        keep_checks: parsed.keep_checks,
     };
 
     let report = match crate::compile_to_binary(&resolved.input, &tmp_bin, &opts) {

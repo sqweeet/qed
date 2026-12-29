@@ -6,11 +6,12 @@
 pub enum Origin {
     /// An input or an unconstrained local: any value in range is possible.
     Free,
-    /// A field of an object the function borrowed, or a result about which the
-    /// called function promises nothing: such a value may never come up.
+    /// A field of an object the function borrowed.
     Field,
     /// A variable that a loop changes: some values may never come up.
     Loop,
+    /// What a call returned: the callee may never return some values.
+    Result,
     /// The prover lost track of the real value, so a model proves nothing.
     Lost,
 }

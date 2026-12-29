@@ -5,7 +5,7 @@
 //! expression is saved first. The right side of `&&` and `||` moves into an
 //! `if`, and the condition of a `while` into the loop.
 use crate::sema::ir::*;
-use crate::sema::visit::{expr_mut, exprs_mut, operands_mut, stores_into};
+use crate::sema::visit::{expr_mut, operands_mut};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
 
 use super::value::{each_store, is_declare};
@@ -190,13 +190,20 @@ impl FnChecker<'_> {
             count += 1;
         });
         let addressed = self.passes_address(e);
-        let kept = self.kept_operands(e, last);
+        let mut setups = Vec::with_capacity(last + 1);
+        operands_mut(e, &mut |operand| {
+            if setups.len() <= last {
+                let mut setup = Vec::new();
+                self.lift_expr(operand, &mut setup);
+                setups.push(setup);
+            }
+        });
         let mut at = 0;
         operands_mut(e, &mut |operand| {
             if at <= last {
-                self.lift_expr(operand, out);
+                out.append(&mut setups[at]);
             }
-            if at < last && !kept[at] {
+            if at < last && !self.stays(operand, &mut setups[at + 1..]) {
                 if at == 0 && addressed {
                     self.save_place(operand, out);
                 } else {
@@ -205,62 +212,6 @@ impl FnChecker<'_> {
             }
             at += 1;
         });
-    }
-
-    /// Which operands before `last` are variables that the statements of the
-    /// later operands leave alone? They need no copy, so they can still be given
-    /// away.
-    fn kept_operands(&mut self, e: &mut TExpr, last: usize) -> Vec<bool> {
-        if last == 0 {
-            return Vec::new();
-        }
-        let mut slots = Vec::new();
-        let mut waiting = Vec::new();
-        operands_mut(e, &mut |operand| {
-            slots.push(match operand.kind {
-                TExprKind::LoadLocal(slot) => Some((slot, operand.ty.is_value_struct())),
-                _ => None,
-            });
-            waiting.push(self.waiting_in(operand));
-        });
-        slots.truncate(last);
-        let keeps = |(at, slot): (usize, Option<(usize, bool)>)| {
-            slot.is_some_and(|(slot, by_value)| {
-                !waiting[at + 1..].iter().flatten().any(|from| self.changes(*from, slot, by_value))
-            })
-        };
-        slots.into_iter().enumerate().map(keeps).collect()
-    }
-
-    /// The slots an expression waits for, with those that their statements need.
-    fn waiting_in(&self, e: &TExpr) -> Vec<usize> {
-        let mut found: Vec<usize> = Vec::new();
-        let mut code = vec![TStmt::Expr(e.clone())];
-        for next in 0.. {
-            exprs_mut(&mut code, &mut |e| {
-                if let TExprKind::Move { slot } = e.kind {
-                    if self.setups.contains_key(&slot) && !found.contains(&slot) {
-                        found.push(slot);
-                    }
-                }
-            });
-            let Some(slot) = found.get(next) else { break };
-            code = self.setups[slot].clone();
-        }
-        found
-    }
-
-    /// Can the statements behind `from` change the variable? A struct also
-    /// changes through its fields and methods, so any use of it counts.
-    fn changes(&self, from: usize, slot: usize, by_value: bool) -> bool {
-        let setup = &self.setups[&from];
-        let mut used = false;
-        if by_value {
-            exprs_mut(&mut setup.clone(), &mut |e| {
-                used |= matches!(e.kind, TExprKind::LoadLocal(at) | TExprKind::Move { slot: at } if at == slot);
-            });
-        }
-        used || stores_into(setup, slot)
     }
 
     fn lift_short_circuit(&mut self, op: BinOp, lhs: TExpr, rhs: &mut TExpr, out: &mut Vec<TStmt>) -> TExpr {

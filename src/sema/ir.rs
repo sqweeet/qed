@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::diagnostics::Span;
-use crate::syntax::ast::{BinOp, FmtSpec, Type, UnaryOp};
+use crate::syntax::ast::{BinOp, FmtSpec, Narrow, Type, UnaryOp};
 
 #[derive(Debug, Clone)]
 pub struct StructLayout {
@@ -41,7 +41,10 @@ pub struct EnumDef {
 pub enum ConstVal {
     Int(i64),
     U8(u8),
+    Narrow(Narrow, i64),
     Float(f64),
+    /// Always exact in 32 bits.
+    F32(f64),
     Bool(bool),
     Str(String),
     /// The value of an enum without payloads.
@@ -116,13 +119,12 @@ impl Type {
 
     pub fn size_bytes_with(&self, layouts: &HashMap<String, StructLayout>) -> usize {
         match self {
-            Type::U8 => 1,
             Type::Struct(Some(m), name) => {
                 let key = format!("{}::{}", m, name);
                 layouts.get(&key).map(|l| l.size_bytes).unwrap_or(8)
             }
             Type::Enum(key, _) => layouts.get(key).map(|l| l.size_bytes).unwrap_or(8),
-            _ => 8,
+            _ => self.packed_bytes().unwrap_or(8),
         }
     }
 }
@@ -132,7 +134,9 @@ impl ConstVal {
         match self {
             ConstVal::Int(_) => Type::Int,
             ConstVal::U8(_) => Type::U8,
+            ConstVal::Narrow(n, _) => Type::Narrow(*n),
             ConstVal::Float(_) => Type::Float,
+            ConstVal::F32(_) => Type::F32,
             ConstVal::Bool(_) => Type::Bool,
             ConstVal::Str(_) => Type::Str,
             ConstVal::Enum(ty, _) | ConstVal::Var { ty, .. } => ty.clone(),
@@ -416,6 +420,8 @@ pub enum TExprKind {
         callee_key: String,
         args: Vec<TExpr>,
         ret_is_i32: bool,
+        /// `v[i]` of a `Vec` or a text, not a call that the program spells out.
+        by_index: bool,
         runtime_requires: Vec<(TExpr, String)>,
     },
     BuiltinPrint {

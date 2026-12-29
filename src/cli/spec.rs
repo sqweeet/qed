@@ -6,9 +6,9 @@ QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems langua
 - `qedc --version` / `qedc -V` — Print the compiler version.
 - `qedc new <name> [--lib]` / `qedc init [--lib]` — Scaffold a new QED application or library with `qed.toml` and `src/main.qed` (or `src/lib.qed`).
 - `qedc verify [file.qed] [--strict] [--json]` — Type-check & formally verify contracts/proofs/bounds.
-- `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--backend c|asm] [-g] [--json]`
-- `qedc run [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json] [-- <program args...>]`
-- `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--filter <text>] [--json]` — Run all `test "..."` blocks. A failed or crashed test prints `[FAIL] name (file:line)`, the others still run, exit code 1.
+- `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json]`
+- `qedc run [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json] [-- <program args...>]`
+- `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--filter <text>] [--json]` — Run all `test "..."` blocks. A failed or crashed test prints `[FAIL] name (file:line)`, the others still run, exit code 1.
 - `qedc asm [file.qed] [--target <t>] [--strict] [--safe] [--no-opt]` — Print generated native assembly.
 - `qedc runtime` — Print the C file that assembly from `qedc asm` links with.
 - `qedc spec` — Print this specification.
@@ -22,7 +22,8 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 
 ## 2. Types
 - Primitives: `int` (i64), `u8` / `byte` (0..255), `float` (f64), `bool`, `str` (C `const char*`), `ptr` (C `void*`), `void`.
-- `i32` — valid ONLY in `extern fn` signatures for C `int` (auto-converts to/from `int`).
+- Narrow numbers: `i8`, `i16`, `u16`, `i32`, `u32`, `f32` work everywhere (locals, fields, `f32[]`, `Vec<i32>`, `extern fn`) with their true size in arrays. Overflow wraps at the width. No implicit conversion (`x as int`, `y as f32`), indexes, counts and range bounds are `int`: `a[i as int]`. Only `i32` in an `extern fn` signature also takes and gives an `int`.
+- `f32` rounds after every operation like C `float`. The prover knows integer ranges and wrapping and proves nothing about float values.
 - Raw C pointers: `*int`, `*float`, `*u8` (1-byte stride!), `*str`, `*MyStruct`.
 - Functions without a name: `sort_by(a, fn(x: int, y: int) -> int { return y - x; })` or `fn(x: int) -> int => x + 1`; they do not see the variables around them (`E0309`). Array of functions: `(fn(int) -> int)[]`.
 - Function values: `fn(T1, T2) -> R` first-class pointers to QED functions (`let p = even; p(7)`, parameters/returns/struct fields, `pick(true)(9)`); parameters and results may be structs and enums by value; functions with `own` parameters or `requires`/`ensures` are rejected as plain function values (`E0301`/`E0402`), arity is `E0318`, and `null` is rejected (`E0301`).
@@ -72,7 +73,7 @@ import std/math { clamp_i, PI };        // selective direct imports (functions, 
 // ints: abs_i min_i max_i clamp_i sign_i floor_div floor_mod sqrt_i gcd lcm pow_i(base, exp) (stops on overflow); PI TAU E SQRT2 MAX_INT MIN_INT MAX_FLOAT
 import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), with_capacity<T>(n), from_slice<T>(T[]) (copies strings), extend_slice<T>(v,T[])
 // m[key] on a Map is m.at(key) (the key must exist), m[key] = v inserts or replaces, m[key] += 1, m[key].field = x (in place)
-// v[i], v[i] = x, v[i].field = x (in place, also for value structs) are bounds-checked get/set
+// v[i], v[i] = x, v[i].field = x (in place, also for value structs) are bounds-checked get/set; like slices, v[i] and text[i] get a runtime check if the index is not proven, while v.get(i) has a `requires`
 // v.push(own x), v.get(i)/set(i, own x)/remove(i)/swap_remove(i)/swap(i,j) [require 0<=i<len], v.insert(i, own x) [requires 0<=i<=len], v.pop()/first()/last() [require len>0]
 // v.extend(own *Vec<T>), v.reverse(), v.reserve(extra), v.truncate(n), v.is_empty(), v.clear(); vec.index_of<T>(v,x)->int (-1 if absent), vec.contains<T>(v,x)->bool
 import url;                             // encode(s)->str (%HH UTF-8 component), decode(s)->Result<str,DecodeError>, param(base,name,value)->str
@@ -100,7 +101,10 @@ const MASK: int = 0xFF;
 const BITS = 0b1010_0101;
 const NL = '\n';
 const PRIMES = [2, 3, 5];               // static int[]: no allocation, read-only (E0320), `PRIMES[..]` is an owned copy; also str, enum, nested
-let hits = 0;                           // variable of the module: number, bool or plain enum; `hits += 1`, from outside `stats.hits`
+let hits = 0;                           // variable of the module: `hits += 1`, from outside `stats.hits`
+let names: *Vec<str> = new_vec();       // owns its value: assignment frees the old one, `move names` takes it. Needs a type unless number/bool/plain enum/text
+// First values: before main, imported modules first, then top to bottom (once per `qedc test` run); never freed at exit.
+// A borrow (`let s = names[0]`) ends with a call that may assign `names` (E0406): use `.clone()`. A function using such a variable cannot be a function value (E0406)
 
 enum Mode { Fast, Safe }
 enum MyOpt<T> { Empty, Has(T) }
@@ -124,7 +128,7 @@ let text = read(path)?; // Err/None returns from this function, which must retur
 ```
 - `if`/`match` values and `?` are not allowed in contracts or in the condition/step of `for (;;)`. A local declared in a branch is given away, an outer one is borrowed (`move x` takes it). `r?` moves the payload out of `r`.
 - Parameterized enums with payloads (`enum E<T> { A(T), B }`) monomorphize to tag + inline payload; constructors infer from the payload (`let o = Option.Some(1)`) or the expected type (`Option.None`, `Result.Ok(1)` need a typed variable, parameter or return); `Result<void, E>` has a plain `Result.Ok`, patterns bind one payload value, casts between integers and data enums are rejected (`E0314`), and exhaustive match/local-borrow/non-exhaustive checks apply (`E0319`).
-- Bitwise operators (on `int` / `u8`): `&`, `|`, `^`, `~`, `<<`, `>>`, plus `&=`, `|=`, `^=`, `<<=`, `>>=`.
+- Bitwise operators (on matching whole numbers): `&`, `|`, `^`, `~`, `<<`, `>>`, plus `&=`, `|=`, `^=`, `<<=`, `>>=`.
 - Assignment order: target indices left to right, then the value, then the path to the object; bounds are checked last. Each part runs once, also in `get(x).n += 1`. `+=` also appends to a `str`. `x.n += f()` reads `x.n` before it calls `f`; in `get(x).n += f()` both `get` and the read come after `f`.
 
 ### Safe Slices (`T[]`), Ownership (RAII), `defer` & `arena`
@@ -152,6 +156,7 @@ let node = move list.head;     // takes the value of an `own` field and leaves n
 ### Loops, Strings, Methods & Generics
 - **Range, slice, Vec, Map and string loops (auto-proven bounds!):** `for i in 0..arr.len { ... }`, `for i in 1..=n` (inclusive), `for i in 0..n step 2`, `for i in n - 1..=0 step -1` (down), `for i, x in arr` (index and element), `for k, v in map` / `for k in map`, `for x in arr { ... }`, `for x in vec { ... }` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8" { ... }` (bytes `u8` up to the first NUL) automatically synthesize `invariant` facts. Sources are evaluated once, lengths once, and mutating/moving/freeing a live `Vec` source (including aliases or mutating calls) is rejected (`E0410`).
 - **Loops and patterns:** `loop { ... }` runs until `break`/`return`; `outer: for ...` with `break outer;` / `continue outer;`; `if let Some(v) = x { ... } else { ... }` (also as a value) and `while let Some(v) = next() { ... }`; `let Some(v) = x else { return; };` (the `else` block must leave).
+- **Tuples:** type `(int, str)`, value `(1, "a")`, members `t.0`, two to eight of them (`E0232`); `(x)` is just `x`. `fn f() -> (int, str)`, `let (n, (s, _)) = f();`, `(a, b) = (b, a);`, `for (k, v) in pairs`, nested patterns in `match`: `(0, _) => ...`, `Some((s, 1)) => ...`, `match (a, b) { ... }`. Equality, printing, `clone()`, generic arguments and `Map` keys work, `<` does not. A tuple owns its members like `own` fields: `(node, 1)` moves `node`; `let (a, b) = t;` borrows from `t`, `let (a, b) = move t;` takes them. Contracts: `ensures result.0 >= result.1`.
 - **Equality:** `==` compares `str`, structs, enums and slices by content (`found == None`, `None == found`, `list == [1, 2]`), pointers by address; a method `fn equals(self, other: T) -> bool` replaces it.
 - **Copies:** `x.clone()` copies a value with everything it owns (str, slices, `own` pointers, lists, trees, Vec, Map, enum payloads); plain pointers and plain `str` fields stay shared; a method `fn clone(self) -> T` replaces it; `own p: *int` to a raw buffer cannot be cloned (`E0317`).
 - **Text blocks:** `"""` ... `"""` and `f"""` ... `"""` hold several lines; the line breaks next to the quotes and the common indentation are dropped, a single `"` needs no backslash.
@@ -176,7 +181,7 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 - Default arguments: `fn serve(host: str = "localhost", port: int = 8080)`; only for the last parameters, constants only (`E0320`), not in `extern fn`.
 - `extern fn sqrt(x: float) -> float;` / `extern "c_sym" fn name(a: ptr) -> i32;`
 - C variadics need `...`: `extern fn snprintf(buf: ptr, n: int, fmt: str, ...) -> i32;` (integers pass as 64 bits, use `%lld`; no slices or structs; a known C variadic without `...` is `E0323`).
-- C callbacks: `extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr) -> i32);`, call `qsort(a.ptr as ptr, a.len, 8, compare)`. The QED function uses `int` for `i32`. Callbacks with `i32`/`u8`/`bool` parameters must be passed by function name; `null` is allowed.
+- C callbacks: `extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr) -> i32);`, call `qsort(a.ptr as ptr, a.len, 8, compare)`. The QED function uses `i32` or `int` for `i32`. Callbacks with `i32`/`u8`/`bool`/other narrow parameters must be passed by function name; `null` is allowed.
 - `print`, `println` and `f""` write a `float` as the shortest text that reads back to the same value (`0.1`, `1`, `0.30000000000000004`), plain from `1e-4` to `1e16` and with an exponent otherwise (`1e+16`, `2.5e-07`). Slices print as `[1, 2, 3]`.
 - Builtins: `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` (stderr), `assert(cond, "msg");`, `free(p);`, `test "name" { ... }`.
 
@@ -189,7 +194,7 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 - `s.len` of a string is a stable value `>= 0` until bytes may be written through a `*u8`. `place = value` checks the bounds of the slice that `place` names after `value` has run. A slice or string whose field may be replaced by its own index or by a later argument (`p.buf[p.grow()]`) has no known length: call first, index after.
 - Struct field facts are tracked per object identity across aliases, value copies and `defer`: constructors establish field values (`new_vec` gives `len == 0`), verified body summaries propagate `Vec` `push` (`old_len+1`), `pop` (`old_len-1`), `clear` (`0`), and `set`/`get` (unchanged), while unknown calls, loop exits, and conflicting branch joins invalidate facts. Call arguments with runtime preconditions are evaluated once and checked against saved values.
 - `Vec<T>` owns exactly its live `0..len` elements: `get` borrows (mutating/clearing/moving while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, `clear`/drop destroy only live elements, and borrowed string literals inserted into owning positions are copied (`own data: *T` by itself only owns the buffer).
-- Hybrid mode (default): disproven obligations fail with a counterexample; unprovable ones get fast runtime checks. `--strict` requires 100% static proofs.
+- Hybrid mode (default): a check that fails for some input is an error with a counterexample. The compiler has run the function on these values, so the failure is real. What it can neither prove nor refute gets a fast runtime check. `--keep-checks` also keeps the checks of proven facts, to test the prover itself. `--strict` requires 100% static proofs.
 
 ## 5. Optimizer & Release Hardening (`--safe`)
 - `build`, `run` and `test` emit C by default and compile it with the system compiler at `-O3` (`clang`, `cc` or MinGW `gcc`). `--no-opt` skips the QED passes and uses `-O0`. `-g` adds debug data with QED lines and variable names.

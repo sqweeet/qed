@@ -75,9 +75,20 @@ impl<'a> Parser<'a> {
         }
         let mut stmts = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.is_eof() {
-            stmts.push(self.parse_stmt()?);
+            self.parse_stmts_into(&mut stmts)?;
         }
         Ok(stmts)
+    }
+
+    /// One statement, or the several that `let (a, b) = ...;` stands for.
+    pub(super) fn parse_stmts_into(&mut self, out: &mut Vec<Stmt>) -> Result<(), CompileError> {
+        if self.check(&TokenKind::Let) && self.peek_next_kind() == Some(&TokenKind::LParen) {
+            let span = self.advance().span;
+            out.extend(self.nested(|p| p.parse_let_tuple(span))?);
+        } else {
+            out.push(self.parse_stmt()?);
+        }
+        Ok(())
     }
 
     pub(super) fn parse_stmt(&mut self) -> Result<Stmt, CompileError> {
@@ -186,11 +197,14 @@ impl<'a> Parser<'a> {
     /// A value or `a..b`. `|` separates alternatives here; a bitwise or needs
     /// parentheses.
     fn parse_pattern_part(&mut self) -> Result<PatternPart, CompileError> {
+        if let Some(deep) = self.parse_deep_pattern()? {
+            return Ok(deep);
+        }
         let value = self.parse_pattern_value()?;
         let is_range = self.eat(&TokenKind::DotDot);
         let inclusive = is_range && self.eat(&TokenKind::Eq);
         let end = is_range.then(|| self.parse_pattern_value()).transpose()?;
-        Ok(PatternPart { value, end, inclusive })
+        Ok(PatternPart { value, end, inclusive, inner: None })
     }
 
     fn parse_prove_stmt(&mut self) -> Result<Stmt, CompileError> {
@@ -262,6 +276,10 @@ impl<'a> Parser<'a> {
         let pattern = self.parse_pattern()?;
         self.expect_kind(&TokenKind::Eq, "E0210", "expected '=' after the pattern")?;
         let scrutinee = self.parse_expr()?;
+        self.finish_let_else(pattern, scrutinee, span)
+    }
+
+    pub(super) fn finish_let_else(&mut self, pattern: MatchPattern, scrutinee: Expr, span: Span) -> Result<Stmt, CompileError> {
         self.expect_kind(&TokenKind::Else, "E0210", "a 'let' with a pattern needs an 'else' block")
             .map_err(|error| error.with_hint("write `let Some(x) = value else { return; };`, or use `if let`"))?;
         let otherwise = self.parse_block()?;
@@ -279,26 +297,15 @@ impl<'a> Parser<'a> {
         let lhs = self.parse_expr()?;
         if let Some(op) = self.eat_assign_op() {
             let span = lhs.span;
-            let target = match lhs.kind {
-                ExprKind::Var(name) => AssignTarget::Var(name),
-                ExprKind::Index { base, index } => AssignTarget::Index {
-                    base: *base,
-                    index: *index,
-                },
-                ExprKind::FieldAccess { base, field } => AssignTarget::Field { base: *base, field },
-                _ => {
-                    return Err(CompileError::with_span(
-                        "E0211",
-                        self.file,
-                        self.src,
-                        span,
-                        "invalid assignment target",
-                    )
-                    .with_hint(
-                        "only variables, array elements (a[i]), and struct fields (s.f) can be assigned",
-                    ));
+            let is_tuple = matches!(&lhs.kind, ExprKind::NewStruct { name, is_heap: false, .. } if name.starts_with(TUPLE));
+            if is_tuple && op == AssignOp::Assign {
+                let value = self.parse_expr()?;
+                if require_semi {
+                    self.end_stmt("expected ';' after assignment")?;
                 }
-            };
+                return self.assign_tuple(lhs, value);
+            }
+            let target = self.assign_target(lhs)?;
             let value = self.parse_expr()?;
             if require_semi {
                 self.end_stmt("expected ';' after assignment")?;
@@ -316,6 +323,18 @@ impl<'a> Parser<'a> {
             self.end_stmt("expected ';' after expression")?;
         }
         Ok(Stmt::Expr { expr: lhs, span })
+    }
+
+    pub(super) fn assign_target(&self, place: Expr) -> Result<AssignTarget, CompileError> {
+        Ok(match place.kind {
+            ExprKind::Var(name) => AssignTarget::Var(name),
+            ExprKind::Index { base, index } => AssignTarget::Index { base: *base, index: *index },
+            ExprKind::FieldAccess { base, field } => AssignTarget::Field { base: *base, field },
+            _ => {
+                return Err(CompileError::with_span("E0211", self.file, self.src, place.span, "invalid assignment target")
+                    .with_hint("only variables, array elements (a[i]), and struct fields (s.f) can be assigned"));
+            }
+        })
     }
 
     fn eat_assign_op(&mut self) -> Option<AssignOp> {

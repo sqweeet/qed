@@ -126,7 +126,7 @@ impl Block {
 }
 
 fn eligible(e: &TExpr) -> bool {
-    if !matches!(e.ty, Type::Int | Type::U8 | Type::Bool) {
+    if !matches!(e.ty, Type::Int | Type::U8 | Type::Narrow(_) | Type::Bool) {
         return false;
     }
     match &e.kind {

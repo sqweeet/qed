@@ -9,6 +9,7 @@ mod native;
 pub(crate) mod output;
 mod statics;
 mod toolchain;
+pub(crate) mod widen;
 pub mod x86_64;
 pub mod x86_64_win;
 

@@ -143,8 +143,6 @@ fn take(e: &mut TExpr) -> TExpr {
     std::mem::replace(e, empty)
 }
 
-/// True if no call can change the result. A method reaches an inline struct
-/// through its address, so a local that holds one does not count.
 /// A struct or enum variable that the target does not mention: finding the
 /// target cannot change it, and without a copy it can still be given away.
 fn is_apart(value: &TExpr, place: &TExpr) -> bool {
@@ -156,6 +154,8 @@ fn is_apart(value: &TExpr, place: &TExpr) -> bool {
     !used
 }
 
+/// True if no call can change the result. A method reaches an inline struct
+/// through its address, so a local that holds one does not count.
 fn reads_only_locals(e: &TExpr) -> bool {
     match &e.kind {
         TExprKind::IntLit(_) | TExprKind::BoolLit(_) | TExprKind::FloatLit(_) => true,

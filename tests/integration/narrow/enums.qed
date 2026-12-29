@@ -1,0 +1,103 @@
+// Enums with narrow payloads next to payloads that own memory, in slices that
+// own or only refer to them.
+import std/option { Option };
+import std/result { Result };
+import std/vec { Vec, new_vec };
+import std/map { Map, new_map };
+
+enum Msg { Nil, Text(str), Code(i32), Ratio(f32), Tiny(i8), Rows(i16[]) }
+struct Named { own name: str; size: u16; rate: f32; }
+enum Slot { Free, Used(Named), Bits(u32) }
+
+fn label(n: i32) -> str { return f"<{n}>"; }
+
+fn show(m: Msg) -> str {
+    match m {
+        Msg.Nil => { return "nil"; },
+        Msg.Text(s) => { return f"text {s}"; },
+        Msg.Code(c) => { return f"code {c}"; },
+        Msg.Ratio(r) => { return f"ratio {r}"; },
+        Msg.Tiny(t) => { return f"tiny {t}"; },
+        Msg.Rows(r) => { return f"rows {r.len} {r[r.len - 1]}"; },
+    }
+}
+
+fn find(all: Option<i32>[], want: i32) -> Option<int> {
+    for i in 0..all.len {
+        match all[i] {
+            Option.Some(v) => { if v == want { return Option.Some(i); } },
+            Option.None => {},
+        }
+    }
+    return Option.None;
+}
+
+fn narrow(n: int) -> Result<i16, str> {
+    if n < -32768 || n > 32767 { return Result.Err(f"{n} does not fit"); }
+    return Result.Ok(n as i16);
+}
+
+fn first<T>(all: Option<T>[], other: T) -> T {
+    for item in all {
+        match item { Option.Some(v) => { return v; }, Option.None => {} }
+    }
+    return other;
+}
+
+fn early(stop: bool) -> i32 {
+    let m = [Msg.Text(label(7)), Msg.Code(-7), Msg.Rows([1, 2, -3])];
+    if stop { return m.len as i32; }
+    m[0] = Msg.Tiny(-128);
+    m[1] = Msg.Text(label(8));
+    m[2] = Msg.Nil;
+    print(show(m[0]), show(m[1]), show(m[2]), "\n");
+    return -1;
+}
+
+fn main() -> int {
+    let opts: Option<i32>[] = [Option.Some(-1), Option.None, Option.Some(2147483647)];
+    match find(opts, 2147483647) { Option.Some(i) => { println("found", i); }, Option.None => { println("none"); } }
+    match find(opts, 5) { Option.Some(i) => { println("found", i); }, Option.None => { println("none"); } }
+    let part = opts[1..];
+    println(part.len, first(part, 9), first(opts, 9));
+    opts[2] = Option.Some(3);
+    println(first(part, 9), opts[2] == Option.Some(3));
+
+    let floats: Option<f32>[] = [Option.None, Option.Some(0.1), Option.Some(1.5)];
+    println(first(floats, 2.0));
+    let many = make Option<u8>[3];
+    many[1] = Option.Some(200);
+    println(first(many, 1));
+
+    let msgs = [Msg.Nil, Msg.Text("plain"), Msg.Text(label(1)), Msg.Code(-5), Msg.Ratio(0.1), Msg.Tiny(-8), Msg.Rows([300, -300])];
+    for m in msgs { println(show(m)); }
+    let taken = move msgs[2];
+    msgs[3] = Msg.Text(label(2));
+    println(show(taken), show(msgs[2]), show(msgs[3]));
+    println(early(true), early(false));
+
+    let slots = [Slot.Used(Named { name: label(3), size: 65535, rate: 0.1 }), Slot.Bits(4294967295), Slot.Free];
+    slots[2] = Slot.Used(Named { name: label(4), size: 1, rate: 2.5 });
+    for i in 0..slots.len {
+        match slots[i] {
+            Slot.Used(n) => { println(n.name, n.size, n.rate); },
+            Slot.Bits(b) => { println("bits", b); },
+            Slot.Free => { println("free"); },
+        }
+    }
+    let results = [narrow(5), narrow(40000), narrow(-32768)];
+    for r in results {
+        match r { Result.Ok(v) => { println(v); }, Result.Err(e) => { println(e); } }
+    }
+
+    let v = new_vec<Option<i16>>();
+    let m = new_map<i32, Option<str>>();
+    for i in 0..6 {
+        if i % 2 == 0 { v.push(Option.None); } else { v.push(Option.Some((i * -9000) as i16)); }
+        m.insert(i as i32, Option.Some(label(i as i32)));
+    }
+    for item in v { match item { Option.Some(n) => { print(n, ""); }, Option.None => { print("- "); } } }
+    println();
+    match m.get(4) { Option.Some(s) => { println(s); }, Option.None => { println("none"); } }
+    return 0;
+}

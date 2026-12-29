@@ -61,11 +61,32 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 | `str` | — | C null-terminated `const char*` | `.len`, `+`, `f"..."` built in |
 | `ptr` | — | Opaque C `void*` | Use `ptr` instead of `*void` |
 | `void` | — | No return value | Functions only |
-| `i32` | — | Signed 32-bit C `int` | **Valid only in `extern fn` signatures** |
+| `i8`, `i16`, `i32` | — | Signed 8, 16 and 32-bit integers | True element size in arrays; `i32` is C `int` |
+| `u16`, `u32` | — | Unsigned 16 and 32-bit integers | True element size in arrays |
+| `f32` | — | IEEE 754 32-bit float | C `float`; every operation rounds to 32 bits |
+
+### Narrow Numbers
+
+`i8`, `i16`, `u16`, `i32`, `u32` and `f32` work everywhere `int` and `float` do: variables, parameters, fields, arrays, `Vec<i32>`, `Map<u16, f32>`, enums, constants, `match`, `print`, C functions and callbacks. Use them for graphics data, file formats and C libraries. Counts and indexes stay `int`.
+
+```qed
+let vertices: f32[] = [0.0, 0.5, -0.5, -0.5];    // 16 bytes
+let indices: u16[] = [0, 1, 2];                  // 6 bytes
+let sum: i32 = 2147483647;
+sum += 1;                                        // -2147483648
+let i = indices[1] as int;                       // an index is an int
+```
+
+- **Overflow** wraps around at the width of the type, as `int` does at 64 bits. This is defined behaviour in every backend.
+- **Conversions** need `as`. To a narrower integer it keeps the low bits: `300 as i8` is `44`. From `float` or `f32` it converts to `int` first (toward zero, the nearest `int` if out of range, NaN to `0`) and keeps the low bits of that. `x as f32` rounds to the nearest `f32`.
+- **Shifts** use the low 6 bits of the count, like `int`: an `i32` shifted left by 40 is `0`.
+- **`f32`** arithmetic gives what C `float` gives. A literal takes the nearest `f32` of its `float` value. Printing writes the shortest text that reads back to the same `f32`; `x as float` shows the exact value: `0.1` becomes `0.10000000149011612`.
+- **The prover** knows the range of each integer type and that it wraps, so `x + 1 > x` is not proven for an `i32` that may be the largest one. About the value of an `f32` it proves nothing, as for `float`; such conditions are checked at run time.
+- A struct, enum or import of the module called like one of these types keeps its meaning there.
 
 ### Compound Types
 
-- **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` uses 1-byte stride for `*u8` and 8-byte stride for all other types. There are no runtime bounds checks on raw pointers. Where the allocation is visible in the same function (`let p = new T[n]`), the prover checks accesses like those of a slice and rejects a definite violation (`E0405`); all others are counted as `unchecked raw accesses` in reports.
+- **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` steps by the size of the element: 1 byte for `*u8` and `*i8`, 2 for `*i16` and `*u16`, 4 for `*i32`, `*u32` and `*f32`, the size of the struct for `*MyStruct`, and 8 for everything else. There are no runtime bounds checks on raw pointers. Where the allocation is visible in the same function (`let p = new T[n]`), the prover checks accesses like those of a slice and rejects a definite violation (`E0405`); all others are counted as `unchecked raw accesses` in reports.
 - **Safe slices (`T[]`):** e.g. `int[]`, `float[]`, `u8[]`. Length-tracked heap buffers created with `[a, b, c]` or `make T[n]`. `make T[h][w]` makes `h` rows of `w` elements each, `make T[h][w][d]` one level more, and `make T[][n]` makes `n` empty rows.
   - `arr.len` → `int` (always `>= 0`)
   - `arr.ptr` → `*T` (direct pointer for C FFI)
@@ -76,10 +97,33 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 - **Function values (`fn(T1, T2) -> R`):** pointers to QED functions usable in locals, parameters, returns, struct fields, and calls (`let p = even; p(7)`, `pick(true)(9)`). Parameters and results may be structs and enums by value, so `map(list, load)` with a function that builds a `Row` works. Functions with `own` parameters or `requires`/`ensures` contracts cannot be coerced into plain function values (`E0301`/`E0402`); wrong arity is `E0318`; `null` is rejected (`E0301`) except for [C callback parameters](#11-c-interoperability-ffi). Calls through function values are real indirect calls and conservatively invalidate memory facts in the prover.
 - **Structs:** `new Struct { ... }` creates a heap pointer `*Struct` (alias on assignment); `Struct { ... }` / `mod.Struct { ... }` / `Generic<T> { ... }` creates an inline copyable value stored directly in locals, frames, arrays, and call arguments (copies are independent; nested value fields occupy their full size; recursive value fields are rejected). Value structs with owning fields are rejected with a dedicated diagnostic; keep those behind `*Struct`.
 - **Enums:** strongly typed named integer variants (`enum Color { Red, Green = 5, Blue }`).
+- **Tuples:** `(int, str)`, see below.
+
+### Tuples
+
+A tuple holds two to eight values of any types (`E0232`). It is the short way to return several values:
+
+```qed
+fn divide(a: int, b: int) -> (int, int) requires b > 0 { return (a / b, a % b); }
+
+let (q, r) = divide(17, 5);        // one variable for each member, `_` skips one
+let t = (1, "a");                  // type (int, str)
+println(t.0, t.1, t);              // 1 a (1, "a")
+(q, r) = (r, q);                   // all values are computed first, then stored
+for (name, age) in people { ... }  // the elements of a list of tuples
+let (a, (b, _)) = (1, (2, 3));     // tuples inside tuples
+```
+
+- `(x)` is `x` in parentheses, both as a value and as a type. There is no tuple of one member.
+- `==`, printing, `clone()` and generic arguments work as for a struct, and a tuple of allowed key types is a key of a `Map`: `new_map<(int, int), str>()`. `<` and `sort()` are not defined, use `sort_by`.
+- `for (a, b) in map` takes the keys apart; `for key, value in map` gives keys and values.
+- A tuple is stored by value and owns its members: `(node, 1)` takes `node` the way an `own` field does, and `(node.clone(), 1)` leaves it. `let (a, b) = f();` gives the parts to the variables. `let (a, b) = t;` only borrows them from `t`, `let (a, b) = move t;` takes them. To exchange members that own memory, write `(t.0, t.1) = (move t.1, move t.0);`.
+- `result.0` names a member of the result in `ensures`.
+- A C function cannot take or return a tuple (`E0301`).
 
 ### Explicit Casts (`as`)
 
-QED never converts a value between the numeric types (`int`, `u8`, `float`) on its own. A number that is written out, or named by a `const`, takes the type of its place instead: `byte == '\n'`, `bytes[0] = 65`, `x * 2` and `let xs: float[] = [1, 2.5];` need no cast. One that does not fit is an error (`let b: u8 = 300;`, `E0301`). For everything else use `as`:
+QED never converts a value between the numeric types (`int`, `u8`, `float`, `i32`, `f32`, ...) on its own. A number that is written out, or named by a `const`, takes the type of its place instead: `byte == '\n'`, `bytes[0] = 65`, `x * 2` and `let xs: float[] = [1, 2.5];` need no cast. One that does not fit is an error (`let b: u8 = 300;`, `E0301`). For everything else use `as`:
 
 - Numeric ↔ numeric: `x as float`, `f as int`, `n as u8`, `b as int`
 - `bool` → integer: `flag as int`, `flag as u8`
@@ -110,7 +154,34 @@ let verbose = false;
 fn hit() { hits += 1; }
 ```
 
-Other modules reach it as `stats.hits` after `import stats;`, or by name after `import stats { hits };`. It holds a number, a `bool` or an enum without payload, and it starts with a constant. Keep strings, slices and pointers in a struct and pass that on. A call may change any variable, so the prover forgets their values where the called function writes them.
+Other modules reach it as `stats.hits` after `import stats;`, or by name after `import stats { hits };`.
+
+A variable can hold any value, also one that owns memory. Such a variable needs a type, unless its first value is a number, a `bool`, an enum without payload or a text:
+
+```qed
+import std.vec { Vec };
+import std.map { Map };
+
+let names: *Vec<str> = new_vec();
+let ages: *Map<str, int> = new_map();
+let title = "start";
+
+fn add(name: str) { names.push(name.clone()); }
+
+fn main() {
+    add("Ada");
+    ages["Ada"] = 36;
+    title = f"{names.len} names";   // frees the old text
+    println(title, names[0]);
+}
+```
+
+- **Start.** The first values are computed before `main`: imported modules first, then from top to bottom. A first value may call functions, but none that uses a variable without a value yet (`E0320`). `qedc test` does the same once, before the first test. The tests of a run share the variables, so a test must not rely on their first values.
+- **Ownership.** The variable owns what it holds. Assigning a new value frees the old one, `move names` takes the value out and leaves `null`, an empty slice or the empty variant. Give the variable a new value before other functions use it. Reading it gives a borrow, and this borrow ends with every call that may replace the value: `let s = names[0]; reset(); println(s);` is `E0406` if `reset` assigns `names`. Use `names[0].clone()` to keep the text.
+- **Function values.** A function that uses a variable with memory, itself or through a call, cannot be stored or passed as a value (`E0406`), because nobody could tell which borrows its call ends. Functions that only use numbers, `bool`, enums without payload and function variables can.
+- **End.** Nothing is freed when the program ends. The operating system takes the memory back, and no code runs that could still use it.
+- **Proofs.** A call may change any variable that the called function writes, itself or through other calls. The prover then forgets its value and everything that it leads to.
+- **Threads.** Every `let` of a module is mutable state that all functions share. `const` never changes.
 
 Local variables are mutable and infer their type from the initializer:
 
@@ -142,7 +213,7 @@ An assignment evaluates the indices of its target from left to right, then the v
 
 A compound assignment reads the current value before it runs the right side: `x.n += f()` adds to the `x.n` from before the call. If a call finds the object, as in `get(x).n += f()`, that call and the read come after the right side.
 
-Bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`) require matching `int` or `u8` operands.
+Bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`) require matching whole numbers (`int`, `u8`, `i32`, ...).
 
 ---
 
@@ -181,9 +252,15 @@ let kind = match c {
 ```
 
 - Missing an enum variant without a wildcard `_ => { ... }` arm is a compile error (`E0319`).
-- An arm takes several values with `|` and, for `int` and `u8`, a range: `1..5` without the end, `1..=5` with it. A bitwise or in a pattern needs parentheses: `(1 | 2)`. Variants with payloads can share an arm that does not name them: `Shape.Circle(_) | Shape.Dot`.
+- An arm takes several values with `|` and, for whole numbers, a range: `1..5` without the end, `1..=5` with it. A bitwise or in a pattern needs parentheses: `(1 | 2)`. Variants with payloads can share an arm that does not name them: `Shape.Circle(_) | Shape.Dot`.
+- **Tuples and nested patterns:** `(0, _)`, `Some((name, 1))`, `Deep((Some(s), n))`. A name binds the part, unless it is a constant. The arms together have to take every value; the error names one that is missing (`E0319`). `match (a, b) { ... }` compares two values at once and takes neither of them.
+
+```qed
+let text = match (x % 3, x % 5) { (0, 0) => "FizzBuzz", (0, _) => "Fizz", (_, 0) => "Buzz", _ => f"{x}" };
+```
+
 - An arm is a block or one statement that ends with `;` or `,`: `None => break,`.
-- `match` also works on `int`, `u8`, `bool`, and `str` (wildcard `_` recommended).
+- `match` also works on whole numbers of any size, `bool`, and `str` (wildcard `_` recommended).
 - **Data-carrying enums** (`std.option.Option<T> = None | Some(T)`, `std.result.Result<T,E> = Ok(T) | Err(E)`, or custom `enum E<T> { A(T), B }`): constructors take the type from their payload, `let o = Some(0)`, or from the context: `None` and `Ok(0)` need a variable, parameter or return value with a type (`E0322`); patterns `Some(x)` bind a payload scoped to that arm; integer casts are forbidden (`E0314`). Ordinary `match` borrows the payload; `match move r` moves it out; a borrowed payload cannot escape/return past its owner (`E0406`).
 
 ### `if` and `match` as Values
@@ -365,7 +442,7 @@ let d = a.add(b).len_sq(); // method chaining works directly
 - A method without `self` belongs to the type itself: `fn origin() -> *Vec2 { ... }` is called as `Vec2.origin()`. Enums can have them too, `Color.parse("red")`; generic types cannot be called this way. A method may have the name `new`: `Queue.new()`.
 - Use `own self` if a method consumes/takes ownership of the receiver. Such a method needs a struct created with `new`; a struct stored by value has no owner to give away (`E0406`).
 - A method called on a struct stored by value gets its address. If the method returns or stores `self`, that is a borrow of the variable, object or buffer that holds the struct.
-- **Memory layout:** every ordinary struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`, slices, enums) occupies an 8-byte slot; an inline value-struct field occupies its full recursively computed size (8-byte aligned). Heap `*Struct` layouts remain C-compatible; by-value aggregates are internal ABI only (`extern fn` rejects them). Value-struct calls use a hidden destination pointer and explicit frame copies — no heap allocation.
+- **Memory layout:** every ordinary struct field (`int`, `float`, `i32`, `f32`, `bool`, `u8`, `str`, `ptr`, `*T`, slices, enums) occupies an 8-byte slot; an inline value-struct field occupies its full recursively computed size (8-byte aligned). Heap `*Struct` layouts remain C-compatible; by-value aggregates are internal ABI only (`extern fn` rejects them). Value-struct calls use a hidden destination pointer and explicit frame copies — no heap allocation.
 
 ### Enums
 
@@ -446,7 +523,7 @@ let v = pick_second<int>(10, 99);
 | `{42:5}` | `   42` | At least 5 characters (1 to 999). Numbers go to the right, `str` and `bool` to the left. |
 | `{name:<10}`, `{name:>10}` | `Ann       `, `       Ann` | Left or right. Width counts UTF-8 characters, not bytes. |
 | `{-42:05}` | `-0042` | Filled with zeros after the sign. Only for numbers. |
-| `{255:x}`, `{255:X}`, `{255:04x}` | `ff`, `FF`, `00ff` | Hexadecimal digits of an `int` or `u8`. A negative `int` shows its 64 bits. |
+| `{255:x}`, `{255:X}`, `{255:04x}` | `ff`, `FF`, `00ff` | Hexadecimal digits of a whole number. A negative one shows the bits of its type: 64 for `int`, 32 for `i32`. |
 | `{5:b}`, `{5:08b}` | `101`, `00000101` | Binary digits. |
 | `{name:?}` | `"Ann"` | Text in quotes, with escapes. Other values do not change. |
 | `{names:,}` | `Ann, Bob` | Elements of a slice or `Vec` without brackets and quotes. |
@@ -563,7 +640,7 @@ struct Holder {
 - **Strings are copied when an owner needs one:** a literal or a borrowed string stored in an `own str` field, an `own` parameter, an enum payload or an element of `str[]` becomes a new owned string, so a literal is never passed to `free`. Use `move` to hand over a string without the copy. Slices and `*T` are never copied silently: storing a borrowed one where ownership is needed is `E0406`.
 - **`str[]` owns its strings and `T[][]` its rows.** Storing a new element frees the old one. A row is never copied behind your back: `rows[0] = r;` moves `r`, `rows[0] = r[..];` stores a copy, and `move rows[0]` takes the row out and leaves an empty one there. To swap two rows write `let t = move g[0]; g[0] = move g[1]; g[1] = t;`. Other slices of pointers (`make *T[n]`, `[a, b]`) only refer to their elements.
 - **A slice owns the enums in it** if a payload has memory of its own: a string, a slice, a struct with owning fields, or such an enum again. So `Option<str>[]` and `Result<Row, str>[]` free their payloads, a new element frees the old one, and `move items[0]` leaves the empty variant there. An enum whose payloads hold nothing but strings is copied where a string would be: `items[1] = items[0];`. Any other borrowed enum needs `items[1] = items[0].clone();`, else it is `E0406`. If the only memory behind an enum are plain pointers (`Option<*Node>[]`), the slice just refers to them, as a slice of pointers does.
-- **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. Mark the field `own`, or keep the owner somewhere else.
+- **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. This includes a struct that a function builds from its own strings and returns: `fn label(k: int) -> Tag { return Tag { text: f"{k}" }; }` loses the text when `text` is a plain field, and frees it when it is `own text: str`. Mark the field `own`, or keep the owner somewhere else.
 
 ### Structs That Own Memory, Stored by Value
 
@@ -641,7 +718,7 @@ There is one case the compiler does not check. If you take single nodes out of a
 ### `Vec<T>` Bounds & Ownership
 
 - `m[key]` on a `Map` is `m.at(key)`: a missing key stops the program, so ask `m.contains(key)` or use `get` when it may be missing. `m[key] = value` inserts or replaces, `m[key] += 1` needs an existing key. `m[key].x = 5` changes a struct where it lies, and `m.take(key)` removes the entry and returns `Some(value)`, or `None`.
-- `v[i]` is `v.get(i)`, and `v[i] = x` is `v.set(i, x)`. An element that is a struct by value can be changed in place: `v[i].x = 5`, `v[i].move_by(2)`. `let p = v[i]` copies such a struct. This also works in containers of containers: `grid[y][x].on = true`. A write that would only reach a copy nobody sees, like `make_point().x = 5`, is `E0301`.
+- `v[i]` is `v.get(i)`, and `v[i] = x` is `v.set(i, x)`. The prover treats `v[i]` and `s[i]` (a byte of a text) like the index of a slice: an index that is always out of range is an error, and one that may be gets a runtime check (an error with `--strict`). A call that you write out, `v.get(i)`, has a `requires`, so it is an error if some input of the function breaks it. An element that is a struct by value can be changed in place: `v[i].x = 5`, `v[i].move_by(2)`. `let p = v[i]` copies such a struct. This also works in containers of containers: `grid[y][x].on = true`. A write that would only reach a copy nobody sees, like `make_point().x = 5`, is `E0301`.
 - `new_vec<T>()` establishes `len == 0`; `get`/`set` require `0 <= idx < self.len`; `pop` requires `self.len > 0`.
 - Verified effect summaries make `push` prove `len == old_len+1`, `pop` prove `len == old_len-1`, `clear` prove `len == 0`, and `set`/`get` preserve `len` across aliases (facts are invalidated by unknown calls, loop exits, and conflicting joins).
 - `get` borrows an element (mutating/clearing/moving the container while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, and `clear`/drop destroy exactly the live `0..len` range. `own data: *T` by itself only frees the backing buffer; growth moves elements without freeing them.
@@ -730,8 +807,7 @@ Even without writing contracts, the prover automatically checks:
 
 - **Hybrid mode (default):**
   - `Proven` → zero runtime overhead.
-  - `Disproven` (with concrete counterexample) → **compile error**.
-  - A `requires` that only fails for some field of a borrowed object, for a result about which the called function promises nothing, or for a value that a loop may never reach, is `Unknown`: the values may never come up.
+  - `Disproven` (with concrete counterexample) → **compile error**. The compiler runs the function on the values before it reports them, so the check really fails for them. A state that no input leads to is not a counterexample: a value that a loop, a call or a write through another pointer left unknown makes the obligation `Unknown`. If the function cannot be run here (it calls C code), it is an error only if the check fails for every value.
   - `Unknown` (e.g. nonlinear math, floats, unannotated loops) → emits a fast runtime check.
 - **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
 
@@ -829,7 +905,7 @@ extern "exit" fn c_exit(code: i32);
 ```
 
 - Every QED struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`) occupies an **8-byte slot** in declaration order (`int64_t`, `double`, pointers in C). Do not mirror QED slices (`T[]`) directly in C structs — pass `slice.ptr` and `slice.len` instead.
-- `i32` converts automatically to/from QED `int` (including proper sign extension on return). `bool` and `u8` results use the low byte of the C result.
+- An `i32` parameter or result of an `extern fn` also takes and gives an `int`, without a cast: the low 32 bits are passed, a result is sign-extended. The other narrow types need matching values. As a function value, an `extern fn` with `i32` parameters has the type `fn(int) -> ...`. `bool` and `u8` results use the low byte of the C result.
 - The names of C math functions (`sqrt`, `round`, `exp`, ...) belong to the C library. The C backend lets the compiler replace such a call with its own code, so give your own functions other names.
 - Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. They are compiled with `-O2` and [cached](#native-files-and-the-object-cache). Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
 
@@ -859,8 +935,8 @@ fn ascending(a: ptr, b: ptr) -> int {
 }
 ```
 
-- `i32` is allowed in the types of a callback. The QED function uses `int` there.
-- For a callback with `i32`, `u8` or `bool` parameters, pass the function by its name. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
+- Where a callback has `i32`, the QED function may use `i32` or `int`.
+- For a callback with `i32`, `u8`, `bool` or other narrow parameters, pass the function by its name. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
 - `null` is a valid argument for a callback parameter. Slices, structs and functions cannot be parameters of a callback.
 - A callback may run on another thread. QED does not check data races.
 
@@ -878,7 +954,7 @@ fn ascending(a: ptr, b: ptr) -> int {
 | **`std/set`** | `Set<T>` in insertion order, backed by `Map<T, bool>`: `new_set<T>()`, `set_with_capacity<T>(n)`, `insert(own k) -> bool`, `contains(k)`, `remove(k) -> bool`, `len`, `is_empty()`, `clear()`, `first()`, `next(i)`, `item_at(i)`, `remove_at(i)` *(borrowed)*, `items<T>(s) -> *Vec<T>` *(copies)*. |
 | **`std/str`** | [Text functions](#text) on UTF-8 bytes: `len`, `is_empty`, `equals`, `compare`, `bytes`, `byte_at`, `starts_with`, `ends_with`, `contains`, `count`, `find`, `find_from`, `rfind`, `slice`, `concat`, `repeat`, `replace`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `split`, `lines`, `words`, `join`, `join_slice`, `to_int`, `to_float`, `parse_int`, `parse_float` |
 | **`std/strbuf`** | `StrBuf`, `new_strbuf()`, `strbuf_with_capacity(bytes)` build text in linear time: `append(s)`, `append_byte(b)`, `append_int(n)`, `append_float(x)` *(shortest exact text)*, `append_bytes(u8[])`, `append_slice(s, start, end)` *(clamped like `str.slice`)*, `slice(start, end) -> str` *(clamped copy)*, `find(needle, from) -> int` *(or `-1`)*, `len`, `is_empty()`, `reserve(extra)`, `truncate(n)`, `clear()`, `to_str()` *(copy)*, `finish() -> str` *(takes the builder, copies nothing)*. Prefer it to `s = s + piece` in a loop. |
-| **`std/sort`** | `sort<T>(items: T[])` for `int`, `float` and `u8` *(linear time, `NaN` last)*, `sort_by<T>(items, compare: fn(T, T) -> int)` *(stable, O(n log n) at worst)*, `reverse<T>`, `is_sorted<T>`, `min<T>`, `max<T>` *(skip `NaN`)*, `lower_bound<T>(sorted, x)`, `binary_search<T>(sorted, x)` *(first match or `-1`)*. For a `Vec`: `sort_vec<T>`, `sort_vec_by<T>`, `sort_strings(*Vec<str>)`, `lower_bound_vec<T>`, `binary_search_vec<T>`, `min_vec<T>`, `max_vec<T>`. The comparator returns a negative, zero or positive `int`. Sorting allocates a buffer of the same length. |
+| **`std/sort`** | `sort<T>(items: T[])` for numbers of every type *(linear time, `NaN` last)*, `sort_by<T>(items, compare: fn(T, T) -> int)` *(stable, O(n log n) at worst)*, `reverse<T>`, `is_sorted<T>`, `min<T>`, `max<T>` *(skip `NaN`)*, `lower_bound<T>(sorted, x)`, `binary_search<T>(sorted, x)` *(first match or `-1`)*. For a `Vec`: `sort_vec<T>`, `sort_vec_by<T>`, `sort_strings(*Vec<str>)`, `lower_bound_vec<T>`, `binary_search_vec<T>`, `min_vec<T>`, `max_vec<T>`. The comparator returns a negative, zero or positive `int`. Sorting allocates a buffer of the same length. |
 | **`std/fmt`** | `number(x: float)` *(shortest text that reads back to the same value: `0.1`, `1e+300`)*, `fixed(x, decimals)` *(correctly rounded)*, `hex(n)`, `binary(n)` *(64-bit pattern)*, `thousands(n)`, `zero_pad(n, width)`, `pad_left(s, width, fill)`, `pad_right(s, width, fill)`. Widths count characters, `fill` is a byte such as `' '`. All return owned strings. |
 | **`std/path`** | `join(base, child)`, `basename(p)`, `dirname(p)`, `ext(p)` return owned strings. `is_absolute(p)` returns a boolean. |
 | **`std/time`** | `unix()`, `unix_ms()`, `monotonic_ms()`, `sleep_ms(ms)`, `iso_utc(seconds)`. |
@@ -908,7 +984,7 @@ Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqr
 
 ### Hash maps
 
-Keys can be `int`, `u8`, `bool`, `str`, enums, and structs of these, compared by content:
+Keys can be whole numbers of any size, `bool`, `str`, enums, and structs of these, compared by content:
 
 ```qed
 struct Cell { x: int; y: int; }
@@ -1128,6 +1204,7 @@ Tests: 1 passed, 1 failed.
 - `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).
 - `--backend c|asm` — code generator. The default is `c`: `qedc` emits C and the system compiler optimizes it with `-O3`. `asm` is qedc's own assembly generator. It is always used for `--safe`, for another `--target` and for `qedc asm`. Both give the same results (see below).
 - `--no-opt` — no QED optimizer passes, and `-O0` with the C backend. The build is the fastest and the code maps directly to the source, which suits a debugger. Tail recursion is not turned into loops.
+- `--keep-checks` — also leaves the runtime checks of proven facts in the program. It costs speed and is only useful to test the prover: such a check must never fail.
 - `-g` — debug data with QED file names, lines and variable names for `lldb` or `gdb`. Best together with `--no-opt`. On macOS it also writes `<out>.dSYM`. Needs the C backend.
 - `--safe` — enable binary hardening: Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR constant encoding, rolling-XOR runtime string encryption (strings inside constant arrays stay readable), internal symbol hiding + linker strip, stack frame zeroing on return, and heap zeroing before `free`.
 - `--safe-seed <u64>` — deterministic PRNG seed for `--safe` builds (implies `--safe`).
@@ -1156,7 +1233,7 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | Range | Category | Key Codes |
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
-| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
+| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
 | `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at |
 | `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |
