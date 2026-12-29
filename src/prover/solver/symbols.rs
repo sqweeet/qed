@@ -8,6 +8,8 @@ pub enum Origin {
     Free,
     /// A field of an object the function borrowed.
     Field,
+    /// A variable that a loop changes: some values may never come up.
+    Loop,
     /// The prover lost track of the real value, so a model proves nothing.
     Lost,
 }

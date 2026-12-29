@@ -225,11 +225,33 @@ while i < n
 for i in 1..=n { ... }                 // the end belongs to the range
 for i, x in arr { arr[i] = x * 2; }    // index and element: slices, Vec, str
 for key, value in ages { ... }         // a Map in insertion order; `for key in ages` too
+for i in 0..n step 2 { ... }           // 0, 2, 4, ...
+for i in n - 1..=0 step -1 { ... }     // from the last index down to 0
+loop { ... }                           // until `break` or `return`
 ```
+
+A step written as a negative number counts down. Any other step has to be positive: this is proven or checked (`E0405`).
 
 `i`, `x`, `key` and `value` are ordinary variables: assigning to them changes neither the loop nor the container.
 
-Both `break;` and `continue;` are supported (and run all active `defer` / RAII drops for exited scopes).
+Both `break;` and `continue;` are supported (and run all active `defer` / RAII drops for exited scopes). A label names the loop that they mean:
+
+```qed
+outer: for y in 0..h {
+    for x in 0..w {
+        if grid[y][x] == wall { continue outer; }
+        if grid[y][x] == goal { break outer; }
+    }
+}
+```
+
+`if let` and `while let` run a block only if the value matches a pattern of `match`:
+
+```qed
+if let Option.Some(user) = find(name) { println(user.name); } else { println("nobody"); }
+while let Option.Some(job) = queue.pop() { run(job); }
+let size = if let Option.Some(text) = word { text.len } else { 0 };
+```
 
 ---
 
@@ -644,7 +666,7 @@ Even without writing contracts, the prover automatically checks:
 
 - Prefer `for i in 0..arr.len`, `for x in arr`, `for x in vec` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8"` (bytes as `u8` up to the first NUL) — QED evaluates the source and length once, injects loop bounds invariants (preserving `arr.len` across element writes), and rejects mutating/moving/freeing a live Vec source via alias or mutating call with `E0410`.
 - The counter of `for i in start..end` stays in its range for any `start` and `end`, unless the body assigns the counter.
-- A counter that starts at `>= 0` and is only increased by the last statement of a `while i < limit` body stays `>= 0` without an `invariant`, also with more conditions (`while i < a.len && a[i] == 0`), if the increase cannot overflow.
+- A counter that only the last statement of a `while i < limit` body increases never goes below its first value, and one that only decreases in `while i >= limit` never goes above it. This needs no `invariant`, also with more conditions (`while i < a.len && a[i] == 0`), if the last change cannot overflow. Ranges with a `step` follow the same rule.
 - Constant-divisor integer division (`x / 2`), modulo (`x % 4`), and right-shifts (`x >> 1`) on non-negative expressions (`x >= 0`) are modeled as exact linear bounds, and a left shift by a constant (`1 << 16`, `x << 3`) as a multiplication — textbook binary search (`lo + (hi - lo) / 2`) proves directly in `--strict`.
 - `ensures result.len == arr.len + 1` works on slice-returning functions and propagates to callers (`let ps = prefix_sums(data);`).
 - `assert(cond, "msg");` injects `cond` into subsequent path facts for the prover.

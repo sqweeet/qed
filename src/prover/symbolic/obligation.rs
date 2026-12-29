@@ -14,8 +14,9 @@ pub(super) enum Claim<'t> {
     Prove { text: &'t str, message: Option<&'t str> },
     Contract { code: &'static str, kind: &'t str, text: &'t str },
     Bounds,
-    /// `a[start..end]`
-    Range,
+    /// The ends or the step of a range: the condition and what a program says
+    /// when it does not hold.
+    Range { text: &'t str, failure: &'t str },
     Length,
     Divisor,
     /// A cast to an enum, or a match that relies on its variants.
@@ -28,7 +29,7 @@ impl Claim<'_> {
         match self {
             Claim::Prove { .. } => "E0400",
             Claim::Contract { code, .. } => code,
-            Claim::Bounds | Claim::Range | Claim::Length => "E0405",
+            Claim::Bounds | Claim::Range { .. } | Claim::Length => "E0405",
             Claim::Divisor => "E0404",
             Claim::Cast { .. } => "E0314",
             Claim::Match { .. } => "E0319",
@@ -41,7 +42,7 @@ impl Claim<'_> {
             Claim::Prove { text, .. } => ("prove", text),
             Claim::Contract { kind, text, .. } => (kind, text),
             Claim::Bounds => ("array bounds", "0 <= idx && idx < len"),
-            Claim::Range => ("range bounds", "0 <= start && start <= end && end <= len"),
+            Claim::Range { text, .. } => ("range bounds", text),
             Claim::Length => ("allocation size", "len >= 0"),
             Claim::Divisor => ("division safety", "divisor != 0"),
             Claim::Cast { .. } => ("enum cast", "value is a variant"),
@@ -67,9 +68,9 @@ impl Claim<'_> {
                 "array index out of bounds (0 <= idx && idx < len)".into(),
                 "guard with `if i >= 0 && i < arr.len` or add a loop `invariant`",
             ),
-            Claim::Range => (
-                "range out of bounds (0 <= start && start <= end && end <= len)".into(),
-                "check the ends of the range with `if` before, or add `requires` for them",
+            Claim::Range { failure, .. } => (
+                failure.to_string(),
+                "check the range with `if` before, or add `requires` for it",
             ),
             Claim::Length => (
                 "allocation length must be non-negative (len >= 0)".into(),
@@ -98,9 +99,9 @@ impl Claim<'_> {
                 "cannot statically prove array bounds in strict mode".into(),
                 "add a loop `invariant i >= 0 && i <= arr.len` or `requires` clause",
             ),
-            Claim::Range => (
-                "cannot statically prove in strict mode that the range fits".into(),
-                "check `0 <= start && start <= end && end <= a.len` with `if` before, or add `requires`",
+            Claim::Range { text, .. } => (
+                format!("cannot statically prove in strict mode that the range fits: {text}"),
+                "check the range with `if` before, or add `requires` for it",
             ),
             Claim::Length => (
                 "cannot statically prove allocation length >= 0 in strict mode".into(),
@@ -201,10 +202,11 @@ impl FnVerifier<'_> {
             return true;
         }
         match claim {
-            // The caller cannot be blamed for a field of a borrowed object.
-            Claim::Contract { code: "E0402", .. } => !model.uses_fields,
+            // The caller cannot be blamed for a field of a borrowed object, nor
+            // for a value that a loop may never reach.
+            Claim::Contract { code: "E0402", .. } => !model.uses_fields && !model.uses_loops,
             Claim::Prove { .. } | Claim::Contract { .. } => true,
-            Claim::Bounds | Claim::Range | Claim::Length | Claim::Divisor | Claim::Cast { .. } | Claim::Match { .. } => {
+            Claim::Bounds | Claim::Range { .. } | Claim::Length | Claim::Divisor | Claim::Cast { .. } | Claim::Match { .. } => {
                 self.proven(state, &goal.negate())
             }
         }

@@ -149,6 +149,10 @@ fn guarantees_return(stmts: &[TStmt]) -> bool {
                     return true;
                 }
             }
+            // Only a `return` leaves such a loop.
+            TStmt::While { cond, body, .. } if matches!(cond.kind, TExprKind::BoolLit(true)) && !breaks(body) => {
+                return true;
+            }
             TStmt::If {
                 then_body,
                 else_body: Some(else_stmts),
@@ -162,4 +166,14 @@ fn guarantees_return(stmts: &[TStmt]) -> bool {
         }
     }
     false
+}
+
+/// Does a `break` in these statements end the loop around them?
+fn breaks(stmts: &[TStmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        TStmt::Break { .. } => true,
+        TStmt::Block(body) | TStmt::Arena { body, .. } => breaks(body),
+        TStmt::If { then_body, else_body, .. } => breaks(then_body) || else_body.as_deref().is_some_and(breaks),
+        _ => false,
+    })
 }

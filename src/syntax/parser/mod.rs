@@ -1,5 +1,6 @@
 mod expr;
 mod format;
+mod loops;
 mod stmt;
 mod value;
 
@@ -18,6 +19,8 @@ pub struct Parser<'a> {
     pub(super) allow_struct_lit: bool,
     /// Parsing the inside of `f"{...}"`.
     pub(super) in_format: bool,
+    /// The loops around this place, see `loops.rs`.
+    loops: Vec<loops::Loop>,
     // Bound both parser recursion and the trees built by iterative syntax,
     // e.g. a + b + ... or x.a.b.c. Siblings share the same budget.
     depth: usize,
@@ -34,6 +37,7 @@ impl<'a> Parser<'a> {
             pending_gt: false,
             allow_struct_lit: true,
             in_format: false,
+            loops: Vec::new(),
             depth: 0,
             height: 0,
         }

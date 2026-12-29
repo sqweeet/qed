@@ -112,7 +112,7 @@ impl FnVerifier<'_> {
                 }
                 SymVal::Str(id)
             }
-            _ => self.havoc_value(name, ty),
+            _ => self.havoc_value(name, ty, Origin::Free),
         }
     }
 
@@ -144,13 +144,13 @@ impl FnVerifier<'_> {
     }
 
     /// Any value: the assignments that lead here were not followed.
-    pub(super) fn havoc_value(&mut self, name: &str, ty: &Type) -> SymVal {
+    pub(super) fn havoc_value(&mut self, name: &str, ty: &Type, origin: Origin) -> SymVal {
         if let Type::Pointer(inner) = ty {
             if let Some(id) = self.world.struct_id(inner) {
                 return SymVal::Obj(self.new_object(id, Identity::Unknown { held: true }));
             }
         }
-        self.fresh(name.into(), ty, Origin::Free)
+        self.fresh(name.into(), ty, origin)
     }
 }
 

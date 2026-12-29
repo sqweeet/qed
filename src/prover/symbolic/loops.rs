@@ -5,6 +5,7 @@ use crate::prover::checks::Check;
 use crate::prover::effects::Effects;
 use crate::prover::hash::HashSet;
 use crate::prover::linear::Form;
+use crate::prover::solver::Origin;
 use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
 
 use crate::prover::walk::{each_expr, each_stmt, own_exprs};
@@ -39,11 +40,11 @@ impl<'a> FnVerifier<'a> {
         let this = Loop { span, invariants, step, body, has_break: false, depth: self.defers.len() };
         self.check_invariants(&this, "invariant (entry)", state)?;
 
-        let counter = cond.and_then(|cond| induction::nonnegative_counter(self, cond, body, step, state));
+        let counter = cond.and_then(|cond| induction::counter(self, cond, body, step, state));
         self.forget_iterations(cond, body, step, state);
         let mut exit = state.clone();
-        if let Some(slot) = counter {
-            induction::assume_nonnegative(slot, &mut exit);
+        if let Some(counter) = counter {
+            counter.assume(&mut exit);
         }
         self.assume_contracts(&mut exit, invariants);
         // Evaluate the condition once, then split its post-state: it may write.
@@ -184,7 +185,7 @@ impl<'a> FnVerifier<'a> {
         for slot in assigned {
             if state.env.contains_key(&slot) {
                 let (name, ty) = (&func.slot_names[slot], &func.slot_types[slot]);
-                let any = self.havoc_value(name, ty);
+                let any = self.havoc_value(name, ty, Origin::Loop);
                 match (state.env.get(&slot), self.world.struct_id(ty)) {
                     (Some(&SymVal::Obj(storage)), Some(_)) => self.overwrite(state, storage, &any),
                     _ => drop(state.env.insert(slot, any)),

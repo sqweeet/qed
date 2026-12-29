@@ -30,6 +30,8 @@ pub struct Counterexample {
     /// The model picks a value for a field of a borrowed object that the goal
     /// depends on.
     pub uses_fields: bool,
+    /// It picks a value that a loop has at some turn, see `Origin::Loop`.
+    pub uses_loops: bool,
 }
 
 /// Holds the unknowns of the current function and everything decided about
@@ -119,9 +121,10 @@ impl Solver {
         if !reliable || goal_vars.iter().any(lost) || path.iter().any(|c| c.vars().iter().any(lost)) {
             return ProveOutcome::Unknown;
         }
-        let uses_fields = model.keys().any(|&v| self.symbols[v].origin == Origin::Field);
+        let uses = |origin| model.keys().any(|&v| self.symbols[v].origin == origin);
+        let (uses_fields, uses_loops) = (uses(Origin::Field), uses(Origin::Loop));
         values.extend(model);
-        ProveOutcome::Disproven(Counterexample { values, uses_fields })
+        ProveOutcome::Disproven(Counterexample { values, uses_fields, uses_loops })
     }
 
     pub fn is_unsat(&mut self, path: &[Cond]) -> bool {
