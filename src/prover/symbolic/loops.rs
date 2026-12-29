@@ -42,6 +42,7 @@ impl<'a> FnVerifier<'a> {
 
         let counter = cond.and_then(|cond| induction::counter(self, cond, body, step, state));
         self.forget_iterations(cond, body, step, state);
+        state.skipped = true;
         let mut exit = state.clone();
         if let Some(counter) = counter {
             counter.assume(&mut exit);

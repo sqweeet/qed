@@ -34,6 +34,8 @@ pub struct BuildOptions {
     pub codegen: Codegen,
     /// Line numbers and variable names for a debugger (`-g`).
     pub debug: bool,
+    /// Leave the runtime checks of proven facts in the program as well.
+    pub keep_checks: bool,
 }
 
 fn load_project_for_entry(entry_path: &Path) -> Result<pkg::ResolvedProject, CompileError> {
@@ -74,7 +76,7 @@ pub fn verify_file(
     on_compiler_stack(|| {
         let project = load_project_for_entry(entry_path)?;
         let program = syntax::loader::load_program_with_project(entry_path, &project)?;
-        check_program(&program, mode, require_main, &ProtectConfig::default()).map(|(_, report)| report)
+        check_program(&program, mode, require_main, false, &ProtectConfig::default()).map(|(_, report)| report)
     })
 }
 
@@ -115,7 +117,7 @@ pub fn compile_to_asm_with_opt(
     on_compiler_stack(|| {
         let project = load_project_for_entry(entry_path)?;
         let program = syntax::loader::load_program_with_project(entry_path, &project)?;
-        emit_asm(&program, target, mode, test_mode, opt_cfg, protect_cfg)
+        emit_asm(&program, target, mode, test_mode, false, opt_cfg, protect_cfg)
     })
 }
 
@@ -132,12 +134,13 @@ fn check_program(
     program: &syntax::loader::Program,
     mode: VerifyMode,
     require_main: bool,
+    keep_checks: bool,
     protect_cfg: &ProtectConfig,
 ) -> Result<(CheckedProgram, VerificationReport), CompileError> {
     let mut checked = sema::check_program(program, require_main)?;
     let memory = MemoryConfig { zeroize: protect_cfg.enabled };
     let mut report = threads::check(&checked)
-        .and_then(|()| prover::verify_program(&mut checked, mode))
+        .and_then(|()| prover::verify_program(&mut checked, mode, keep_checks))
         .and_then(|report| memory::analyze_and_lower(&mut checked, &memory).map(|_| report))
         .map_err(|error| checked.names.fix(error))?;
     report.tests = checked.tests.iter().map(|test| prover::TestCase {
@@ -154,10 +157,11 @@ fn emit_asm(
     target: Target,
     mode: VerifyMode,
     test_mode: bool,
+    keep_checks: bool,
     opt_cfg: &OptConfig,
     protect_cfg: &ProtectConfig,
 ) -> Result<(String, VerificationReport), CompileError> {
-    let (mut checked, report) = check_program(program, mode, !test_mode, protect_cfg)?;
+    let (mut checked, report) = check_program(program, mode, !test_mode, keep_checks, protect_cfg)?;
     opt::optimize_program(&mut checked, opt_cfg);
     protect::apply_protection(&mut checked, protect_cfg);
     let backend_opt = opt_cfg.enabled && !protect_cfg.enabled;
@@ -173,7 +177,7 @@ fn emit_c(
     opts: &BuildOptions,
 ) -> Result<(String, VerificationReport), CompileError> {
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
-    let (mut checked, report) = check_program(program, mode, !opts.test_mode, &opts.protect)?;
+    let (mut checked, report) = check_program(program, mode, !opts.test_mode, opts.keep_checks, &opts.protect)?;
     if opts.opt.enabled {
         opt::optimize_for_c(&mut checked);
     }
@@ -201,7 +205,7 @@ pub fn compile_to_binary(
             let (text, report) = emit_c(&program, opts)?;
             (Generated::C(text), report)
         } else {
-            let (text, report) = emit_asm(&program, target, mode, opts.test_mode, &opts.opt, &opts.protect)?;
+            let (text, report) = emit_asm(&program, target, mode, opts.test_mode, opts.keep_checks, &opts.opt, &opts.protect)?;
             (Generated::Assembly(text), report)
         };
         Ok((code, report, program.native, project))

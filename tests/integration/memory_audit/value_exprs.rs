@@ -194,3 +194,70 @@ fn values_are_proven() {
         &["disproven"],
     );
 }
+
+/// The statements of a later operand run while an earlier one waits.
+#[test]
+fn a_variable_goes_to_its_owner_past_early_returns() {
+    good(
+        "early_returns",
+        r#"
+enum Tree { Leaf(int), Pair(*Both) }
+struct Both { own a: Tree; own b: Tree; }
+struct Row { own name: str; n: int; }
+fn pair(own a: Tree, own b: Tree) -> Tree { return Tree.Pair(new Both { a: a, b: b }); }
+fn leaf(n: int) -> Result<Tree, str> { return Result.Ok(Tree.Leaf(check(n)?)); }
+fn chain(n: int) -> Result<Tree, str> {
+    let left = leaf(0)?;
+    let i = 1;
+    while i <= 2 { left = pair(left, leaf(i * n)?); i += 1; }
+    return Result.Ok(left);
+}
+fn size(own list: int[], n: int) -> int { return list.len * 10 + n; }
+fn keep(own r: Row, n: int) -> str { return f"{r.name}/{r.n}/{n}"; }
+fn slices(own list: int[], n: int) -> Result<int, str> { return Result.Ok(size(list, check(n)?)); }
+fn branch(own list: int[]) -> int { return size(list, if list.len > 1 { 1 } else { 2 }); }
+fn rows(n: int) -> Result<str, str> { let r = Row { name: f"r{n}", n: n }; return Result.Ok(keep(r, check(r.n)?)); }
+fn main() {
+    println(chain(1));
+    println(chain(-1));
+    println(slices([1, 2], 3), slices([1], -3), branch([1]));
+    println(rows(4), rows(-4));
+}"#,
+        "? 0 ? 1 ? 2 Ok(Pair(Both { a: Pair(Both { a: Leaf(0), b: Leaf(1) }), b: Leaf(2) }))\n\
+         ? 0 ? -1 Err(\"bad -1\")\n\
+         ? 3 ? -3 Ok(23) Err(\"bad -3\") 12\n\
+         ? 4 ? -4 Ok(\"r4/4/4\") Err(\"bad -4\")\n",
+    );
+    // Later operands that do change the variable.
+    good(
+        "changed_later",
+        r#"
+struct Row { own name: str; n: int; }
+fn first(n: int, r: Row, m: int) -> int { return n * 100 + r.n * 10 + m; }
+fn text(s: str, n: int) -> str { return f"{s}{n}"; }
+fn main() {
+    let n = 1;
+    let r = Row { name: "r", n: 2 };
+    println(first(n, r, if r.n > 1 { n = 5; 3 } else { 4 }), n);
+    let s = "a";
+    println(text(s, if n > 1 { s = "b"; 1 } else { 2 }), s);
+}"#,
+        "123 5\na1 b\n",
+    );
+    bad(
+        "used_after_it_left",
+        "E0406",
+        "fn size(own list: int[], n: int) -> int { return list.len + n; }
+         fn run() -> Result<int, str> { let l = [1]; let n = size(l, check(1)?); return Result.Ok(n + l.len); }
+         fn main() { show(run()); }",
+        &["'l'"],
+    );
+    bad(
+        "given_away_twice",
+        "E0406",
+        "fn size(own list: int[], n: int) -> int { return list.len + n; }
+         fn run() -> int { let l = [1]; return size(l, if l.len > 0 { size(l, 1) } else { 2 }); }
+         fn main() { println(run()); }",
+        &["'l'"],
+    );
+}

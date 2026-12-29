@@ -23,6 +23,7 @@ use super::checks::Checks;
 use super::effects::World;
 use super::hash::{HashMap, HashSet};
 use super::linear::{Form, LinExpr};
+use super::replay::{Bodies, Machine};
 use super::report::VerificationReport;
 use super::solver::{ProveOutcome, Solver};
 use super::VerifyMode;
@@ -39,13 +40,16 @@ pub(super) fn verify_function(
     func: &TFunction,
     world: &World,
     summaries: &Summaries,
+    bodies: &Bodies,
     mode: VerifyMode,
     solver: &mut Solver,
     report: &mut VerificationReport,
 ) -> Result<Checks, CompileError> {
     let mut verifier = FnVerifier::new(func, world, summaries, mode, solver, report);
+    verifier.machine = Some(Machine::new(world, bodies));
     let mut state = SymState::default();
     verifier.parameters(&mut state, func);
+    verifier.inputs = verifier.solver.symbol_count();
     verifier.assume_contracts(&mut state, &func.requires);
     verifier.verify_block(&func.body, &mut state)?;
     Ok(verifier.checks)
@@ -58,6 +62,10 @@ struct FnVerifier<'a> {
     solver: &'a mut Solver,
     report: &'a mut VerificationReport,
     checks: Checks,
+    /// Runs counterexamples. A summary has none.
+    machine: Option<Machine<'a>>,
+    /// The first unknowns are the inputs, this many.
+    inputs: usize,
 
     summaries: &'a Summaries,
     /// Functions looked up in `summaries`, including misses.
@@ -102,6 +110,8 @@ impl<'a> FnVerifier<'a> {
             solver,
             report,
             checks: Checks::default(),
+            machine: None,
+            inputs: 0,
             summaries,
             read_summaries: HashSet::default(),
             exits: None,

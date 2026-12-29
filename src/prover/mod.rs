@@ -5,6 +5,7 @@ mod hash;
 pub mod linear;
 mod prepare;
 mod puns;
+mod replay;
 pub mod report;
 pub mod solver;
 mod symbolic;
@@ -13,6 +14,7 @@ pub(crate) mod walk;
 use crate::diagnostics::CompileError;
 use crate::sema::ir::CheckedProgram;
 
+use checks::Checks;
 use effects::World;
 use solver::Solver;
 
@@ -24,9 +26,11 @@ pub enum VerifyMode {
     Strict,
 }
 
+/// `keep_checks` leaves every check in the program, also the proven ones.
 pub fn verify_program(
     program: &mut CheckedProgram,
     mode: VerifyMode,
+    keep_checks: bool,
 ) -> Result<VerificationReport, CompileError> {
     let CheckedProgram { functions, tests, struct_layouts, func_registry, enum_tags, statics, .. } = program;
     functions.iter_mut().for_each(|func| prepare::keep_entry_values(func, struct_layouts));
@@ -39,13 +43,15 @@ pub fn verify_program(
 
     let mut solver = Solver::default();
     let summaries = symbolic::compute_summaries(functions, &world, &mut solver);
+    let bodies = functions.iter().chain(tests.iter()).map(|func| (func.sym_name.as_str(), func)).collect();
     let mut report = VerificationReport::new();
     let mut checks = Vec::with_capacity(functions.len() + tests.len());
     for func in functions.iter().chain(tests.iter()) {
-        checks.push(symbolic::verify_function(func, &world, &summaries, mode, &mut solver, &mut report)?);
+        checks.push(symbolic::verify_function(func, &world, &summaries, &bodies, mode, &mut solver, &mut report)?);
     }
 
     for (func, checks) in functions.iter_mut().chain(tests).zip(checks) {
+        let checks = if keep_checks { Checks::default() } else { checks };
         checks.apply(&mut func.body, &func.ensures, func_registry, &func.file);
     }
     Ok(report)

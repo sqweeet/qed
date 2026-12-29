@@ -1,3 +1,4 @@
+mod keep;
 mod expr;
 mod args;
 pub(crate) mod clone;
@@ -13,6 +14,7 @@ mod make;
 mod map;
 mod matching;
 mod moves;
+mod pattern;
 mod place;
 mod print;
 mod range;
@@ -325,6 +327,17 @@ impl<'a> FnChecker<'a> {
         field: &str,
         span: Span,
     ) -> Result<(usize, Type), CompileError> {
+        let (field, parts) = field.split_once('/').map_or((field, None), |(field, parts)| (field, parts.parse().ok()));
+        let tuple = self.tuple_parts(base_ty.pointee());
+        if let (Some(parts), Some(members)) = (parts, &tuple) {
+            if members.len() != parts {
+                return Err(self.wrong_count(parts, members.len(), &base_ty.to_string(), span));
+            }
+        } else if parts.is_some() {
+            return Err(self
+                .err("E0313", span, format!("the pattern of a tuple cannot match '{base_ty}'"))
+                .with_hint("write one name for the whole value"));
+        }
         let key = match base_ty {
             Type::Pointer(inner) => match inner.as_ref() {
                 Type::Struct(Some(m), sname) => format!("{}::{}", m, sname),
@@ -355,6 +368,12 @@ impl<'a> FnChecker<'a> {
             if fname == field {
                 return Ok((*offset, fty.clone()));
             }
+        }
+        if let Some(members) = tuple {
+            let field = field.trim_start_matches('_');
+            return Err(self
+                .err("E0313", span, format!("the tuple '{}' has no member '{field}'", base_ty.pointee()))
+                .with_hint(format!("its members are 0 to {}", members.len() - 1)));
         }
         let available: Vec<&str> = layout.fields.iter().map(|(n, _, _)| n.as_str()).collect();
         Err(self
