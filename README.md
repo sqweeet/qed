@@ -199,6 +199,7 @@ fn post_name(endpoint: str, untrusted: str) -> int {
 
 - [Chess](examples/chess/README.md): a UCI engine with bitboards and a transposition table.
 - [gzip](examples/gzip/README.md): packs and unpacks real `.gz` files.
+- [SQL database](examples/database/README.md): B-trees on disk, a write-ahead log with crash recovery and a shell.
 - [Path tracer](examples/raytracer/README.md): renders OBJ scenes to PNG.
 
 ## GPU graphics and compute
