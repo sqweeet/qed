@@ -1,0 +1,86 @@
+// Two and more counters that move through one array.
+fn reverse(a: int[]) {
+    let i = 0;
+    let j = a.len - 1;
+    while i < j {
+        let t = a[i];
+        a[i] = a[j];
+        a[j] = t;
+        i += 1;
+        j -= 1;
+    }
+}
+
+fn partition(a: int[]) -> int
+    requires a.len > 0
+    ensures result >= 0 && result < a.len
+{
+    let pivot = a[a.len - 1];
+    let store = 0;
+    for i in 0..a.len - 1 {
+        if a[i] < pivot {
+            let t = a[i];
+            a[i] = a[store];
+            a[store] = t;
+            store += 1;
+        }
+    }
+    let t = a[store];
+    a[store] = a[a.len - 1];
+    a[a.len - 1] = t;
+    return store;
+}
+
+fn compact(a: int[]) -> int
+    ensures result >= 0 && result <= a.len
+{
+    let kept = 0;
+    let i = 0;
+    while i < a.len {
+        if a[i] != 0 {
+            a[kept] = a[i];
+            kept += 1;
+        }
+        i += 1;
+    }
+    return kept;
+}
+
+fn merge(a: int[], b: int[], out: int[])
+    requires out.len == a.len + b.len
+{
+    let i = 0;
+    let j = 0;
+    let k = 0;
+    while i < a.len && j < b.len {
+        if a[i] <= b[j] { out[k] = a[i]; i += 1; } else { out[k] = b[j]; j += 1; }
+        k += 1;
+    }
+    while i < a.len { out[k] = a[i]; i += 1; k += 1; }
+    while j < b.len { out[k] = b[j]; j += 1; k += 1; }
+}
+
+fn pair_sum(a: int[], want: int) -> bool {
+    let lo = 0;
+    let hi = a.len - 1;
+    while lo < hi {
+        let sum = a[lo] + a[hi];
+        if sum == want { return true; }
+        if sum < want { lo += 1; } else { hi -= 1; }
+    }
+    return false;
+}
+
+fn insertion_sort(a: int[]) {
+    for i in 1..a.len {
+        let x = a[i];
+        let j = i - 1;
+        while j >= 0 && a[j] > x {
+            a[j + 1] = a[j];
+            j -= 1;
+        }
+        a[j + 1] = x;
+    }
+}
+
+fn main() { }

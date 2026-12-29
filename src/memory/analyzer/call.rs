@@ -12,7 +12,7 @@ use super::{Analyzer, Res};
 
 impl Analyzer<'_> {
     pub(super) fn call(&mut self, whole: &TExpr, out: &mut Vec<TStmt>) -> Result<Res, CompileError> {
-        let TExprKind::Call { target_sym, callee_key, args, ret_is_i32, runtime_requires } = &whole.kind
+        let TExprKind::Call { target_sym, callee_key, args, ret_is_i32, by_index, runtime_requires } = &whole.kind
         else {
             unreachable!("called for a call");
         };
@@ -57,6 +57,7 @@ impl Analyzer<'_> {
             callee_key: callee_key.clone(),
             args,
             ret_is_i32: *ret_is_i32,
+            by_index: *by_index,
             runtime_requires: checks,
         };
         Ok(Res { expr: TExpr { kind, ..whole.clone() }, val })
