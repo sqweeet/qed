@@ -22,6 +22,12 @@ const C_SEMANTICS: &[&str] = &[
     "-fno-delete-null-pointer-checks",
 ];
 
+/// Everywhere but on macOS the compiler may be gcc; clang ignores the flag.
+/// gcc 16.2 takes the argument `x < 0 ? 0 : x` of a call for the constant 0
+/// (its ipa-bit-cp). Without the whole pass gcc 13 also runs matmul, matobj and
+/// stencil 1.6 to 1.8 times faster, and nothing slower.
+const GCC: &str = "-fno-ipa-cp";
+
 /// macOS always has clang, whose float casts can saturate like `fcvtzs`.
 const CLANG_ONLY: &[&str] = &["-fno-strict-float-cast-overflow", "-DQED_SAT_F2I", "-fbracket-depth=1024"];
 
@@ -71,6 +77,8 @@ impl Toolchain {
         flags.extend(C_SEMANTICS);
         if self.target == Target::Arm64Macos {
             flags.extend(CLANG_ONLY);
+        } else {
+            flags.push(GCC);
         }
         flags
     }
@@ -79,6 +87,9 @@ impl Toolchain {
     pub fn native_flags(&self) -> Vec<&'static str> {
         let mut flags = self.common_flags();
         flags.extend(["-O2", "-c"]);
+        if self.target != Target::Arm64Macos {
+            flags.push(GCC);
+        }
         flags
     }
 

@@ -9,7 +9,6 @@ use super::{temp_test_dir, TestDir};
 use qed::prover::VerifyMode;
 use qed::BuildOptions;
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 
 #[path = "memory_audit/aliasing.rs"]
@@ -66,19 +65,7 @@ fn runs_with(name: &str, source: &str, expected: &str, opts: BuildOptions) {
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{name}: {}\n{text}{errors}", output.status);
     assert_eq!(text, expected, "{name}");
-    no_leaks(name, &bin);
-}
-
-fn no_leaks(name: &str, bin: &Path) {
-    let leaks = Path::new("/usr/bin/leaks");
-    if !cfg!(target_os = "macos") || !leaks.is_file() {
-        return;
-    }
-    let output = Command::new(leaks).args(["-quiet", "-atExit", "--"]).arg(bin).output().unwrap();
-    let report = String::from_utf8_lossy(&output.stdout);
-    if report.contains("leaks for") {
-        assert!(report.contains(" 0 leaks for 0 total leaked bytes"), "{name}:\n{report}");
-    }
+    super::leaks::assert_no_leaks(name, &bin);
 }
 
 /// The program must be rejected with this code and with a message that has

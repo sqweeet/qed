@@ -100,7 +100,7 @@ fn main(argc: int, argv: *str) -> int {
     assert_eq!(capture(&bin, &[path, "a b", "", "\"q\"\\"], ""), format!("4 true\n<{path}>\n<a b>\n<>\n<\"q\"\\>\n{rest}"));
     #[cfg(unix)]
     assert_eq!(capture(&bin, &[path, "жук"], ""), format!("2 true\n<{path}>\n<жук>\n{rest}"));
-    assert_no_leaks("os_args", &bin, &[path, "x"], "");
+    leaks::assert_no_leaks_with("os_args", &bin, &[path, "x"], "");
 }
 
 #[cfg(unix)]

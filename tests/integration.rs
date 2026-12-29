@@ -2793,30 +2793,17 @@ fn main() {
     let (code, _out) = compile_and_run(&dir, "cap.qed", BuildOptions::default());
     assert_ne!(code, 0);
 
-    // Leak balance on macOS via /usr/bin/leaks when available.
-    #[cfg(target_os = "macos")]
-    {
-        if Path::new("/usr/bin/leaks").is_file() {
-            let bin = bin_path(&dir, "leak_bin");
-            qed::compile_to_binary(
-                &dir.join("main.qed"),
-                &bin,
-                &BuildOptions {
-                    protect: ProtectConfig { enabled: true, seed: Some(7) },
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            let out = Command::new("/usr/bin/leaks")
-                .arg("-atExit")
-                .arg("--")
-                .arg(&bin)
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(text.contains("0 leaks for 0 total leaked bytes"), "leak report:\n{}", text);
-        }
-    }
+    let bin = bin_path(&dir, "leak_bin");
+    qed::compile_to_binary(
+        &dir.join("main.qed"),
+        &bin,
+        &BuildOptions {
+            protect: ProtectConfig { enabled: true, seed: Some(7) },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    leaks::assert_no_leaks("leaks", &bin);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -3197,7 +3184,6 @@ fn main() {}
     assert_eq!(err.code, "E0309");
 
     // Leak balance for repeated try_read_file Ok/Err/match/drop cycles.
-    #[cfg(target_os = "macos")]
     {
         fs::write(dir.join("leak.qed"), r#"
 import std.result { Result };
@@ -3219,26 +3205,17 @@ fn main() {
             .unwrap()
             .replace("@@DIR@@", &escape_qed_string(&dir.to_string_lossy()));
         fs::write(dir.join("leak.qed"), leak_fixed).unwrap();
-        if Path::new("/usr/bin/leaks").is_file() {
-            let bin = bin_path(&dir, "leak_bin");
-            qed::compile_to_binary(
-                &dir.join("leak.qed"),
-                &bin,
-                &BuildOptions {
-                    protect: ProtectConfig { enabled: true, seed: Some(9) },
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            let out = Command::new("/usr/bin/leaks")
-                .arg("-atExit")
-                .arg("--")
-                .arg(&bin)
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(text.contains("0 leaks for 0 total leaked bytes"), "leak report:\n{}", text);
-        }
+        let bin = bin_path(&dir, "leak_bin");
+        qed::compile_to_binary(
+            &dir.join("leak.qed"),
+            &bin,
+            &BuildOptions {
+                protect: ProtectConfig { enabled: true, seed: Some(9) },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        leaks::assert_no_leaks("leaks", &bin);
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -3416,7 +3393,6 @@ fn main() {
     assert_eq!(out, "utf 0 false\n3 4\ntrue 1\n");
 
     // Leak balance with repeated growth/remove/clear/drop of string maps and sets.
-    #[cfg(target_os = "macos")]
     {
         fs::write(dir.join("leak.qed"), r#"
 import std.map { Map, new_map };
@@ -3438,26 +3414,17 @@ fn main() {
     }
 }
 "#).unwrap();
-        if Path::new("/usr/bin/leaks").is_file() {
-            let bin = bin_path(&dir, "leak_bin");
-            qed::compile_to_binary(
-                &dir.join("leak.qed"),
-                &bin,
-                &BuildOptions {
-                    protect: ProtectConfig { enabled: true, seed: Some(11) },
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            let out = Command::new("/usr/bin/leaks")
-                .arg("-atExit")
-                .arg("--")
-                .arg(&bin)
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(text.contains("0 leaks for 0 total leaked bytes"), "leak report:\n{}", text);
-        }
+        let bin = bin_path(&dir, "leak_bin");
+        qed::compile_to_binary(
+            &dir.join("leak.qed"),
+            &bin,
+            &BuildOptions {
+                protect: ProtectConfig { enabled: true, seed: Some(11) },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        leaks::assert_no_leaks("leaks", &bin);
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -3745,35 +3712,18 @@ fn main() {
     .unwrap();
     let (code, _out) = compile_and_run(&dir, "e.qed", BuildOptions::default());
     assert_eq!(code, 0);
-    #[cfg(target_os = "macos")]
-    {
-        if Path::new("/usr/bin/leaks").is_file() {
-            for name in ["d.qed", "e.qed"] {
-                let bin = bin_path(&dir, &format!("leak_{}", name.replace('.', "_")));
-                qed::compile_to_binary(
-                    &dir.join(name),
-                    &bin,
-                    &BuildOptions {
-                        protect: ProtectConfig { enabled: true, seed: Some(13) },
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
-                let out = Command::new("/usr/bin/leaks")
-                    .arg("-atExit")
-                    .arg("--")
-                    .arg(&bin)
-                    .output()
-                    .unwrap();
-                let text = String::from_utf8_lossy(&out.stdout);
-                assert!(
-                    text.contains("0 leaks for 0 total leaked bytes"),
-                    "leak report for {}:\n{}",
-                    name,
-                    text
-                );
-            }
-        }
+    for name in ["d.qed", "e.qed"] {
+        let bin = bin_path(&dir, &format!("leak_{}", name.replace('.', "_")));
+        qed::compile_to_binary(
+            &dir.join(name),
+            &bin,
+            &BuildOptions {
+                protect: ProtectConfig { enabled: true, seed: Some(13) },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        leaks::assert_no_leaks(name, &bin);
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -5080,40 +5030,23 @@ fn main() {{
         ),
     )
     .unwrap();
-    #[cfg(target_os = "macos")]
-    {
-        if Path::new("/usr/bin/leaks").is_file() {
-            for (name, opts) in [
-                ("default", BuildOptions::default()),
-                (
-                    "safe",
-                    BuildOptions {
-                        protect: ProtectConfig {
-                            enabled: true,
-                            seed: Some(7),
-                        },
-                        ..Default::default()
-                    },
-                ),
-            ] {
-                let bin = bin_path(&dir, &format!("leak_{}", name));
-                qed::compile_to_binary(&dir.join("leaks.qed"), &bin, &opts)
-                    .unwrap_or_else(|e| panic!("compile {} leaks binary: {}", name, e));
-                let out = Command::new("/usr/bin/leaks")
-                    .arg("-atExit")
-                    .arg("--")
-                    .arg(&bin)
-                    .output()
-                    .unwrap();
-                let text = String::from_utf8_lossy(&out.stdout);
-                assert!(
-                    text.contains("0 leaks for 0 total leaked bytes"),
-                    "leak report ({}):\n{}",
-                    name,
-                    text
-                );
-            }
-        }
+    for (name, opts) in [
+        ("default", BuildOptions::default()),
+        (
+            "safe",
+            BuildOptions {
+                protect: ProtectConfig {
+                    enabled: true,
+                    seed: Some(7),
+                },
+                ..Default::default()
+            },
+        ),
+    ] {
+        let bin = bin_path(&dir, &format!("leak_{}", name));
+        qed::compile_to_binary(&dir.join("leaks.qed"), &bin, &opts)
+            .unwrap_or_else(|e| panic!("compile {} leaks binary: {}", name, e));
+        leaks::assert_no_leaks(name, &bin);
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -5161,40 +5094,23 @@ fn main() {
         .expect_err("double free must be rejected");
     assert_eq!(err.code, "E0407");
 
-    #[cfg(target_os = "macos")]
-    {
-        if Path::new("/usr/bin/leaks").is_file() {
-            for (name, opts) in [
-                ("default", BuildOptions::default()),
-                (
-                    "safe",
-                    BuildOptions {
-                        protect: ProtectConfig {
-                            enabled: true,
-                            seed: Some(11),
-                        },
-                        ..Default::default()
-                    },
-                ),
-            ] {
-                let bin = bin_path(&dir, &format!("manual_free_{}", name));
-                qed::compile_to_binary(&dir.join("main.qed"), &bin, &opts)
-                    .unwrap_or_else(|e| panic!("compile manual free test: {}", e));
-                let out = Command::new("/usr/bin/leaks")
-                    .arg("-atExit")
-                    .arg("--")
-                    .arg(&bin)
-                    .output()
-                    .unwrap();
-                let text = String::from_utf8_lossy(&out.stdout);
-                assert!(
-                    text.contains("0 leaks for 0 total leaked bytes"),
-                    "manual free leak report ({}):\n{}",
-                    name,
-                    text
-                );
-            }
-        }
+    for (name, opts) in [
+        ("default", BuildOptions::default()),
+        (
+            "safe",
+            BuildOptions {
+                protect: ProtectConfig {
+                    enabled: true,
+                    seed: Some(11),
+                },
+                ..Default::default()
+            },
+        ),
+    ] {
+        let bin = bin_path(&dir, &format!("manual_free_{}", name));
+        qed::compile_to_binary(&dir.join("main.qed"), &bin, &opts)
+            .unwrap_or_else(|e| panic!("compile manual free test: {}", e));
+        leaks::assert_no_leaks(name, &bin);
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -5410,6 +5326,8 @@ mod cli_stability;
 #[path = "integration/codegen_stability.rs"]
 mod codegen_stability;
 
+#[path = "integration/leaks.rs"]
+mod leaks;
 #[path = "integration/show.rs"]
 mod show;
 #[path = "integration/ranges.rs"]

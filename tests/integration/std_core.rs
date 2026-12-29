@@ -41,7 +41,7 @@ fn run_std_with(name: &str, src: &str, mode: VerifyMode, args: &[&str], input: &
     let expected = capture(&plain, args, input);
     let out = capture(&fast, args, input);
     assert_eq!(expected, out, "{name}: --no-opt and the optimizer disagree");
-    assert_no_leaks(name, &fast, args, input);
+    leaks::assert_no_leaks_with(name, &fast, args, input);
     out
 }
 
@@ -77,14 +77,4 @@ fn capture(bin: &Path, args: &[&str], input: &str) -> String {
     assert!(output.status.success(), "{} exited with {:?}\n{}{}", bin.display(), output.status,
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
-}
-
-fn assert_no_leaks(name: &str, bin: &Path, args: &[&str], input: &str) {
-    let tool = Path::new("/usr/bin/leaks");
-    if !cfg!(target_os = "macos") || !tool.is_file() {
-        return;
-    }
-    let output = feed(Command::new(tool).args(["--atExit", "--"]).arg(bin).args(args), input);
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains(" 0 leaks for 0 total leaked bytes"), "{name}: {text}");
 }

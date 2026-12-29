@@ -76,7 +76,7 @@ pub(super) fn quoted_includes(file: &Path, text: &str) -> Option<Vec<PathBuf>> {
 /// Where compilers, systems and package managers keep headers. They replace
 /// them as files, so size and time identify one. Projects live elsewhere.
 const SYSTEM: &[&str] = &[
-    "/usr/include", "/usr/lib", "/usr/local/include", "/Library/Developer", "/Applications/Xcode.app",
+    "/usr/include", "/usr/lib", "/usr/local/include", "/Library/Developer",
     "/opt/homebrew", "/opt/local", "/nix/store", "/snap",
 ];
 
@@ -96,7 +96,10 @@ fn plain_path(path: &Path) -> String {
 }
 
 pub(super) fn is_system(path: &Path, toolchain: Option<&str>) -> bool {
+    // Several versions of Xcode stand side by side as `Xcode_16.4.app`.
+    let xcode = path.strip_prefix("/Applications").ok().and_then(|rest| rest.iter().next()?.to_str());
     SYSTEM.iter().any(|dir| path.starts_with(dir))
+        || xcode.is_some_and(|app| app.starts_with("Xcode") && app.ends_with(".app"))
         || toolchain.is_some_and(|dir| plain_path(path).starts_with(dir))
 }
 
@@ -117,10 +120,11 @@ mod tests {
 
     #[test]
     fn only_installed_headers_count_as_system() {
-        for path in ["/usr/include/stdio.h", "/usr/lib/gcc/x86_64-linux-gnu/14/include/stddef.h", "/opt/homebrew/include/z.h"] {
+        for path in ["/usr/include/stdio.h", "/usr/lib/gcc/x86_64-linux-gnu/14/include/stddef.h", "/opt/homebrew/include/z.h",
+            "/Applications/Xcode.app/a.h", "/Applications/Xcode_16.4.app/Contents/Developer/a.h"] {
             assert!(is_system(Path::new(path), None), "{path}");
         }
-        for path in ["/opt/work/app/config.h", "/usr/local/src/app/config.h", "/usr/src/app/config.h", "src/config.h"] {
+        for path in ["/opt/work/app/config.h", "/usr/local/src/app/config.h", "/usr/src/app/config.h", "/Applications/My.app/a.h", "src/config.h"] {
             assert!(!is_system(Path::new(path), None), "{path}");
         }
         let toolchain = windows_toolchain(Path::new(r"D:\a\_temp\msys64\ucrt64\bin\gcc.exe"));

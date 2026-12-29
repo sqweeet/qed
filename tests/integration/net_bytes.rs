@@ -393,13 +393,5 @@ fn main() {
     let (code, _) = compile_and_run(&dir.0, "main.qed", opts);
     assert_eq!(code, 0);
     assert_eq!(server.requests().len(), 5);
-    #[cfg(target_os = "macos")]
-    if Path::new("/usr/bin/leaks").is_file() {
-        let out = Command::new("/usr/bin/leaks")
-            .args(["-atExit", "--"])
-            .arg(bin_path(&dir.0, "app_bin"))
-            .output().unwrap();
-        let report = String::from_utf8_lossy(&out.stdout);
-        assert!(report.contains("0 leaks for 0 total leaked bytes"), "{}", report);
-    }
+    leaks::assert_no_leaks("net_bytes", &bin_path(&dir.0, "app_bin"));
 }

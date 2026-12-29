@@ -59,7 +59,7 @@ fn name(c: Color) -> str { return match c { Color.Green => "green", Color.Red | 
 fn main() { for n in [0, 5, 6, 3] { println(name(n as Color)); } }
 "#).unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_qedc")).arg("run").arg(&path).output().unwrap();
-    let out = String::from_utf8_lossy(&run.stdout);
+    let out = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
     assert!(!run.status.success() && out.starts_with("other\ngreen\nother\n"), "{out}");
     assert!(out.contains("not one of its variants"), "{out}");
 }

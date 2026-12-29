@@ -83,3 +83,22 @@ fn ends_of_ranges_are_proven_or_checked() {
         assert!(String::from_utf8_lossy(&run.stdout).contains("range out of bounds"), "{call}: {run:?}");
     }
 }
+
+/// gcc 16.2 passed 0 for every argument like `lo` here.
+#[test]
+fn clamped_arguments_keep_their_value() {
+    backend_audit::check_all("clamped", r#"
+fn part(s: str, from: int, n: int) -> str {
+    let out = "";
+    for i in from..from + n { out += f"{(s as *u8)[i]} "; }
+    return if n > 3 { part(s, from, 3) } else { out };
+}
+fn cut(s: str, start: int, end: int) -> str {
+    let lo = start;
+    if lo < 0 { lo = 0; }
+    if end <= lo { return part(s, 0, 0); }
+    return part(s, lo, end - lo);
+}
+fn main() { println(cut("abcde", 1, 3) + "|" + cut("abcde", 3, 5) + "|" + cut("abcde", -1, 5)); }
+"#, "98 99 |100 101 |97 98 99 \n");
+}
