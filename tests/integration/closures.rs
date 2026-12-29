@@ -415,3 +415,24 @@ Err("big 6")
 2517
 "##);
 }
+
+#[test]
+fn slices_own_enums_with_closures() {
+    good("closures_enum_rows", r##"
+enum Act { Run(closure() -> int), Say(str), Nop }
+fn main() { let s = f"abc{1}"; let k = 4;
+ let o = make Option<closure() -> int>[2]; o[0] = Option.Some(move fn() -> int => s.len);
+ if let Some(f) = o[0] { println(f()); } o[0] = Option.None; println(o[0].is_none());
+ let t = f"xy{1}"; let a = [Act.Run(move fn() -> int => t.len + k), Act.Say(f"say{2}"), Act.Nop];
+ for x in a { match x { Act.Run(f) => { println(f()); } Act.Say(m) => { println(m); } Act.Nop => { println("nop"); } } } println(a);
+ a[0] = Act.Nop; let fs = [fn() -> int => k, fn() -> int => k * 2]; let g = move fs[1]; println(g(), fs[0]());
+}
+"##, r##"4
+true
+7
+say2
+nop
+[Run(closure), Say("say2"), Nop]
+8 4
+"##);
+}
