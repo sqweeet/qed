@@ -1,19 +1,28 @@
 //! Loops. The body is analyzed until the state at its start stops changing,
 //! so the second iteration is checked as strictly as the first.
 
+use std::collections::BTreeSet;
+
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
 use super::super::build::{not, when};
+use super::super::spot::Spot;
 use super::super::state::State;
 use super::Analyzer;
 
 /// States at the `break` and `continue` statements of a loop.
 #[derive(Default)]
 pub(super) struct LoopExits {
-    breaks: Vec<State>,
+    pub breaks: Vec<State>,
     continues: Vec<State>,
+    /// `Val::id` of the element that `for x in v` visits, or zero.
+    pub element: u32,
+    /// Plain fields of inner objects that the body stored borrows in.
+    pub stores: BTreeSet<Spot>,
+    /// The same for borrows that ended there.
+    pub ended: BTreeSet<Spot>,
 }
 
 /// The parts of a loop; `step` is empty for `while`.
@@ -131,7 +140,12 @@ impl<'a> Analyzer<'a> {
         }
         let mut body = Vec::new();
         self.open_scope(false);
-        self.statements(parts.body, &mut body)?;
+        let (first, rest) = parts.body.split_at(self.visits(parts.body).map_or(0, |_| 1));
+        self.statements(first, &mut body)?;
+        if let Some(visit) = self.visits(first) {
+            self.loops.last_mut().expect("this loop").element = self.state.slot(visit.element).id;
+        }
+        self.statements(rest, &mut body)?;
         self.close_scope(&mut body)?;
         self.close_scope(&mut body)?;
 
@@ -139,6 +153,7 @@ impl<'a> Analyzer<'a> {
         for state in &exits.continues {
             self.join_state(state);
         }
+        self.cleared = self.visits(first).map(|visit| self.cleared_by(&visit, &exits)).unwrap_or_default();
         for state in &exits.breaks {
             after.join(state, &mut self.wanted.partly_owned);
         }

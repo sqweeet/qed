@@ -3,7 +3,7 @@
 
 use crate::sema::ir::{TExpr, TExprKind};
 
-use super::super::spot::{Fresh, Spot};
+use super::super::spot::{Fresh, Inner, Spot};
 use super::super::types::TyId;
 use super::super::value::{Held, Loan, Reach, Root, Val};
 use super::super::walk::direct_local;
@@ -21,23 +21,35 @@ impl Analyzer<'_> {
                 h.only == object.id && h.within.is_some_and(|w| w.ty == loan.ty && w.offset == Some(offset))
             };
             self.drop_held(loan.root, |h| stored(h) || lost(h));
+            if self.loops.iter().any(|l| l.element == object.id) {
+                self.state.reset.insert((object.id, loan.ty, offset));
+            }
         }
         let Some((loan, field)) = self.only_one(object) else { return };
         self.drop_held(loan.root, |h| {
             h.offset == Some(field) && h.at.is_some_and(|at| (at.ty, at.offset) == (loan.ty, offset))
         });
         if let Root::Param(param) = loan.root {
-            self.state.replaced.insert(Fresh { param, part: Some((field, loan.ty)), offset });
+            self.state.replaced.insert(Fresh { param, part: Some(Inner::Only(field, loan.ty)), offset });
         }
     }
 
     /// The callee gave this field a new value.
     pub(super) fn refresh_arg(&mut self, fresh: Fresh, arg: &Val, source: &TExpr) {
-        let Some((field, ty)) = fresh.part else { return self.refresh(arg, fresh.offset) };
-        let known = self.ctx.types.is_only_one(&source.ty, field, ty);
-        let loans = arg.loans.iter().map(|l| l.part(Some(field), ty)).collect();
-        let part = Val { id: if known { arg.id } else { 0 }, raw: arg.raw, ..Val::borrowed(loans) };
-        self.refresh(&part, fresh.offset);
+        let types = self.ctx.types;
+        let part = |field: usize, ty: TyId| {
+            let id = if types.is_only_one(&source.ty, field, ty) { arg.id } else { 0 };
+            Val { id, raw: arg.raw, ..Val::borrowed(arg.loans.iter().map(|l| l.part(Some(field), ty)).collect()) }
+        };
+        match fresh.part {
+            None => self.refresh(arg, fresh.offset),
+            Some(Inner::Only(field, ty)) => self.refresh(&part(field, ty), fresh.offset),
+            Some(Inner::Each(None, ty)) => self.clear_elements(arg, (ty, fresh.offset), &[]),
+            Some(Inner::Each(Some(field), ty)) => {
+                let Some(container) = types.field_type(&source.ty, Some(field)) else { return };
+                self.clear_elements(&part(field, container), (ty, fresh.offset), &[]);
+            }
+        }
     }
 
     pub(super) fn drop_held(&mut self, root: Root, is_old: impl Fn(&Held) -> bool) {
@@ -57,8 +69,9 @@ impl Analyzer<'_> {
     /// Did a plain field inside a parameter get a new value in this function?
     pub(super) fn is_fresh(&self, object: &Loan, offset: Option<usize>) -> bool {
         let (Root::Param(param), Some(offset)) = (object.root, offset) else { return false };
-        let part = object.field.map(|field| (field, object.ty));
-        object.reach == Reach::Inside && part.is_some() && self.state.replaced.contains(&Fresh { param, part, offset })
+        let (Reach::Inside, Some(field)) = (object.reach, object.field) else { return false };
+        let parts = [Inner::Only(field, object.ty), Inner::Each(Some(field), object.ty), Inner::Each(None, object.ty)];
+        parts.iter().any(|part| self.state.replaced.contains(&Fresh { param, part: Some(*part), offset }))
     }
 
     /// `a.ui` is the only object of its type inside `a`, so the id of `a` tells

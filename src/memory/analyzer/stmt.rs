@@ -98,6 +98,7 @@ impl<'a> Analyzer<'a> {
             }
             TStmt::Block(body) => {
                 let body = self.block(body)?;
+                self.apply_cleared();
                 out.push(TStmt::Block(body));
             }
             other => out.push(other.clone()),

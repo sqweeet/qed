@@ -403,6 +403,8 @@ impl Stack {
 
 Nodes may also point at each other through plain fields (`tail`, `prev`, `parent`). Set these pointers to `null` or to another node when you free the chain they lead into: after `list.head = null;`, reading `list.tail` is `E0406`. The compiler does not tell the nodes of one chain apart. To replace a borrow in the plain field of a node, set and reset it through one variable: `let n = list.head; n.tag = name; n.tag = "";`.
 
+The elements of a `Vec` are not told apart either. Before you remove elements that others point at, reset the field in all of them with a loop that has no `break` and skips nothing: `for a in actors { a.target = null; }`.
+
 There is one case the compiler does not check. If you take single nodes out of a chain (`let n = move list.head; list.head = move n.next;`) and free them, it does not know which of these plain pointers led to `n`, and trusts them. Reset them yourself, as in `if list.head == null { list.tail = null; }`.
 
 ### `Vec<T>` Bounds & Ownership

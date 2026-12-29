@@ -138,6 +138,10 @@ impl<'a> Analyzer<'a> {
     }
 
     pub(super) fn end_loans(&mut self, ending: &dyn Ending, dead: &Rc<Dead>, except: Except) {
+        if self.loops.iter().any(|l| l.element != 0) {
+            let ended = self.state.ended_spots(ending);
+            self.loops.iter_mut().for_each(|l| l.ended.extend(&ended));
+        }
         self.state.end_loans(ending, dead, except);
         for val in &mut self.pending {
             let spare = except.id != 0 && except.id == val.id;

@@ -10,7 +10,7 @@ use crate::syntax::ast::Type;
 use super::super::part::{Harm, Within};
 use super::super::release::{Loss, Move};
 use super::super::spot::Spot;
-use super::super::summary::{param_of, ParamEffect, Summary};
+use super::super::summary::{param_of, ParamEffect, Part, Summary};
 use super::super::types::TyId;
 use super::super::value::{may_match, Cause, Dead, Held, Loan, Reach, Root, Val};
 use super::hold::from_caller;
@@ -32,7 +32,7 @@ impl Analyzer<'_> {
             if val.is_owned() {
                 out.extend(self.parts_of_arg(args, index, effect, goal, span));
             }
-            let taken = self.taken_parts(args, index, effect, goal, span);
+            let taken = self.taken_parts(args, index, summary, goal, span);
             out.extend(taken.into_iter().flat_map(|(_, held)| held));
         }
         out
@@ -44,15 +44,14 @@ impl Analyzer<'_> {
         &self,
         args: &Args,
         index: usize,
-        effect: &ParamEffect,
+        summary: &Summary,
         goal: Goal,
         span: Span,
     ) -> Vec<(TyId, Vec<Held>)> {
         let types = self.ctx.types;
-        let text = types.id(&Type::Str);
-        let parts = types.parts_of(goal.ty);
+        let effect = &summary.params[index];
         let mut out = Vec::new();
-        for (field, ty) in effect.releases.iter().filter(|(_, t)| *t != text && parts.binary_search(t).is_ok()) {
+        for (field, ty) in self.taken_from(effect, goal.ty) {
             // Everything that the field owned, not one element of a buffer
             // or one node of a chain.
             let all = |l: &Loss| l.moved && l.outer && l.field == *field && l.part == *ty;
@@ -61,10 +60,20 @@ impl Analyzer<'_> {
             for object in args.vals[index].tied() {
                 let from = object.part(*field, *ty);
                 let is_whole = is_whole && object.reach == Reach::Whole;
-                out.push((*ty, self.held_by_part(&from, goal, effect, is_whole, span)));
+                let mut held = self.held_by_part(&from, goal, effect, is_whole, span);
+                // The callee gave this field a new value in all elements first.
+                held.retain(|h| !h.at.is_some_and(|at| summary.has_cleared(index, *field, at)));
+                out.push((*ty, held));
             }
         }
         out
+    }
+
+    /// Fields that the callee took values from which may be in a `goal` now.
+    fn taken_from<'e>(&self, effect: &'e ParamEffect, goal: TyId) -> impl Iterator<Item = &'e Part> {
+        let text = self.ctx.types.id(&Type::Str);
+        let parts = self.ctx.types.parts_of(goal);
+        effect.releases.iter().filter(move |(_, ty)| *ty != text && parts.binary_search(ty).is_ok())
     }
 
     /// Parts of one argument that belong to another one after the call.
@@ -86,7 +95,7 @@ impl Analyzer<'_> {
                 out.push(Moved { object, offset: *offset, ty: into.ty, held });
                 continue;
             }
-            for (ty, held) in self.taken_parts(args, *from, effect, goal, span) {
+            for (ty, held) in self.taken_parts(args, *from, summary, goal, span) {
                 out.push(Moved { object: object.clone(), offset: *offset, ty, held });
             }
         }
@@ -95,9 +104,9 @@ impl Analyzer<'_> {
 
     /// True if everything taken out of the object was in the field at `offset`.
     fn has_one_place(&self, object: TyId, offset: Option<usize>, effect: &ParamEffect) -> bool {
-        let object = self.ctx.types.name(object);
-        let owned = self.ctx.types.pointee(&object).map_or(0, |l| l.owned_fields.len());
-        owned == 1 || offset.is_some() && effect.releases.iter().all(|(field, _)| *field == offset)
+        let layout = self.ctx.types.pointee(&self.ctx.types.name(object));
+        layout.is_some_and(|l| l.owned_fields.len() == 1)
+            || offset.is_some() && self.taken_from(effect, object).all(|(field, _)| *field == offset)
     }
 
     pub(super) fn place_moved(&mut self, moved: Vec<Moved>, span: Span) -> Result<(), CompileError> {

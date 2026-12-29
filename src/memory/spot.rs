@@ -7,7 +7,7 @@ use super::types::{TyId, Types};
 use super::value::{Held, BEYOND};
 
 /// The plain field that holds a borrow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Spot {
     /// Type of the object, and the field.
     pub ty: TyId,
@@ -21,10 +21,28 @@ pub(super) struct Spot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Fresh {
     pub param: usize,
-    /// The field is not in the object of the parameter itself, but in the only
-    /// object of this type that its `own` field leads to.
-    pub part: Option<(usize, TyId)>,
+    /// Set if the field is not in the object of the parameter itself.
+    pub part: Option<Inner>,
     pub offset: usize,
+}
+
+/// Objects inside an object, by their type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Inner {
+    /// The only one that this `own` field leads to.
+    Only(usize, TyId),
+    /// Every element of the container, which is in this field or, without a
+    /// field, the object itself.
+    Each(Option<usize>, TyId),
+}
+
+impl Inner {
+    pub fn field(&self) -> Option<usize> {
+        match self {
+            Self::Only(field, _) => Some(*field),
+            Self::Each(field, _) => *field,
+        }
+    }
 }
 
 impl Types<'_> {
@@ -45,6 +63,13 @@ impl Types<'_> {
         let mut fields = self.pointee(object).into_iter().flat_map(|l| &l.owned_fields);
         let is_cells = self.is_cell_buffer(object, field);
         !is_cells && !self.is_link(part) && fields.any(|(at, ty)| *at == field && self.count(ty, part) == 1)
+    }
+
+    /// Are objects of type `part` in a container only as its elements?
+    pub fn is_element(&self, container: TyId, part: TyId) -> bool {
+        let layout = self.pointee(&self.name(container));
+        let element = layout.and_then(|l| l.live_elems.as_ref()).map(|(_, _, ty)| self.id(ty));
+        element == Some(part) && !self.is_link(part)
     }
 
     /// Objects of type `part` inside a value: none, one, or more.

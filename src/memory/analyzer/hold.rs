@@ -108,7 +108,7 @@ impl Analyzer<'_> {
             h.offset == Some(offset) || same
         });
         if let Root::Param(index) = root {
-            self.state.replaced.retain(|f| f.param != index || f.part.is_none_or(|(field, _)| field != offset));
+            self.state.replaced.retain(|f| f.param != index || f.part.is_none_or(|part| part.field() != Some(offset)));
             self.state.replaced.insert(Fresh { param: index, part: None, offset });
             for ((param, _), fresh) in &mut self.state.dropped {
                 if *param == index {
@@ -203,6 +203,9 @@ impl Analyzer<'_> {
             }
         }
         entry.at = self.spot_at(target, &entry, object);
+        if let Some(spot) = entry.at.filter(|_| target.reach.is_tied()) {
+            self.loops.iter_mut().for_each(|l| _ = l.stores.insert(spot));
+        }
         if entry.offset != Some(BEYOND) {
             entry.offset = field_in(target, entry.offset);
         }

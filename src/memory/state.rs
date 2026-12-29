@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
-use super::spot::Fresh;
+use super::spot::{Fresh, Spot};
+use super::types::TyId;
 use super::value::{Dead, Held, Loan, Owns, Root, Val};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +20,9 @@ pub(super) struct State {
     /// Plain fields that got a new value on every path, so what the caller
     /// stored there does not matter any more.
     pub replaced: BTreeSet<Fresh>,
+    /// Plain fields of loop elements that got a new value on every path of this
+    /// iteration: `Val::id` of the element, its type, the field.
+    pub reset: BTreeSet<(u32, TyId, usize)>,
     /// Releases of parameter memory so far: numbers of `Analyzer::doubts`.
     pub released: BTreeSet<u16>,
     /// `own` fields that hold null.
@@ -49,6 +53,7 @@ impl State {
             slots: vec![none.clone(); slots],
             params: vec![none; params],
             replaced: BTreeSet::new(),
+            reset: BTreeSet::new(),
             released: BTreeSet::new(),
             empty: BTreeSet::new(),
             split: BTreeSet::new(),
@@ -141,6 +146,21 @@ impl State {
         self.slots.iter_mut().for_each(|val| unroot(val, root));
     }
 
+    pub fn roots(&self) -> impl Iterator<Item = (Root, &Rc<Val>)> {
+        let slots = self.slots.iter().enumerate().map(|(i, val)| (Root::Slot(i), val));
+        slots.chain(self.params.iter().enumerate().map(|(i, val)| (Root::Param(i), val)))
+    }
+
+    /// Plain fields of inner objects that hold a borrow which ends.
+    pub fn ended_spots(&self, ending: &dyn Ending) -> Vec<Spot> {
+        let mut out = Vec::new();
+        for (root, val) in self.roots() {
+            let ends = val.held.iter().filter(|h| h.at.is_some() && ending.entry(root, h) != Fate::Keep);
+            out.extend(ends.filter_map(|h| h.at));
+        }
+        out
+    }
+
     /// Applies the end of some memory to everything that points into it.
     pub fn end_loans(&mut self, ending: &dyn Ending, dead: &Rc<Dead>, except: Except) {
         for (slot, val) in self.slots.iter_mut().enumerate() {
@@ -187,6 +207,7 @@ impl State {
             }
         }
         self.replaced.retain(|field| other.replaced.contains(field));
+        self.reset.retain(|field| other.reset.contains(field));
         self.released.extend(&other.released);
         self.empty.retain(|field| other.empty.contains(field));
         self.split.extend(&other.split);

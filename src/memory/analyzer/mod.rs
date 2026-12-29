@@ -11,6 +11,7 @@ mod create;
 mod diag;
 mod diag_free;
 mod effects;
+mod elements;
 mod expr;
 mod fields;
 mod free;
@@ -105,6 +106,8 @@ struct Analyzer<'a> {
     /// Loop states found earlier, keyed by statement address. Inner loops
     /// start from them when an outer loop is analyzed again.
     loop_heads: HashMap<usize, State>,
+    /// What the last loop over a container did to all of its elements.
+    cleared: Vec<elements::Cleared>,
     /// Operands that are evaluated but not used yet.
     pending: Vec<Rc<Val>>,
     /// `x.f = g(x.f)`: the field is replaced anyway, so passing it moves it.
@@ -172,6 +175,7 @@ impl<'a> Analyzer<'a> {
             arenas: HashSet::new(),
             loops: Vec::new(),
             loop_heads: HashMap::new(),
+            cleared: Vec::new(),
             pending: Vec::new(),
             replaced_field: None,
             summary: Summary::bottom(func),

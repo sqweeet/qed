@@ -7,7 +7,7 @@ use crate::sema::ir::{CheckedProgram, TExprKind, TFunction};
 use crate::syntax::ast::Type;
 
 use super::release::{Clash, Losses, Move, Release};
-use super::spot::Fresh;
+use super::spot::{Fresh, Inner, Spot};
 use super::state::add_drop;
 use super::types::{add_types, TyId};
 use super::value::{Held, Loan, Owns, Val};
@@ -143,6 +143,13 @@ impl Summary {
     /// May something that came out of parameter `index` be back there?
     pub fn puts_back(&self, index: usize) -> bool {
         self.moves.iter().any(|m| m.from == index && param_of(&m.into) == Some(index))
+    }
+
+    /// Did a loop give this field of every element behind `field` a new value?
+    /// Then the elements were all there.
+    pub fn has_cleared(&self, param: usize, field: Option<usize>, at: Spot) -> bool {
+        let part = Some(Inner::Each(field, at.ty));
+        self.exit.as_ref().is_some_and(|e| e.replaced.contains(&Fresh { param, part, offset: at.offset }))
     }
 
     /// The places where memory of parameter `param` may be released.
