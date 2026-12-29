@@ -235,44 +235,7 @@ impl<'a> FnChecker<'a> {
                     span,
                 })
             }
-            ExprKind::ArrayLit { elems } => {
-                if elems.is_empty() {
-                    return Err(self
-                        .err("E0301", span, "cannot infer element type of empty array literal '[]'")
-                        .with_hint("use `make int[0]` to create an empty typed slice"));
-                }
-                let mut telems = Vec::with_capacity(elems.len());
-                let first = self.check_expr(&elems[0])?;
-                let elem_ty = first.ty.clone();
-                if elem_ty == Type::Void || elem_ty == Type::Null {
-                    return Err(self.err("E0301", elems[0].span, "invalid array element type"));
-                }
-                self.ensure_value_copyable(&elem_ty, span)?;
-                telems.push(first);
-                for e in &elems[1..] {
-                    let te = self.check_expr(e)?;
-                    if te.ty != elem_ty {
-                        return Err(self.err(
-                            "E0301",
-                            e.span,
-                            format!(
-                                "array literal element expects '{}', found '{}'",
-                                elem_ty, te.ty
-                            ),
-                        ));
-                    }
-                    telems.push(te);
-                }
-                Ok(TExpr {
-                    kind: TExprKind::ArrayLit {
-                        elem_ty: elem_ty.clone(),
-                        elems: telems,
-                        arena_slot: None,
-                    },
-                    ty: Type::Slice(Box::new(elem_ty)),
-                    span,
-                })
-            }
+            ExprKind::ArrayLit { elems } => self.check_array(elems, None, span),
             ExprKind::NewStruct {
                 module: mod_alias,
                 name,
@@ -338,8 +301,12 @@ impl<'a> FnChecker<'a> {
         expr: &Expr,
         expected: Option<&Type>,
     ) -> Result<TExpr, CompileError> {
-        if let ExprKind::Value(stmt) = &expr.kind {
-            return self.check_value(stmt, expected, expr.span);
+        match (&expr.kind, expected) {
+            (ExprKind::Value(stmt), _) => return self.check_value(stmt, expected, expr.span),
+            (ExprKind::ArrayLit { elems }, Some(Type::Slice(elem))) => {
+                return self.check_array(elems, Some(elem), expr.span);
+            }
+            _ => {}
         }
         if let Some(expected_ty @ Type::Enum(key, _)) = expected {
             if let Some(edef) = self.find_enum_def_by_key(key).cloned() {
@@ -375,7 +342,51 @@ impl<'a> FnChecker<'a> {
                 }
             }
         }
-        self.check_expr(expr)
+        let mut value = self.check_expr(expr)?;
+        if let Some(want) = expected {
+            self.fit_literal(&mut value, want)?;
+        }
+        Ok(value)
+    }
+
+    /// `[a, b, c]`. The first element gives the type if the context does not.
+    fn check_array(&mut self, elems: &[Expr], expected: Option<&Type>, span: Span) -> Result<TExpr, CompileError> {
+        if elems.is_empty() && expected.is_none() {
+            return Err(self
+                .err("E0301", span, "cannot infer element type of empty array literal '[]'")
+                .with_hint("use `make int[0]` to create an empty typed slice"));
+        }
+        let mut elem_ty = expected.cloned();
+        let mut telems = Vec::with_capacity(elems.len());
+        for e in elems {
+            let mut te = self.check_expr_expected(e, elem_ty.as_ref())?;
+            let ty = elem_ty.get_or_insert_with(|| te.ty.clone());
+            if *ty == Type::Void || *ty == Type::Null {
+                return Err(self.err("E0301", e.span, "invalid array element type"));
+            }
+            if !self.types_compatible(ty, &te.ty) {
+                let err = self.err(
+                    "E0301",
+                    e.span,
+                    format!("array literal element expects '{ty}', found '{}'", te.ty),
+                );
+                return Err(match self.mismatch_hint(ty, &te.ty) {
+                    Some(hint) => err.with_hint(hint),
+                    None => err,
+                });
+            }
+            if te.ty == Type::Null {
+                te.ty = ty.clone();
+            }
+            telems.push(te);
+        }
+        let elem_ty = elem_ty.expect("an element or the context gave it");
+        self.ensure_value_copyable(&elem_ty, span)?;
+        Ok(TExpr {
+            kind: TExprKind::ArrayLit { elem_ty: elem_ty.clone(), elems: telems, arena_slot: None },
+            ty: Type::Slice(Box::new(elem_ty)),
+            span,
+        })
     }
 
     // A qualified name must refer to the expected declaration's module.
@@ -968,8 +979,9 @@ impl<'a> FnChecker<'a> {
         rhs: &Expr,
         span: Span,
     ) -> Result<TExpr, CompileError> {
-        let tlhs = self.check_expr(lhs)?;
-        let trhs = self.check_expr(rhs)?;
+        let mut tlhs = self.check_expr(lhs)?;
+        let mut trhs = self.check_expr(rhs)?;
+        self.fit_operands(&mut tlhs, &mut trhs)?;
         if op == BinOp::Add && tlhs.ty == Type::Str && trhs.ty == Type::Str {
             return Ok(TExpr {
                 kind: TExprKind::StrBuild {
@@ -1044,11 +1056,11 @@ impl<'a> FnChecker<'a> {
                     || (tlhs.ty == Type::Str && trhs.ty == Type::Null)
                     || (tlhs.ty == Type::Null && trhs.ty == Type::Str);
                 if !ok {
-                    return Err(self.err(
-                        "E0301",
-                        span,
-                        format!("cannot compare '{}' and '{}'", tlhs.ty, trhs.ty),
-                    ));
+                    let err = self.err("E0301", span, format!("cannot compare '{}' and '{}'", tlhs.ty, trhs.ty));
+                    return Err(match self.mismatch_hint(&tlhs.ty, &trhs.ty) {
+                        Some(hint) => err.with_hint(hint),
+                        None => err,
+                    });
                 }
                 Type::Bool
             }

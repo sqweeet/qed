@@ -27,6 +27,7 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 - Function values: `fn(T1, T2) -> R` first-class pointers to named QED functions (`let p = even; p(7)`, parameters/returns/struct fields, `pick(true)(9)`); functions with `own` parameters, `requires`/`ensures`, or unsupported aggregate ABI are rejected as plain function values (`E0301`/`E0402`), arity is `E0318`, and `null` is rejected (`E0301`).
 - Safe length-tracked slices: `int[]`, `float[]`, `u8[]` with `.len`, `.ptr`, and SMT-proven bounds!
 - User types: `struct Name { field: Type; }` (`new Name { ... }` yields heap pointer `*Name`; `Name { ... }` yields an inline copy-by-value struct for copyable fields, including nested value fields and generics; by-value owning structs and extern aggregate args are rejected), and `enum Name { A, B = 5, C }`.
+- Number literals and constants take the type of their context (`byte == '\n'`, `bytes[0] = 65`, `x * 2` with a float `x`); values never convert on their own.
 - Explicit casts: `x as float`, `f as int`, `n as u8`, `b as int`, `s as *u8`, `buf as str`, `p as ptr`.
 
 ## 3. Syntax (C-like, semicolons required)

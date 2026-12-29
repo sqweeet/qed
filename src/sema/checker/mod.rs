@@ -1,6 +1,7 @@
 mod expr;
 mod foreign;
 mod lift;
+mod literal;
 mod place;
 mod print;
 mod stmt;

@@ -65,7 +65,7 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 
 ### Explicit Casts (`as`)
 
-QED never implicitly widens or converts between numeric types (`int`, `u8`, `float`). Use `as`:
+QED never converts a value between the numeric types (`int`, `u8`, `float`) on its own. A number that is written out, or named by a `const`, takes the type of its place instead: `byte == '\n'`, `bytes[0] = 65`, `x * 2` and `let xs: float[] = [1, 2.5];` need no cast. One that does not fit is an error (`let b: u8 = 300;`, `E0301`). For everything else use `as`:
 
 - Numeric ↔ numeric: `x as float`, `f as int`, `n as u8`, `b as int`
 - `bool` → integer: `flag as int`, `flag as u8`

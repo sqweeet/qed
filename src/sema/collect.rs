@@ -123,11 +123,18 @@ pub(crate) fn collect_consts(
             let mut val = eval_const_expr(module, &cd.value, &consts)?;
             if let Some(raw_ty) = &cd.ty {
                 let expected = resolve_type(module, raw_ty, cd.span, struct_exists, enums, false)?;
-                if expected == Type::U8 {
-                    if let ConstVal::Int(n) = val {
-                        val = ConstVal::U8((n & 0xFF) as u8);
+                val = match (&expected, val) {
+                    (Type::U8, ConstVal::Int(n)) if (0..=255).contains(&n) => ConstVal::U8(n as u8),
+                    (Type::U8, ConstVal::Int(n)) => {
+                        return Err(CompileError::with_span(
+                            "E0301", &module.display_name, &module.source, cd.value.span,
+                            format!("{n} does not fit in 'u8'"),
+                        )
+                        .with_hint("a 'u8' holds 0 to 255; `as u8` keeps the lowest 8 bits"));
                     }
-                }
+                    (Type::Float, ConstVal::Int(n)) if n.unsigned_abs() <= 1 << 53 => ConstVal::Float(n as f64),
+                    (_, val) => val,
+                };
                 if val.ty() != expected {
                     return Err(CompileError::with_span(
                         "E0301",
@@ -212,6 +219,10 @@ fn eval_const_expr(
             let lv = eval_const_expr(module, lhs, consts)?;
             let rv = eval_const_expr(module, rhs, consts)?;
             match (lv, rv) {
+                // As in ordinary code, the other operand gives a number its type.
+                (ConstVal::Int(a), ConstVal::Float(b)) => float_const(module, expr, *op, a as f64, b),
+                (ConstVal::Float(a), ConstVal::Int(b)) => float_const(module, expr, *op, a, b as f64),
+                (ConstVal::Float(a), ConstVal::Float(b)) => float_const(module, expr, *op, a, b),
                 (ConstVal::Int(a), ConstVal::Int(b)) => match op {
                     BinOp::Add => Ok(ConstVal::Int(a.wrapping_add(b))),
                     BinOp::Sub => Ok(ConstVal::Int(a.wrapping_sub(b))),
@@ -235,25 +246,25 @@ fn eval_const_expr(
                         "unsupported binary operator in const expression",
                     )),
                 },
-                (ConstVal::Float(a), ConstVal::Float(b)) => match op {
-                    BinOp::Add => Ok(ConstVal::Float(a + b)),
-                    BinOp::Sub => Ok(ConstVal::Float(a - b)),
-                    BinOp::Mul => Ok(ConstVal::Float(a * b)),
-                    BinOp::Div => Ok(ConstVal::Float(a / b)),
-                    _ => Err(CompileError::with_span(
-                        "E0320",
-                        &module.display_name,
-                        &module.source,
-                        expr.span,
-                        "unsupported float operator in const expression",
-                    )),
-                },
                 _ => Err(CompileError::with_span(
                     "E0320",
                     &module.display_name,
                     &module.source,
                     expr.span,
                     "type mismatch in const expression",
+                )),
+            }
+        }
+        ExprKind::Cast { expr: inner, target_ty } => {
+            match (eval_const_expr(module, inner, consts)?, target_ty) {
+                (val, ty) if val.ty() == *ty => Ok(val),
+                (ConstVal::Int(n), Type::U8) => Ok(ConstVal::U8(n as u8)),
+                (ConstVal::Int(n), Type::Float) => Ok(ConstVal::Float(n as f64)),
+                (ConstVal::U8(b), Type::Int) => Ok(ConstVal::Int(b as i64)),
+                (ConstVal::U8(b), Type::Float) => Ok(ConstVal::Float(b as f64)),
+                _ => Err(CompileError::with_span(
+                    "E0320", &module.display_name, &module.source, expr.span,
+                    format!("a const expression cannot cast to '{target_ty}'"),
                 )),
             }
         }
@@ -265,6 +276,21 @@ fn eval_const_expr(
             "const value must be a compile-time constant expression",
         )),
     }
+}
+
+fn float_const(module: &LoadedModule, expr: &Expr, op: BinOp, a: f64, b: f64) -> Result<ConstVal, CompileError> {
+    Ok(ConstVal::Float(match op {
+        BinOp::Add => a + b,
+        BinOp::Sub => a - b,
+        BinOp::Mul => a * b,
+        BinOp::Div => a / b,
+        _ => {
+            return Err(CompileError::with_span(
+                "E0320", &module.display_name, &module.source, expr.span,
+                "unsupported float operator in const expression",
+            ));
+        }
+    }))
 }
 
 pub(crate) fn collect_struct_names(

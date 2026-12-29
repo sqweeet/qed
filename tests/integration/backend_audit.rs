@@ -5,6 +5,8 @@ use qed::backend::Codegen;
 mod driver;
 #[path = "backend_audit/ffi.rs"]
 mod ffi;
+#[path = "backend_audit/literals.rs"]
+mod literals;
 #[path = "backend_audit/native.rs"]
 mod native;
 #[path = "backend_audit/order.rs"]

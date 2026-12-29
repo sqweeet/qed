@@ -244,7 +244,7 @@ impl<'a> FnChecker<'a> {
                     None
                 }
                 MatchPattern::Expr(pexpr) => {
-                    let tp = self.check_expr(pexpr)?;
+                    let tp = self.check_expr_expected(pexpr, Some(&sty))?;
                     if tp.ty != sty {
                         return Err(self.err(
                             "E0301",
