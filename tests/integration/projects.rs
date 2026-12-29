@@ -1,0 +1,123 @@
+//! The large programs in `examples/`: chess, gzip and raytracer. Every backend
+//! has to print the same bytes, and their own `test` blocks have to pass.
+use super::*;
+use std::process::Output;
+
+fn build(dir: &Path, project: &str) -> Vec<(&'static str, PathBuf)> {
+    let modes: [(&str, &[&str]); 3] = [("c", &[]), ("asm", &["--backend", "asm"]), ("safe", &["--safe", "--safe-seed", "7"])];
+    modes.into_iter().map(|(mode, flags)| {
+        let bin = bin_path(dir, mode);
+        let entry = format!("examples/{project}/main.qed");
+        let out = Command::new(env!("CARGO_BIN_EXE_qedc"))
+            .args(["build", &entry, "-lm", "-o"]).arg(&bin).args(flags).output().unwrap();
+        assert!(out.status.success(), "{project} {mode}: {}", String::from_utf8_lossy(&out.stderr));
+        (mode, bin)
+    }).collect()
+}
+
+fn run(bin: &Path, args: &[&str]) -> Output {
+    Command::new(bin).args(args).output().unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n")
+}
+
+fn unit_tests(file: &str, strict: bool, passed: usize) {
+    let mut args = vec!["test", file, "-lm"];
+    if strict { args.push("--strict"); }
+    let out = Command::new(env!("CARGO_BIN_EXE_qedc")).args(args).output().unwrap();
+    let all = text(&out.stdout) + &text(&out.stderr);
+    assert!(out.status.success() && all.contains(&format!("{passed} passed, 0 failed")), "{file}: {all}");
+}
+
+#[test]
+fn project_unit_tests() {
+    unit_tests("examples/chess/search.qed", false, 9);
+    unit_tests("examples/gzip/format.qed", false, 8);
+    unit_tests("examples/raytracer/png.qed", false, 10);
+    unit_tests("examples/raytracer/render.qed", false, 6);
+}
+
+/// The parts that are proven completely.
+#[test]
+fn project_strict_modules() {
+    unit_tests("examples/chess/bits.qed", true, 1);
+    unit_tests("examples/gzip/checksum.qed", true, 1);
+    unit_tests("examples/raytracer/vec3.qed", true, 1);
+}
+
+#[test]
+fn chess_plays_the_same_everywhere() {
+    let dir = temp_test_dir("chess");
+    let mut games = Vec::new();
+    for (mode, bin) in build(&dir, "chess") {
+        let depth = if mode == "safe" { "2" } else { "4" };
+        let count = if mode == "safe" { "400" } else { "197281" };
+        assert_eq!(text(&run(&bin, &["perft", depth]).stdout).trim(), count, "{mode}");
+        let out = run(&bin, &["bench", "3"]);
+        assert_eq!(out.status.code(), Some(0), "{mode}");
+        games.push(text(&out.stdout));
+    }
+    assert!(games[0].contains("nodes"), "{}", games[0]);
+    assert!(games.iter().all(|g| *g == games[0]), "{games:#?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gzip_packs_the_same_everywhere() {
+    let dir = temp_test_dir("gzip");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let mut plain = fs::read("examples/gzip/deflate.qed").unwrap();
+    plain.extend(vec![0; 70000]);
+    let mut state = 1u32;
+    for _ in 0..70000 {
+        state = state.wrapping_mul(1103515245).wrapping_add(12345);
+        plain.push((state >> 16) as u8);
+    }
+    fs::write(path("plain"), &plain).unwrap();
+    let mut packed: Vec<Vec<u8>> = Vec::new();
+    for (mode, bin) in build(&dir, "gzip") {
+        for (i, level) in ["-1", "-9"].into_iter().enumerate() {
+            let out = run(&bin, &[level, &path("plain"), &path("packed.gz")]);
+            assert_eq!(out.status.code(), Some(0), "{mode}: {}", text(&out.stderr));
+            let bytes = fs::read(path("packed.gz")).unwrap();
+            if mode == "c" { packed.push(bytes); } else { assert!(packed[i] == bytes, "{mode} {level}"); }
+            let out = run(&bin, &["-d", &path("packed.gz"), &path("back")]);
+            assert_eq!(out.status.code(), Some(0), "{mode}: {}", text(&out.stderr));
+            assert!(fs::read(path("back")).unwrap() == plain, "{mode} {level}");
+        }
+        // Made by GNU gzip: `printf 'hello hello hello hello\n' | gzip -n`.
+        fs::write(path("gnu.gz"), GNU).unwrap();
+        assert_eq!(run(&bin, &["-d", &path("gnu.gz"), &path("back")]).status.code(), Some(0), "{mode}");
+        assert_eq!(fs::read(path("back")).unwrap(), b"hello hello hello hello\n", "{mode}");
+        fs::write(path("cut.gz"), &packed[1][..9000]).unwrap();
+        let out = run(&bin, &["-d", &path("cut.gz"), &path("back")]);
+        assert_eq!(out.status.code(), Some(1), "{mode}");
+        assert!(text(&out.stderr).contains("Truncated"), "{mode}: {}", text(&out.stderr));
+    }
+    if cfg!(target_os = "linux") {
+        let out = run(Path::new("gzip"), &["-dc", &path("packed.gz")]);
+        assert!(out.status.success() && out.stdout == plain, "{}", text(&out.stderr));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+const GNU: &[u8] = &[31, 139, 8, 0, 0, 0, 0, 0, 0, 3, 203, 72, 205, 201, 201, 87, 200, 64, 39, 185, 0, 0, 136, 89, 11, 24, 0, 0, 0];
+
+/// Floats too: contracting `a * b + c` or another order would show here.
+#[test]
+fn raytracer_draws_the_same_everywhere() {
+    let dir = temp_test_dir("raytracer");
+    let mut images: Vec<Vec<u8>> = Vec::new();
+    for (mode, bin) in build(&dir, "raytracer") {
+        let image = dir.join(format!("{mode}.png"));
+        let out = run(&bin, &["examples/raytracer/room.obj", image.to_str().unwrap(), "40", "32", "4"]);
+        assert_eq!(out.status.code(), Some(0), "{mode}: {}", text(&out.stderr));
+        images.push(fs::read(image).unwrap());
+    }
+    assert_eq!(images[0][..8], *b"\x89PNG\r\n\x1a\n");
+    assert_eq!(images[0][16..24], [0, 0, 0, 40, 0, 0, 0, 32]);
+    assert!(images.iter().all(|i| *i == images[0]), "the images differ");
+    let _ = fs::remove_dir_all(&dir);
+}

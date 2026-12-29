@@ -1,0 +1,353 @@
+// A position: piece sets, a piece per square, and what the rules need to know.
+import bits;
+import tables;
+
+const PAWN = 0;
+const KNIGHT = 1;
+const BISHOP = 2;
+const ROOK = 3;
+const QUEEN = 4;
+const KING = 5;
+const EMPTY = 12;             // a piece is `color * 6 + kind`
+
+const WHITE_SHORT = 1;
+const WHITE_LONG = 2;
+const BLACK_SHORT = 4;
+const BLACK_LONG = 8;
+
+const LETTERS = "PNBRQKpnbrqk";
+
+// A move packs from | to << 6 | promotion << 12 | flag << 15.
+const CASTLE = 1;
+const PASSANT = 2;
+const NO_MOVE = 0;
+
+fn pack(from: int, to: int, promotion: int = 0, flag: int = 0) -> int {
+    return from | (to << 6) | (promotion << 12) | (flag << 15);
+}
+fn move_from(m: int) -> int { return m & 63; }
+fn move_to(m: int) -> int { return (m >> 6) & 63; }
+fn move_promotion(m: int) -> int { return (m >> 12) & 7; }
+fn move_flag(m: int) -> int { return m >> 15; }
+
+fn square_name(s: int) -> str {
+    let file = s % 8;
+    return "abcdefgh"[file..=file] + f"{s / 8 + 1}";
+}
+
+fn move_name(m: int) -> str {
+    let text = square_name(move_from(m)) + square_name(move_to(m));
+    let kind = move_promotion(m);
+    if kind != 0 { text += "pnbrqk"[kind..=kind]; }
+    return text;
+}
+
+// Random numbers whose combination identifies a position.
+struct Keys {
+    piece: int[][];      // piece, square
+    castling: int[];
+    passant: int[];      // file
+    side: int;
+}
+
+fn new_keys() -> *Keys {
+    let random = new tables.Random { state: 88172645463325252 };
+    let keys = new Keys { piece: make int[12][64], castling: make int[16], passant: make int[8], side: random.next() };
+    for p in 0..12 { for s in 0..64 { keys.piece[p][s] = random.next(); } }
+    for i in 0..16 { keys.castling[i] = random.next(); }
+    for i in 0..8 { keys.passant[i] = random.next(); }
+    return keys;
+}
+
+// What `undo` cannot work out from the move.
+struct Undo {
+    captured: int;
+    castling: int;
+    passant: int;
+    quiet: int;
+    hash: int;
+}
+
+struct Position {
+    sets: int[];         // by piece
+    colors: int[];       // all pieces of a color
+    board: int[];        // piece per square
+    side: int;
+    castling: int;
+    passant: int;        // the square behind a pawn that moved two, or -1
+    quiet: int;          // half moves since a capture or pawn move
+    full: int;
+    hash: int;
+    own keys: *Keys;
+}
+
+fn piece_of(letter: u8) -> int {
+    for i, c in LETTERS { if c == letter { return i; } }
+    return -1;
+}
+
+enum FenError { Fields, Board, Side, Castling, Passant, Number }
+
+fn new_position() -> *Position {
+    let p = new Position {
+        sets: make int[12], colors: make int[2], board: make int[64],
+        side: 0, castling: 0, passant: -1, quiet: 0, full: 1, hash: 0, keys: new_keys(),
+    };
+    for s in 0..64 { p.board[s] = EMPTY; }
+    return p;
+}
+
+// The rights that remain after a move from or to each square.
+fn rights_kept(square: int) -> int {
+    return match square {
+        0 => 15 - WHITE_LONG,
+        4 => 15 - WHITE_SHORT - WHITE_LONG,
+        7 => 15 - WHITE_SHORT,
+        56 => 15 - BLACK_LONG,
+        60 => 15 - BLACK_SHORT - BLACK_LONG,
+        63 => 15 - BLACK_SHORT,
+        _ => 15,
+    };
+}
+
+impl Position {
+    fn put(self, piece: int, square: int) {
+        let b = bits.bit(square);
+        self.sets[piece] |= b;
+        self.colors[piece / 6] |= b;
+        self.board[square] = piece;
+        self.hash ^= self.keys.piece[piece][square];
+    }
+
+    fn take(self, piece: int, square: int) {
+        let b = ~bits.bit(square);
+        self.sets[piece] &= b;
+        self.colors[piece / 6] &= b;
+        self.board[square] = EMPTY;
+        self.hash ^= self.keys.piece[piece][square];
+    }
+
+    fn occupied(self) -> int { return self.colors[0] | self.colors[1]; }
+
+    fn full_hash(self) -> int {
+        let h = self.keys.castling[self.castling];
+        for square, piece in self.board {
+            if piece != EMPTY { h ^= self.keys.piece[piece][square]; }
+        }
+        if self.passant >= 0 { h ^= self.keys.passant[self.passant % 8]; }
+        if self.side == 1 { h ^= self.keys.side; }
+        return h;
+    }
+
+    fn play(self, m: int) -> Undo {
+        let from = move_from(m);
+        let to = move_to(m);
+        let side = self.side;
+        let piece = self.board[from];
+        let captured = self.board[to];
+        let undo = Undo {
+            captured: captured, castling: self.castling, passant: self.passant,
+            quiet: self.quiet, hash: self.hash,
+        };
+        if self.passant >= 0 { self.hash ^= self.keys.passant[self.passant % 8]; }
+        self.passant = -1;
+        self.quiet += 1;
+        if captured != EMPTY {
+            self.take(captured, to);
+            self.quiet = 0;
+        }
+        self.take(piece, from);
+        if move_promotion(m) != 0 { self.put(side * 6 + move_promotion(m), to); } else { self.put(piece, to); }
+
+        if piece % 6 == PAWN {
+            self.quiet = 0;
+            if move_flag(m) == PASSANT {
+                self.take((1 - side) * 6 + PAWN, to ^ 8);
+            } else if (from ^ to) == 16 {
+                self.passant = (from + to) / 2;
+                self.hash ^= self.keys.passant[to % 8];
+            }
+        } else if move_flag(m) == CASTLE {
+            let rook = side * 6 + ROOK;
+            if to > from {
+                self.take(rook, to + 1);
+                self.put(rook, to - 1);
+            } else {
+                self.take(rook, to - 2);
+                self.put(rook, to + 1);
+            }
+        }
+        self.hash ^= self.keys.castling[self.castling];
+        self.castling &= rights_kept(from) & rights_kept(to);
+        self.hash ^= self.keys.castling[self.castling];
+        self.full += side;
+        self.side = 1 - side;
+        self.hash ^= self.keys.side;
+        return undo;
+    }
+
+    fn undo(self, m: int, undo: Undo) {
+        let from = move_from(m);
+        let to = move_to(m);
+        self.side = 1 - self.side;
+        let side = self.side;
+        self.full -= side;
+        let piece = self.board[to];
+        self.take(piece, to);
+        if move_promotion(m) != 0 { piece = side * 6 + PAWN; }
+        self.put(piece, from);
+        if undo.captured != EMPTY { self.put(undo.captured, to); }
+        if move_flag(m) == PASSANT {
+            self.put((1 - side) * 6 + PAWN, to ^ 8);
+        } else if move_flag(m) == CASTLE {
+            let rook = side * 6 + ROOK;
+            if to > from {
+                self.take(rook, to - 1);
+                self.put(rook, to + 1);
+            } else {
+                self.take(rook, to + 1);
+                self.put(rook, to - 2);
+            }
+        }
+        self.castling = undo.castling;
+        self.passant = undo.passant;
+        self.quiet = undo.quiet;
+        self.hash = undo.hash;
+    }
+
+    // Let the other side move. Used by the search only.
+    fn pass(self) -> Undo {
+        let undo = Undo {
+            captured: EMPTY, castling: self.castling, passant: self.passant,
+            quiet: self.quiet, hash: self.hash,
+        };
+        if self.passant >= 0 { self.hash ^= self.keys.passant[self.passant % 8]; }
+        self.passant = -1;
+        self.quiet += 1;
+        self.side = 1 - self.side;
+        self.hash ^= self.keys.side;
+        return undo;
+    }
+
+    fn unpass(self, undo: Undo) {
+        self.side = 1 - self.side;
+        self.passant = undo.passant;
+        self.quiet = undo.quiet;
+        self.hash = undo.hash;
+    }
+
+    fn fen(self) -> str {
+        let out = new_strbuf();
+        for (let rank = 7; rank >= 0; rank -= 1) {
+            let gap = 0;
+            for file in 0..8 {
+                let piece = self.board[rank * 8 + file];
+                if piece == EMPTY { gap += 1; continue; }
+                if gap > 0 { out.append_int(gap); gap = 0; }
+                out.append_byte(LETTERS[piece]);
+            }
+            if gap > 0 { out.append_int(gap); }
+            if rank > 0 { out.append("/"); }
+        }
+        out.append(if self.side == 0 { " w " } else { " b " });
+        if self.castling == 0 { out.append("-"); }
+        for i in 0..4 {
+            if self.castling & (1 << i) != 0 { out.append_byte("KQkq"[i]); }
+        }
+        if self.passant >= 0 {
+            out.append(" " + square_name(self.passant));
+        } else {
+            out.append(" -");
+        }
+        out.append(f" {self.quiet} {self.full}");
+        return out.finish();
+    }
+}
+
+const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+fn parse_fen(text: str) -> Result<*Position, FenError> {
+    let fields = text.words();
+    if fields.len < 4 { return Err(FenError.Fields); }
+    let p = new_position();
+    let rank = 7;
+    let file = 0;
+    for c in fields[0] {
+        if c == '/' {
+            if file != 8 || rank == 0 { return Err(FenError.Board); }
+            rank -= 1;
+            file = 0;
+        } else if c >= '1' && c <= '8' {
+            file += c as int - '0';
+            if file > 8 { return Err(FenError.Board); }
+        } else {
+            let piece = piece_of(c);
+            if piece < 0 || file > 7 { return Err(FenError.Board); }
+            p.put(piece, rank * 8 + file);
+            file += 1;
+        }
+    }
+    if rank != 0 || file != 8 { return Err(FenError.Board); }
+    if bits.count(p.sets[KING]) != 1 || bits.count(p.sets[6 + KING]) != 1 { return Err(FenError.Board); }
+    if (p.sets[PAWN] | p.sets[6 + PAWN]) & (bits.RANK_1 | bits.RANK_8) != 0 { return Err(FenError.Board); }
+
+    match fields[1] {
+        "w" => { p.side = 0; }
+        "b" => { p.side = 1; }
+        _ => { return Err(FenError.Side); }
+    }
+    if fields[2] != "-" {
+        for c in fields[2] {
+            match c {
+                'K' => { p.castling |= WHITE_SHORT; }
+                'Q' => { p.castling |= WHITE_LONG; }
+                'k' => { p.castling |= BLACK_SHORT; }
+                'q' => { p.castling |= BLACK_LONG; }
+                _ => { return Err(FenError.Castling); }
+            }
+        }
+    }
+    // Rights without the king and rook at home would let a piece appear.
+    if p.board[4] != KING { p.castling &= BLACK_SHORT | BLACK_LONG; }
+    if p.board[60] != 6 + KING { p.castling &= WHITE_SHORT | WHITE_LONG; }
+    if p.board[7] != ROOK { p.castling &= ~WHITE_SHORT; }
+    if p.board[0] != ROOK { p.castling &= ~WHITE_LONG; }
+    if p.board[63] != 6 + ROOK { p.castling &= ~BLACK_SHORT; }
+    if p.board[56] != 6 + ROOK { p.castling &= ~BLACK_LONG; }
+
+    let target = fields[3];
+    if target != "-" {
+        if target.len != 2 { return Err(FenError.Passant); }
+        let s = (target[0] as int - 'a') + (target[1] as int - '1') * 8;
+        let home = if p.side == 0 { 40 } else { 16 };
+        if s < home || s > home + 7 { return Err(FenError.Passant); }
+        let pawn = if p.side == 0 { s - 8 } else { s + 8 };
+        if p.board[pawn] == (1 - p.side) * 6 + PAWN && p.board[s] == EMPTY { p.passant = s; }
+    }
+    if fields.len >= 6 {
+        match fields[4].parse_int() { Ok(n) => { p.quiet = n; } Err(e) => { return Err(FenError.Number); } }
+        match fields[5].parse_int() { Ok(n) => { p.full = n; } Err(e) => { return Err(FenError.Number); } }
+        if p.quiet < 0 || p.full < 1 { return Err(FenError.Number); }
+    }
+    p.hash = p.full_hash();
+    return Ok(p);
+}
+
+test "fen survives a round trip" {
+    for text in [START, "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+                 "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 b - - 3 17"] {
+        match parse_fen(text) {
+            Ok(p) => assert(p.fen() == text, "same text"),
+            Err(e) => assert(false, "valid position"),
+        }
+    }
+}
+
+test "bad fen is refused" {
+    let bad = ["", "8/8/8/8/8/8/8/8 w - - 0 1", "k7/8/8/8/8/8/8/K8 w - -", "k7/8/8/8/8/8/K7 w - -",
+               "k7/8/8/8/8/8/8/K7 x - -", "k7/8/8/8/8/8/8/K7 w X -", "k7/8/8/8/8/8/8/K7 w - e9",
+               "k7/8/8/8/8/8/8/K7 w - - a 1", "k7/8/8/8/8/8/8/K6P w - -"];
+    for text in bad {
+        assert(parse_fen(text).is_err(), "refused");
+    }
+}

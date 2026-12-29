@@ -1,0 +1,186 @@
+// Attack sets. Sliding pieces use magic multiplication: the blockers on the
+// lines of a piece hash to a slot that holds the squares it reaches.
+import bits;
+
+struct Magic {
+    mask: int;
+    factor: int;
+    shift: int;
+    start: int;
+}
+
+struct Tables {
+    knight: int[];
+    king: int[];
+    pawn: int[][];       // by color, then square
+    rook: Magic[];
+    bishop: Magic[];
+    slides: int[];
+    between: int[][];    // squares strictly between two on one line
+    line: int[][];       // the whole line through two squares, or 0
+}
+
+const ROOK_STEPS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const BISHOP_STEPS = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+const KNIGHT_STEPS = [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]];
+const KING_STEPS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+
+fn on_board(file: int, rank: int) -> bool {
+    return file >= 0 && file < 8 && rank >= 0 && rank < 8;
+}
+
+fn leaps(square: int, steps: int[][]) -> int {
+    let set = 0;
+    for step in steps {
+        let file = square % 8 + step[0];
+        let rank = square / 8 + step[1];
+        if on_board(file, rank) { set |= bits.bit(rank * 8 + file); }
+    }
+    return set;
+}
+
+// Walk each direction up to and including the first blocker.
+fn walk(square: int, steps: int[][], blockers: int) -> int {
+    let set = 0;
+    for step in steps {
+        let file = square % 8 + step[0];
+        let rank = square / 8 + step[1];
+        while on_board(file, rank) {
+            let b = bits.bit(rank * 8 + file);
+            set |= b;
+            if blockers & b != 0 { break; }
+            file += step[0];
+            rank += step[1];
+        }
+    }
+    return set;
+}
+
+// Blockers on the edge do not change the result, so they are left out.
+fn relevant(square: int, steps: int[][]) -> int {
+    let set = 0;
+    for step in steps {
+        let file = square % 8 + step[0];
+        let rank = square / 8 + step[1];
+        while on_board(file + step[0], rank + step[1]) {
+            set |= bits.bit(rank * 8 + file);
+            file += step[0];
+            rank += step[1];
+        }
+    }
+    return set;
+}
+
+struct Random { state: int; }
+
+impl Random {
+    fn next(self) -> int {
+        let x = self.state;
+        x ^= bits.shr(x, 12);
+        x ^= x << 25;
+        x ^= bits.shr(x, 27);
+        self.state = x;
+        return x * 2685821657736338717;
+    }
+
+    fn sparse(self) -> int { return self.next() & self.next() & self.next(); }
+}
+
+// Try random factors until every blocker set finds a slot with its answer.
+fn find_magic(square: int, steps: int[][], start: int, slides: int[], random: *Random) -> Magic {
+    let mask = relevant(square, steps);
+    let width = bits.count(mask);
+    let size = 1 << width;
+    let shift = 64 - width;
+    let blockers = make int[size];
+    let reach = make int[size];
+    let set = 0;
+    for i in 0..size {
+        blockers[i] = set;
+        reach[i] = walk(square, steps, set);
+        set = (set - mask) & mask;    // the next subset of `mask`
+    }
+    let used = make int[size];
+    let attempt = 0;
+    loop {
+        let factor = random.sparse();
+        if bits.count(bits.shr(mask * factor, 56)) < 6 { continue; }
+        attempt += 1;
+        let good = true;
+        for i in 0..size {
+            let slot = bits.shr(blockers[i] * factor, shift);
+            if used[slot] != attempt {
+                used[slot] = attempt;
+                slides[start + slot] = reach[i];
+            } else if slides[start + slot] != reach[i] {
+                good = false;
+                break;
+            }
+        }
+        if good { return Magic { mask: mask, factor: factor, shift: shift, start: start }; }
+    }
+}
+
+fn new_tables() -> *Tables {
+    let t = new Tables {
+        knight: make int[64], king: make int[64], pawn: make int[2][64],
+        rook: make Magic[64], bishop: make Magic[64], slides: make int[107648],
+        between: make int[64][64], line: make int[64][64],
+    };
+    let random = new Random { state: 1804289383 };
+    let start = 0;
+    for s in 0..64 {
+        t.knight[s] = leaps(s, KNIGHT_STEPS);
+        t.king[s] = leaps(s, KING_STEPS);
+        t.pawn[0][s] = leaps(s, [[-1, 1], [1, 1]]);
+        t.pawn[1][s] = leaps(s, [[-1, -1], [1, -1]]);
+        t.rook[s] = find_magic(s, ROOK_STEPS, start, t.slides, random);
+        start += 1 << (64 - t.rook[s].shift);
+        t.bishop[s] = find_magic(s, BISHOP_STEPS, start, t.slides, random);
+        start += 1 << (64 - t.bishop[s].shift);
+    }
+    for a in 0..64 {
+        for b in 0..64 {
+            if a == b { continue; }
+            let ends = bits.bit(a) | bits.bit(b);
+            if t.rook_from(a, 0) & bits.bit(b) != 0 {
+                t.line[a][b] = (t.rook_from(a, 0) & t.rook_from(b, 0)) | ends;
+                t.between[a][b] = t.rook_from(a, ends) & t.rook_from(b, ends);
+            } else if t.bishop_from(a, 0) & bits.bit(b) != 0 {
+                t.line[a][b] = (t.bishop_from(a, 0) & t.bishop_from(b, 0)) | ends;
+                t.between[a][b] = t.bishop_from(a, ends) & t.bishop_from(b, ends);
+            }
+        }
+    }
+    return t;
+}
+
+impl Tables {
+    fn rook_from(self, square: int, occupied: int) -> int {
+        let m = self.rook[square];
+        return self.slides[m.start + bits.shr((occupied & m.mask) * m.factor, m.shift)];
+    }
+
+    fn bishop_from(self, square: int, occupied: int) -> int {
+        let m = self.bishop[square];
+        return self.slides[m.start + bits.shr((occupied & m.mask) * m.factor, m.shift)];
+    }
+}
+
+test "sliding attacks agree with walking" {
+    let t = new_tables();
+    let random = new Random { state: 77 };
+    for i in 0..5000 {
+        let s = i % 64;
+        let occupied = random.next() & random.next();
+        assert(t.rook_from(s, occupied) == walk(s, ROOK_STEPS, occupied), "rook");
+        assert(t.bishop_from(s, occupied) == walk(s, BISHOP_STEPS, occupied), "bishop");
+    }
+}
+
+test "lines" {
+    let t = new_tables();
+    assert(t.between[0][63] == 0x0040201008040200, "diagonal between");
+    assert(t.line[0][9] == 0x8040201008040201, "diagonal line");
+    assert(t.between[0][10] == 0, "knight apart");
+}
