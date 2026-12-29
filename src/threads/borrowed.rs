@@ -56,7 +56,8 @@ impl<'t, 'a> Borrows<'t, 'a> {
             Type::Struct(Some(home), name) => self.inside(&format!("{home}::{name}")),
             Type::Struct(None, _) => true,
             Type::Enum(key, _) => self.inside(key),
-            _ => false,
+            // Every type by name, so that a new one has to be thought about.
+            Type::Int | Type::U8 | Type::Float | Type::Bool | Type::Void | Type::CInt32 | Type::Fn { .. } => false,
         }
     }
 
