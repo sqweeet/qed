@@ -1,0 +1,188 @@
+// The methods of lists. A callback may change the list, so its length is read
+// again in every round. What a method makes lies on the stack during callbacks:
+// there the garbage collector finds it.
+import lib.registry { Method, MethodInfo };
+import lib.arguments { int_arg, text_arg, wrong, cut, list_value };
+import code.chunk { Op };
+import vm.value { Value };
+import vm.show { equal, write_value, SHOW_DEPTH, EQUAL_DEPTH };
+import vm.buffer { new_buffer };
+import vm.arith { compare };
+import vm.machine { Machine };
+
+fn list_method(m: *Machine, info: MethodInfo, at: int, base: int, given: int) -> Result<Value, str>
+    requires at >= 0 && at < m.heap.lists.items.len
+{
+    let items = m.heap.lists.get(at);
+    let name = info.name;
+    match info.id {
+        Method.Len => return Ok(Value.Int(items.len)),
+        Method.Contains | Method.IndexOf => {
+            let found = -1;
+            for i in 0..items.len {
+                if equal(m.heap, items[i], m.stack[base], EQUAL_DEPTH)? { found = i; break; }
+            }
+            return Ok(if info.id == Method.IndexOf { Value.Int(found) } else { Value.Bool(found >= 0) });
+        }
+        Method.Slice => {
+            let from = cut(int_arg(m, base, 0, name)?, items.len);
+            let to = if given == 2 { cut(int_arg(m, base, 1, name)?, items.len) } else { items.len };
+            let out: *Vec<Value> = new_vec();
+            for i in from..to { out.push(items[i]); }
+            return Ok(m.heap.new_list(out));
+        }
+        Method.Reverse => {
+            for i in 0..items.len / 2 {
+                let v = items[i];
+                items[i] = items[items.len - 1 - i];
+                items[items.len - 1 - i] = v;
+            }
+            return Ok(Value.Nil);
+        }
+        Method.Clone => return Ok(m.heap.new_list(items.clone())),
+        Method.Clear => { items.clear(); return Ok(Value.Nil); }
+        Method.Push => {
+            m.heap.made += 16;
+            items.push(m.stack[base]);
+            return Ok(Value.Nil);
+        }
+        Method.Pop => {
+            if items.len == 0 { return Err("'pop' of an empty list"); }
+            return Ok(items.pop());
+        }
+        Method.Last => {
+            if items.len == 0 { return Err("'last' of an empty list"); }
+            return Ok(items[items.len - 1]);
+        }
+        Method.Insert => {
+            let i = int_arg(m, base, 0, name)?;
+            if i < 0 || i > items.len { return Err(f"nothing can be inserted at {i} in a list with {items.len} elements"); }
+            m.heap.made += 16;
+            items.insert(i, m.stack[base + 1]);
+            return Ok(Value.Nil);
+        }
+        Method.Remove => {
+            let i = int_arg(m, base, 0, name)?;
+            if i < 0 || i >= items.len { return Err(f"the index {i} is outside of a list with {items.len} elements"); }
+            return Ok(items.remove(i));
+        }
+        Method.Extend => {
+            let Value.List(other) = m.stack[base] else { return Err(wrong(0, name, "a list", m.stack[base])); };
+            let more = m.heap.lists.get(other);
+            // The list may be added to itself.
+            let count = more.len;
+            for i in 0..count { items.push(more[i]); }
+            m.heap.made += count * 16;
+            return Ok(Value.Nil);
+        }
+        Method.Join => {
+            let by = text_arg(m, base, 0, name)?;
+            let out = new_buffer();
+            for i in 0..items.len {
+                if i > 0 { out.add_all(by); }
+                write_value(m.heap, m.program, items[i], false, SHOW_DEPTH, out);
+            }
+            return Ok(m.heap.new_text(out.finish()));
+        }
+        Method.Sort => { sort_items(m, at, at)?; return Ok(Value.Nil); }
+        Method.SortBy => {
+            let keys = list_value(m.heap);
+            m.push(keys);
+            let Value.List(key_list) = keys else { return Ok(Value.Nil); };
+            let i = 0;
+            while let Some(item) = item_at(m, at, i) {
+                let key = call_with(m, m.stack[base], item)?;
+                m.heap.lists.get(key_list).push(key);
+                i += 1;
+            }
+            sort_items(m, at, key_list)?;
+            m.pop();
+            return Ok(Value.Nil);
+        }
+        Method.Map | Method.Filter => {
+            let result = list_value(m.heap);
+            m.push(result);
+            let Value.List(out) = result else { return Ok(Value.Nil); };
+            let i = 0;
+            while let Some(item) = item_at(m, at, i) {
+                // The callback may take the element out of the list.
+                m.push(item);
+                let v = call_with(m, m.stack[base], item)?;
+                m.pop();
+                if info.id == Method.Map { m.heap.lists.get(out).push(v); } else {
+                    let Value.Bool(keep) = v else { return Err(f"the function of 'filter' must return a bool, but this is {v.type_name()}"); };
+                    if keep { m.heap.lists.get(out).push(item); }
+                }
+                m.heap.made += 16;
+                i += 1;
+            }
+            return Ok(m.pop());
+        }
+        Method.Reduce => {
+            let sum = m.stack[base];
+            let i = 0;
+            while let Some(item) = item_at(m, at, i) {
+                m.push(m.stack[base + 1]);
+                m.push(sum);
+                m.push(item);
+                sum = m.call(2)?;
+                i += 1;
+            }
+            return Ok(sum);
+        }
+        Method.Each => {
+            let i = 0;
+            while let Some(item) = item_at(m, at, i) { call_with(m, m.stack[base], item)?; i += 1; }
+            return Ok(Value.Nil);
+        }
+        _ => return Err(f"a list has no method '{name}'"),
+    }
+}
+
+fn item_at(m: *Machine, list: int, i: int) -> Option<Value>
+    requires list >= 0 && list < m.heap.lists.items.len
+{
+    let items = m.heap.lists.get(list);
+    return if i >= 0 && i < items.len { Some(items[i]) } else { None };
+}
+
+fn call_with(m: *Machine, f: Value, argument: Value) -> Result<Value, str> {
+    m.push(f);
+    m.push(argument);
+    return m.call(1);
+}
+
+// Sorts a list by the values of `keys`. Equal ones keep their order.
+fn sort_items(m: *Machine, list: int, keys: int) -> Result<void, str>
+    requires list >= 0 && list < m.heap.lists.items.len
+    requires keys >= 0 && keys < m.heap.lists.items.len
+{
+    let items = m.heap.lists.get(list);
+    let by = m.heap.lists.get(keys).clone();
+    if by.len != items.len { return Err("the list was changed while it was sorted"); }
+    let n = by.len;
+    let order = make int[n];
+    let spare = make int[n];
+    for i in 0..n { order[i] = i; }
+    let width = 1;
+    while width < n {
+        let start = 0;
+        while start < n {
+            let middle = if start + width < n { start + width } else { n };
+            let end = if middle + width < n { middle + width } else { n };
+            let a = start;
+            let b = middle;
+            for k in start..end {
+                let left = b >= end;
+                if a < middle && b < end { left = compare(m.heap, Op.Less, by[order[b]], by[order[a]])? >= 0; }
+                if left { spare[k] = order[a]; a += 1; } else { spare[k] = order[b]; b += 1; }
+            }
+            start = end;
+        }
+        for i in 0..n { order[i] = spare[i]; }
+        width *= 2;
+    }
+    let old = items.clone();
+    for i in 0..n { items[i] = old[order[i]]; }
+    return Ok;
+}

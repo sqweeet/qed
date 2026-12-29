@@ -1,0 +1,94 @@
+// Takes a source through all stages. The REPL keeps one session for all inputs.
+import syntax.source { Pos, Source, new_source };
+import syntax.parser { parse_program };
+import check.world { World, new_world };
+import check.resolve { resolve_program };
+import check.infer { check_program };
+import code.chunk { Program, new_program, Op };
+import code.compile { compile_program };
+import lib.natives { declare_natives };
+import vm.value { Value };
+import vm.machine { Machine, new_machine };
+import std.strbuf { StrBuf, new_strbuf };
+
+// A source and the number of the first function in it.
+struct Input { own source: *Source; from: int; }
+
+struct Session {
+    own world: *World;
+    own program: *Program;
+    own machine: *Machine;
+    // Functions of earlier inputs still run, and their errors show their lines.
+    own inputs: *Vec<Input>;
+}
+
+fn new_session(own args: *Vec<str>) -> *Session {
+    let world = new_world();
+    declare_natives(world);
+    let program = new_program();
+    let machine = new_machine(program, args);
+    return new Session { world: world, program: program, machine: machine, inputs: new_vec() };
+}
+
+impl Session {
+    // Compiles a source. The answer is its main function or all its problems.
+    fn compile(self, source: *Source) -> Result<int, str> {
+        let main = match parse_program(source) {
+            Ok(f) => f,
+            Err(problems) => {
+                let out = new_strbuf();
+                for p in problems { out.append(source.report(p)); }
+                return Err(out.finish());
+            }
+        };
+        let globals = self.world.globals.clone();
+        let structs = self.world.structs.len;
+        resolve_program(self.world, main);
+        if self.world.problems.len == 0 { check_program(self.world, main); }
+        if self.world.problems.len > 0 {
+            let out = new_strbuf();
+            for i, p in self.world.problems { if i < 20 { out.append(source.report(p)); } }
+            // Nothing of a refused input stays.
+            self.world.problems.clear();
+            self.world.globals = globals;
+            while self.world.structs.len > structs { self.world.structs.pop(); }
+            return Err(out.finish());
+        }
+        return Ok(compile_program(self.world, self.program, main));
+    }
+
+    // Runs a source and returns the value of its last expression.
+    fn run(self, own source: *Source) -> Result<Value, str> {
+        let from = self.program.protos.len;
+        let main = self.compile(source)?;
+        self.inputs.push(Input { source: source, from: from });
+        // The value of an expression at the end is the answer: the Pop after it
+        // becomes a Return.
+        let code = self.program.protos[main].code;
+        if code.len >= 3 && code[code.len - 3].op == Op.Pop { code[code.len - 3].op = Op.Return; }
+        return match self.machine.start(main, self.world.global_count) {
+            Ok(v) => Ok(v),
+            Err(message) => Err(self.failure(message)),
+        };
+    }
+
+    // A run-time error with the calls that led to it.
+    fn failure(self, message: str) -> str {
+        let trace = self.machine.trace;
+        if trace.len == 0 { return f"error: {message}\n"; }
+        let input = self.inputs.len - 1;
+        while input > 0 && self.inputs[input].from > trace[0].proto { input -= 1; }
+        let out = new_strbuf();
+        out.append(self.inputs[input].source.describe("error", trace[0].pos, message, ""));
+        for i, place in trace {
+            if i > 0 || trace.len > 1 { out.append(f"  in {place.function}, line {place.pos.line}\n"); }
+        }
+        if self.machine.hidden > 0 { out.append(f"  and {self.machine.hidden} more calls\n"); }
+        return out.finish();
+    }
+
+    // Later inputs may declare every name again.
+    fn forget_places(self) {
+        for d in self.world.decls { d.pos = Pos { line: 0, col: 0 }; }
+    }
+}

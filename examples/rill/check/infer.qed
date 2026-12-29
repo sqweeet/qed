@@ -1,0 +1,514 @@
+// The type checker. It reports what is certainly wrong and marks the places
+// that need a check at run time.
+import syntax.source { Pos, Problem, problem, problem_with_hint };
+import syntax.ast {
+    Expr, ExprKind, BinaryOp, UnaryOp, Binary, Unary, NameRef, Call, MethodCall, Index, FieldRef, NewExpr,
+    Stmt, StmtKind, Block, Function, Param, Let, Assign, For, StructDecl, TypeExpr, TypeKind,
+};
+import check.types { Type, Element, Signature, signature, list_of, map_of, fits, join, NO_CHECK };
+import check.world { World, Decl, DeclKind, StructInfo };
+import lib.registry { MethodInfo, Receiver, methods, arity_message };
+
+struct Checker {
+    world: *World;
+    own methods: *Vec<MethodInfo>;
+    // Result types of the functions around the current place.
+    own results: *Vec<Type>;
+}
+
+fn check_program(world: *World, main: *Function) {
+    let c = new Checker { world: world, methods: methods(), results: new_vec() };
+    // Structs first, then functions: their types may be used before their place.
+    for s in main.body.stmts {
+        if let StmtKind.Struct(d) = s.kind {
+            world.structs.push(new StructInfo {
+                name: d.name, fields: new_vec(), types: new_vec(), methods: new_map(),
+            });
+            if d.decl >= 0 { world.decls[d.decl].ty = Type.Struct(world.structs.len - 1); }
+        }
+    }
+    for s in main.body.stmts {
+        match s.kind {
+            StmtKind.Struct(d) => c.declare_struct(d),
+            StmtKind.Fn(f) => { if f.decl >= 0 { world.decls[f.decl].ty = Type.Fn(c.signature_of(f.function)); } }
+            _ => {}
+        }
+    }
+    for s in main.body.stmts { c.stmt(s); }
+}
+
+impl Checker {
+    fn fail(self, pos: Pos, own message: str) { self.world.problems.push(problem(pos, message)); }
+
+    fn show(self, ty: Type) -> str { return self.world.show(ty); }
+
+    // Reports a value of the wrong type. True if the type is only known later.
+    fn expect(self, pos: Pos, have: Type, want: Type, what: str) -> bool {
+        if fits(have, want) { return have.is_any() && !want.is_any(); }
+        self.fail(pos, f"{what} is {self.show(want)}, but this is {self.show(have)}");
+        return false;
+    }
+
+    fn type_of(self, t: *TypeExpr) -> Type {
+        if t == null { return Type.Any; }
+        match t.kind {
+            TypeKind.List(e) => return list_of(self.type_of(e)),
+            TypeKind.Map(m) => {
+                self.type_of(m.key);
+                return map_of(self.type_of(m.value));
+            }
+            TypeKind.Fn(f) => {
+                let params: *Vec<Type> = new_vec();
+                for p in f.params { params.push(self.type_of(p)); }
+                return Type.Fn(signature(params, if f.result == null { Type.Nil } else { self.type_of(f.result) }));
+            }
+            TypeKind.Named(name) => {
+                match name {
+                    "any" => return Type.Any,
+                    "nil" => return Type.Nil,
+                    "bool" => return Type.Bool,
+                    "int" => return Type.Int,
+                    "float" => return Type.Float,
+                    "str" => return Type.Str,
+                    "regex" => return Type.Regex,
+                    "range" => return Type.Range,
+                    _ => {}
+                }
+                let id = self.world.struct_named(name);
+                if id >= 0 { return Type.Struct(id); }
+                self.fail(t.pos, f"there is no type called '{name}'");
+                return Type.Any;
+            }
+        }
+    }
+
+    fn signature_of(self, f: *Function) -> *Signature {
+        let params: *Vec<Type> = new_vec();
+        for p in f.params { params.push(self.type_of(p.ty)); }
+        return signature(params, self.type_of(f.result));
+    }
+
+    fn declare_struct(self, d: *StructDecl) {
+        if d.decl < 0 { return; }
+        let Type.Struct(id) = self.world.decls[d.decl].ty else { return; };
+        for f in d.fields {
+            let ty = self.type_of(f.ty);
+            let info = self.world.structs[id];
+            info.fields.push(f.name);
+            info.types.push(ty);
+        }
+        for m in d.methods {
+            let sig = self.signature_of(m);
+            let info = self.world.structs[id];
+            if info.fields.contains(m.name) { self.fail(m.pos, f"'{m.name}' is already a field of '{d.name}'"); }
+            self.world.structs[id].methods.insert(m.name.clone(), sig);
+        }
+    }
+
+    fn function(self, f: *Function, receiver: Type) {
+        for i, p in f.params {
+            let ty = if i == 0 && !receiver.is_any() { receiver.clone() } else { self.type_of(p.ty) };
+            p.check = if p.ty == null { NO_CHECK } else { ty.check() };
+            self.world.decls[p.decl].ty = ty;
+        }
+        let result = self.type_of(f.result);
+        let must_return = f.result != null && !fits(Type.Nil, result);
+        self.results.push(result);
+        self.block(f.body);
+        self.results.pop();
+        if must_return && !always_leaves(f.body) {
+            self.fail(f.pos, "not every path through this function returns a value");
+        }
+    }
+
+    fn block(self, b: *Block) { for s in b.stmts { self.stmt(s); } }
+
+    fn cond(self, e: *Expr) {
+        let ty = self.expr(e);
+        self.expect(e.pos, ty, Type.Bool, "a condition");
+    }
+
+    fn stmt(self, s: *Stmt) {
+        match s.kind {
+            StmtKind.Break | StmtKind.Continue => {}
+            StmtKind.Expr(e) => { self.expr(e); }
+            StmtKind.Let(l) => {
+                let have = self.expr(l.value);
+                if l.ty != null {
+                    let want = self.type_of(l.ty);
+                    if self.expect(l.value.pos, have, want, f"'{l.name}'") { l.check = want.check(); }
+                    self.world.decls[l.decl].ty = want;
+                } else if have != Type.Nil {
+                    self.world.decls[l.decl].ty = have;
+                }
+            }
+            StmtKind.Assign(a) => self.assign(a),
+            StmtKind.If(i) => {
+                self.cond(i.cond);
+                self.block(i.yes);
+                if i.no != null { self.stmt(i.no); }
+            }
+            StmtKind.While(w) => { self.cond(w.cond); self.block(w.body); }
+            StmtKind.For(f) => self.for_loop(f),
+            StmtKind.Return(r) => {
+                let have = if r.value == null { Type.Nil } else { self.expr(r.value) };
+                if self.results.len > 0 {
+                    let want = self.results.last().clone();
+                    let pos = if r.value == null { s.pos } else { r.value.pos };
+                    if self.expect(pos, have, want, "the result of this function") { r.check = want.check(); }
+                }
+            }
+            StmtKind.Block(b) => self.block(b),
+            StmtKind.Fn(f) => {
+                let sig = self.signature_of(f.function);
+                self.world.decls[f.decl].ty = Type.Fn(sig);
+                self.function(f.function, Type.Any);
+            }
+            StmtKind.Struct(d) => {
+                if d.decl >= 0 {
+                    let receiver = self.world.decls[d.decl].ty.clone();
+                    for m in d.methods { self.function(m, receiver); }
+                }
+            }
+        }
+    }
+
+    fn assign(self, a: *Assign) {
+        let want = self.expr(a.target);
+        let have = self.expr(a.value);
+        if let Some(op) = a.op { have = self.binary_type(op, want, have, a.target.pos); }
+        let what = match a.target.kind {
+            ExprKind.Name(n) => f"'{n.name}'",
+            ExprKind.Field(f) => f"'{f.name}'",
+            _ => "an element of this list",
+        };
+        if let ExprKind.Index(i) = a.target.kind {
+            // Lists hold anything at run time, so nothing is left to check.
+            self.expect(a.value.pos, have, want, what);
+            return;
+        }
+        if self.expect(a.value.pos, have, want, what) { a.check = want.check(); }
+    }
+
+    fn for_loop(self, f: *For) {
+        let source = self.expr(f.source);
+        let first = Type.Any;
+        let second = Type.Any;
+        match source {
+            Type.Range => { first = Type.Int; second = Type.Int; }
+            Type.List(e) => {
+                first = if f.second_decl >= 0 { Type.Int } else { e.ty.clone() };
+                second = e.ty.clone();
+            }
+            Type.Map(e) => { second = e.ty.clone(); }
+            Type.Str => { first = if f.second_decl >= 0 { Type.Int } else { Type.Str }; second = Type.Str; }
+            Type.Any => {}
+            _ => self.fail(f.source.pos, f"a loop cannot go over {self.show(source)}"),
+        }
+        self.world.decls[f.decl].ty = first;
+        if f.second_decl >= 0 { self.world.decls[f.second_decl].ty = second; }
+        self.block(f.body);
+    }
+
+    fn expr(self, e: *Expr) -> Type {
+        match e.kind {
+            ExprKind.Nil => return Type.Nil,
+            ExprKind.Bool(_) => return Type.Bool,
+            ExprKind.Int(_) => return Type.Int,
+            ExprKind.Float(_) => return Type.Float,
+            ExprKind.Text(_) => return Type.Str,
+            ExprKind.Template(parts) => {
+                for part in parts { self.expr(part); }
+                return Type.Str;
+            }
+            ExprKind.Name(n) => {
+                if n.decl < 0 { return Type.Any; }
+                let decl = self.world.decls[n.decl];
+                if decl.kind == DeclKind.Struct {
+                    self.world.problems.push(problem_with_hint(e.pos, f"'{n.name}' is a struct and not a value", f"write {n.name} {{ ... }} to make one"));
+                    return Type.Any;
+                }
+                return decl.ty.clone();
+            }
+            ExprKind.List(items) => {
+                if items.len == 0 { return list_of(Type.Any); }
+                let ty = self.expr(items[0]);
+                for i in 1..items.len {
+                    let next = self.expr(items[i]);
+                    ty = join(ty, next);
+                }
+                return list_of(ty);
+            }
+            ExprKind.Dict(entries) => {
+                let ty = Type.Any;
+                for i, entry in entries {
+                    self.expr(entry.key);
+                    let value = self.expr(entry.value);
+                    ty = if i == 0 { move value } else { join(ty, value) };
+                }
+                return map_of(ty);
+            }
+            ExprKind.Unary(u) => return self.unary(u, e.pos),
+            ExprKind.Binary(b) => {
+                let left = self.expr(b.left);
+                let right = self.expr(b.right);
+                return self.binary_type(b.op, left, right, e.pos);
+            }
+            ExprKind.Range(b) => {
+                let left = self.expr(b.left);
+                let right = self.expr(b.right);
+                self.expect(b.left.pos, left, Type.Int, "the start of a range");
+                self.expect(b.right.pos, right, Type.Int, "the end of a range");
+                return Type.Range;
+            }
+            ExprKind.If(i) => {
+                self.cond(i.cond);
+                let yes = self.expr(i.yes);
+                let no = self.expr(i.no);
+                return join(yes, no);
+            }
+            ExprKind.Call(c) => return self.call(c, e.pos),
+            ExprKind.Method(m) => return self.method(m, e.pos),
+            ExprKind.Index(i) => return self.index(i, e.pos),
+            ExprKind.Field(f) => return self.field(f, e.pos),
+            ExprKind.Lambda(f) => {
+                self.function(f, Type.Any);
+                return Type.Fn(self.signature_of(f));
+            }
+            ExprKind.New(n) => return self.new_struct(n, e.pos),
+        }
+    }
+
+    fn unary(self, u: *Unary, pos: Pos) -> Type {
+        let ty = self.expr(u.value);
+        match u.op {
+            UnaryOp.Not => {
+                self.expect(pos, ty, Type.Bool, "the operand of 'not'");
+                return Type.Bool;
+            }
+            UnaryOp.Invert => {
+                self.expect(pos, ty, Type.Int, "the operand of '~'");
+                return Type.Int;
+            }
+            UnaryOp.Negate => {
+                if !ty.is_number() { self.fail(pos, f"'-' needs a number, but this is {self.show(ty)}"); return Type.Any; }
+                return ty;
+            }
+        }
+    }
+
+    fn binary_type(self, op: BinaryOp, left: Type, right: Type, pos: Pos) -> Type {
+        match op {
+            BinaryOp.Equal | BinaryOp.NotEqual => return Type.Bool,
+            BinaryOp.And | BinaryOp.Or => {
+                if !fits(left, Type.Bool) || !fits(right, Type.Bool) { return self.mismatch(op, left, right, pos, Type.Bool); }
+                return Type.Bool;
+            }
+            BinaryOp.Less | BinaryOp.LessEqual | BinaryOp.Greater | BinaryOp.GreaterEqual => {
+                let texts = fits(left, Type.Str) && fits(right, Type.Str);
+                if texts || (left.is_number() && right.is_number()) { return Type.Bool; }
+                return self.mismatch(op, left, right, pos, Type.Bool);
+            }
+            BinaryOp.BitAnd | BinaryOp.BitOr | BinaryOp.BitXor | BinaryOp.ShiftLeft | BinaryOp.ShiftRight => {
+                if fits(left, Type.Int) && fits(right, Type.Int) { return Type.Int; }
+                return self.mismatch(op, left, right, pos, Type.Int);
+            }
+            _ => {}
+        }
+        if left.is_any() && right.is_any() { return Type.Any; }
+        if left.is_number() && right.is_number() {
+            if left == Type.Float || right == Type.Float { return Type.Float; }
+            return if left == right { Type.Int } else { Type.Any };
+        }
+        if op == BinaryOp.Add {
+            if fits(left, Type.Str) && fits(right, Type.Str) { return Type.Str; }
+            if let Type.List(_) = left { if fits(right, list_of(Type.Any)) { return join(left, right); } }
+            if let Type.List(_) = right { if left.is_any() { return list_of(Type.Any); } }
+        }
+        return self.mismatch(op, left, right, pos, Type.Any);
+    }
+
+    fn mismatch(self, op: BinaryOp, left: Type, right: Type, pos: Pos, own result: Type) -> Type {
+        let message = f"'{op.symbol()}' cannot join {self.show(left)} and {self.show(right)}";
+        if op == BinaryOp.Add && (left == Type.Str || right == Type.Str) {
+            self.world.problems.push(problem_with_hint(pos, message, "use \"${value}\" to put a value into a text"));
+        } else {
+            self.fail(pos, message);
+        }
+        return result;
+    }
+
+    fn args(self, args: *Vec<*Expr>) -> *Vec<Type> {
+        let out: *Vec<Type> = new_vec();
+        for a in args { out.push(self.expr(a)); }
+        return out;
+    }
+
+    // Checks arguments against the parameters from `skip` on.
+    fn pass(self, name: str, sig: *Signature, skip: int, args: *Vec<*Expr>, types: *Vec<Type>, pos: Pos)
+        requires skip >= 0
+    {
+        let needed = sig.needed - skip;
+        let most = if sig.open { -1 } else { sig.params.len - skip };
+        if types.len < needed || (most >= 0 && types.len > most) {
+            self.fail(pos, arity_message(name, needed, most, types.len));
+            return;
+        }
+        for i, ty in types {
+            if i + skip < sig.params.len {
+                self.expect(args[i].pos, ty, sig.params[i + skip], f"argument {i + 1} of '{name}'");
+            }
+        }
+    }
+
+    fn call(self, c: *Call, pos: Pos) -> Type {
+        let callee = self.expr(c.callee);
+        let types = self.args(c.args);
+        let name = match c.callee.kind { ExprKind.Name(n) => n.name, _ => "this function" };
+        match callee {
+            Type.Any => return Type.Any,
+            Type.Fn(sig) => {
+                self.pass(name, sig, 0, c.args, types, pos);
+                return sig.result.clone();
+            }
+            _ => {
+                self.fail(pos, f"{self.show(callee)} cannot be called");
+                return Type.Any;
+            }
+        }
+    }
+
+    fn method(self, m: *MethodCall, pos: Pos) -> Type {
+        let object = self.expr(m.object);
+        let types = self.args(m.args);
+        let on = match object {
+            Type.Str => Receiver.Str,
+            Type.List(_) => Receiver.List,
+            Type.Map(_) => Receiver.Map,
+            Type.Regex => Receiver.Regex,
+            Type.Struct(id) => {
+                let info = self.world.structs[id];
+                if let Some(sig) = info.methods.get(m.name) {
+                    self.pass(m.name, sig, 1, m.args, types, pos);
+                    return sig.result.clone();
+                }
+                // A field may hold a function.
+                if !info.fields.contains(m.name) { self.fail(pos, f"{info.name} has no method '{m.name}'"); }
+                return Type.Any;
+            }
+            Type.Any => return Type.Any,
+            _ => { self.fail(pos, f"{self.show(object)} has no method '{m.name}'"); return Type.Any; }
+        };
+        for info in self.methods {
+            if info.on != on || info.name != m.name { continue; }
+            if types.len < info.needed || (info.most >= 0 && types.len > info.most) {
+                self.fail(pos, arity_message(m.name, info.needed, info.most, types.len));
+            }
+            if on == Receiver.List && (m.name == "pop" || m.name == "last" || m.name == "remove") {
+                if let Type.List(e) = object { return e.ty.clone(); }
+            }
+            if on == Receiver.List && m.name == "push" && types.len == 1 {
+                if let Type.List(e) = object { self.expect(m.args[0].pos, types[0], e.ty, "an element of this list"); }
+            }
+            return info.result.to_type(object);
+        }
+        // `m.name(...)` may call a function stored in a map.
+        if on != Receiver.Map { self.fail(pos, f"{self.show(object)} has no method '{m.name}'"); }
+        return Type.Any;
+    }
+
+    fn index(self, i: *Index, pos: Pos) -> Type {
+        let object = self.expr(i.object);
+        let index = self.expr(i.index);
+        match object {
+            Type.Any => return Type.Any,
+            Type.List(e) => {
+                self.expect(i.index.pos, index, Type.Int, "the index of a list");
+                return e.ty.clone();
+            }
+            Type.Map(e) => return e.ty.clone(),
+            Type.Str => {
+                self.expect(i.index.pos, index, Type.Int, "the index of a text");
+                return Type.Str;
+            }
+            _ => { self.fail(pos, f"{self.show(object)} has no elements"); return Type.Any; }
+        }
+    }
+
+    fn field(self, f: *FieldRef, pos: Pos) -> Type {
+        let object = self.expr(f.object);
+        match object {
+            Type.Any => return Type.Any,
+            Type.Map(e) => return e.ty.clone(),
+            Type.Struct(id) => {
+                let info = self.world.structs[id];
+                let at = info.fields.index_of(f.name);
+                if at >= 0 && at < info.types.len { return info.types[at].clone(); }
+                let hint = if info.methods.contains(f.name) { f"call the method: .{f.name}(...)" }
+                    else { f"it has {info.fields.join(\", \")}" };
+                self.world.problems.push(problem_with_hint(pos, f"{info.name} has no field '{f.name}'", hint));
+                return Type.Any;
+            }
+            _ => { self.fail(pos, f"{self.show(object)} has no field '{f.name}'"); return Type.Any; }
+        }
+    }
+
+    fn new_struct(self, n: *NewExpr, pos: Pos) -> Type {
+        let types: *Vec<Type> = new_vec();
+        for f in n.fields { types.push(self.expr(f.value)); }
+        if n.decl < 0 { return Type.Any; }
+        let decl = self.world.decls[n.decl];
+        let ty = decl.ty.clone();
+        if decl.kind != DeclKind.Struct {
+            self.fail(pos, f"'{n.name}' is not a struct");
+            return Type.Any;
+        }
+        let Type.Struct(id) = ty else { return Type.Any; };
+        let info = self.world.structs[id];
+        for i, f in n.fields {
+            let at = info.fields.index_of(f.name);
+            if at < 0 { self.fail(f.pos, f"{info.name} has no field '{f.name}'"); continue; }
+            self.expect(f.value.pos, types[i], info.types[at], f"'{f.name}'");
+        }
+        for name in info.fields {
+            let given = false;
+            for f in n.fields { if f.name == name { given = true; } }
+            if !given { self.fail(pos, f"the field '{name}' is missing"); }
+        }
+        return ty;
+    }
+}
+
+fn always_leaves(b: *Block) -> bool {
+    if b.stmts.len == 0 { return false; }
+    return leaves(b.stmts.last());
+}
+
+fn leaves(s: *Stmt) -> bool {
+    return match s.kind {
+        StmtKind.Return(_) => true,
+        StmtKind.Block(b) => always_leaves(b),
+        StmtKind.If(i) => i.no != null && always_leaves(i.yes) && leaves(i.no),
+        StmtKind.While(w) => w.cond.kind == ExprKind.Bool(true) && !has_break(w.body),
+        // `error(...)` does not come back.
+        StmtKind.Expr(e) => match e.kind {
+            ExprKind.Call(c) => match c.callee.kind { ExprKind.Name(n) => n.name == "error", _ => false },
+            _ => false,
+        },
+        _ => false,
+    };
+}
+
+fn has_break(b: *Block) -> bool {
+    for s in b.stmts { if breaks(s) { return true; } }
+    return false;
+}
+
+fn breaks(s: *Stmt) -> bool {
+    return match s.kind {
+        StmtKind.Break => true,
+        StmtKind.Block(b) => has_break(b),
+        StmtKind.If(i) => has_break(i.yes) || (i.no != null && breaks(i.no)),
+        _ => false,
+    };
+}

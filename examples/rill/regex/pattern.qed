@@ -1,0 +1,221 @@
+// Reads the text of a regular expression into a tree.
+//
+//   a.b  [a-z_]  [^0-9]  \d \w \s \D \W \S  ^ $ \b \B  (group)  (?:group)
+//   x|y  x* x+ x? x{2} x{2,} x{2,5}, and with another ? the shortest match
+
+enum Node {
+    Empty,
+    Byte(int),
+    Any,
+    Set(*ByteSet),
+    Start,
+    End,
+    WordEdge(bool),
+    // The number of the group, or -1 if it is not kept.
+    Group(*GroupNode),
+    Sequence(*Vec<Node>),
+    Choice(*Vec<Node>),
+    Repeat(*RepeatNode),
+}
+
+struct GroupNode { number: int; own body: Node; }
+
+// `most` is -1 without a limit.
+struct RepeatNode { least: int; most: int; greedy: bool; own body: Node; }
+
+struct ByteSet { own has: bool[]; }
+
+struct Pattern { own root: Node; groups: int; }
+
+struct Reader {
+    own text: u8[];
+    at: int;
+    groups: int;
+    depth: int;
+}
+
+const MAX_REPEAT = 1000;
+const MAX_DEPTH = 100;
+
+fn new_set() -> *ByteSet { return new ByteSet { has: make bool[256] }; }
+
+impl ByteSet {
+    fn add(self, from: int, to: int) {
+        for b in 0..256 { if b >= from && b <= to { self.has[b] = true; } }
+    }
+
+    fn join(self, other: *ByteSet) {
+        for b in 0..256 { if other.has[b] { self.has[b] = true; } }
+    }
+
+    fn flip(self) {
+        for b in 0..256 { self.has[b] = !self.has[b]; }
+    }
+}
+
+fn is_word(b: int) -> bool {
+    return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
+}
+
+fn parse_pattern(text: str) -> Result<*Pattern, str> {
+    let r = new Reader { text: text.bytes(), at: 0, groups: 0, depth: 0 };
+    let root = r.choice()?;
+    if r.at < r.text.len { return Err(f"unexpected ')' at {r.at + 1}"); }
+    return Ok(new Pattern { root: root, groups: r.groups + 1 });
+}
+
+impl Reader {
+    fn peek(self) -> int { return if self.at >= 0 && self.at < self.text.len { self.text[self.at] as int } else { -1 }; }
+
+    fn take(self, b: int) -> bool {
+        if self.peek() != b { return false; }
+        self.at += 1;
+        return true;
+    }
+
+    fn next(self) -> int {
+        let b = self.peek();
+        self.at += 1;
+        return b;
+    }
+
+    fn choice(self) -> Result<Node, str> {
+        if self.depth >= MAX_DEPTH { return Err("the groups are nested too deeply"); }
+        self.depth += 1;
+        defer self.depth -= 1;
+        let first = self.sequence()?;
+        if self.peek() != '|' { return Ok(first); }
+        let options: *Vec<Node> = new_vec();
+        options.push(first);
+        while self.take('|') { options.push(self.sequence()?); }
+        return Ok(Node.Choice(options));
+    }
+
+    fn sequence(self) -> Result<Node, str> {
+        let parts: *Vec<Node> = new_vec();
+        while self.peek() >= 0 && self.peek() != '|' && self.peek() != ')' {
+            let atom = self.atom()?;
+            parts.push(self.repeats(atom)?);
+        }
+        return Ok(Node.Sequence(parts));
+    }
+
+    fn repeats(self, own atom: Node) -> Result<Node, str> {
+        let node = move atom;
+        while true {
+            let least = 0;
+            let most = -1;
+            if self.take('*') { }
+            else if self.take('+') { least = 1; }
+            else if self.take('?') { most = 1; }
+            else if self.peek() == '{' {
+                self.at += 1;
+                least = self.number()?;
+                most = least;
+                if self.take(',') { most = if self.peek() == '}' { -1 } else { self.number()? }; }
+                if !self.take('}') { return Err(f"expected '}}' at {self.at + 1}"); }
+                if most >= 0 && most < least { return Err("a repetition ends before it starts"); }
+            } else { return Ok(node); }
+            node = Node.Repeat(new RepeatNode { least: least, most: most, greedy: !self.take('?'), body: node });
+        }
+        return Ok(node);
+    }
+
+    fn number(self) -> Result<int, str> {
+        let n = 0;
+        let start = self.at;
+        while self.peek() >= '0' && self.peek() <= '9' {
+            n = n * 10 + self.next() - '0';
+            if n > MAX_REPEAT { return Err(f"a repetition of more than {MAX_REPEAT}"); }
+        }
+        if self.at == start { return Err(f"expected a number at {start + 1}"); }
+        return Ok(n);
+    }
+
+    fn atom(self) -> Result<Node, str> {
+        let start = self.at + 1;
+        let b = self.next();
+        match b {
+            '.' => return Ok(Node.Any),
+            '^' => return Ok(Node.Start),
+            '$' => return Ok(Node.End),
+            '*' | '+' | '?' | '{' => return Err(f"nothing to repeat at {start}"),
+            '[' => return Ok(Node.Set(self.set()?)),
+            '(' => {
+                let number = -1;
+                if self.take('?') {
+                    if !self.take(':') { return Err(f"unknown group at {start}"); }
+                } else {
+                    self.groups += 1;
+                    number = self.groups;
+                }
+                let body = self.choice()?;
+                if !self.take(')') { return Err(f"the group at {start} has no ')'"); }
+                return Ok(Node.Group(new GroupNode { number: number, body: body }));
+            }
+            '\\' => {
+                if self.take('b') { return Ok(Node.WordEdge(true)); }
+                if self.take('B') { return Ok(Node.WordEdge(false)); }
+                if let Some(set) = self.class_of(self.peek()) { self.at += 1; return Ok(Node.Set(set)); }
+                return Ok(Node.Byte(self.escaped()?));
+            }
+            _ => return Ok(Node.Byte(b)),
+        }
+    }
+
+    // The bytes that \d, \w, \s and their opposites stand for.
+    fn class_of(self, letter: int) -> Option<*ByteSet> {
+        let set = new_set();
+        match letter {
+            'd' | 'D' => set.add('0', '9'),
+            'w' | 'W' => { for b in 0..256 { if is_word(b) { set.has[b] = true; } } }
+            's' | 'S' => { set.add(9, 13); set.add(' ', ' '); }
+            _ => return None,
+        }
+        if letter < 'a' { set.flip(); }
+        return Some(set);
+    }
+
+    // The byte after a backslash.
+    fn escaped(self) -> Result<int, str> {
+        let b = self.next();
+        return match b {
+            -1 => Err("a backslash at the end"),
+            'n' => Ok(10),
+            't' => Ok(9),
+            'r' => Ok(13),
+            _ => if is_word(b) { Err(f"unknown escape at {self.at}") } else { Ok(b) },
+        };
+    }
+
+    fn set(self) -> Result<*ByteSet, str> {
+        let start = self.at;
+        let set = new_set();
+        let flip = self.take('^');
+        let first = true;
+        while first || self.peek() != ']' {
+            first = false;
+            let from = self.next();
+            if from < 0 { return Err(f"the set at {start} has no ']'"); }
+            if from == '\\' {
+                if let Some(class) = self.class_of(self.peek()) {
+                    self.at += 1;
+                    set.join(class);
+                    continue;
+                }
+                from = self.escaped()?;
+            }
+            let to = from;
+            if self.peek() == '-' && self.at + 1 < self.text.len && self.text[self.at + 1] != ']' {
+                self.at += 1;
+                to = self.next();
+                if to == '\\' { to = self.escaped()?; }
+                if to < from { return Err(f"the range before {self.at + 1} is empty"); }
+            }
+            set.add(from, to);
+        }
+        self.at += 1;
+        if flip { set.flip(); }
+        return Ok(set);
+    }
+}
