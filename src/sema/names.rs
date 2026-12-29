@@ -30,6 +30,15 @@ impl Names {
         names
     }
 
+    /// `__impl_Vec__int__get` is `Vec<int>.get`.
+    pub(super) fn function(&self, symbol: &str) -> String {
+        let shown = |name: &str| self.instances.get(name).map_or(name, String::as_str).to_string();
+        match symbol.strip_prefix("__impl_").and_then(|rest| rest.rsplit_once("__")) {
+            Some((object, method)) => format!("{}.{method}", shown(object)),
+            None => shown(symbol),
+        }
+    }
+
     fn shown(&self, ty: &Type) -> String {
         match ty {
             Type::Pointer(inner) => format!("*{}", self.shown(inner)),

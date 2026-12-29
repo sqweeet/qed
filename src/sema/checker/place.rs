@@ -10,6 +10,7 @@ use crate::sema::effects::has_effects;
 use crate::sema::ir::*;
 use crate::syntax::ast::{AssignOp, Type};
 
+use super::index::unchecked_index;
 use super::FnChecker;
 
 impl FnChecker<'_> {
@@ -23,9 +24,11 @@ impl FnChecker<'_> {
                 **base = self.settle_indices(take(base), later, setup);
             }
             TExprKind::IndexLoad { base, index, .. } => {
+                // A vector checks its bounds when the element is reached.
+                let index = unchecked_index(index);
                 let index_runs = has_effects(index);
                 **base = self.settle_indices(take(base), later || index_runs, setup);
-                **index = self.settle_index(take(index), later, setup);
+                *index = self.settle_index(take(index), later, setup);
             }
             _ => {}
         }

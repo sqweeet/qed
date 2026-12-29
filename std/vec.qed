@@ -129,6 +129,14 @@ impl<T> Vec<T> {
         return self.data[idx];
     }
 
+    // The index itself, once it is known to be in range.
+    fn check_index(self, idx: int) -> int
+        requires idx >= 0 && idx < self.len
+        ensures result == idx
+    {
+        return idx;
+    }
+
     fn first(self) -> T
         requires self.len > 0
     {

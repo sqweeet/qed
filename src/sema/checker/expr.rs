@@ -141,39 +141,7 @@ impl<'a> FnChecker<'a> {
                     span,
                 })
             }
-            ExprKind::Index { base, index } => {
-                let tbase = self.check_expr(base)?;
-                let tidx = self.check_expr(index)?;
-                if tidx.ty != Type::Int {
-                    return Err(self.err(
-                        "E0301",
-                        index.span,
-                        format!("array index must be 'int', found '{}'", tidx.ty),
-                    ));
-                }
-                let (elem_ty, is_slice) = match &tbase.ty {
-                    Type::Pointer(inner) => (inner.as_ref().clone(), false),
-                    Type::Slice(inner) => (inner.as_ref().clone(), true),
-                    other => {
-                        return Err(self.err(
-                            "E0315",
-                            base.span,
-                            format!("cannot index value of type '{}'", other),
-                        ));
-                    }
-                };
-                Ok(TExpr {
-                    kind: TExprKind::IndexLoad {
-                        base: Box::new(tbase),
-                        index: Box::new(tidx),
-                        elem_ty: elem_ty.clone(),
-                        is_slice,
-                        check_bounds: false,
-                    },
-                    ty: elem_ty,
-                    span,
-                })
-            }
+            ExprKind::Index { base, index } => self.check_index(base, index, span),
             ExprKind::FieldAccess { base, field } => self.check_field_or_const_or_enum(base, field, span),
             ExprKind::NewArray { elem_ty, len } => {
                 let resolved_elem = resolve_type(
@@ -1418,7 +1386,8 @@ impl<'a> FnChecker<'a> {
         }
 
         // 2. Struct method call: `receiver.method(args...)` -> `__impl_Struct__method(receiver, args...)`
-        let tbase = self.check_expr(base)?;
+        let mut tbase = self.check_expr(base)?;
+        self.reach_in_place(&mut tbase)?;
         let (target_mod_id, struct_name) = match &tbase.ty {
             Type::Pointer(inner) => match inner.as_ref() {
                 Type::Struct(Some(m_str), sname) => {

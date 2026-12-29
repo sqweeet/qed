@@ -21,8 +21,8 @@ use self::collect::{
     build_func_registry, build_struct_layouts, collect_consts, collect_enums,
     collect_function_sigs, collect_struct_names,
 };
-use self::infer::Generics;
 use self::ir::*;
+use self::mono::Monomorphizer;
 
 #[derive(Debug, Clone)]
 pub(crate) struct FuncSig {
@@ -42,9 +42,9 @@ pub(crate) struct FuncSig {
 pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedProgram, CompileError> {
     validate_selective_imports(program)?;
     let mut program = program.clone();
-    let mut mono = mono::Monomorphizer::expand(&mut program)?;
+    let mut mono = Monomorphizer::expand(&mut program)?;
     let checked = loop {
-        let checked = check_expanded(&program, &mono.generics, require_main);
+        let checked = check_expanded(&program, &mono, require_main);
         match mono.expand_inferred(&mut program) {
             Ok(true) => {}
             Ok(false) => break checked,
@@ -60,14 +60,14 @@ pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedPro
 
 fn check_expanded(
     program: &Program,
-    generics: &Generics,
+    mono: &Monomorphizer,
     require_main: bool,
 ) -> Result<CheckedProgram, CompileError> {
     let struct_exists = collect_struct_names(program)?;
     let enums = collect_enums(program, &struct_exists)?;
     let consts = collect_consts(program, &struct_exists, &enums)?;
     let struct_layouts = build_struct_layouts(program, &struct_exists, &enums)?;
-    let sigs = collect_function_sigs(program, &struct_exists, &enums)?;
+    let sigs = collect_function_sigs(program, &struct_exists, &enums, &mono.names)?;
 
     if require_main && !sigs[0].contains_key("main") {
         return Err(CompileError::new(
@@ -84,7 +84,7 @@ fn check_expanded(
         struct_layouts: &struct_layouts,
         enums: &enums,
         consts: &consts,
-        generics,
+        generics: &mono.generics,
     };
     let func_registry = build_func_registry(program, &tables)?;
     let (functions, tests) = check_all_bodies(program, &tables, &func_registry)?;

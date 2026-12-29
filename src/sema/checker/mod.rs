@@ -1,6 +1,7 @@
 mod expr;
 mod foreign;
 mod generic;
+mod index;
 mod lift;
 mod literal;
 mod place;
@@ -219,6 +220,11 @@ impl<'a> FnChecker<'a> {
                 }
                 Ok(rhs)
             }
+            AssignOp::AddAssign if *lhs_ty == Type::Str && rhs.ty == Type::Str => Ok(TExpr {
+                kind: TExprKind::StrBuild { parts: vec![lhs_load, rhs], specs: Vec::new(), arena_slot: None },
+                ty: Type::Str,
+                span,
+            }),
             AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign => {
                 if !lhs_ty.is_numeric() || lhs_ty != &rhs.ty {
                     let mut err = self.err(

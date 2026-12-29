@@ -9,6 +9,7 @@ use crate::syntax::loader::{LoadedModule, Program};
 
 use super::checker::{FnChecker, Tables};
 use super::externs::{as_value, extern_sig};
+use super::names::Names;
 use super::ir::{ConstVal, EnumDef, TContract, TFuncRef};
 use super::types::{canonical_struct_key, check_param_count, resolve_type, validate_value_type};
 use super::FuncSig;
@@ -396,6 +397,7 @@ pub(crate) fn collect_function_sigs(
     program: &Program,
     struct_exists: &HashMap<(usize, String), Span>,
     enums: &HashMap<(usize, String), EnumDef>,
+    names: &Names,
 ) -> Result<Vec<HashMap<String, FuncSig>>, CompileError> {
     let mut sigs = Vec::with_capacity(program.modules.len());
     for module in &program.modules {
@@ -479,7 +481,7 @@ pub(crate) fn collect_function_sigs(
             } else {
                 format!("_{}__{}", module.sym_prefix, func.name)
             };
-            let pretty_fn = demangle_impl_name(&func.name);
+            let pretty_fn = names.function(&func.name);
             let display_name = if module.id == 0 {
                 pretty_fn
             } else {
@@ -635,21 +637,4 @@ fn check_contracts(
     }
 
     Ok((treq, tens, result_slot))
-}
-
-fn demangle_impl_name(name: &str) -> String {
-    let Some(rest) = name.strip_prefix("__impl_") else {
-        return name.to_string();
-    };
-    let parts: Vec<&str> = rest.split("__").collect();
-    if parts.len() == 2 {
-        format!("{}.{}", parts[0], parts[1])
-    } else if parts.len() > 2 {
-        let base = parts[0];
-        let method = parts[parts.len() - 1];
-        let targs = parts[1..parts.len() - 1].join(", ");
-        format!("{}<{}>.{}", base, targs, method)
-    } else {
-        name.to_string()
-    }
 }

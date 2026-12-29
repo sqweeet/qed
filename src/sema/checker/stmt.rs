@@ -721,60 +721,15 @@ impl<'a> FnChecker<'a> {
                     span,
                 })
             }
-            AssignTarget::Index { base, index } => {
-                let tbase = self.check_expr(base)?;
-                let tidx = self.check_expr(index)?;
-                if tidx.ty != Type::Int {
-                    return Err(self.err(
-                        "E0301",
-                        index.span,
-                        format!("array index must be 'int', found '{}'", tidx.ty),
-                    ));
-                }
-                let (elem_ty, is_slice) = match &tbase.ty {
-                    Type::Pointer(inner) => (inner.as_ref().clone(), false),
-                    Type::Slice(inner) => (inner.as_ref().clone(), true),
-                    other => {
-                        return Err(self.err(
-                            "E0315",
-                            base.span,
-                            format!("cannot index value of type '{}'", other),
-                        ));
-                    }
-                };
-                let rhs = self.check_expr_expected(value, Some(&elem_ty))?;
-                let mut setup = Vec::new();
-                let later = has_effects(&rhs) || has_effects(&tbase);
-                let tbase = self.settle_indices(tbase, later || has_effects(&tidx), &mut setup);
-                let tidx = self.settle_index(tidx, later, &mut setup);
-                let (tbase, rhs) = self.settle_compound(tbase, op, rhs, &mut setup);
-                let cur_load = TExpr {
-                    kind: TExprKind::IndexLoad {
-                        base: Box::new(tbase.clone()),
-                        index: Box::new(tidx.clone()),
-                        elem_ty: elem_ty.clone(),
-                        is_slice,
-                        check_bounds: false,
-                    },
-                    ty: elem_ty.clone(),
-                    span,
-                };
-                let final_val = self.build_assign_value(cur_load, &elem_ty, op, rhs, span)?;
-                let final_val = self.settle_value(final_val, &tbase, &elem_ty, &mut setup);
-                let store = TStmt::StoreIndex {
-                    base: tbase,
-                    index: tidx,
-                    elem_ty,
-                    is_slice,
-                    check_bounds: false,
-                    value: final_val,
-                    span,
-                };
-                Ok(after_setup(setup, store))
-            }
+            AssignTarget::Index { base, index } => self.check_index_assign((base, index), op, value, span),
             AssignTarget::Field { base, field } => {
-                let tbase = self.check_expr(base)?;
+                let mut tbase = self.check_expr(base)?;
                 let (offset, field_ty) = self.lookup_struct_field(&tbase.ty, field, span)?;
+                if !self.reach_in_place(&mut tbase)? {
+                    return Err(self
+                        .err("E0301", span, format!("this would change '{field}' of a temporary copy"))
+                        .with_hint("name the copy with `let`, or write to the place it came from"));
+                }
                 let rhs = self.check_expr_expected(value, Some(&field_ty))?;
                 let mut setup = Vec::new();
                 let later = has_effects(&rhs) || has_effects(&tbase);
@@ -1109,38 +1064,12 @@ impl<'a> FnChecker<'a> {
             Vec { data_off: usize, len_off: usize },
         }
 
-        let (kind, elem_ty) = match &titer.ty {
-            Type::Slice(inner) => (IterKind::Slice, inner.as_ref().clone()),
-            Type::Str => (IterKind::Str, Type::U8),
-            Type::Pointer(inner) => {
-                let layout_info = match inner.as_ref() {
-                    Type::Struct(Some(m), name) => {
-                        let key = format!("{}::{}", m, name);
-                        self.struct_layouts
-                            .get(&key)
-                            .and_then(|l| l.live_elems.clone())
-                    }
-                    _ => None,
-                };
-                match layout_info {
-                    Some((data_off, len_off, elem)) => (
-                        IterKind::Vec { data_off, len_off },
-                        elem,
-                    ),
-                    None => {
-                        return Err(self
-                            .err(
-                                "E0301",
-                                iter.span,
-                                format!("cannot iterate over value of type '{}'", titer.ty),
-                            )
-                            .with_hint(
-                                "`for x in expr` iterates over slices `T[]`, `str`, and `std.vec.Vec<T>` (or use `for i in 0..n`)",
-                            ));
-                    }
-                }
-            }
-            other => {
+        let vec = self.vec_layout(&titer.ty);
+        let (kind, elem_ty) = match (&titer.ty, vec) {
+            (_, Some(vec)) => (IterKind::Vec { data_off: vec.data, len_off: vec.len }, vec.elem),
+            (Type::Slice(inner), _) => (IterKind::Slice, inner.as_ref().clone()),
+            (Type::Str, _) => (IterKind::Str, Type::U8),
+            (other, _) => {
                 return Err(self
                     .err(
                         "E0301",

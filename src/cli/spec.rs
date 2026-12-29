@@ -67,6 +67,7 @@ import std/math { clamp_i, PI };        // selective direct imports (functions, 
 // std/math: libm sqrt cbrt hypot pow exp log log2 log10 sin cos tan asin acos atan atan2 sinh cosh tanh floor ceil trunc round fmod fabs; min_f max_f clamp_f sign_f lerp is_nan is_inf is_finite radians degrees;
 // ints: abs_i min_i max_i clamp_i sign_i floor_div floor_mod sqrt_i gcd lcm pow_i(base, exp) (stops on overflow); PI TAU E SQRT2 MAX_INT MIN_INT MAX_FLOAT
 import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), with_capacity<T>(n), from_slice<T>(T[]) (copies strings), extend_slice<T>(v,T[])
+// v[i], v[i] = x, v[i].field = x (in place, also for value structs) are bounds-checked get/set
 // v.push(own x), v.get(i)/set(i, own x)/remove(i)/swap_remove(i)/swap(i,j) [require 0<=i<len], v.insert(i, own x) [requires 0<=i<=len], v.pop()/first()/last() [require len>0]
 // v.extend(own *Vec<T>), v.reverse(), v.reserve(extra), v.truncate(n), v.is_empty(), v.clear(); vec.index_of<T>(v,x)->int (-1 if absent), vec.contains<T>(v,x)->bool
 import url;                             // encode(s)->str (%HH UTF-8 component), decode(s)->Result<str,DecodeError>, param(base,name,value)->str
@@ -117,7 +118,7 @@ let text = read(path)?; // Err/None returns from this function, which must retur
 - Inline struct fields can hold data enums with copyable payloads. For enum payloads that own memory (including strings, pointers and slices), keep the enum in a local and match it before storing the contents.
 - Parameterized enums with payloads (`enum E<T> { A(T), B }`) monomorphize to tag + inline payload; constructors infer from the expected type (`let o: Option<int> = Option.Some(1)`), patterns bind one payload value, casts between integers and data enums are rejected (`E0314`), and exhaustive match/local-borrow/non-exhaustive checks apply (`E0319`).
 - Bitwise operators (on `int` / `u8`): `&`, `|`, `^`, `~`, `<<`, `>>`, plus `&=`, `|=`, `^=`, `<<=`, `>>=`.
-- Assignment order: target indices left to right, then the value, then the path to the object; bounds are checked last. Each part runs once, also in `get(x).n += 1`. `x.n += f()` reads `x.n` before it calls `f`; in `get(x).n += f()` both `get` and the read come after `f`.
+- Assignment order: target indices left to right, then the value, then the path to the object; bounds are checked last. Each part runs once, also in `get(x).n += 1`. `+=` also appends to a `str`. `x.n += f()` reads `x.n` before it calls `f`; in `get(x).n += f()` both `get` and the read come after `f`.
 
 ### Safe Slices (`T[]`), Ownership (RAII), `defer` & `arena`
 ```
