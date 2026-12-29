@@ -41,6 +41,8 @@ mod queues;
 mod spots;
 #[path = "memory_audit/structures.rs"]
 mod structures;
+#[path = "memory_audit/taken_parts.rs"]
+mod taken_parts;
 #[path = "memory_audit/value_exprs.rs"]
 mod value_exprs;
 #[path = "memory_audit/values.rs"]

@@ -126,6 +126,9 @@ impl Analyzer<'_> {
         ty: &Type,
         span: Span,
     ) -> Vec<Held> {
+        if !self.ctx.types.can_borrow(ty) {
+            return Vec::new();
+        }
         let (owner, part) = (self.ctx.types.id(owner), self.ctx.types.id(ty));
         let outer = self.exact_root(object).is_some();
         let goal = Goal { ty: part, is_field: false };
