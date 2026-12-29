@@ -164,7 +164,7 @@ impl<'a> Types<'a> {
         let module = |key: &str| key.split("::").next().unwrap_or("").to_string();
         let home = module(func_key);
         self.layouts.iter().any(|(key, l)| {
-            (l.live_elems.is_some() || l.map_drop.is_some()) && module(key) == home
+            (l.live_elems.is_some() || l.map_drop.is_some() || l.release.is_some()) && module(key) == home
         })
     }
 

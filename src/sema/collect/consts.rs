@@ -83,6 +83,7 @@ pub(crate) fn collect_consts(
                 is_data_enum: false,
                 enum_variants: Vec::new(),
                 map_drop: None,
+                release: None,
             });
         }
     }

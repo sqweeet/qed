@@ -122,6 +122,7 @@ impl Pending<'_> {
             is_data_enum: self.data_enum.is_some(),
             enum_variants: Vec::new(),
             map_drop: None,
+            release: None,
         };
         // Generated addresses and byte lengths use signed machine offsets.
         let add_size = |size: usize, extra: usize| {
@@ -190,6 +191,10 @@ impl Pending<'_> {
             if let (Some(data), Some(len), Some(elem)) = (offset("data"), offset("len"), pointee("data")) {
                 layout.live_elems = Some((data, len, elem));
             }
+        }
+        if path.ends_with("/std/thread.qed") || path == "std/thread.qed" {
+            layout.release = offset("release");
+            layout.is_copyable &= layout.release.is_none();
         }
         if self.module.display_name.ends_with("map.qed") && self.name.starts_with("Map") {
             if let (Some(k), Some(v), Some(st), Some(cap), Some(kt), Some(vt)) = (

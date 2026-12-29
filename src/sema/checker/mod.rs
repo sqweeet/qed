@@ -178,7 +178,7 @@ impl<'a> FnChecker<'a> {
     pub(super) fn ensure_by_value(&self, ty: &Type, span: Span) -> Result<(), CompileError> {
         let Type::Struct(Some(module), name) = ty else { return Ok(()) };
         let layout = self.struct_layouts.get(&format!("{module}::{name}"));
-        if layout.is_none_or(|l| l.live_elems.is_none() && l.map_drop.is_none()) {
+        if layout.is_none_or(|l| l.live_elems.is_none() && l.map_drop.is_none() && l.release.is_none()) {
             return Ok(());
         }
         Err(self
