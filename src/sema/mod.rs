@@ -22,7 +22,7 @@ use self::bodies::check_all_bodies;
 use self::checker::Tables;
 use self::collect::{
     build_func_registry, build_struct_layouts, collect_consts, collect_enums,
-    collect_function_sigs, collect_struct_names,
+    collect_function_sigs, collect_struct_names, Constants,
 };
 use self::defaults::check_defaults;
 use self::ir::*;
@@ -89,8 +89,9 @@ fn check_expanded(
 ) -> Result<CheckedProgram, CompileError> {
     let struct_exists = collect_struct_names(program)?;
     let enums = collect_enums(program, &struct_exists)?;
-    let consts = collect_consts(program, &struct_exists, &enums)?;
-    let struct_layouts = build_struct_layouts(program, &struct_exists, &enums)?;
+    let Constants { values: consts, statics, layouts } = collect_consts(program, &struct_exists, &enums)?;
+    let mut struct_layouts = build_struct_layouts(program, &struct_exists, &enums)?;
+    struct_layouts.extend(layouts.into_iter().map(|layout| (layout.canonical_key.clone(), layout)));
     let sigs = collect_function_sigs(program, &struct_exists, &enums, &mono.names)?;
 
     if require_main && !sigs[0].contains_key("main") {
@@ -129,6 +130,7 @@ fn check_expanded(
         struct_layouts,
         func_registry,
         enum_tags,
+        statics,
         uses_std_net: program.uses_std_net,
         names: Default::default(),
     })

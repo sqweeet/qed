@@ -77,6 +77,9 @@ impl Analyzer<'_> {
         if !self.ctx.types.has_drop(&ty) {
             return Ok(res);
         }
+        if res.val.literal {
+            return Err(self.constant_take_error(span));
+        }
         if res.val.loans.iter().any(|l| self.is_arena(l.root)) {
             return Err(self.arena_take_error(taker, span));
         }
@@ -178,6 +181,9 @@ impl Analyzer<'_> {
         if load.ty != Type::Str {
             if val.tied().next().is_some() {
                 return Err(self.partly_owned_error(slot, &val, span));
+            }
+            if val.literal {
+                return Err(self.constant_take_error(span));
             }
             out.push(store(temp, load));
             return Ok(());

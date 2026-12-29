@@ -27,8 +27,8 @@ impl<'a> FnVerifier<'a> {
             TExprKind::NullLit => SymVal::Null,
             TExprKind::FloatLit(_)
             | TExprKind::EncryptedStr { .. }
-            | TExprKind::EncodedInt(_)
-            | TExprKind::FuncRef { .. } => SymVal::Opaque,
+            | TExprKind::EncodedInt(_) => SymVal::Opaque,
+            TExprKind::FuncRef { target_sym } => self.symbol_address(target_sym, &expr.ty),
             TExprKind::LoadLocal(slot) | TExprKind::Move { slot } => {
                 state.env.get(slot).cloned().unwrap_or(SymVal::Opaque)
             }

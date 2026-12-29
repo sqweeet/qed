@@ -13,6 +13,7 @@ mod expr;
 mod names;
 mod ops;
 mod print;
+mod statics;
 mod stmt;
 mod value;
 
@@ -20,7 +21,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use std::path::Path;
 
-use crate::sema::ir::{CheckedProgram, StructLayout, TFuncRef, TFunction};
+use crate::sema::ir::{CheckedProgram, Static, StructLayout, TFuncRef, TFunction};
 use crate::syntax::ast::Type;
 
 use names::{c_string, func_name};
@@ -30,6 +31,7 @@ const PRELUDE: &str = concat!(include_str!("libc.h"), include_str!("../runtime/m
 struct CGen<'a> {
     layouts: &'a HashMap<String, StructLayout>,
     registry: &'a HashMap<String, TFuncRef>,
+    statics: &'a [Static],
     /// Text of the function being generated.
     out: String,
     /// Declared extern prototypes and their private names.
@@ -54,6 +56,7 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
     let mut g = CGen {
         layouts: &program.struct_layouts,
         registry: &program.func_registry,
+        statics: &program.statics,
         out: String::with_capacity(1 << 16),
         externs: HashMap::new(),
         extern_decls: String::new(),
@@ -91,6 +94,7 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
     for size in &g.agg_sizes {
         writeln!(c, "typedef struct {{ i64 w[{}]; }} ag{size};", size / 8).unwrap();
     }
+    statics::emit(&program.statics, &mut c);
     c.push_str(&g.extern_decls);
     c.push_str(&protos);
     c.push_str(&g.out);

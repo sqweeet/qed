@@ -124,6 +124,8 @@ impl Analyzer<'_> {
         }
         let mut out =
             Val { raw: base.val.raw, lent: types.is_data_enum(ty), id: self.fresh_id(), ..Val::none() };
+        // A row of a constant table.
+        out.literal = base.val.literal && matches!(ty, Type::Slice(_));
         for loan in &base.val.loans {
             match loan.reach {
                 Reach::Via | Reach::Beyond => self.load_plain(loan, None, types.id(ty), &mut out),

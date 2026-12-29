@@ -1,6 +1,7 @@
 //! Struct objects: which pointers may be equal, and what their fields hold.
 use crate::prover::effects::{Effects, StructId};
 use crate::prover::hash::HashSet;
+use crate::prover::linear::LinExpr;
 use crate::prover::solver::Origin;
 use crate::syntax::ast::Type;
 
@@ -30,10 +31,26 @@ pub(super) struct Object {
     pub identity: Identity,
 }
 
-impl FnVerifier<'_> {
+impl<'a> FnVerifier<'a> {
     pub(super) fn new_object(&mut self, ty: StructId, identity: Identity) -> usize {
         self.objects.push(Object { ty, identity });
         self.objects.len() - 1
+    }
+
+    /// A function, a constant slice, or the variables of a module.
+    pub(super) fn symbol_address(&mut self, sym: &'a str, ty: &Type) -> SymVal {
+        let len = self.world.statics.get(sym).copied();
+        match (ty, len) {
+            (Type::Slice(_), Some(len)) => SymVal::Slice(LinExpr::constant(len as i128)),
+            (Type::Pointer(object), Some(_)) => {
+                let Some(id) = self.world.struct_id(object) else { return SymVal::Opaque };
+                let known = self.variables.get(sym).copied();
+                let obj = known.unwrap_or_else(|| self.new_object(id, Identity::Param));
+                self.variables.insert(sym, obj);
+                SymVal::Obj(obj)
+            }
+            _ => SymVal::Opaque,
+        }
     }
 
     /// The outermost object that contains this one.
@@ -284,7 +301,8 @@ impl FnVerifier<'_> {
 
     /// Everything a callee can reach from its arguments.
     pub(super) fn reach(&self, state: &SymState, args: &[(SymVal, Type)]) -> Reach {
-        let mut reach = Reach::default();
+        // Any function may use the variables of modules.
+        let mut reach = Reach { objects: self.variables.values().copied().collect(), ..Reach::default() };
         let mut work: Vec<(SymVal, Type)> = args.to_vec();
         while let Some((val, ty)) = work.pop() {
             let SymVal::Obj(obj) = val else {

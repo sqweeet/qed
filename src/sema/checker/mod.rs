@@ -17,6 +17,7 @@ mod stmt;
 mod text;
 mod typecall;
 mod value;
+mod variable;
 
 use std::collections::{HashMap, HashSet};
 
@@ -204,6 +205,17 @@ impl<'a> FnChecker<'a> {
             ConstVal::Float(f) => TExpr { kind: TExprKind::FloatLit(*f), ty: Type::Float, span },
             ConstVal::Bool(b) => TExpr { kind: TExprKind::BoolLit(*b), ty: Type::Bool, span },
             ConstVal::Str(s) => TExpr { kind: TExprKind::StrLit(s.clone()), ty: Type::Str, span },
+            ConstVal::Enum(ty, tag) => TExpr { kind: TExprKind::IntLit(*tag), ty: ty.clone(), span },
+            ConstVal::Array { sym, .. } => {
+                let target_sym = sym.clone().expect("collected constants have a place");
+                TExpr { kind: TExprKind::FuncRef { target_sym }, ty: cv.ty(), span }
+            }
+            ConstVal::Var { sym, object, ty, offset } => {
+                let kind = TExprKind::FuncRef { target_sym: sym.clone() };
+                let base = TExpr { kind, ty: Type::Pointer(Box::new(object.clone())), span };
+                let kind = TExprKind::FieldLoad { base: Box::new(base), offset: *offset, field_ty: ty.clone() };
+                TExpr { kind, ty: ty.clone(), span }
+            }
         }
     }
 

@@ -188,7 +188,7 @@ pub(super) struct Val {
     /// A pointer of unknown ownership: `extern` results, casts from `ptr`,
     /// plain fields. The programmer may free it or hand it to an owner.
     pub raw: bool,
-    /// A string literal. Must never be freed.
+    /// A string literal or a constant array. Must never be freed.
     pub literal: bool,
     /// An element read from an owned raw buffer (`own data: *T`). Containers
     /// move such elements around by hand.

@@ -70,6 +70,8 @@ struct FnVerifier<'a> {
     inline: HashMap<(usize, usize), usize>,
     /// Objects a caller can name by a path from its arguments.
     entry_objects: HashSet<usize>,
+    /// The variables of each module, by symbol.
+    variables: HashMap<&'a str, usize>,
     /// Lengths of the literals among the strings.
     strings: Vec<Option<usize>>,
     terms: HashMap<Term, LinExpr>,
@@ -105,6 +107,7 @@ impl<'a> FnVerifier<'a> {
             objects: Vec::new(),
             inline: HashMap::default(),
             entry_objects: HashSet::default(),
+            variables: HashMap::default(),
             strings: Vec::new(),
             terms: HashMap::default(),
             loops: Vec::new(),

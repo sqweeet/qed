@@ -98,6 +98,8 @@ import utils/log;                       // resolves relative to current file OR 
 const MASK: int = 0xFF;
 const BITS = 0b1010_0101;
 const NL = '\n';
+const PRIMES = [2, 3, 5];               // static int[]: no allocation, read-only (E0320), `PRIMES[..]` is an owned copy; also str, enum, nested
+let hits = 0;                           // variable of the module: number, bool or plain enum; `hits += 1`, from outside `stats.hits`
 
 enum Mode { Fast, Safe }
 enum MyOpt<T> { Empty, Has(T) }
@@ -190,5 +192,5 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 - `--backend asm` selects qedc's own assembly generator. `--safe`, another `--target` and `qedc asm` always use it. It has its own optimizer: constant folding & reassociation, strength reduction, dead code & dead store elimination, constant/copy propagation, small-function inlining, loop-weighted register allocation, loop rotation and a target peephole pass.
 - Both backends turn tail recursion & associative accumulator recursion into loops, and give the same results: wrapping integers, shift counts modulo 64, saturating `float as int` (NaN is 0), left-to-right evaluation, no fused multiply-add.
 - Native files (`.c`, `.m`, `.mm`, `.cc`, `.cpp`, `.cxx`) are compiled with `-O2` in parallel. Objects are cached by compiler, flags, source and included headers in the user's cache directory (`QED_CACHE_DIR` overrides it).
-- `--safe` (with optional `--safe-seed <N>`) hardens the binary: Control Flow Flattening + opaque predicates + MBA constant encoding + compile-time rolling-XOR string encryption + internal symbol hiding & linker strip + stack frame zeroing on return.
+- `--safe` (with optional `--safe-seed <N>`) hardens the binary: Control Flow Flattening + opaque predicates + MBA constant encoding + compile-time rolling-XOR string encryption (not for strings inside constant arrays) + internal symbol hiding & linker strip + stack frame zeroing on return.
 "#;

@@ -67,6 +67,7 @@ impl Analyzer<'_> {
         };
         let span = source.span;
         let [buffer, at] = self.reads([base, index], out)?;
+        self.note_write(&buffer.val, &base.ty, span)?;
         let val = self.load_element(&buffer, elem_ty, *is_slice, span)?;
         let (object, shared) = (buffer.val, self.arena_of(&val).is_some());
         let mut args = [buffer.expr, at.expr];

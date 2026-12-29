@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::diagnostics::Span;
 use crate::syntax::ast::{BinOp, FmtSpec, Type, UnaryOp};
@@ -39,6 +40,31 @@ pub enum ConstVal {
     Float(f64),
     Bool(bool),
     Str(String),
+    /// The value of an enum without payloads.
+    Enum(Type, i64),
+    /// The symbol is set once the array has its place in static memory.
+    Array { elem: Type, items: Rc<[ConstVal]>, sym: Option<String> },
+    /// `let` outside of functions: a field of the object at `sym`.
+    Var { sym: String, object: Type, ty: Type, offset: usize },
+}
+
+/// Data that the program contains: the header and the elements of a constant
+/// slice, or the variables of a module. `TExprKind::FuncRef` is its address.
+#[derive(Debug, Clone)]
+pub struct Static {
+    pub sym: String,
+    /// The type of the elements. None: variables, a word for each.
+    pub elem: Option<Type>,
+    pub values: Vec<StaticValue>,
+}
+
+#[derive(Debug, Clone)]
+pub enum StaticValue {
+    /// A number, a bool, a tag or the bits of a float.
+    Word(i64),
+    Text(String),
+    /// The symbol of another constant slice.
+    Slice(String),
 }
 
 impl Type {
@@ -75,6 +101,8 @@ impl ConstVal {
             ConstVal::Float(_) => Type::Float,
             ConstVal::Bool(_) => Type::Bool,
             ConstVal::Str(_) => Type::Str,
+            ConstVal::Enum(ty, _) | ConstVal::Var { ty, .. } => ty.clone(),
+            ConstVal::Array { elem, .. } => Type::Slice(Box::new(elem.clone())),
         }
     }
 }
@@ -115,6 +143,7 @@ pub struct CheckedProgram {
     pub func_registry: HashMap<String, TFuncRef>,
     /// The sorted numbers of every enum without payloads, by canonical key.
     pub enum_tags: HashMap<String, Vec<i64>>,
+    pub statics: Vec<Static>,
     /// True when the program resolved the canonical std/net module anywhere.
     pub uses_std_net: bool,
     pub names: super::names::Names,
@@ -417,7 +446,8 @@ pub enum TExprKind {
     Move {
         slot: usize,
     },
-    /// Address of a named QED function used as a first-class value.
+    /// Address of a named QED function used as a first-class value, or of a
+    /// `Static` if the type is a slice or the struct of module variables.
     FuncRef {
         target_sym: String,
     },

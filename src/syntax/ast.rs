@@ -129,6 +129,8 @@ pub struct ImportDecl {
 
 #[derive(Debug, Clone)]
 pub struct ConstDecl {
+    /// `let` outside of functions: a variable of the module.
+    pub is_var: bool,
     pub name: String,
     pub ty: Option<Type>,
     pub value: Expr,

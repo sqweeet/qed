@@ -17,7 +17,8 @@ use std::fmt::Write;
 
 use crate::backend::frame::{call_sigs, collect_struct_scratch, CallSig};
 use crate::opt::regalloc::{plan_arm64, RegPlan, SlotLoc};
-use crate::sema::ir::{CheckedProgram, StructLayout, TExprKind, TFunction, TStmt};
+use crate::backend::statics::{self, Style};
+use crate::sema::ir::{CheckedProgram, Static, StructLayout, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use self::asm::escape_asm_string;
@@ -82,8 +83,10 @@ pub fn emit_arm64_macos(program: &CheckedProgram, test_mode: bool, opt_enabled: 
         cg.emit_arena_runtime_helpers();
     }
 
-    cg.finish()
+    cg.finish(&program.statics)
 }
+
+const STATICS: Style = Style { constant: "__DATA,__const", variable: "__DATA,__data", symbol: str::to_string };
 
 pub(super) struct Codegen {
     pub(super) text: String,
@@ -114,8 +117,9 @@ pub(super) struct Codegen {
 }
 
 impl Codegen {
-    fn finish(self) -> String {
-        let mut out = self.text;
+    fn finish(mut self, statics: &[Static]) -> String {
+        let data = statics::emit(statics, &STATICS, |text| self.intern_string(text));
+        let mut out = self.text + &data;
         if self.uses_fmt_str || !self.strings.is_empty() {
             writeln!(out, ".section __TEXT,__cstring,cstring_literals").unwrap();
             if self.uses_fmt_str {

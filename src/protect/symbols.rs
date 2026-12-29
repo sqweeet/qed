@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::sema::ir::{CheckedProgram, FlattenedBlock, StateTransition, TExpr, TExprKind, TStmt};
+use crate::sema::ir::{CheckedProgram, FlattenedBlock, StateTransition, StaticValue, TExpr, TExprKind, TStmt};
 
 use super::prng::Prng;
 
@@ -26,6 +26,16 @@ pub fn hide_symbols_and_zero_stacks(program: &mut CheckedProgram, rng: &mut Prng
         let hidden = format!("Lfn_{:08x}", tag);
         rename_map.insert(tfn.sym_name.clone(), hidden.clone());
         tfn.sym_name = hidden;
+    }
+
+    for data in &mut program.statics {
+        let hidden = format!("Lfn_{:08x}", rng.next_u64() & 0xFFFF_FFFF);
+        rename_map.insert(std::mem::replace(&mut data.sym, hidden.clone()), hidden);
+    }
+    for value in program.statics.iter_mut().flat_map(|data| &mut data.values) {
+        if let StaticValue::Slice(sym) = value {
+            *sym = rename_map[sym].clone();
+        }
     }
 
     for func in &mut program.functions {

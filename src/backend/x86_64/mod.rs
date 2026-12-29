@@ -10,7 +10,8 @@ use std::fmt::Write;
 
 use crate::backend::frame::{call_sigs, collect_struct_scratch, CallSig};
 use crate::opt::regalloc::{plan_x86_64, RegPlan, SlotLoc};
-use crate::sema::ir::{CheckedProgram, StructLayout, TExprKind, TFunction, TStmt};
+use crate::backend::statics::{self, Style};
+use crate::sema::ir::{CheckedProgram, Static, StructLayout, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use self::asm::{elf_sym, escape_asm_string};
@@ -18,7 +19,7 @@ use self::asm::{elf_sym, escape_asm_string};
 const SYSV_INT_REGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 
 pub fn emit_x86_64_linux(program: &CheckedProgram, test_mode: bool, opt_enabled: bool) -> String {
-    let mut defined_syms = HashSet::new();
+    let mut defined_syms: HashSet<String> = program.statics.iter().map(|data| elf_sym(&data.sym)).collect();
     for f in &program.functions {
         defined_syms.insert(elf_sym(&f.sym_name));
     }
@@ -85,8 +86,10 @@ pub fn emit_x86_64_linux(program: &CheckedProgram, test_mode: bool, opt_enabled:
         cg.emit_arena_runtime_helpers();
     }
 
-    cg.finish()
+    cg.finish(&program.statics)
 }
+
+const STATICS: Style = Style { constant: ".data.rel.ro,\"aw\"", variable: ".data", symbol: elf_sym };
 
 pub(super) struct Codegen {
     pub(super) text: String,
@@ -114,8 +117,9 @@ pub(super) struct Codegen {
 }
 
 impl Codegen {
-    fn finish(self) -> String {
-        let mut out = self.text;
+    fn finish(mut self, statics: &[Static]) -> String {
+        let data = statics::emit(statics, &STATICS, |text| self.intern_string(text));
+        let mut out = self.text + &data;
         if self.uses_fmt_str || !self.strings.is_empty() {
             writeln!(out, ".section .rodata").unwrap();
             if self.uses_fmt_str {

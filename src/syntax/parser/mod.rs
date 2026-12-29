@@ -95,7 +95,7 @@ impl<'a> Parser<'a> {
         while !self.is_eof() {
             match self.peek_kind() {
                 TokenKind::Import => imports.push(self.parse_import()?),
-                TokenKind::Const => consts.push(self.parse_const()?),
+                TokenKind::Const | TokenKind::Let => consts.push(self.parse_const()?),
                 TokenKind::Enum => enums.push(self.parse_enum()?),
                 TokenKind::Struct => structs.push(self.parse_struct()?),
                 TokenKind::Impl => impls.push(self.parse_impl()?),
@@ -106,10 +106,10 @@ impl<'a> Parser<'a> {
                     return Err(self
                         .error_here(
                             "E0200",
-                            "expected 'import', 'const', 'enum', 'struct', 'impl', 'extern', 'fn', or 'test' at top level",
+                            "expected 'import', 'const', 'let', 'enum', 'struct', 'impl', 'extern', 'fn', or 'test' at top level",
                         )
                         .with_hint(
-                            "top-level items must start with import, const, enum, struct, impl, extern fn, fn, or test",
+                            "top-level items must start with import, const, let, enum, struct, impl, extern fn, fn, or test",
                         ));
                 }
             }
@@ -121,7 +121,8 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_const(&mut self) -> Result<ConstDecl, CompileError> {
-        let span = self.expect_kind(&TokenKind::Const, "E0222", "expected 'const'")?.span;
+        let is_var = self.check(&TokenKind::Let);
+        let span = self.advance().span;
         let name = self.expect_ident("E0222", "expected constant name")?;
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type()?)
@@ -132,6 +133,7 @@ impl<'a> Parser<'a> {
         let value = self.parse_expr()?;
         self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after const declaration")?;
         Ok(ConstDecl {
+            is_var,
             name,
             ty,
             value,

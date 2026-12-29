@@ -110,7 +110,7 @@ impl Analyzer<'_> {
             return self.error(
                 "E0407",
                 span,
-                format!("cannot free {place}: it may be a string literal"),
+                format!("cannot free {place}: it may be a literal or a constant"),
                 "remove the `free(...)`".to_string(),
             );
         };

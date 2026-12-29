@@ -87,6 +87,8 @@ pub(super) struct World<'a> {
     anything: Effects,
     /// Union over all functions whose address is taken.
     indirect: Effects,
+    /// How many elements or variables each piece of static data has.
+    pub statics: Table<&'a str, usize>,
 }
 
 pub(super) fn is_struct_ptr(ty: &Type) -> bool {
@@ -131,6 +133,7 @@ impl<'a> World<'a> {
             effects: HashMap::default(),
             anything: Effects { fields: FieldSet(vec![u64::MAX; first / 64 + 1]), text: true, links: true, foreign: true },
             indirect: Effects::default(),
+            statics: Table::new(),
         };
         world.find_puns(functions, tests);
         for info in world.structs.iter().filter(|info| info.punned) {

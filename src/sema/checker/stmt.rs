@@ -269,7 +269,7 @@ impl<'a> FnChecker<'a> {
         match target {
             AssignTarget::Var(name) => {
                 let Some((slot, var_ty)) = self.lookup_var(name) else {
-                    return Err(self.err("E0309", span, format!("undefined variable '{}'", name)));
+                    return self.assign_variable(name, op, value, span);
                 };
                 let rhs = self.check_expr_expected(value, Some(&var_ty))?;
                 let final_val = self.build_assign_value(
@@ -291,6 +291,9 @@ impl<'a> FnChecker<'a> {
             }
             AssignTarget::Index { base, index } => self.check_index_assign((base, index), op, value, span),
             AssignTarget::Field { base, field } => {
+                if let Some(place) = self.variable_of(base, field) {
+                    return self.store_variable(field, place, op, value, span);
+                }
                 let mut tbase = self.check_expr(base)?;
                 let (offset, field_ty) = self.lookup_struct_field(&tbase.ty, field, span)?;
                 if !self.reach_in_place(&mut tbase)? {

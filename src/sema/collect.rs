@@ -1,16 +1,18 @@
+mod consts;
 mod layout;
+pub(crate) use consts::{collect_consts, Constants};
 pub(crate) use layout::build_struct_layouts;
 
 use std::collections::HashMap;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::syntax::ast::{BinOp, ContractClause, Expr, ExprKind, Stmt, Type, UnaryOp};
+use crate::syntax::ast::{ContractClause, Expr, ExprKind, Stmt, Type};
 use crate::syntax::loader::{LoadedModule, Program};
 
 use super::checker::{FnChecker, Tables};
 use super::externs::{as_value, extern_sig};
 use super::names::Names;
-use super::ir::{ConstVal, EnumDef, TContract, TFuncRef};
+use super::ir::{EnumDef, TContract, TFuncRef};
 use super::types::{canonical_struct_key, check_param_count, resolve_type, validate_value_type};
 use super::FuncSig;
 
@@ -102,196 +104,6 @@ pub(crate) fn collect_enums(
         }
     }
     Ok(enums)
-}
-
-pub(crate) fn collect_consts(
-    program: &Program,
-    struct_exists: &HashMap<(usize, String), Span>,
-    enums: &HashMap<(usize, String), EnumDef>,
-) -> Result<HashMap<(usize, String), ConstVal>, CompileError> {
-    let mut consts = HashMap::new();
-    for module in program.modules.iter().rev() {
-        for cd in &module.ast.consts {
-            if consts.contains_key(&(module.id, cd.name.clone())) {
-                return Err(CompileError::with_span(
-                    "E0300",
-                    &module.display_name,
-                    &module.source,
-                    cd.span,
-                    format!("duplicate const '{}'", cd.name),
-                ));
-            }
-            let mut val = eval_const_expr(module, &cd.value, &consts)?;
-            if let Some(raw_ty) = &cd.ty {
-                let expected = resolve_type(module, raw_ty, cd.span, struct_exists, enums, false)?;
-                val = match (&expected, val) {
-                    (Type::U8, ConstVal::Int(n)) if (0..=255).contains(&n) => ConstVal::U8(n as u8),
-                    (Type::U8, ConstVal::Int(n)) => {
-                        return Err(CompileError::with_span(
-                            "E0301", &module.display_name, &module.source, cd.value.span,
-                            format!("{n} does not fit in 'u8'"),
-                        )
-                        .with_hint("a 'u8' holds 0 to 255; `as u8` keeps the lowest 8 bits"));
-                    }
-                    (Type::Float, ConstVal::Int(n)) if n.unsigned_abs() <= 1 << 53 => ConstVal::Float(n as f64),
-                    (_, val) => val,
-                };
-                if val.ty() != expected {
-                    return Err(CompileError::with_span(
-                        "E0301",
-                        &module.display_name,
-                        &module.source,
-                        cd.value.span,
-                        format!(
-                            "const '{}' expects '{}', found '{}'",
-                            cd.name,
-                            expected,
-                            val.ty()
-                        ),
-                    ));
-                }
-            }
-            consts.insert((module.id, cd.name.clone()), val);
-        }
-    }
-    Ok(consts)
-}
-
-fn eval_const_expr(
-    module: &LoadedModule,
-    expr: &Expr,
-    consts: &HashMap<(usize, String), ConstVal>,
-) -> Result<ConstVal, CompileError> {
-    match &expr.kind {
-        ExprKind::IntLit(v) => Ok(ConstVal::Int(*v)),
-        ExprKind::FloatLit(v) => Ok(ConstVal::Float(*v)),
-        ExprKind::BoolLit(b) => Ok(ConstVal::Bool(*b)),
-        ExprKind::StrLit(s) => Ok(ConstVal::Str(s.clone())),
-        ExprKind::Var(name) => {
-            if let Some(cv) = consts.get(&(module.id, name.clone())) {
-                return Ok(cv.clone());
-            }
-            if let Some(&(target_mod, _)) = module.imported_symbols.get(name) {
-                if let Some(cv) = consts.get(&(target_mod, name.clone())) {
-                    return Ok(cv.clone());
-                }
-            }
-            Err(CompileError::with_span(
-                "E0320",
-                &module.display_name,
-                &module.source,
-                expr.span,
-                format!("unknown constant '{}' in const expression", name),
-            ))
-        }
-        ExprKind::FieldAccess { base, field } => {
-            if let ExprKind::Var(alias) = &base.kind {
-                if let Some(&target_mod) = module.imports.get(alias) {
-                    if let Some(cv) = consts.get(&(target_mod, field.clone())) {
-                        return Ok(cv.clone());
-                    }
-                }
-            }
-            Err(CompileError::with_span(
-                "E0320",
-                &module.display_name,
-                &module.source,
-                expr.span,
-                "const value must be a compile-time constant expression",
-            ))
-        }
-        ExprKind::Unary { op, expr: inner } => {
-            let v = eval_const_expr(module, inner, consts)?;
-            match (op, v) {
-                (UnaryOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(n.wrapping_neg())),
-                (UnaryOp::Neg, ConstVal::Float(f)) => Ok(ConstVal::Float(-f)),
-                (UnaryOp::BitNot, ConstVal::Int(n)) => Ok(ConstVal::Int(!n)),
-                (UnaryOp::Not, ConstVal::Bool(b)) => Ok(ConstVal::Bool(!b)),
-                _ => Err(CompileError::with_span(
-                    "E0320",
-                    &module.display_name,
-                    &module.source,
-                    expr.span,
-                    "invalid unary operator in const expression",
-                )),
-            }
-        }
-        ExprKind::Binary { op, lhs, rhs } => {
-            let lv = eval_const_expr(module, lhs, consts)?;
-            let rv = eval_const_expr(module, rhs, consts)?;
-            match (lv, rv) {
-                // As in ordinary code, the other operand gives a number its type.
-                (ConstVal::Int(a), ConstVal::Float(b)) => float_const(module, expr, *op, a as f64, b),
-                (ConstVal::Float(a), ConstVal::Int(b)) => float_const(module, expr, *op, a, b as f64),
-                (ConstVal::Float(a), ConstVal::Float(b)) => float_const(module, expr, *op, a, b),
-                (ConstVal::Int(a), ConstVal::Int(b)) => match op {
-                    BinOp::Add => Ok(ConstVal::Int(a.wrapping_add(b))),
-                    BinOp::Sub => Ok(ConstVal::Int(a.wrapping_sub(b))),
-                    BinOp::Mul => Ok(ConstVal::Int(a.wrapping_mul(b))),
-                    BinOp::Div if b != 0 => Ok(ConstVal::Int(a.wrapping_div(b))),
-                    BinOp::Mod if b != 0 => Ok(ConstVal::Int(a.wrapping_rem(b))),
-                    BinOp::Div | BinOp::Mod => Err(CompileError::with_span(
-                        "E0320", &module.display_name, &module.source, rhs.span,
-                        "division by zero in const expression",
-                    )),
-                    BinOp::BitAnd => Ok(ConstVal::Int(a & b)),
-                    BinOp::BitOr => Ok(ConstVal::Int(a | b)),
-                    BinOp::BitXor => Ok(ConstVal::Int(a ^ b)),
-                    BinOp::Shl => Ok(ConstVal::Int(a.wrapping_shl(b as u32))),
-                    BinOp::Shr => Ok(ConstVal::Int(a.wrapping_shr(b as u32))),
-                    _ => Err(CompileError::with_span(
-                        "E0320",
-                        &module.display_name,
-                        &module.source,
-                        expr.span,
-                        "unsupported binary operator in const expression",
-                    )),
-                },
-                _ => Err(CompileError::with_span(
-                    "E0320",
-                    &module.display_name,
-                    &module.source,
-                    expr.span,
-                    "type mismatch in const expression",
-                )),
-            }
-        }
-        ExprKind::Cast { expr: inner, target_ty } => {
-            match (eval_const_expr(module, inner, consts)?, target_ty) {
-                (val, ty) if val.ty() == *ty => Ok(val),
-                (ConstVal::Int(n), Type::U8) => Ok(ConstVal::U8(n as u8)),
-                (ConstVal::Int(n), Type::Float) => Ok(ConstVal::Float(n as f64)),
-                (ConstVal::U8(b), Type::Int) => Ok(ConstVal::Int(b as i64)),
-                (ConstVal::U8(b), Type::Float) => Ok(ConstVal::Float(b as f64)),
-                _ => Err(CompileError::with_span(
-                    "E0320", &module.display_name, &module.source, expr.span,
-                    format!("a const expression cannot cast to '{target_ty}'"),
-                )),
-            }
-        }
-        _ => Err(CompileError::with_span(
-            "E0320",
-            &module.display_name,
-            &module.source,
-            expr.span,
-            "const value must be a compile-time constant expression",
-        )),
-    }
-}
-
-fn float_const(module: &LoadedModule, expr: &Expr, op: BinOp, a: f64, b: f64) -> Result<ConstVal, CompileError> {
-    Ok(ConstVal::Float(match op {
-        BinOp::Add => a + b,
-        BinOp::Sub => a - b,
-        BinOp::Mul => a * b,
-        BinOp::Div => a / b,
-        _ => {
-            return Err(CompileError::with_span(
-                "E0320", &module.display_name, &module.source, expr.span,
-                "unsupported float operator in const expression",
-            ));
-        }
-    }))
 }
 
 pub(crate) fn collect_struct_names(

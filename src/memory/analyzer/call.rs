@@ -115,6 +115,9 @@ impl Analyzer<'_> {
             if effect.is_none_or(|e| e.consumes || e.leaks || e.escapes) {
                 this.check_contents(&part.val, source.span)?;
             }
+            if effect.is_some_and(|e| e.writes) {
+                this.note_write(&part.val, &source.ty, source.span)?;
+            }
             if effect.is_some_and(|e| e.consumes) {
                 this.take(source, part, Taker::Argument(callee), setup)
             } else if effect.is_some_and(|e| e.leaks) {

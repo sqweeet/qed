@@ -55,6 +55,8 @@ pub(super) struct ParamEffect {
     /// Borrowed strings are stored through this `*str`. The strings of a
     /// `str[]` must not be replaced that way.
     pub fills: bool,
+    /// Elements of the argument may be assigned, so it cannot be a constant.
+    pub writes: bool,
 }
 
 /// What the plain fields of the parameters hold when the function returns.
@@ -118,6 +120,7 @@ impl Summary {
             mine.escapes |= theirs.escapes;
             mine.leaks |= theirs.leaks;
             mine.fills |= theirs.fills;
+            mine.writes |= theirs.writes;
             mine.hides |= theirs.hides;
             mine.links |= theirs.links;
             mine.releases.extend(&theirs.releases);

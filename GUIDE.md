@@ -84,7 +84,23 @@ QED never converts a value between the numeric types (`int`, `u8`, `float`) on i
 const MAX_ITEMS: int = 1024;
 const MASK = 0xFF;               // type inferred
 const DOUBLE_MAX = MAX_ITEMS * 2; // compile-time arithmetic supported
+const PRIMES = [2, 3, 5];        // int[]
+const DAYS = ["mon", "tue"];     // str[]
+const GRID = [[1, 2], [3]];      // int[][]
 ```
+
+A constant array is part of the program file: using it allocates nothing, `PRIMES.len` is known to the prover, and `PRIMES[7]` is a compile error. Its elements are numbers, `bool`, strings, enums without payload, or such arrays. Nobody can change, free or own it (`E0320`), also not through a function that writes to its parameter. `PRIMES[..]` makes a copy that you own. Constants may use each other in any order.
+
+`let` outside of a function declares a variable of the module:
+
+```qed
+let hits = 0;
+let verbose = false;
+
+fn hit() { hits += 1; }
+```
+
+Other modules reach it as `stats.hits` after `import stats;`, or by name after `import stats { hits };`. It holds a number, a `bool` or an enum without payload, and it starts with a constant. Keep strings, slices and pointers in a struct and pass that on. A call may change any variable, so the prover forgets their values where the called function writes them.
 
 Local variables are mutable and infer their type from the initializer:
 
@@ -1048,7 +1064,7 @@ Tests: 1 passed, 1 failed.
 - `--backend c|asm` — code generator. The default is `c`: `qedc` emits C and the system compiler optimizes it with `-O3`. `asm` is qedc's own assembly generator. It is always used for `--safe`, for another `--target` and for `qedc asm`. Both give the same results (see below).
 - `--no-opt` — no QED optimizer passes, and `-O0` with the C backend. The build is the fastest and the code maps directly to the source, which suits a debugger. Tail recursion is not turned into loops.
 - `-g` — debug data with QED file names, lines and variable names for `lldb` or `gdb`. Best together with `--no-opt`. On macOS it also writes `<out>.dSYM`. Needs the C backend.
-- `--safe` — enable binary hardening: Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR constant encoding, rolling-XOR runtime string encryption, internal symbol hiding + linker strip, stack frame zeroing on return, and heap zeroing before `free`.
+- `--safe` — enable binary hardening: Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR constant encoding, rolling-XOR runtime string encryption (strings inside constant arrays stay readable), internal symbol hiding + linker strip, stack frame zeroing on return, and heap zeroing before `free`.
 - `--safe-seed <u64>` — deterministic PRNG seed for `--safe` builds (implies `--safe`).
 - `--emit-asm <file.s>` — save the assembly of the program alongside `qedc build`. With the C backend this is what the C compiler generated.
 - `-o <path>` — output binary path.

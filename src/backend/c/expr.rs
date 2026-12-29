@@ -49,7 +49,9 @@ impl CGen<'_> {
             TExprKind::Unary { op, expr } => self.unary(*op, expr),
             TExprKind::Cast { expr, from_ty, to_ty } => self.cast(expr, from_ty, to_ty),
             TExprKind::Binary { op, lhs, rhs, check_div_zero } => self.binary(*op, lhs, rhs, *check_div_zero),
-            TExprKind::FuncRef { target_sym } => self.func_ref(target_sym),
+            TExprKind::FuncRef { target_sym } => {
+                self.static_ref(target_sym).unwrap_or_else(|| self.func_ref(target_sym))
+            }
             TExprKind::Call { target_sym, callee_key, args, runtime_requires, .. } => {
                 for (cond, message) in runtime_requires {
                     let c = self.expr(cond);

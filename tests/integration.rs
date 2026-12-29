@@ -5334,6 +5334,8 @@ mod prelude;
 mod equality;
 #[path = "integration/loops.rs"]
 mod loops;
+#[path = "integration/statics.rs"]
+mod statics;
 #[path = "integration/rows.rs"]
 mod rows;
 #[path = "integration/show.rs"]

@@ -7,6 +7,7 @@ mod frame;
 pub mod link;
 mod native;
 pub(crate) mod output;
+mod statics;
 mod toolchain;
 pub mod x86_64;
 pub mod x86_64_win;

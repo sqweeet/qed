@@ -26,6 +26,10 @@ impl<'a> Analyzer<'a> {
             TExprKind::StrLit(_) | TExprKind::EncryptedStr { .. } => {
                 Res { expr: expr.clone(), val: Val::literal() }
             }
+            // A constant array.
+            TExprKind::FuncRef { .. } if matches!(ty, Type::Slice(_)) => {
+                Res { expr: expr.clone(), val: Val::literal() }
+            }
             TExprKind::IntLit(_)
             | TExprKind::EncodedInt(_)
             | TExprKind::FloatLit(_)

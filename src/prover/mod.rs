@@ -28,9 +28,10 @@ pub fn verify_program(
     program: &mut CheckedProgram,
     mode: VerifyMode,
 ) -> Result<VerificationReport, CompileError> {
-    let CheckedProgram { functions, tests, struct_layouts, func_registry, enum_tags, .. } = program;
+    let CheckedProgram { functions, tests, struct_layouts, func_registry, enum_tags, statics, .. } = program;
     functions.iter_mut().for_each(|func| prepare::keep_entry_values(func, struct_layouts));
     let mut world = World::new(func_registry, struct_layouts, enum_tags, functions, tests);
+    world.statics = statics.iter().map(|data| (data.sym.as_str(), data.values.len())).collect();
     world.enums.find_sources(func_registry, functions, tests, mode == VerifyMode::Hybrid);
     for func in functions.iter_mut().chain(tests.iter_mut()) {
         prepare::order_stores(func, &world);

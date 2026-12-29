@@ -8,6 +8,7 @@
 mod address;
 mod borrow;
 mod call;
+mod constant;
 mod create;
 mod diag;
 mod diag_free;
