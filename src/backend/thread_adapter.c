@@ -118,10 +118,14 @@ static void wake_one(Cond *c) { pthread_cond_signal(c); }
 static void wake_all(Cond *c) { pthread_cond_broadcast(c); }
 #endif
 
-/* An address of its own for every thread that is alive. */
+/* A value of its own, not NULL, for every thread that is alive. */
 static void *self(void) {
+#ifdef _WIN32
+    return (void *)(uintptr_t)GetCurrentThreadId();
+#else
     static __thread char here;
     return &here;
+#endif
 }
 
 i64 qed_thread_cpus(void) {
@@ -204,7 +208,7 @@ void *qed_mutex_new(void) {
 void *qed_mutex_place(void *raw) { return &((Mutex *)raw)->guard; }
 void *qed_mutex_lock(void *raw) {
     Mutex *m = raw;
-    /* Only this thread stores its own address, so a stale read is harmless. */
+    /* Only this thread stores its own value, so a stale read is harmless. */
     if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == self())
         die("this thread already holds the lock of the Mutex");
     lock(&m->lock);
