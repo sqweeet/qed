@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::prover::walk::{each_expr, each_stmt, own_exprs};
+use crate::sema::global_use::thread_module;
 use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFunction};
 use crate::syntax::ast::Type;
 
@@ -62,7 +63,7 @@ fn exprs_of<'a>(func: &'a TFunction, f: &mut dyn FnMut(&'a TExpr)) {
 
 impl<'a> Threads<'a> {
     fn new(program: &'a CheckedProgram) -> Option<Self> {
-        let home = program.struct_layouts.iter().find(|(_, l)| l.release.is_some()).map(|(key, _)| module(key))?;
+        let home = thread_module(program)?;
         let mut out = Self {
             program,
             home,

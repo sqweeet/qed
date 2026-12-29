@@ -57,6 +57,10 @@ fn problem(threads: &Threads, ty: &Type, owned: bool, seen: &mut Vec<(Type, bool
             Some(elem) => problem(threads, elem, true, seen),
             None => problem(threads, elem, false, seen).map(|_| format!("a '{ty}' does not own its elements")),
         },
+        // Its captures may be shared with the function that made it.
+        Type::Enum(key, _) if plain(key).starts_with("__Closure_") => {
+            Some("a closure may use variables of the thread that made it".to_string())
+        }
         Type::Enum(key, _) => {
             let payloads = layouts.get(key).into_iter().flat_map(|l| &l.enum_variants);
             payloads.filter_map(|(_, payload)| payload.as_ref()).find_map(|p| problem(threads, p, owned, seen))
@@ -81,6 +85,10 @@ fn problem(threads: &Threads, ty: &Type, owned: bool, seen: &mut Vec<(Type, bool
             _ => Some(format!("a '{ty}' does not know its elements")),
         },
     }
+}
+
+fn plain(key: &str) -> &str {
+    key.rsplit("::").next().unwrap_or(key)
 }
 
 fn fields(threads: &Threads, object: &Type, layout: &StructLayout, seen: &mut Vec<(Type, bool)>) -> Option<String> {

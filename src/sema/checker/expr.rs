@@ -1167,6 +1167,12 @@ impl<'a> FnChecker<'a> {
         };
 
         let Some(sig) = self.sigs[target_mod_id].get(name) else {
+            // A variable of a module that holds a function.
+            let consts = self.consts;
+            if let Some(value @ ConstVal::Var { ty: Type::Fn { params, ret }, .. }) = consts.get(&(target_mod_id, name.to_string())) {
+                let callee = self.const_val_to_expr(value, span);
+                return self.check_indirect_call(callee, params, ret, args, span);
+            }
             let label = match module {
                 Some(m) => format!("{}.{}", m, name),
                 None => name.to_string(),

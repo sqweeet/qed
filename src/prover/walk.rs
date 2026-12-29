@@ -161,6 +161,17 @@ pub(crate) fn own_exprs<'a>(stmt: &'a TStmt, f: &mut dyn FnMut(&'a TExpr)) {
     }
 }
 
+/// `own_exprs`, and the contracts of the statement.
+pub(crate) fn run_exprs<'a>(stmt: &'a TStmt, f: &mut dyn FnMut(&'a TExpr)) {
+    own_exprs(stmt, f);
+    let contracts = match stmt {
+        TStmt::While { invariants, .. } | TStmt::For { invariants, .. } => invariants,
+        TStmt::Return { runtime_ensures, .. } => runtime_ensures,
+        _ => return,
+    };
+    contracts.iter().for_each(|contract| f(&contract.expr));
+}
+
 /// Calls `f` for every statement, outer ones first.
 pub(crate) fn each_stmt<'a>(stmts: &'a [TStmt], f: &mut dyn FnMut(&'a TStmt)) {
     fn one<'a>(stmt: &'a TStmt, f: &mut dyn FnMut(&'a TStmt)) {

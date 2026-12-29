@@ -105,7 +105,10 @@ const MASK: int = 0xFF;
 const BITS = 0b1010_0101;
 const NL = '\n';
 const PRIMES = [2, 3, 5];               // static int[]: no allocation, read-only (E0320), `PRIMES[..]` is an owned copy; also str, enum, nested
-let hits = 0;                           // variable of the module: number, bool or plain enum; `hits += 1`, from outside `stats.hits`
+let hits = 0;                           // variable of the module: `hits += 1`, from outside `stats.hits`
+let names: *Vec<str> = new_vec();       // owns its value: assignment frees the old one, `move names` takes it. Needs a type unless number/bool/plain enum/text
+// First values: before main, imported modules first, then top to bottom (once per `qedc test` run); never freed at exit.
+// A borrow (`let s = names[0]`) ends with a call that may assign `names` (E0406): use `.clone()`. A function using such a variable cannot be a function value (E0406)
 
 enum Mode { Fast, Safe }
 enum MyOpt<T> { Empty, Has(T) }
