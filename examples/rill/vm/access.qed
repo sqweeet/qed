@@ -1,0 +1,160 @@
+// Elements, fields, loops and checks of types at run time.
+import vm.value { Value };
+import vm.heap { Heap };
+import vm.machine { Machine };
+import vm.table { EMPTY };
+import std.strbuf { StrBuf, new_strbuf };
+import check.types {
+    CHECK_NIL, CHECK_BOOL, CHECK_INT, CHECK_FLOAT, CHECK_STR, CHECK_LIST, CHECK_MAP, CHECK_FN, CHECK_REGEX, CHECK_STRUCT,
+};
+
+// A negative index counts from the end. The answer is -1 for a place outside.
+fn place_in(index: int, len: int) -> int {
+    let at = if index < 0 { index + len } else { index };
+    return if at >= 0 && at < len { at } else { -1 };
+}
+
+fn outside(index: int, len: int, what: str) -> str { return f"the index {index} is outside of {what} with {len} elements"; }
+
+fn read_index(heap: *Heap, object: Value, key: Value) -> Result<Value, str> {
+    match object {
+        Value.List(at) => {
+            let Value.Int(i) = key else { return Err(f"the index of a list must be an int, but this is {key.type_name()}"); };
+            let items = heap.lists.get(at);
+            let place = place_in(i, items.len);
+            if place < 0 { return Err(outside(i, items.len, "a list")); }
+            return Ok(items[place]);
+        }
+        Value.Str(at) => {
+            let Value.Int(i) = key else { return Err(f"the index of a text must be an int, but this is {key.type_name()}"); };
+            let bytes = heap.texts.get(at).bytes;
+            let place = place_in(i, bytes.len);
+            if place < 0 { return Err(outside(i, bytes.len, "a text")); }
+            return Ok(byte_text(heap, bytes[place]));
+        }
+        Value.Map(at) => {
+            let found = heap.find_key(at, key);
+            if found != EMPTY { return Ok(heap.maps.get(at).entries[found].value); }
+            return match key {
+                Value.Str(text) => Err(f"the map has no key \"{lossy(heap.texts.get(text).bytes)}\""),
+                Value.Int(n) => Err(f"the map has no key {n}"),
+                Value.Bool(b) => Err(f"the map has no key {b}"),
+                _ => Err(f"{key.type_name()} cannot be the key of a map"),
+            };
+        }
+        _ => return Err(f"{object.type_name()} has no elements"),
+    }
+}
+
+// A text for a message. A zero byte ends it.
+fn lossy(bytes: u8[]) -> str {
+    let out = new_strbuf();
+    for b in bytes { if b == 0 { break; } out.append_byte(b); }
+    return out.finish();
+}
+
+fn byte_text(heap: *Heap, b: u8) -> Value {
+    let one = make u8[1];
+    one[0] = b;
+    return heap.new_text(one);
+}
+
+fn write_index(heap: *Heap, object: Value, key: Value, value: Value) -> Result<void, str> {
+    match object {
+        Value.List(at) => {
+            let Value.Int(i) = key else { return Err(f"the index of a list must be an int, but this is {key.type_name()}"); };
+            let items = heap.lists.get(at);
+            let place = place_in(i, items.len);
+            if place < 0 { return Err(outside(i, items.len, "a list")); }
+            items[place] = value;
+        }
+        Value.Map(at) => { if !heap.put(at, key, value) { return Err(f"{key.type_name()} cannot be the key of a map"); } }
+        Value.Str(_) => return Err("a text cannot be changed"),
+        _ => return Err(f"{object.type_name()} has no elements"),
+    }
+    return Ok;
+}
+
+fn read_field(m: *Machine, object: Value, name: int) -> Result<Value, str> {
+    match object {
+        Value.Struct(at) => {
+            let s = m.heap.structs.get(at);
+            let shape = m.program.shapes[s.shape];
+            let field = shape.fields.index_of(name);
+            if field >= 0 { return Ok(s.fields[field]); }
+            return Err(f"{shape.name} has no field '{m.program.names[name]}'");
+        }
+        Value.Map(_) => return read_index(m.heap, object, m.names[name]),
+        _ => return Err(f"{object.type_name()} has no field '{m.program.names[name]}'"),
+    }
+}
+
+fn write_field(m: *Machine, object: Value, name: int, value: Value) -> Result<void, str> {
+    match object {
+        Value.Struct(at) => {
+            let s = m.heap.structs.get(at);
+            let shape = m.program.shapes[s.shape];
+            let field = shape.fields.index_of(name);
+            if field < 0 { return Err(f"{shape.name} has no field '{m.program.names[name]}'"); }
+            s.fields[field] = value;
+        }
+        Value.Map(at) => { m.heap.put(at, m.names[name], value); }
+        _ => return Err(f"{object.type_name()} has no field '{m.program.names[name]}'"),
+    }
+    return Ok;
+}
+
+// The next round of a loop. Its slots: what it goes over, the next place, the
+// end of a range, then the variables. False at the end.
+fn next_item(m: *Machine, slot: int, pair: bool) -> bool {
+    let Value.Int(at) = m.stack[slot + 1] else { return false; };
+    let key = Value.Int(at);
+    let value = key;
+    match m.stack[slot] {
+        Value.Range(_) => {
+            let Value.Int(end) = m.stack[slot + 2] else { return false; };
+            if at >= end { return false; }
+            if pair {
+                if let Value.Range(id) = m.stack[slot] { key = Value.Int(at - m.heap.ranges.get(id).from); }
+            }
+        }
+        Value.List(id) => {
+            let items = m.heap.lists.get(id);
+            if at < 0 || at >= items.len { return false; }
+            value = items[at];
+        }
+        Value.Str(id) => {
+            let bytes = m.heap.texts.get(id).bytes;
+            if at < 0 || at >= bytes.len { return false; }
+            value = byte_text(m.heap, bytes[at]);
+        }
+        Value.Map(id) => {
+            let entries = m.heap.maps.get(id).entries;
+            while at >= 0 && at < entries.len && entries[at].key == Value.Missing { at += 1; }
+            if at < 0 || at >= entries.len { return false; }
+            key = entries[at].key;
+            value = if pair { entries[at].value } else { key };
+        }
+        _ => return false,
+    }
+    m.stack[slot + 1] = Value.Int(at + 1);
+    m.stack[slot + 3] = if pair { key } else { value };
+    if pair { m.stack[slot + 4] = value; }
+    return true;
+}
+
+fn check_value(heap: *Heap, v: Value, check: int) -> bool {
+    return match v {
+        Value.Nil => check == CHECK_NIL,
+        Value.Bool(_) => check == CHECK_BOOL,
+        Value.Int(_) => check == CHECK_INT,
+        Value.Float(_) => check == CHECK_FLOAT,
+        Value.Str(_) => check == CHECK_STR,
+        Value.List(_) => check == CHECK_LIST,
+        Value.Map(_) => check == CHECK_MAP,
+        Value.Closure(_) | Value.Native(_) => check == CHECK_FN,
+        Value.Regex(_) => check == CHECK_REGEX,
+        Value.Struct(at) => check == CHECK_STRUCT + heap.structs.get(at).shape,
+        _ => false,
+    };
+}

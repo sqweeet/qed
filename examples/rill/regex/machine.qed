@@ -1,0 +1,241 @@
+// Compiles a pattern and runs it over a text. All ways to match go forward
+// together (Pike's algorithm), so the time grows with the size of the text times
+// the size of the pattern and never explodes.
+import regex.pattern { Node, ByteSet, parse_pattern, is_word };
+
+enum Step {
+    Byte(int),
+    Any,
+    Set(int),
+    Start,
+    End,
+    WordEdge(bool),
+    // Tries the first place before the second.
+    Split(Fork),
+    Jump(int),
+    // Notes the place in the text as a border of a group.
+    Save(int),
+    Match,
+}
+
+struct Fork { first: int; second: int; }
+
+const MAX_STEPS = 20000;
+
+struct Regex {
+    own source: str;
+    own steps: *Vec<Step>;
+    own sets: *Vec<*ByteSet>;
+    groups: int;
+}
+
+fn compile_regex(source: str) -> Result<*Regex, str> {
+    let p = parse_pattern(source)?;
+    let r = new Regex { source: source, steps: new_vec(), sets: new_vec(), groups: p.groups };
+    r.steps.push(Step.Save(0));
+    r.compile(p.root);
+    r.steps.push(Step.Save(1));
+    r.steps.push(Step.Match);
+    if r.steps.len > MAX_STEPS { return Err("the pattern is too large"); }
+    return Ok(r);
+}
+
+impl Regex {
+    fn step(self, s: Step) -> int {
+        self.steps.push(s);
+        return self.steps.len - 1;
+    }
+
+    fn compile(self, node: Node) {
+        // A pattern this large is refused at the end.
+        if self.steps.len > MAX_STEPS { return; }
+        match node {
+            Node.Empty => {}
+            Node.Byte(b) => { self.step(Step.Byte(b)); }
+            Node.Any => { self.step(Step.Any); }
+            Node.Set(set) => {
+                self.sets.push(set.clone());
+                self.step(Step.Set(self.sets.len - 1));
+            }
+            Node.Start => { self.step(Step.Start); }
+            Node.End => { self.step(Step.End); }
+            Node.WordEdge(at) => { self.step(Step.WordEdge(at)); }
+            Node.Group(g) => {
+                if g.number >= 0 { self.step(Step.Save(g.number * 2)); }
+                self.compile(g.body);
+                if g.number >= 0 { self.step(Step.Save(g.number * 2 + 1)); }
+            }
+            Node.Sequence(parts) => { for part in parts { self.compile(part); } }
+            Node.Choice(options) => {
+                let ends: *Vec<int> = new_vec();
+                for i, option in options {
+                    if i == options.len - 1 { self.compile(option); break; }
+                    let split = self.step(fork(0, 0, true));
+                    self.compile(option);
+                    ends.push(self.step(Step.Jump(0)));
+                    self.steps[split] = fork(split + 1, self.steps.len, true);
+                }
+                for at in ends { self.steps[at] = Step.Jump(self.steps.len); }
+            }
+            Node.Repeat(r) => {
+                for _i in 0..r.least { self.compile(r.body); }
+                if r.most < 0 {
+                    let split = self.step(fork(0, 0, true));
+                    self.compile(r.body);
+                    self.step(Step.Jump(split));
+                    self.steps[split] = fork(split + 1, self.steps.len, r.greedy);
+                    return;
+                }
+                let splits: *Vec<int> = new_vec();
+                for _i in r.least..r.most {
+                    splits.push(self.step(fork(0, 0, true)));
+                    self.compile(r.body);
+                }
+                for at in splits { self.steps[at] = fork(at + 1, self.steps.len, r.greedy); }
+            }
+        }
+    }
+
+    // The borders of the first match at or after `start`: from and to of the
+    // whole match, then of every group, -1 where a group took no part.
+    fn find(self, text: u8[], start: int) -> Option<int[]> {
+        let now = new_threads(self.steps.len, self.groups * 2);
+        let next = new_threads(self.steps.len, self.groups * 2);
+        let borders = make int[self.groups * 2];
+        let best: int[] = [];
+        for at in start..=text.len {
+            if best.len == 0 {
+                for i in 0..borders.len { borders[i] = -1; }
+                self.follow(now, 0, text, at, borders);
+            }
+            if now.count == 0 && best.len > 0 { break; }
+            let b = if at < text.len { text[at] as int } else { -1 };
+            for i in 0..now.count {
+                let pc = now.places[i];
+                let passes = match self.steps[pc] {
+                    Step.Byte(want) => b == want,
+                    Step.Any => b >= 0 && b != '\n',
+                    Step.Set(k) => b >= 0 && self.sets[k].has[b],
+                    Step.Match => {
+                        now.load(pc, borders);
+                        best = borders.clone();
+                        // Later threads are worse than this match.
+                        break;
+                    }
+                    _ => false,
+                };
+                if passes {
+                    now.load(pc, borders);
+                    self.follow(next, pc + 1, text, at + 1, borders);
+                }
+            }
+            let used = move now;
+            now = move next;
+            next = move used;
+            next.clear();
+        }
+        return if best.len == 0 { None } else { Some(best) };
+    }
+
+    // Adds a thread at `pc` and goes on through everything that reads no byte.
+    fn follow(self, threads: *Threads, pc: int, text: u8[], at: int, borders: int[]) {
+        if !threads.enter(pc) { return; }
+        match self.steps[pc] {
+            Step.Jump(to) => self.follow(threads, to, text, at, borders),
+            Step.Split(to) => {
+                self.follow(threads, to.first, text, at, borders);
+                self.follow(threads, to.second, text, at, borders);
+            }
+            Step.Save(k) => {
+                let old = borders[k];
+                borders[k] = at;
+                self.follow(threads, pc + 1, text, at, borders);
+                borders[k] = old;
+            }
+            Step.Start => { if at == 0 { self.follow(threads, pc + 1, text, at, borders); } }
+            Step.End => { if at == text.len { self.follow(threads, pc + 1, text, at, borders); } }
+            Step.WordEdge(wanted) => {
+                let before = at > 0 && is_word(text[at - 1] as int);
+                let after = at < text.len && is_word(text[at] as int);
+                if (before != after) == wanted { self.follow(threads, pc + 1, text, at, borders); }
+            }
+            _ => threads.add(pc, borders),
+        }
+    }
+}
+
+fn fork(inside: int, after: int, greedy: bool) -> Step {
+    return Step.Split(if greedy { Fork { first: inside, second: after } } else { Fork { first: after, second: inside } });
+}
+
+// The places in the pattern that are still possible, best first, each with the
+// borders of its groups.
+struct Threads {
+    own places: int[];
+    count: int;
+    own seen: int[];
+    round: int;
+    own borders: int[];
+    width: int;
+}
+
+fn new_threads(size: int, width: int) -> *Threads
+    requires size >= 0 && width >= 0
+{
+    return new Threads {
+        places: make int[size], count: 0, seen: make int[size], round: 1,
+        borders: make int[size * width], width: width,
+    };
+}
+
+impl Threads {
+    fn clear(self) { self.count = 0; self.round += 1; }
+
+    fn enter(self, pc: int) -> bool {
+        if self.seen[pc] == self.round { return false; }
+        self.seen[pc] = self.round;
+        return true;
+    }
+
+    fn add(self, pc: int, borders: int[]) {
+        self.places[self.count] = pc;
+        self.count += 1;
+        for i in 0..self.width { self.borders[pc * self.width + i] = borders[i]; }
+    }
+
+    fn load(self, pc: int, borders: int[]) {
+        for i in 0..self.width { borders[i] = self.borders[pc * self.width + i]; }
+    }
+}
+
+// For tests: every border of the first match, or "none".
+fn borders_of(pattern: str, text: str) -> str {
+    match compile_regex(pattern) {
+        Err(message) => return message.clone(),
+        Ok(r) => return match r.find(text.bytes(), 0) {
+            None => "none",
+            Some(b) => f"{b}",
+        },
+    }
+}
+
+test "patterns" {
+    assert(borders_of("b+", "aabbbc") == "[2, 5]", "plus");
+    assert(borders_of("(a+)(b*)", "xaab") == "[1, 4, 1, 3, 3, 4]", "groups");
+    assert(borders_of("(x)|(y)", "y") == "[0, 1, -1, -1, 0, 1]", "a group without a part");
+    assert(borders_of("a|ab|abc", "abc") == "[0, 1]", "the first choice wins");
+    assert(borders_of("<.+?>", "<a><b>") == "[0, 3]", "shortest");
+    assert(borders_of("^\\d{2,3}$", "1234") == "none", "limits");
+    assert(borders_of("^\\d{2,3}$", "123") == "[0, 3]", "limits");
+    assert(borders_of("\\bcat\\b", "concat cat") == "[7, 10]", "word edges");
+    assert(borders_of("[^a-c\\d]+", "ab1xyz-9") == "[3, 7]", "sets");
+    assert(borders_of("", "abc") == "[0, 0]", "empty");
+    assert(borders_of("(a*)*b", "aaaac") == "none", "nothing explodes");
+    assert(borders_of("(a", "a") == "the group at 1 has no ')'", "errors");
+    assert(borders_of("a**", "aaa") == "[0, 3]", "a repeated repetition");
+}
+
+test "a hard pattern stays fast" {
+    let pattern = "a?".repeat(60) + "a".repeat(60);
+    assert(borders_of(pattern, "a".repeat(60)) == "[0, 60]", "60 choices");
+}

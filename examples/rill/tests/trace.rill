@@ -1,0 +1,8 @@
+// An error while the script runs, with the calls that led to it.
+fn third(items) { return items[2]; }
+struct Box { items: [int],
+    fn last(self) { return third(self.items); }
+}
+println("before");
+Box { items: [1, 2] }.last();
+println("never");

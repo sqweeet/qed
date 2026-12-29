@@ -31,6 +31,8 @@ mod evaluation;
 mod inline;
 #[path = "memory_audit/moves.rs"]
 mod moves;
+#[path = "memory_audit/own_fields.rs"]
+mod own_fields;
 #[path = "memory_audit/parts.rs"]
 mod parts;
 #[path = "memory_audit/payloads.rs"]

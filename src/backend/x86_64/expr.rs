@@ -97,7 +97,8 @@ impl Codegen {
                 if self.defined_syms.contains(&clean) {
                     self.ins(&format!("lea rax, [rip + {clean}]"));
                 } else {
-                    self.foreign(&format!("leaq {clean}(%rip), %rax"));
+                    // In a shared library the address is only known at run time.
+                    self.foreign(&format!("movq {clean}@GOTPCREL(%rip), %rax"));
                 }
             }
             TExprKind::CallIndirect { callee, args } => {

@@ -1,0 +1,91 @@
+// What the program declares. The REPL keeps one world for all its inputs.
+import std.strbuf { StrBuf, new_strbuf };
+import syntax.source { Pos, Problem };
+import check.types { Type, Signature };
+
+enum DeclKind { Variable, Parameter, Function, Struct }
+
+struct Decl {
+    own name: str;
+    pos: Pos;
+    kind: DeclKind;
+    // Globals live in the table of globals, others in a slot of their function.
+    global: bool;
+    slot: int;
+    // Used by an inner function: the slot holds a cell.
+    captured: bool;
+    own ty: Type;
+}
+
+struct StructInfo {
+    own name: str;
+    own fields: *Vec<str>;
+    own types: *Vec<Type>;
+    own methods: *Map<str, *Signature>;
+}
+
+struct World {
+    own decls: *Vec<*Decl>;
+    // The last declaration of every global name.
+    own globals: *Map<str, int>;
+    global_count: int;
+    own structs: *Vec<*StructInfo>;
+    own problems: *Vec<*Problem>;
+}
+
+fn new_world() -> *World {
+    return new World {
+        decls: new_vec(), globals: new_map(), global_count: 0,
+        structs: new_vec(), problems: new_vec(),
+    };
+}
+
+impl World {
+    fn declare(self, name: str, pos: Pos, kind: DeclKind, global: bool, slot: int) -> int {
+        self.decls.push(new Decl {
+            name: name, pos: pos, kind: kind, global: global, slot: slot, captured: false, ty: Type.Any,
+        });
+        return self.decls.len - 1;
+    }
+
+    fn declare_global(self, name: str, pos: Pos, kind: DeclKind) -> int {
+        let id = self.declare(name, pos, kind, true, self.global_count);
+        self.global_count += 1;
+        self.globals.insert(name.clone(), id);
+        return id;
+    }
+
+    fn struct_named(self, name: str) -> int {
+        for i in self.structs.len - 1..=0 step -1 {
+            if self.structs[i].name == name { return i; }
+        }
+        return -1;
+    }
+
+    fn show(self, ty: Type) -> str {
+        return match ty {
+            Type.Any => "any",
+            Type.Nil => "nil",
+            Type.Bool => "bool",
+            Type.Int => "int",
+            Type.Float => "float",
+            Type.Str => "str",
+            Type.Regex => "regex",
+            Type.Range => "range",
+            Type.List(e) => f"[{self.show(e.ty)}]",
+            Type.Map(e) => f"[str: {self.show(e.ty)}]",
+            Type.Struct(id) => self.structs[id].name.clone(),
+            Type.Fn(s) => {
+                let out = new_strbuf();
+                out.append("fn(");
+                for i, param in s.params {
+                    if i > 0 { out.append(", "); }
+                    out.append(self.show(param));
+                }
+                out.append(") -> ");
+                out.append(self.show(s.result));
+                out.finish()
+            }
+        };
+    }
+}

@@ -1,0 +1,39 @@
+// Builds the bytes of a text. Texts of the machine may hold any byte.
+
+struct Buffer { own data: u8[]; len: int; }
+
+fn new_buffer() -> *Buffer { return new Buffer { data: make u8[32], len: 0 }; }
+
+impl Buffer {
+    fn reserve(self, more: int) {
+        if self.len + more <= self.data.len { return; }
+        let size = self.data.len * 2;
+        while size < self.len + more { size *= 2; }
+        let grown = make u8[size];
+        for i in 0..self.len { grown[i] = self.data[i]; }
+        self.data = grown;
+    }
+
+    fn add(self, b: u8) {
+        self.reserve(1);
+        self.data[self.len] = b;
+        self.len += 1;
+    }
+
+    fn add_part(self, bytes: u8[], from: int, to: int) {
+        if to <= from { return; }
+        self.reserve(to - from);
+        for i in from..to { self.data[self.len + i - from] = bytes[i]; }
+        self.len += to - from;
+    }
+
+    fn add_all(self, bytes: u8[]) { self.add_part(bytes, 0, bytes.len); }
+
+    fn add_text(self, s: str) { self.add_all(s.bytes()); }
+
+    fn finish(self) -> u8[] {
+        let out = make u8[self.len];
+        for i in 0..self.len { out[i] = self.data[i]; }
+        return out;
+    }
+}

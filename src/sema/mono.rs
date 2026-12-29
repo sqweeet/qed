@@ -1022,8 +1022,9 @@ impl Monomorphizer {
             ExprKind::Value(stmt) => self.rewrite_stmt(cur_mod, stmt, new_structs, new_impls, new_fns),
             ExprKind::Function(function) => {
                 // The name of the function around it tells the copies in the
-                // instances of a generic function apart.
-                let name = format!("{FN_VALUE}{}_{}_{}", span.line, span.start, self.function);
+                // instances of a generic function apart. That of a `test` block
+                // has a space, which no assembler takes.
+                let name = format!("{FN_VALUE}{}_{}_{}", span.line, span.start, self.function.replace(' ', "_"));
                 function.name.clone_from(&name);
                 new_fns.push((cur_mod, (**function).clone()));
                 expr.kind = ExprKind::Var(name);

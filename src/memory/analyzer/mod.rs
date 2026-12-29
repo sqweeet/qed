@@ -47,9 +47,9 @@ use super::build::{null, store, Slots};
 use super::drops::DropGlue;
 use super::state::State;
 use super::release::Release;
-use super::summary::{IndirectCalls, Summary};
-use super::types::{add_types, TyId, Types};
-use super::value::{Cause, Dead, Loan, Reach, Root, Val};
+use super::summary::{IndirectCalls, Part, Summary};
+use super::types::Types;
+use super::value::{may_match, Cause, Dead, Loan, Reach, Root, Val};
 use super::walk::each_expr;
 
 /// Facts shared by all functions of the program.
@@ -295,23 +295,31 @@ impl<'a> Analyzer<'a> {
         super::build::store(slot, null(ty, span))
     }
 
-    /// Loops over a changed `Vec` must not go on.
-    fn end_iterations(&mut self, object: &Val, buffers: &[TyId], span: Span) {
-        if buffers.is_empty() {
-            return;
-        }
-        for loan in &object.loans {
+    /// Loops over a changed container must not go on. `buffers` are parts of the
+    /// object, or lie behind its plain pointers if `via` is set: those may lead
+    /// to every other part of its owner as well.
+    fn end_iterations(&mut self, object: &Val, buffers: &BTreeSet<Part>, via: bool, span: Span) {
+        for (loan, (field, ty)) in object.loans.iter().flat_map(|l| buffers.iter().map(move |b| (l, *b))) {
+            let tied = loan.reach.is_tied();
+            let field = if loan.reach == Reach::Whole { field } else { loan.field };
             if let Root::Param(index) = loan.root {
-                add_types(&mut self.summary.params[index].changes, buffers);
+                let effect = &mut self.summary.params[index];
+                if tied && !via {
+                    effect.changes.insert((field, ty));
+                } else {
+                    effect.changes_via.insert(ty);
+                }
             }
-            if !loan.reach.is_tied() {
+            if !tied {
                 continue;
             }
+            // What two fields own is never the same.
+            let field = field.filter(|_| !via);
+            let hit = |l: &Loan| {
+                l.root == loan.root && l.reach == Reach::Cells && l.ty == ty && may_match(l.field, field)
+            };
             for slot in 0..self.func.slot_types.len() {
                 let val = self.state.slot(slot);
-                let hit = |l: &Loan| {
-                    l.root == loan.root && l.reach == Reach::Cells && buffers.contains(&l.ty)
-                };
                 if self.slots.names[slot] == "__for_data" && val.dead.is_none() && val.loans.iter().any(hit) {
                     let owner = self.root_name(loan.root);
                     self.state.slot_mut(slot).dead =
