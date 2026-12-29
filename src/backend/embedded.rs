@@ -8,6 +8,14 @@ pub(super) struct Unit {
     pub source: &'static str,
 }
 
+/// Numbers as text for std/fmt.
+const FMT: &str = concat!(
+    "#define __USE_MINGW_ANSI_STDIO 1\n",
+    "typedef unsigned long long u64;\n",
+    include_str!("runtime/float.h"),
+    include_str!("fmt_adapter.c"),
+);
+
 /// Formats text for print and f-strings, whatever the backend.
 pub const RUNTIME: &str = concat!(
     "/* QED runtime: text output. */\n",
@@ -27,7 +35,7 @@ pub(super) fn units(modules: NativeModules, runtime: bool) -> Vec<Unit> {
         (modules.fs, "fs", include_str!("fs_adapter.c")),
         (modules.time, "time", include_str!("time_adapter.c")),
         (modules.random, "random", include_str!("random_adapter.c")),
-        (modules.fmt, "fmt", include_str!("fmt_adapter.c")),
+        (modules.fmt, "fmt", FMT),
         (modules.os, "os", include_str!("os_adapter.c")),
     ]
     .into_iter()
