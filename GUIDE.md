@@ -320,6 +320,18 @@ impl HttpCode {
 let name = find_name(id).unwrap_or("nobody"); // Option and Result
 ```
 
+An enum with memory inside (`str`, slices, pointers) is stored in an `own` field. This is how trees are written; long ones are freed without recursion:
+
+```qed
+enum Expr { Num(int), Var(str), Add(*Pair) }
+struct Pair { own a: Expr; own b: Expr; }
+struct User { own name: Option<str>; age: int; }
+
+fn sum(own a: Expr, own b: Expr) -> Expr { return Expr.Add(new Pair { a: a, b: b }); }
+```
+
+`user.name.get_or("?")` reads the field, `pair.a = simplify(pair.a)` hands the value to a function with an `own` parameter and stores the result, `move pair.a` takes it out.
+
 ### Compile-Time Generics (Monomorphized)
 
 ```qed
@@ -398,7 +410,7 @@ fn work() -> int {
       keep = move tmp; // old `keep` freed; `tmp` moved out safely
   }
   ```
-- **`move a.b`:** takes the value out of an `own` field and leaves `null` there (an empty slice for `T[]`). A plain field gives `E0321`: it has no ownership to give away.
+- **`move a.b`:** takes the value out of an `own` field and leaves `null` there (an empty slice for `T[]`). An enum field gets its first variant without a payload, such as `None`, or else its first variant with a number, set to zero; if every variant holds memory, the move is an error. A plain field gives `E0321`: it has no ownership to give away.
 - **Returning an owned local:** `return buf;` automatically moves ownership to the caller (no drop inside the returning function).
 - **Temporaries and unused results** are freed too: the operands of `a + b` and `f"..."`, the result of a call that nobody stores, an argument built inside a call.
 - **Order:** operands, arguments and elements are evaluated from left to right. An argument that a later argument of the same call releases is an error (`E0406`).
@@ -720,8 +732,8 @@ fn ascending(a: ptr, b: ptr) -> int {
 | Module | Exact Signatures & Constants |
 | :--- | :--- |
 | **`std/math`** | Constants `PI`, `TAU`, `E`, `SQRT2`, `MAX_INT`, `MIN_INT`, `MAX_FLOAT`. From libm: `sqrt`, `cbrt`, `hypot(x, y)`, `pow(x, y)`, `exp`, `exp2`, `expm1`, `log`, `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `fabs`, `floor`, `ceil`, `trunc`, `round`, `fmod(x, y)`, `copysign(x, sign)`. Floats: `min_f`, `max_f`, `clamp_f(x, lo, hi)`, `sign_f`, `lerp(a, b, t)`, `is_nan`, `is_inf`, `is_finite`, `radians`, `degrees`. Integers: `abs_i`, `min_i`, `max_i`, `clamp_i(x, lo, hi)`, `sign_i`, `floor_div(a, b)` and `floor_mod(a, b)` *(round down, `b > 0`)*, `sqrt_i(n)`, `gcd(a, b)`, `lcm(a, b)`, `pow_i(base, exponent)`. `lcm` and `pow_i` stop the program on overflow. |
-| **`std/option`** | `enum Option<T> { None, Some(T) }` with `is_some()`, `is_none()` and `unwrap_or(own fallback)` *(gives the payload away)* |
-| **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` with `is_ok()`, `is_err()` and `unwrap_or(own fallback)` |
+| **`std/option`** | `enum Option<T> { None, Some(T) }` with `is_some()`, `is_none()`, `get_or(fallback)` *(reads the payload)* and `unwrap_or(own fallback)` *(gives it away)* |
+| **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` with `is_ok()`, `is_err()`, `get_or(fallback)` and `unwrap_or(own fallback)` |
 | **`std/bytes`** | [Binary data](#binary-data) on `u8[]` with `from_str`, `to_str`, `from_hex`, `to_hex`, `slice`, `concat`, `equals`, `read_file` and `write_file`. |
 | **`std/map`** | [Hash maps](#hash-maps) `Map<K, V>` in insertion order: `new_map<K, V>()`, `map_with_capacity<K, V>(n)`, `insert`, `get`, `get_or`, `at`, `contains`, `remove`, `remove_at`, `find`, `entry`, `first`, `next`, `key_at`, `value_at`, `set_at`, `len`, `is_empty`, `clear`, and `add<K>`, `keys<K, V>`, `values<K, V>`. |
 | **`std/set`** | `Set<T>` in insertion order, backed by `Map<T, bool>`: `new_set<T>()`, `set_with_capacity<T>(n)`, `insert(own k) -> bool`, `contains(k)`, `remove(k) -> bool`, `len`, `is_empty()`, `clear()`, `first()`, `next(i)`, `item_at(i)`, `remove_at(i)` *(borrowed)*, `items<T>(s) -> *Vec<T>` *(copies)*. |

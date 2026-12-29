@@ -57,8 +57,8 @@ import std.strbuf { StrBuf, new_strbuf }; // linear text building: strbuf_with_c
 import std.sort as sort;                // sort<T>(T[]) for int/float/u8 (radix; NaN last), sort_by<T>(items, fn(a:T,b:T)->int) stable, reverse<T>, is_sorted<T>, min<T>/max<T> [require len>0]
 // sort.lower_bound<T>(sorted,x)->int, binary_search<T>(sorted,x)->int (-1 if absent); for a Vec: sort_vec<T>, sort_vec_by<T>, sort_strings(*Vec<str>), lower_bound_vec<T>, binary_search_vec<T>, min_vec<T>, max_vec<T>. Struct elements need *T: value structs do not fit function values
 import std.fmt as fmt;                  // number(float)->str (shortest text that reads back), fixed(x,decimals), hex(n), binary(n), thousands(n), zero_pad(n,width), pad_left(s,width,fill_byte), pad_right (width in characters)
-import std/option { Option };           // enum Option<T> { None, Some(T) }: is_some(), is_none(), unwrap_or(own fallback) (takes the payload)
-import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }: is_ok(), is_err(), unwrap_or(own fallback)
+import std/option { Option };           // enum Option<T> { None, Some(T) }: is_some(), is_none(), get_or(fallback) (reads), unwrap_or(own fallback) (takes the payload)
+import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }: is_ok(), is_err(), get_or(fallback), unwrap_or(own fallback)
 import std/map { Map, new_map };        // hash map in insertion order, keys int/u8/bool/str/plain enum: new_map<K,V>(), map_with_capacity<K,V>(n), len, insert(own k, own v)->bool (true if new), get(k)->Option<V>, get_or(k, fallback), at(k) (borrowed, k must exist), contains(k), remove(k)->bool, is_empty(), clear()
 // for (let i = m.first(); i >= 0; i = m.next(i)) { m.key_at(i); m.value_at(i); m.set_at(i, own v); }  m.find(k)->int position or -1, m.entry(k, own v)->int position, added if missing, m.remove_at(i)
 // map.add<K>(m, k, delta) counts into Map<K,int>; map.keys<K,V>(m), map.values<K,V>(m) -> *Vec of copies. get and get_or copy numbers, plain structs and str; *T, T[] and enums holding them or str are borrowed until the map changes, and map.values is E0406 for them
@@ -127,7 +127,7 @@ let nums = [10, 20, 30];       // int[], nums.len == 3 — auto-freed on scope e
 let buf = make float[16];      // zeroed float[], buf.ptr is *float for C FFI — auto-freed!
 let raw = new u8[64];          // raw *u8 (1-byte elements, calloc) — auto-freed!
 let moved = move nums;         // transfers ownership (using `nums` after move is E0406!)
-let node = move list.head;     // takes the value of an `own` field and leaves null there
+let node = move list.head;     // takes the value of an `own` field and leaves null there (an enum field: its empty variant)
 ```
 - **Zero-GC Lexical Ownership (RAII):** heap values (`T[]`, `new T[n]`, `new Struct`) are automatically freed on every scope exit, early `return`, `break`, and `continue` (no manual `free()` needed; manual `free()` is still supported and statically checked!).
 - **Borrow by default, `own` to consume:** function params borrow by default; mark `fn take(own x: int[])` to transfer ownership.
@@ -159,6 +159,7 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 - `fn main()` / `fn main() -> int` / `fn main(argc: int, argv: *str) -> int`
 - `struct Vec2 { x: float; y: float; }` → `let v = new Vec2 { x: 1.0, y: 2.0 }; v.x = 3.0; free(v);`
 - A call statement that ignores a `Result` is `E0325`: use `?`, `match`, or `let _ = f();`.
+- An enum with a `str`, slice or pointer payload is stored in an `own` field: `struct User { own name: Option<str>; }`, `enum Expr { Num(int), Add(*Pair) } struct Pair { own a: Expr; own b: Expr; }`.
 - Default arguments: `fn serve(host: str = "localhost", port: int = 8080)`; only for the last parameters, constants only (`E0320`), not in `extern fn`.
 - `extern fn sqrt(x: float) -> float;` / `extern "c_sym" fn name(a: ptr) -> i32;`
 - C variadics need `...`: `extern fn snprintf(buf: ptr, n: int, fmt: str, ...) -> i32;` (integers pass as 64 bits, use `%lld`; no slices or structs; a known C variadic without `...` is `E0323`).

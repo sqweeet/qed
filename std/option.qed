@@ -14,7 +14,12 @@ impl<T> Option<T> {
         return !self.is_some();
     }
 
-    // The payload, or `fallback` for None. Both are given away.
+    // The payload, or `fallback` for None. The option keeps its payload.
+    fn get_or(self, fallback: T) -> T {
+        return match self { Option.Some(x) => x, Option.None => fallback };
+    }
+
+    // The same, but both are given away.
     fn unwrap_or(own self, own fallback: T) -> T {
         match move self {
             Option.Some(x) => { return x; }

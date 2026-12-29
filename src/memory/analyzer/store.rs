@@ -80,7 +80,7 @@ impl Analyzer<'_> {
         let old = self.spill(field(target.clone(), offset, ty.clone()), out);
         let old_slot = direct_local(&old).expect("a temporary");
         let drop = self.drop_code(old_slot);
-        if matches!(new.kind, TExprKind::NullLit) {
+        if matches!(new.kind, TExprKind::NullLit) || types.is_data_enum(ty) {
             out.extend(drop);
         } else {
             // Raw pointers may be stored back where they came from.

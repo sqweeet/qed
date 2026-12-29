@@ -51,6 +51,20 @@ pub(super) fn empty_slice(elem: &Type, span: Span) -> TExpr {
     TExpr { kind, ty: Type::Slice(Box::new(elem.clone())), span }
 }
 
+/// An enum value with this tag, its payload is zero.
+pub(super) fn variant(ty: &Type, bytes: usize, tag: i64, payload: Option<Type>, span: Span) -> TExpr {
+    let Type::Enum(key, _) = ty else { unreachable!("called for an enum") };
+    let zero = |ty: &Type| match ty {
+        Type::Bool => TExpr { kind: TExprKind::BoolLit(false), ty: Type::Bool, span },
+        Type::Float => TExpr { kind: TExprKind::FloatLit(0.0), ty: Type::Float, span },
+        _ => TExpr { ty: ty.clone(), ..int(0, span) },
+    };
+    let payload = payload.map(|ty| (8, ty.clone(), zero(&ty)));
+    let field_inits = std::iter::once((0, Type::Int, int(tag, span))).chain(payload).collect();
+    let kind = TExprKind::NewStruct { struct_key: key.clone(), size_bytes: bytes, field_inits, arena_slot: None };
+    TExpr { kind, ty: ty.clone(), span }
+}
+
 pub(super) fn field(base: TExpr, offset: usize, ty: Type) -> TExpr {
     let span = base.span;
     TExpr {

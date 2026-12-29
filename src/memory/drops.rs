@@ -8,6 +8,7 @@ use crate::sema::ir::{TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::build::*;
+use super::links::{links, Link};
 use super::types::{DropKind, Types};
 
 pub(super) struct DropGlue {
@@ -184,16 +185,16 @@ impl DropGlue {
         let layout = &types.layouts[key];
         let ty = slots.types[object].clone();
         let load = local(object, ty.clone(), Span::dummy());
-        let (links, others): (Vec<_>, Vec<_>) =
-            layout.owned_fields.iter().partition(|(_, field)| *field == ty);
+        let (link, last, children) = links(types, &layout.owned_fields, &ty);
+        let is_link = |at: &usize| last == Some(*at) || children.contains(at);
 
         let mut release = self.drop_elements(types, slots, object, key);
-        for (offset, field_ty) in others {
+        for (offset, field_ty) in layout.owned_fields.iter().filter(|(at, _)| !is_link(at)) {
             let part = slots.add("__field", field_ty.clone());
             release.push(store(part, field(load.clone(), *offset, field_ty.clone())));
             release.extend(self.drop_slot(types, slots, part));
         }
-        let Some(((last, _), children)) = links.split_last() else {
+        let (Some(link), Some(last)) = (link, last) else {
             release.push(self.free(object, Some(layout.size_bytes)));
             return vec![when(not_null(load), release, None)];
         };
@@ -202,22 +203,59 @@ impl DropGlue {
         // million nodes would overflow the stack. A child in any other link is
         // rotated above its parent, so every node ends up on the `last` chain.
         let next = slots.add("__next", ty.clone());
-        release.insert(0, store(next, field(load.clone(), *last, ty.clone())));
-        release.push(self.free(object, Some(layout.size_bytes)));
-        release.push(store(object, local(next, ty.clone(), Span::dummy())));
-        for (offset, _) in children.iter().rev() {
-            let child = local(next, ty.clone(), Span::dummy());
-            let rotate = vec![
-                store_field(load.clone(), *offset, field(child.clone(), *last, ty.clone())),
-                store_field(child.clone(), *last, load.clone()),
-                store(object, child.clone()),
-            ];
-            release = vec![
-                store(next, field(load.clone(), *offset, ty.clone())),
-                when(not_null(child), rotate, Some(release)),
-            ];
+        let child = local(next, ty.clone(), Span::dummy());
+        let mut first = self.drop_leaves(types, slots, &load, (&link, &children, last), next);
+        first.append(&mut release);
+        first.push(self.free(object, Some(layout.size_bytes)));
+        first.push(store(object, child.clone()));
+        let mut release = first;
+        for offset in children.iter().rev() {
+            let mut rotate = Vec::new();
+            let below = field(child.clone(), last, link.ty.clone());
+            if link.tags.is_empty() {
+                rotate.push(store_field(load.clone(), *offset, below));
+                rotate.push(store_field(child.clone(), last, load.clone()));
+            } else {
+                let tag = slots.add("__tag", Type::Int);
+                rotate.push(store(tag, field(load.clone(), *offset, Type::Int)));
+                rotate.push(store_field(load.clone(), *offset, below));
+                rotate.push(store_field(child.clone(), last, slots.load(tag, Span::dummy())));
+                rotate.push(store_field(child.clone(), last + 8, load.clone()));
+            }
+            rotate.push(store(object, child.clone()));
+            let mut step = link.find(&load, *offset, next, &ty);
+            step.push(when(not_null(child.clone()), rotate, Some(release)));
+            release = step;
         }
         vec![repeat(not_null(load), release)]
+    }
+
+    /// Finds the next node of the chain. Enum links that lead to no node may
+    /// hold something else, which is released here.
+    fn drop_leaves(
+        &mut self,
+        types: &Types,
+        slots: &mut Slots,
+        object: &TExpr,
+        (link, children, last): (&Link, &[usize], usize),
+        next: usize,
+    ) -> Vec<TStmt> {
+        let mut out = Vec::new();
+        if !link.tags.is_empty() {
+            for offset in children {
+                let part = slots.add("__leaf", link.ty.clone());
+                out.push(store(part, field(object.clone(), *offset, link.ty.clone())));
+                out.extend(self.drop_slot(types, slots, part));
+            }
+        }
+        out.extend(link.find(object, last, next, &object.ty));
+        if !link.tags.is_empty() {
+            let part = slots.add("__leaf", link.ty.clone());
+            let mut leaf = vec![store(part, field(object.clone(), last, link.ty.clone()))];
+            leaf.extend(self.drop_slot(types, slots, part));
+            out.push(when(is_null(slots.load(next, Span::dummy())), leaf, None));
+        }
+        out
     }
 
     /// Elements owned by a standard container: `0..len` of a `Vec`, the

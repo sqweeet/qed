@@ -148,12 +148,12 @@ impl Pending<'_> {
         }
         for (name, ty, owned, span) in &self.fields {
             if let Some(child) = inline_key(ty).and_then(|k| layouts.get(&k)) {
-                if child.is_data_enum && !child.is_copyable {
+                if child.is_data_enum && !child.is_copyable && !*owned {
                     return Err(CompileError::with_span(
                         "E0301", &self.module.display_name, &self.module.source, *span,
-                        format!("field '{}.{name}' cannot store enum '{}' with an owning payload",
+                        format!("field '{}.{name}' of type '{}' holds memory, so the object has to own it",
                             self.name, child.display_name),
-                    ).with_hint("keep the enum in a local variable and match it before storing its contents"));
+                    ).with_hint(format!("write `own {name}: ...;`")));
                 }
                 result.is_copyable &= child.is_copyable;
             }

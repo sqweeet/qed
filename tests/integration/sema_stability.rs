@@ -88,19 +88,21 @@ fn main() {}
 }
 
 #[test]
-fn struct_fields_reject_direct_and_nested_enums_requiring_drop() {
+fn struct_fields_must_own_direct_and_nested_enums_requiring_drop() {
     let dir = TestDir(temp_test_dir("sema_owned_payload"));
     let path = dir.0.join("main.qed");
-    for field in ["v: Opt<str>", "own v: Opt<*int>", "v: Opt<Opt<int[]> >"] {
+    for field in ["v: Opt<str>", "v: Opt<*int>", "v: Opt<Opt<int[]> >"] {
         let source = format!(
             "enum Opt<T> {{ None, Some(T) }}\nstruct Holder {{\n    {field}\n}}\nfn main() {{}}"
         );
-        fs::write(&path, source).unwrap();
+        fs::write(&path, &source).unwrap();
         let err = qed::verify_file(&path, VerifyMode::Strict, true).unwrap_err();
         assert_eq!(err.code, "E0301", "{err}");
-        assert!(err.message.contains("owning payload"), "{err}");
+        assert!(err.message.contains("holds memory"), "{err}");
         assert_eq!(err.span.unwrap().line, 3);
-        assert!(err.hint.unwrap().contains("match"));
+        assert_eq!(err.hint.as_deref(), Some("write `own v: ...;`"));
+        fs::write(&path, source.replace("    v:", "    own v:")).unwrap();
+        qed::verify_file(&path, VerifyMode::Strict, true).unwrap();
     }
 }
 

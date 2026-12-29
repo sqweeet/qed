@@ -3,6 +3,7 @@
 
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind};
+use crate::syntax::ast::Type;
 
 use super::super::value::{Cause, Dead, Gone, Loan, Reach, Root, Val};
 use super::super::walk::direct_local;
@@ -277,7 +278,11 @@ impl Analyzer<'_> {
         let name = self.place_name(source);
         let hint = match (name, loan.root) {
             (Some(name), _) if self.is_owned_field(source) => {
-                format!("write `move {name}` to take the value and leave null there")
+                let left = match self.ctx.types.empty_variant(&source.ty) {
+                    Some(_) => "its empty variant",
+                    None => "null",
+                };
+                format!("write `move {name}` to take the value and leave {left} there")
             }
             (Some(name), Root::Param(index)) if direct_local(source).is_some() => {
                 format!("declare the parameter as `own {name}`, so the caller gives '{}' away", self.func.params[index].0)
@@ -288,6 +293,16 @@ impl Analyzer<'_> {
             _ => "take the value out of its owner first, or make a copy".to_string(),
         };
         self.error("E0406", span, format!("{place} is borrowed from {owner} and cannot be given to {target}"), hint)
+    }
+
+    pub(super) fn no_empty_variant_error(&self, source: &TExpr, ty: &Type, span: Span) -> CompileError {
+        let place = self.quoted_place(source);
+        self.error(
+            "E0406",
+            span,
+            format!("{place} cannot be moved out: every variant of '{ty}' holds memory, so nothing could stay there"),
+            format!("add a variant without a payload to '{ty}'"),
+        )
     }
 
     pub(super) fn value_take_error(&self, source: &TExpr, callee: &str) -> CompileError {

@@ -14,7 +14,12 @@ impl<T, E> Result<T, E> {
         return !self.is_ok();
     }
 
-    // The payload of Ok, or `fallback` for an error. Both are given away.
+    // The payload of Ok, or `fallback` for an error. The result keeps its payload.
+    fn get_or(self, fallback: T) -> T {
+        return match self { Result.Ok(x) => x, Result.Err(_) => fallback };
+    }
+
+    // The same, but both are given away.
     fn unwrap_or(own self, own fallback: T) -> T {
         match move self {
             Result.Ok(x) => { return x; }

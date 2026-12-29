@@ -4,7 +4,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
-use super::super::build::{empty_slice, field, not_null, null, store, store_field, when};
+use super::super::build::{empty_slice, field, not_null, null, store, store_field, variant, when};
 use super::super::state::Except;
 use super::super::value::{Cause, Gone, Loan, Owns, Reach, Root, Val};
 use super::super::walk::{direct_field, direct_local};
@@ -194,8 +194,8 @@ impl Analyzer<'_> {
         Ok(())
     }
 
-    /// `move a.b`: takes the value out of an owned field and leaves null, or
-    /// an empty slice, because slices are never null.
+    /// `move a.b`: takes the value out of an owned field and leaves null, an
+    /// empty slice, because slices are never null, or the empty variant.
     pub(super) fn take_field(
         &mut self,
         source: &TExpr,
@@ -218,6 +218,12 @@ impl Analyzer<'_> {
         replace_inside_casts(&mut expr, &taken);
         let nothing = match &field_ty {
             Type::Slice(elem) => empty_slice(elem, span),
+            Type::Enum(..) => {
+                let Some((tag, payload)) = self.ctx.types.empty_variant(&field_ty) else {
+                    return Err(self.no_empty_variant_error(source, &field_ty, span));
+                };
+                variant(&field_ty, field_ty.size_bytes_with(self.ctx.types.layouts), tag, payload, span)
+            }
             _ => null(field_ty.clone(), span),
         };
         out.push(store_field(object, offset, nothing));

@@ -413,6 +413,13 @@ impl<'a> FnChecker<'a> {
             .map(|name| (name, variant.clone(), args, expr.span)))
     }
 
+    /// A data enum of this module or an imported one, by its written name.
+    fn enum_in_scope(&self, name: &str) -> Option<&EnumDef> {
+        let imported = self.module.imported_symbols.get(name).map(|(module, _)| *module);
+        let find = |module| self.enums.get(&(module, name.to_string())).filter(|def| def.is_data);
+        find(self.module.id).or_else(|| find(imported?))
+    }
+
     fn build_data_enum_ctor(
         &mut self,
         edef: &EnumDef,
@@ -1326,6 +1333,11 @@ impl<'a> FnChecker<'a> {
                 && self.find_data_enum_by_display(ident).is_some()
                 && !self.module.imports.contains_key(ident)
             {
+                // An enum without type parameters needs no context.
+                if let (Some(def), [payload]) = (self.enum_in_scope(ident).cloned(), args) {
+                    let ty = Type::Enum(def.canonical_key.clone(), def.display_name.clone());
+                    return self.build_data_enum_ctor(&def, ty, name, Some(payload), span);
+                }
                 return Err(self
                     .err(
                         "E0301",
