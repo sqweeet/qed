@@ -51,6 +51,7 @@ fn push(b: *Box, i: int) { let n = mk(i); n.next = move b.node; b.node = n; }
 fn pop(b: *Box) -> int { if b.node == null { return -1; } let n = move b.node; b.node = move n.next; return n.val; }
 fn eat(own n: *Node) -> int { if n == null { return 0; } return n.val; }
 fn relabel(n: *Node, s: str) { if n != null { n.name = s; } }
+fn tagged(n: *Node, s: str) { if n != null { n.tag = s; } }
 fn linked(n: *Node, p: *Node) { if n != null { n.peer = p; } }
 fn peer(n: *Node) -> *Node { if n == null { return null; } return n.peer; }
 fn adopt(a: *Node, b: *Node) { if a != null && b != null { a.next = b.peer; } }
@@ -309,7 +310,7 @@ class Program:
             '*Vec<*Node>': [f'{name}.push({node()});', f'{name}.push({node()});', f'if {name}.len > 0 {{ {name}.set(0, {node()}); }}',
                             f'if {name}.len > 0 {{ show({name}.get(0)); }}', f'if {name}.len > 0 {{ {name}.pop(); }}', f'{name}.clear();',
                             f'if {name}.len > 0 {{ eat({name}.pop()); }}', f'for n in {name} {{ show(n); }}',
-                            f'point({name});', f'calm({name});', f'for n in {name} {{ n.peer = {name}.get(0); n.tag = {text()}; }}',
+                            f'point({name});', f'calm({name});', f'for n in {name} {{ n.peer = {name}.get(0); tagged(n, {text()}); }}',
                             f'for n in {name} {{ n.peer = null; if n.val > {i} {{ n.tag = ""; }} }}', f'for n in {name} {{ n.tag = ""; n.peer = null; }}']
                            + ([f'shift({row}, {name});'] * 3 if row != name else []) + ([f'halve({curs}, {name});'] * 2 if curs else []),
             '*Box': [f'push({name}, {i});', f'println(pop({name}));', f'show({name}.node);', f'{name}.node = {node()};',
@@ -322,7 +323,7 @@ class Program:
             'View': [f'use({name});', f'println({name}.s);', f'{name} = {self.value(ty, scope, 1)};', f'show({name}.n);'],
             '*Cur': [f'{name}.tell();', f'{name}.tell();', f'{name}.seek({i});', f'{name}.mark();', f'{name}.aim({text()}, {lent or "null"});',
                      f'{name}.wipe();', f'{name}.reset();', f'{name}.over();', f'{name}.first = {node()};', f'{name}.at = {name}.first;',
-                     f'{name}.extend({i});', f'{name}.extend({i});', f'{name}.chain();', f'if {name}.at != null {{ {name}.at.peer = {name}.first; {name}.at.tag = {text()}; }}',
+                     f'{name}.extend({i});', f'{name}.extend({i});', f'{name}.chain();', f'if {name}.at != null {{ {name}.at.peer = {name}.first; tagged({name}.at, {text()}); }}',
                      f'{name}.say({text()});', f'{name}.look({text()});', f'{name}.face({lent or "null"});', f'{name}.word = "lit";', f'{name} = {self.value(ty, scope, 1)};',
                      f'if {name}.first != null {{ {name}.first.name = {text()}; }}', f'{name}.all.push({node()});', f'{name}.alone();',
                      f'refit({name}, {i});', f'show(strip({name}));', f'{name}.pin({text()}, {lent or "null"});', f'{name}.unpin();',
@@ -333,9 +334,9 @@ class Program:
                            f'if {name}.len > 0 {{ let c = {name}.pop(); c.seek(0); c.tell(); }}', f'{name}.push(marked({i}));', f'{name}.push(marked({i}));',
                            f'patch({name}, {i});', f'graft({name});', f'sift({name}, {i});', f'show(pull({name}));',
                            f'for c in {name} {{ refit(c, {i}); c.tell(); }}', f'for c in {name} {{ c.at = c.first; c.tell(); }}',
-                           f'for c in {name} {{ c.pane.at = c.first; c.pane.word = c.word; c.read(); }}', f'for c in {name} {{ c.unpin(); }}', f'for c in {name} {{ c.at = null; c.word = {text()}; }}',
+                           f'for c in {name} {{ c.pane.at = c.first; c.pane.word = c.word; c.read(); }}', f'for c in {name} {{ c.unpin(); }}', f'for c in {name} {{ c.at = null; c.say({text()}); }}',
                            f'for c in {name} {{ c.reset(); }}', f'for c in {name} {{ c.extend({i}); c.chain(); }}', f'for c in {name} {{ c.at = {name}.get(0).first; }}',
-                           f'for c in {name} {{ println(c.pane.word, c.pane.hint); c.pane.word = {text()}; c.read(); c.pane.word = ""; }}',
+                           f'for c in {name} {{ println(c.pane.word, c.pane.hint); c.pin({text()}, c.first); c.read(); c.pane.word = ""; }}',
                            f'if {name}.len > 0 {{ let c = {name}.pop(); c.tell(); show(c.first); }}'],
             '*Vec<*Vec<str>>': [f'{name}.push({self.value("*Vec<str>", scope, 1)});', f'if {name}.len > 0 {{ {name}.get(0).push({text()}); }}',
                                 f'{name}.clear();', f'for row in {name} {{ for cell in row {{ print(cell, ""); }} }}'],

@@ -116,6 +116,15 @@ impl Analyzer<'_> {
         true
     }
 
+    pub(super) fn whole_param(&self, source: &TExpr, val: &Val) -> Option<usize> {
+        let slot = direct_local(source)?;
+        let index = self.func.params.iter().position(|p| p.1 == slot)?;
+        val.loans
+            .iter()
+            .any(|l| l.root == Root::Param(index) && l.reach == Reach::Whole)
+            .then_some(index)
+    }
+
     /// Moves a local out and leaves null behind, so later drops do nothing.
     /// `expr` is the load of the slot, perhaps inside casts.
     pub(super) fn move_local(

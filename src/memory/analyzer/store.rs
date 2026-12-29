@@ -165,7 +165,11 @@ impl Analyzer<'_> {
         if !res.val.is_owned() {
             return Ok(res);
         }
-        if arena_depth.is_some_and(|arena| holder.owning || self.scopes.len() <= arena + 1) {
+        let is_inner = arena_depth.is_some_and(|arena| self.scopes.len() > arena + 1);
+        if let (Some(arena), true, Type::Str) = (holder.arena, is_inner, &res.expr.ty) {
+            return Ok(self.copy_to_arena(arena, res, out));
+        }
+        if arena_depth.is_some() && (holder.owning || !is_inner) {
             return Ok(self.keep_temp(res, out));
         }
         let val = Val { owns: Owns::No, text: false, raw: true, id: self.fresh_id(), ..res.val };
@@ -336,14 +340,5 @@ impl Analyzer<'_> {
             Root::Slot(slot) if self.is_arena(l.root) => Some(slot),
             _ => None,
         })
-    }
-
-    fn whole_param(&self, source: &TExpr, val: &Val) -> Option<usize> {
-        let slot = direct_local(source)?;
-        let index = self.func.params.iter().position(|p| p.1 == slot)?;
-        val.loans
-            .iter()
-            .any(|l| l.root == Root::Param(index) && l.reach == Reach::Whole)
-            .then_some(index)
     }
 }

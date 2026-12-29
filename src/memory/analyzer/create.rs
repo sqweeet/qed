@@ -4,6 +4,7 @@ use crate::diagnostics::CompileError;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
+use super::super::build::{not_null, null, store, when};
 use super::super::types::ANY;
 use super::super::value::{Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::super::walk::direct_local;
@@ -32,6 +33,17 @@ impl Analyzer<'_> {
             }
             None => Val { id, known: true, ..Val::owned() },
         }
+    }
+
+    /// A copy of a string that this block frees before the arena ends.
+    pub(super) fn copy_to_arena(&mut self, arena: usize, text: Res, out: &mut Vec<TStmt>) -> Res {
+        let text = self.keep_temp(text, out).expr;
+        let span = text.span;
+        let copy = self.slots.add("copy", Type::Str);
+        out.push(store(copy, null(Type::Str, span)));
+        let kind = TExprKind::StrBuild { parts: vec![text.clone()], arena_slot: Some(arena) };
+        out.push(when(not_null(text), vec![store(copy, TExpr { kind, ty: Type::Str, span })], None));
+        Res { expr: self.slots.load(copy, span), val: self.allocated(Some(arena), &Type::Str) }
     }
 
     pub(super) fn array(

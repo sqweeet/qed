@@ -14,6 +14,8 @@ use std::process::Command;
 
 #[path = "memory_audit/aliasing.rs"]
 mod aliasing;
+#[path = "memory_audit/arenas.rs"]
+mod arenas;
 #[path = "memory_audit/borrows.rs"]
 mod borrows;
 #[path = "memory_audit/calls.rs"]
