@@ -121,12 +121,55 @@ impl DropGlue {
         call(NAME, vec![value], Type::Str, span)
     }
 
+    /// A copy of an enum whose only memory are strings.
+    pub fn copy_enum(&mut self, types: &Types, value: TExpr) -> TExpr {
+        let (ty, span) = (value.ty.clone(), value.span);
+        let known = format!("copy of {ty}");
+        let name = match self.names.get(&known) {
+            Some(name) => name.clone(),
+            None => {
+                let name = format!("_qed_copy_enum{}", self.names.len());
+                self.names.insert(known, name.clone());
+                self.copy_function(types, &name, &ty);
+                name
+            }
+        };
+        call(&name, vec![value], ty, span)
+    }
+
+    fn copy_function(&mut self, types: &Types, name: &str, ty: &Type) {
+        let Type::Enum(key, _) = ty else { unreachable!("called for an enum") };
+        let (layout, span) = (&types.layouts[key], Span::dummy());
+        let ret = |value| TStmt::Return { value: Some(value), span, runtime_ensures: Vec::new() };
+        let mut slots = Slots::default();
+        let value = slots.add("value", ty.clone());
+        let value = slots.load(value, span);
+        let mut body = Vec::new();
+        for (tag, payload) in &layout.enum_variants {
+            let Some(payload) = payload.as_ref().filter(|p| types.has_drop(p)) else { continue };
+            let part = field(value.clone(), 8, payload.clone());
+            let copy = match payload {
+                Type::Str => self.copy_string(part),
+                _ => self.copy_enum(types, part),
+            };
+            let kind = TExprKind::NewStruct {
+                struct_key: key.clone(),
+                size_bytes: layout.size_bytes,
+                field_inits: vec![(0, Type::Int, int(*tag, span)), (8, payload.clone(), copy)],
+                arena_slot: None,
+            };
+            let active = compare(BinOp::Eq, field(value.clone(), 0, Type::Int), int(*tag, span));
+            body.push(when(active, vec![ret(TExpr { kind, ty: ty.clone(), span })], None));
+        }
+        body.push(ret(value));
+        self.functions.push(function(name, 1, ty.clone(), slots, body));
+    }
+
     fn free(&self, slot: usize, bytes: Option<usize>) -> TStmt {
         TStmt::DropPtr { slot, zero_bytes: bytes.filter(|_| self.zeroize) }
     }
 
-    /// Frees the strings of a `str[]` or the rows of a `T[][]`, and the slice
-    /// itself.
+    /// Frees the elements of a slice that owns them, and the slice itself.
     fn elements_function(&mut self, types: &Types, ty: &Type) -> String {
         let elem = ty.owned_elements(types.layouts).expect("a slice that owns its elements");
         let key = ty.to_string();
