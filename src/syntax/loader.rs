@@ -48,6 +48,8 @@ impl NativeModules {
 #[derive(Debug, Clone)]
 pub struct Program {
     pub modules: Vec<LoadedModule>,
+    /// Number of `std.str`, whose functions are the methods of `str`.
+    pub text: Option<usize>,
     /// True iff any module (transitively, including aliases/selective imports)
     /// resolved `net` from the canonical standard library rather than a local
     /// or project module.
@@ -71,11 +73,28 @@ pub fn load_program_with_project(
         native: NativeModules::default(),
     };
     loader.load_module(entry_path, None, 0)?;
-    Ok(Program {
-        modules: loader.modules,
-        uses_std_net: loader.native.net,
-        native: loader.native,
-    })
+    let text = text_path().and_then(|path| loader.path_to_id.get(&path).copied());
+    let native = loader.native;
+    Ok(Program { modules: loader.modules, text, uses_std_net: native.net, native })
+}
+
+/// The program together with `std.str`, for a program that calls methods of
+/// `str` and does not import the module. `None` without a standard library.
+pub fn with_text(program: &Program) -> Result<Option<Program>, CompileError> {
+    let Some(path) = text_path() else { return Ok(None) };
+    let project = ResolvedProject::default();
+    let mut loader = Loader {
+        modules: program.modules.clone(),
+        path_to_id: program.modules.iter().map(|module| (module.path.clone(), module.id)).collect(),
+        project: &project,
+        native: program.native,
+    };
+    let text = Some(loader.load_module(&path, None, 0)?);
+    Ok(Some(Program { modules: loader.modules, text, ..*program }))
+}
+
+fn text_path() -> Option<PathBuf> {
+    fs::canonicalize(find_std_file("std/str.qed")?).ok()
 }
 
 struct Loader<'a> {

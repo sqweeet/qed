@@ -121,9 +121,20 @@ impl<'a> Parser<'a> {
         let mut expr = self.parse_primary()?;
         loop {
             if self.eat(&TokenKind::LBracket) {
-                let index = self.parse_expr()?;
-                self.expect_kind(&TokenKind::RBracket, "E0216", "expected ']' after index")?;
+                let start = if self.check(&TokenKind::DotDot) { None } else { Some(self.parse_expr()?) };
                 let span = expr.span;
+                if self.eat(&TokenKind::DotDot) {
+                    let inclusive = self.eat(&TokenKind::Eq);
+                    let end = if self.check(&TokenKind::RBracket) { None } else { Some(self.parse_expr()?) };
+                    self.expect_kind(&TokenKind::RBracket, "E0216", "expected ']' after the range")?;
+                    let end = end.map(|end| if inclusive { end.plus_one() } else { end });
+                    let (base, start, end) = (Box::new(expr), start.map(Box::new), end.map(Box::new));
+                    expr = Expr { kind: ExprKind::Range { base, start, end }, span };
+                    self.wrap_node()?;
+                    continue;
+                }
+                let index = start.expect("an index or a range");
+                self.expect_kind(&TokenKind::RBracket, "E0216", "expected ']' after index")?;
                 expr = Expr {
                     kind: ExprKind::Index {
                         base: Box::new(expr),

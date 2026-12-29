@@ -9,7 +9,9 @@ mod map;
 mod matching;
 mod place;
 mod print;
+mod range;
 mod stmt;
+mod text;
 mod typecall;
 mod value;
 

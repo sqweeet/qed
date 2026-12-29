@@ -282,6 +282,8 @@ pub enum Stmt {
         raw_text: String,
         message: Option<String>,
         span: Span,
+        /// The check of a range: what the program says when it fails.
+        failure: Option<String>,
     },
     If {
         cond: Expr,
@@ -386,6 +388,15 @@ pub struct Expr {
     pub span: Span,
 }
 
+impl Expr {
+    /// `end + 1` for the end of `..=`.
+    pub fn plus_one(self) -> Self {
+        let span = self.span;
+        let one = Box::new(Expr { kind: ExprKind::IntLit(1), span });
+        Expr { kind: ExprKind::Binary { op: BinOp::Add, lhs: Box::new(self), rhs: one }, span }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     IntLit(i64),
@@ -451,6 +462,12 @@ pub enum ExprKind {
     Move(Box<Expr>),
     /// `e?`: the payload of `Ok` or `Some`, or a return with the other one.
     Try(Box<Expr>),
+    /// `a[start..end]`: a copy of these elements or bytes.
+    Range {
+        base: Box<Expr>,
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+    },
     /// `if` or `match` whose branches end with `Stmt::Yield`.
 /// A function without a name. The expansion of generics gives it one and
     /// moves it to the module.

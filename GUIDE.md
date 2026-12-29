@@ -59,6 +59,7 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
   - `arr.len` → `int` (always `>= 0`)
   - `arr.ptr` → `*T` (direct pointer for C FFI)
   - `arr[i]` is bounds-checked (`0 <= i < arr.len`), proven statically when possible.
+  - `arr[start..end]` is a new slice with a copy of these elements. The end is not included; `..=end` includes it. Either end may be left out: `arr[..2]`, `arr[2..]`, `arr[..]`. It works for a `Vec<T>` too and always gives a `T[]`. `0 <= start <= end <= arr.len` is proven or checked like an index (`E0405`). To change a part of an array in place, pass the array and the two ends to the function.
 - **Functions without a name:** `sort_by(items, fn(a: int, b: int) -> int { return b - a; });`, or shorter, with a single expression: `fn(a: int, b: int) -> int => b - a`. Such a function sees its parameters, constants and other functions, but not the variables around it (`E0309`). Error messages call it `fn at line 12`. An array of functions has the type `(fn(int) -> int)[]`.
 - **Function values (`fn(T1, T2) -> R`):** pointers to QED functions usable in locals, parameters, returns, struct fields, and calls (`let p = even; p(7)`, `pick(true)(9)`). Functions with `own` parameters or `requires`/`ensures` contracts cannot be coerced into plain function values (`E0301`/`E0402`); wrong arity is `E0318`; `null` is rejected (`E0301`) except for [C callback parameters](#11-c-interoperability-ffi). Calls through function values are real indirect calls and conservatively invalidate memory facts in the prover.
 - **Structs:** `new Struct { ... }` creates a heap pointer `*Struct` (alias on assignment); `Struct { ... }` / `mod.Struct { ... }` / `Generic<T> { ... }` creates an inline copyable value stored directly in locals, frames, arrays, and call arguments (copies are independent; nested value fields occupy their full size; recursive value fields are rejected). Value structs with owning fields are rejected with a dedicated diagnostic; keep those behind `*Struct`.
@@ -375,6 +376,8 @@ let v = pick_second<int>(10, 99);
 ## 7. Strings & Format Strings
 
 - `s.len` returns the byte length as `int` (`strlen`).
+- `s[start..end]` is a copy of these bytes, with the same rules as for slices: `s[1..3]`, `s[..2]`, `s[2..]`, `s[0..=n]`. Ends outside of the text are an error; `s.slice(start, end)` moves them into the text instead.
+- The functions of [`std/str`](#text) that take the text first are methods, and need no import: `s.trim().lower()`, `line.split(",")`, `"42".to_int()`, `name.starts_with("a")`.
 - `"hello " + name` allocates a concatenated `str` (auto-freed via RAII, or bump-allocated inside an active `arena`).
 - `f"count={v.len}, ok={flag}, braces={{}}"` formats any combination of `int`, `u8`, `float`, `bool`, `str`, `ptr`, and `enum` expressions and slices of them into a `str` (auto-freed via RAII or allocated in the active `arena`).
 - A layout after `:` has the form `[<|>][0][width][.precision]`:
@@ -585,7 +588,7 @@ fn clamp(x: int, lo: int, hi: int) -> int
 Even without writing contracts, the prover automatically checks:
 - **Division / modulo by zero (`E0404`):** `divisor != 0` on `/` and `%`.
 - **Machine integer bounds:** fresh `int`s, call results, and slice lengths carry i64 range facts; linear arithmetic is only retained when the operation's result range is proven on the current path, otherwise contracts become `Unknown`/strict errors rather than false proofs. Use `requires x < 9223372036854775807` before `x + 1` when no path bound is available.
-- **Slice bounds (`E0405`):** `0 <= i && i < arr.len` on `arr[i]`.
+- **Slice bounds (`E0405`):** `0 <= i && i < arr.len` on `arr[i]`, `0 <= start && start <= end && end <= arr.len` on `arr[start..end]`.
 - **Non-negative allocation size (`E0405`):** `n >= 0` on `make T[n]` and `new T[n]`.
 - **Raw pointer bounds (`E0405`):** `0 <= i && i < n` on `p[i]` after `let p = new T[n]` in the same function (also through a cast, `arr.ptr` or `s as *u8`). The rest is not an obligation: a raw pointer carries no length, so there is nothing to prove or to check at run time. Reports count these places (`22 proven, 0 runtime-checked, 0 disproven, 3 unchecked raw accesses — Q.E.D.`, JSON `unchecked_raw_accesses`), once per instantiation of a generic function. `Q.E.D.` never covers them; use slices where you can.
 - **Enum values (`E0314`, `E0319`):** `n as Mode` has to be a variant of `Mode`, so that a `match` without `_` can rely on it. In hybrid mode an unproven cast is checked by the `match`es on that enum. The same check stays, and is an error under `--strict`, for an enum whose storage can be filled without a cast: by `make Mode[n]` if no variant is `0`, by an `extern fn`, or through a pointer cast. A `_` arm needs no proof.
@@ -771,7 +774,7 @@ Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqr
 
 ### Text
 
-`std/str` works on byte offsets. Case and whitespace rules cover ASCII and leave other UTF-8 bytes unchanged. Every returned string is an owned copy.
+`std/str` works on byte offsets. Everything below can be called as a method without the import: `s.find("x")` is `str.find(s, "x")`. Case and whitespace rules cover ASCII and leave other UTF-8 bytes unchanged. Every returned string is an owned copy.
 
 - `find`, `find_from(s, needle, from)` and `rfind` return an offset or `-1`. `compare(a, b)` returns `-1`, `0` or `1` in byte order.
 - `slice(s, start, end)` clamps its offsets, and a `start` past the end gives `""`. A `str` has no stored length, so `slice` and `find_from` read the text from its beginning up to the offset. In a loop over a large text use `split`, `lines` or `words`, or load the text into a `StrBuf`: its `slice(start, end)` and `find(needle, from)` know the length and go straight to the offset.

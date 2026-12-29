@@ -3,6 +3,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::prover::checks::Check;
 use crate::prover::solver::Origin;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
+use crate::syntax::ast::{BinOp, Type};
 
 use super::obligation::Claim;
 use super::{FnVerifier, SymState, SymVal};
@@ -83,13 +84,16 @@ impl<'a> FnVerifier<'a> {
             }
             TStmt::Prove { cond, runtime_failure: Some(_), span, .. } => {
                 let goal = self.eval(cond, state)?.form();
-                let TExprKind::Binary { lhs, .. } = &cond.kind else { return Ok(()) };
                 let site = (*span, Check::Prove);
-                if self.world.enums.is_open(&lhs.ty) {
-                    self.oblige(state, goal, Claim::Match { ty: &lhs.ty }, *span, site)?;
-                } else {
-                    self.checks.visit(site.0, site.1, true);
-                    state.assume(goal);
+                match matched_type(cond) {
+                    None => self.oblige(state, goal, Claim::Range, *span, site)?,
+                    Some(ty) if self.world.enums.is_open(ty) => {
+                        self.oblige(state, goal, Claim::Match { ty }, *span, site)?;
+                    }
+                    Some(_) => {
+                        self.checks.visit(site.0, site.1, true);
+                        state.assume(goal);
+                    }
                 }
             }
             TStmt::Prove { cond, raw_text, message, span, .. } => {
@@ -168,5 +172,15 @@ impl<'a> FnVerifier<'a> {
         }
         state.terminated = true;
         Ok(())
+    }
+}
+
+/// The enum in `value == A || value == B`, the last arm of a `match`. The other
+/// check that the compiler adds is a chain of `&&` about a range.
+fn matched_type(cond: &TExpr) -> Option<&Type> {
+    match &cond.kind {
+        TExprKind::Binary { op: BinOp::Or, lhs, .. } => matched_type(lhs),
+        TExprKind::Binary { op: BinOp::Eq, lhs, .. } => Some(&lhs.ty),
+        _ => None,
     }
 }

@@ -3,7 +3,7 @@
 //! Generic code is expanded before the types of values are known. So the
 //! checker finds the arguments, asks for them here, and the program is
 //! expanded and checked once more. A program without such calls takes one round.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use crate::diagnostics::Span;
@@ -36,6 +36,9 @@ pub(crate) struct Generics {
     /// The template and the arguments of `Vec__int`.
     pub instances: HashMap<(usize, String), (String, Vec<Type>)>,
     pub requests: RefCell<Vec<Request>>,
+    /// `std.str`, if it is one of the modules.
+    pub text: Option<usize>,
+    pub wants_text: Cell<bool>,
 }
 
 /// The type parameters found so far.
@@ -140,7 +143,7 @@ fn module_id(module: &str) -> Option<usize> {
 }
 
 /// A checked type as it stands in the program during the expansion.
-fn to_source(ty: &Type) -> Type {
+pub(super) fn to_source(ty: &Type) -> Type {
     match ty {
         Type::Pointer(inner) => Type::Pointer(Box::new(to_source(inner))),
         Type::Slice(inner) => Type::Slice(Box::new(to_source(inner))),

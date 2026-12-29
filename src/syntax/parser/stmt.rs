@@ -196,6 +196,7 @@ impl<'a> Parser<'a> {
             cond,
             raw_text,
             message,
+            failure: None,
             span,
         })
     }
@@ -343,9 +344,7 @@ impl<'a> Parser<'a> {
                 let inclusive = self.eat(&TokenKind::Eq);
                 let mut end = self.parse_expr_no_struct_lit()?;
                 if inclusive {
-                    let one = Expr { kind: ExprKind::IntLit(1), span: end.span };
-                    let span = end.span;
-                    end = Expr { kind: ExprKind::Binary { op: BinOp::Add, lhs: Box::new(end), rhs: Box::new(one) }, span };
+                    end = end.plus_one();
                 }
                 let invariants = self.parse_invariants()?;
                 let body = self.parse_block()?;

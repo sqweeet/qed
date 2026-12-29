@@ -185,7 +185,8 @@ pub enum TStmt {
         /// A precondition moved out of an inlined call retains its original
         /// diagnostic. Ordinary prove statements use the source expression.
         /// The message of a check the compiler added itself. Before the
-        /// verification this is only the last arm of an exhaustive `match`.
+        /// verification this is the last arm of an exhaustive `match`, or the
+        /// ends of a range `a[start..end]`.
         runtime_failure: Option<String>,
         span: Span,
         emit_runtime_check: bool,

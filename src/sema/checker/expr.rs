@@ -155,6 +155,9 @@ impl<'a> FnChecker<'a> {
                 })
             }
             ExprKind::Index { base, index } => self.check_index(base, index, span),
+            ExprKind::Range { base, start, end } => {
+                self.check_range(base, start.as_deref(), end.as_deref(), span)
+            }
             ExprKind::FieldAccess { base, field } => self.check_field_or_const_or_enum(base, field, span),
             ExprKind::NewArray { elem_ty, len } => {
                 let resolved_elem = resolve_type(
@@ -1328,6 +1331,9 @@ impl<'a> FnChecker<'a> {
         // 2. Struct method call: `receiver.method(args...)` -> `__impl_Struct__method(receiver, args...)`
         let mut tbase = self.check_expr(base)?;
         self.reach_in_place(&mut tbase)?;
+        if tbase.ty == Type::Str {
+            return self.check_text_method(tbase, name, args, span);
+        }
         let (target_mod_id, struct_name) = match &tbase.ty {
             Type::Pointer(inner) => match inner.as_ref() {
                 Type::Struct(Some(m_str), sname) => {

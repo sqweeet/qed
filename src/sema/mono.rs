@@ -158,6 +158,7 @@ impl Monomorphizer {
                 functions: fn_templates,
                 structs: struct_templates,
                 enums: enum_templates,
+                text: program.text,
                 ..Default::default()
             },
             names: Names::default(),
@@ -908,6 +909,13 @@ impl Monomorphizer {
                 }
                 Ok(())
             }
+            ExprKind::Range { base, start, end } => {
+                self.rewrite_expr(cur_mod, base, new_structs, new_impls, new_fns)?;
+                for bound in start.iter_mut().chain(end) {
+                    self.rewrite_expr(cur_mod, bound, new_structs, new_impls, new_fns)?;
+                }
+                Ok(())
+            }
             ExprKind::Binary { lhs, rhs, .. } | ExprKind::Index { base: lhs, index: rhs } => {
                 self.rewrite_expr(cur_mod, lhs, new_structs, new_impls, new_fns)?;
                 self.rewrite_expr(cur_mod, rhs, new_structs, new_impls, new_fns)
@@ -1277,6 +1285,10 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
             for a in args {
                 subst_expr(a, map);
             }
+        }
+        ExprKind::Range { base, start, end } => {
+            subst_expr(base, map);
+            start.iter_mut().chain(end).for_each(|bound| subst_expr(bound, map));
         }
         ExprKind::Binary { lhs, rhs, .. } | ExprKind::Index { base: lhs, index: rhs } => {
             subst_expr(lhs, map);

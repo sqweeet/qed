@@ -1,0 +1,85 @@
+//! `a[start..end]`, and the methods of `str`.
+
+use super::*;
+
+const PRELUDE: &str = r#"
+import std.vec { Vec, new_vec };
+struct N { v: int; }
+fn say(n: int) -> int { print(n, ""); return n; }
+fn made() -> int[] { print("made "); return [1, 2, 3, 4]; }
+fn sum(a: int[]) -> int { let t = 0; for x in a { t += x; } return t; }
+fn cut(a: int[], lo: int, hi: int) -> int[] { return a[lo..hi]; }
+fn cut_text(s: str, lo: int, hi: int) -> str { return s[lo..hi]; }
+"#;
+
+#[test]
+fn ranges_copy_a_part() {
+    backend_audit::check_all("ranges", &(PRELUDE.to_string() + r#"
+fn main() {
+    let a = [1, 2, 3, 4];
+    println(a[1..3], a[..2], a[2..], a[..], a[1..=2], a[4..].len);
+    println(a[1..][1..][0], sum(a[..a.len / 2]) * sum(a[a.len / 2..]));
+    for x in a[1..3] { print(x, ""); }
+    let part = a[..2];
+    part[0] = 9;
+    println(a[0], part[0], made()[say(1)..say(3)], cut(a, 1, 3));
+    let s = "hello";
+    println(s[1..3], s[..2], s[3..], s[1..=1] + "!", s[..].len, cut_text(s, 1, 4));
+    let v = new_vec<str>();
+    for i in 0..4 { v.push(f"s{i}"); }
+    let w = v[1..3];
+    v.clear();
+    println(w.len, w[0], w[1]);
+    let nodes = [new N { v: 1 }, new N { v: 2 }];
+    println(nodes[1..][0].v);
+    for n in nodes { free(n); }
+}
+"#), "[2, 3] [1, 2] [3, 4] [1, 2, 3, 4] [2, 3] 0\n3 21\n2 3 made 1 3 1 9 [2, 3] [2, 3]\nel he lo e! 5 ell\n2 s1 s2\n2\n");
+}
+
+#[test]
+fn text_has_methods_without_an_import() {
+    let program = r#"
+struct Line { own text: str; }
+fn main() {
+    let s = " Ab, cd ";
+    println(s.trim().lower(), s.contains("b"), s.trim().split(", ").len, "x".repeat(3));
+    for w in "a b c".split(" ") { print(w, ""); }
+    println("42".to_int() + 1, "a-b".replace("-", "+"), "abc".starts_with("ab"), "12x".parse_int().is_ok());
+    let line = new Line { text: "one two" + "!" };
+    println(line.text.words().len, f"{line.text.upper()} {line.text[4..]}");
+}
+"#;
+    backend_audit::check_all("text_methods", program, "ab, cd true 2 xxx\na b c 43 a+b true false\n2 ONE TWO! two!\n");
+    let imported = format!("import std.str as strs;\n{program}").replace("s.contains(\"b\")", "strs.contains(s, \"b\")");
+    backend_audit::check_all("text_import", &imported, "ab, cd true 2 xxx\na b c 43 a+b true false\n2 ONE TWO! two!\n");
+}
+
+#[test]
+fn ends_of_ranges_are_proven_or_checked() {
+    let dir = TestDir(temp_test_dir("range_checks"));
+    let path = dir.0.join("main.qed");
+    let proven = "fn half(a: int[]) -> int[] { return a[..a.len / 2]; }\nfn tail(a: int[], i: int) -> int[] { if i >= 0 && i < a.len { return a[i..]; } return a[..0]; }\nfn main() { println(half([1, 2]), tail([1], 0)); }\n";
+    fs::write(&path, proven).unwrap();
+    assert_eq!(qed::verify_file(&path, VerifyMode::Strict, true).unwrap().runtime_count(), 0);
+    for (body, mode, code, text) in [
+        ("println(cut([1], 0, 1));", VerifyMode::Strict, "E0405", "range out of bounds"),
+        ("let a = [1, 2]; println(a[1..5]);", VerifyMode::Hybrid, "E0405", "range out of bounds"),
+        ("let a = 5; println(a[0..1]);", VerifyMode::Hybrid, "E0315", "found 'int'"),
+        ("let a = [1, 2]; a[0..1] = [3];", VerifyMode::Hybrid, "E0211", "invalid assignment target"),
+        ("println(\"a\".trm());", VerifyMode::Hybrid, "E0317", "type 'str' has no method 'trm'"),
+        ("let v = \"a b\".split(\" \"); let w = v[0]; free(v); println(w);", VerifyMode::Hybrid, "E0406", "'w' points to freed memory"),
+        ("let v = new_vec<*N>(); v.push(new N { v: 1 }); let b = v[0..1]; free(v); println(b[0].v);", VerifyMode::Hybrid, "E0406", "freed memory"),
+    ] {
+        fs::write(&path, format!("{PRELUDE}fn main() {{ {body} }}")).unwrap();
+        let err = qed::verify_file(&path, mode, true).expect_err(body);
+        assert_eq!(err.code, code, "{body}: {err}");
+        assert!(err.message.contains(text), "{body}: {err}");
+    }
+    for call in ["println(cut([1, 2, 3], 2, 9));", "println(cut_text(\"abcd\", 3, 1));"] {
+        fs::write(&path, format!("{PRELUDE}fn main() {{ {call} }}")).unwrap();
+        let run = Command::new(env!("CARGO_BIN_EXE_qedc")).arg("run").arg(&path).output().unwrap();
+        assert!(!run.status.success(), "{call}");
+        assert!(String::from_utf8_lossy(&run.stdout).contains("range out of bounds"), "{call}: {run:?}");
+    }
+}

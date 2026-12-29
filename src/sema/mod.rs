@@ -16,7 +16,7 @@ use std::cell::OnceCell;
 
 use crate::diagnostics::CompileError;
 use crate::syntax::ast::Type;
-use crate::syntax::loader::Program;
+use crate::syntax::loader::{with_text, Program};
 
 use self::bodies::check_all_bodies;
 use self::checker::Tables;
@@ -46,6 +46,23 @@ pub(crate) struct FuncSig {
 }
 
 pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedProgram, CompileError> {
+    let mut wants_text = false;
+    let checked = check_modules(program, require_main, &mut wants_text);
+    if !wants_text {
+        return checked;
+    }
+    match with_text(program)? {
+        Some(program) => check_modules(&program, require_main, &mut wants_text),
+        None => checked,
+    }
+}
+
+/// `wants_text` says that a method of `str` was called without `std.str`.
+fn check_modules(
+    program: &Program,
+    require_main: bool,
+    wants_text: &mut bool,
+) -> Result<CheckedProgram, CompileError> {
     validate_selective_imports(program)?;
     let mut program = program.clone();
     let mut mono = Monomorphizer::expand(&mut program)?;
@@ -57,6 +74,7 @@ pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedPro
             Err(error) => break Err(error),
         }
     };
+    *wants_text = mono.generics.wants_text.get();
     let names = mono.names.with_types(&program);
     match checked {
         Ok(checked) => Ok(CheckedProgram { names, ..checked }),

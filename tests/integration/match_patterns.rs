@@ -48,6 +48,22 @@ fn main() {
 "#), "letter letter letter digit space other \nmany negative negative zero few few some some many flags \nwarm cold warm nothing something nothing 0\n");
 }
 
+/// A number cast to an enum may be no variant at all.
+#[test]
+fn a_last_arm_with_alternatives_is_checked() {
+    let dir = TestDir(temp_test_dir("open_alternatives"));
+    let path = dir.0.join("main.qed");
+    fs::write(&path, r#"
+enum Color { Red, Green = 5, Blue }
+fn name(c: Color) -> str { return match c { Color.Green => "green", Color.Red | Color.Blue => "other" }; }
+fn main() { for n in [0, 5, 6, 3] { println(name(n as Color)); } }
+"#).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_qedc")).arg("run").arg(&path).output().unwrap();
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(!run.status.success() && out.starts_with("other\ngreen\nother\n"), "{out}");
+    assert!(out.contains("not one of its variants"), "{out}");
+}
+
 #[test]
 fn wrong_patterns_are_errors() {
     for (body, code, text) in [

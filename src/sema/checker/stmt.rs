@@ -25,7 +25,7 @@ impl<'a> FnChecker<'a> {
                 self.check_assign(target, *op, value, *span)
             }
             Stmt::Match { scrutinee, arms, span } => self.check_match(scrutinee, arms, *span),
-            Stmt::Prove { cond, raw_text, message, span } => {
+            Stmt::Prove { cond, raw_text, message, failure, span } => {
                 let tcond = self.check_condition(cond)?;
                 if tcond.ty != Type::Bool {
                     return Err(self.err(
@@ -38,7 +38,7 @@ impl<'a> FnChecker<'a> {
                     cond: tcond,
                     raw_text: raw_text.clone(),
                     message: message.clone(),
-                    runtime_failure: None,
+                    runtime_failure: failure.clone(),
                     span: *span,
                     emit_runtime_check: false,
                 })

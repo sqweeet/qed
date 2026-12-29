@@ -185,6 +185,10 @@ fn relocate(expr: &mut Expr, locate: &impl Fn(Span) -> Span) {
             rec(lhs);
             rec(rhs);
         }
+        ExprKind::Range { base, start, end } => {
+            rec(base);
+            start.iter_mut().chain(end).for_each(|e| rec(e));
+        }
         ExprKind::MethodCall { base, args, .. } | ExprKind::CallValue { callee: base, args } => {
             rec(base);
             args.iter_mut().for_each(rec);
