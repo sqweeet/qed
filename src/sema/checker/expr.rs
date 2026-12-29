@@ -228,10 +228,24 @@ impl<'a> FnChecker<'a> {
             return Ok(value);
         }
         match &expr.kind {
+            // Type arguments of other functions are gone: `mono` expanded them.
+            ExprKind::Call { type_args, args, .. } if !type_args.is_empty() => self.size_of(type_args, args, expr.span),
             ExprKind::Call { module, name, args, .. } => self.check_call(module, name, args, expr.span),
             ExprKind::MethodCall { base, name, args, .. } => self.check_method_call(base, name, args, expr.span),
             _ => unreachable!("not a call"),
         }
+    }
+
+    /// `size_of<T>()`: the bytes of one element of a `T[]`, and what C calls
+    /// `sizeof` for an `extern struct`.
+    fn size_of(&self, types: &[Type], args: &[Expr], span: Span) -> Result<TExpr, CompileError> {
+        let ([ty], []) = (types, args) else {
+            return Err(self.err("E0318", span, "size_of expects one type and no arguments: `size_of<Vertex>()`"));
+        };
+        let ty = resolve_type(self.module, ty, span, self.struct_exists, self.enums, false)?;
+        validate_value_type(self.module, &ty, span, false)?;
+        let size = ty.size_bytes_with(self.struct_layouts) as i64;
+        Ok(TExpr { kind: TExprKind::IntLit(size), ty: Type::Int, span })
     }
 
     pub(crate) fn check_expr_expected(

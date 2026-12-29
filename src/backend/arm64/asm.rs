@@ -107,15 +107,23 @@ impl Codegen {
             off += 16;
         }
         while off < size {
-            let offset = if off <= 32760 {
+            // The offset of a byte has the smallest range.
+            let offset = if off <= 4088 {
                 format!("#{off}")
             } else {
                 self.emit_load_imm("x11", off as i64);
                 "x11".to_string()
             };
-            self.ins(&format!("ldr x10, [{src}, {offset}]"));
-            self.ins(&format!("str x10, [{dst}, {offset}]"));
-            off += 8;
+            // An extern struct may end with less than a word.
+            let (suffix, part, bytes) = match size - off {
+                8.. => ("", "x10", 8),
+                4.. => ("", "w10", 4),
+                2.. => ("h", "w10", 2),
+                _ => ("b", "w10", 1),
+            };
+            self.ins(&format!("ldr{suffix} {part}, [{src}, {offset}]"));
+            self.ins(&format!("str{suffix} {part}, [{dst}, {offset}]"));
+            off += bytes;
         }
     }
 

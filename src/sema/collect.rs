@@ -212,6 +212,9 @@ pub(crate) fn collect_function_sigs(
     enums: &HashMap<(usize, String), EnumDef>,
     names: &Names,
 ) -> Result<Vec<HashMap<String, FuncSig>>, CompileError> {
+    let c_structs = program.modules.iter().flat_map(|m| {
+        m.ast.structs.iter().filter(|s| s.is_extern).map(|s| canonical_struct_key(m.id, &s.name))
+    }).collect();
     let mut sigs = Vec::with_capacity(program.modules.len());
     for module in &program.modules {
         let mut mod_sigs = HashMap::new();
@@ -225,7 +228,7 @@ pub(crate) fn collect_function_sigs(
                     format!("duplicate function '{}'", ext.name),
                 ));
             }
-            mod_sigs.insert(ext.name.clone(), extern_sig(module, ext, struct_exists, enums)?);
+            mod_sigs.insert(ext.name.clone(), extern_sig(module, ext, struct_exists, enums, &c_structs)?);
         }
 
         for func in &module.ast.functions {

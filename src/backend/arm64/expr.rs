@@ -417,7 +417,7 @@ impl Codegen {
                 ..
             } => {
                 if expr.ty.is_value_aggregate(&self.layouts) {
-                    let total = expr.ty.size_bytes_with(&self.layouts);
+                    let total = expr.ty.slot_bytes_with(&self.layouts);
                     let mut zoff = 0usize;
                     while zoff < total {
                         self.emit_expr_scratch_addr(expr, "x9");

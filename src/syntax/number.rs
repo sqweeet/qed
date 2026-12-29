@@ -7,6 +7,9 @@ use super::ast::Type;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Narrow {
     I8,
+    /// A `u8` or `bool` in a field with C layout. The type `u8` itself is
+    /// `Type::U8`, whose fields take a word in the structs of QED.
+    U8,
     I16,
     U16,
     I32,
@@ -14,6 +17,7 @@ pub enum Narrow {
 }
 
 impl Narrow {
+    /// The types with a name of their own.
     pub const ALL: [Narrow; 5] = [Self::I8, Self::I16, Self::U16, Self::I32, Self::U32];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -23,6 +27,7 @@ impl Narrow {
     pub fn name(self) -> &'static str {
         match self {
             Self::I8 => "i8",
+            Self::U8 => "u8",
             Self::I16 => "i16",
             Self::U16 => "u16",
             Self::I32 => "i32",
@@ -32,7 +37,7 @@ impl Narrow {
 
     pub fn bytes(self) -> usize {
         match self {
-            Self::I8 => 1,
+            Self::I8 | Self::U8 => 1,
             Self::I16 | Self::U16 => 2,
             Self::I32 | Self::U32 => 4,
         }
@@ -54,6 +59,7 @@ impl Narrow {
     pub fn wrap(self, v: i64) -> i64 {
         match self {
             Self::I8 => i64::from(v as i8),
+            Self::U8 => i64::from(v as u8),
             Self::I16 => i64::from(v as i16),
             Self::U16 => i64::from(v as u16),
             Self::I32 => i64::from(v as i32),
@@ -64,7 +70,7 @@ impl Narrow {
     /// The type of the same size without a sign.
     pub fn unsigned(self) -> Type {
         match self {
-            Self::I8 => Type::U8,
+            Self::I8 | Self::U8 => Type::U8,
             Self::I16 | Self::U16 => Type::Narrow(Self::U16),
             Self::I32 | Self::U32 => Type::Narrow(Self::U32),
         }
