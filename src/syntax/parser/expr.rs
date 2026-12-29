@@ -11,7 +11,7 @@ impl<'a> Parser<'a> {
 
     /// An expression without `|` and what binds weaker, unless in parentheses.
     pub(super) fn parse_pattern_value(&mut self) -> Result<Expr, CompileError> {
-        self.nested(|p| p.parse_binary(4))
+        self.nested(|p| p.parse_binary(6))
     }
 
     // Precedence climbing keeps recursion bounded by the number of
@@ -22,15 +22,15 @@ impl<'a> Parser<'a> {
             let (op, precedence) = match self.peek_kind() {
                 TokenKind::OrOr => (BinOp::Or, 1),
                 TokenKind::AndAnd => (BinOp::And, 2),
-                TokenKind::Pipe => (BinOp::BitOr, 3),
-                TokenKind::Caret => (BinOp::BitXor, 4),
-                TokenKind::Amp => (BinOp::BitAnd, 5),
-                TokenKind::EqEq => (BinOp::Eq, 6),
-                TokenKind::BangEq => (BinOp::Neq, 6),
-                TokenKind::Lt => (BinOp::Lt, 7),
-                TokenKind::LtEq => (BinOp::Lte, 7),
-                TokenKind::Gt => (BinOp::Gt, 7),
-                TokenKind::GtEq => (BinOp::Gte, 7),
+                TokenKind::Pipe => (BinOp::BitOr, 5),
+                TokenKind::Caret => (BinOp::BitXor, 6),
+                TokenKind::Amp => (BinOp::BitAnd, 7),
+                TokenKind::EqEq => (BinOp::Eq, 3),
+                TokenKind::BangEq => (BinOp::Neq, 3),
+                TokenKind::Lt => (BinOp::Lt, 4),
+                TokenKind::LtEq => (BinOp::Lte, 4),
+                TokenKind::Gt => (BinOp::Gt, 4),
+                TokenKind::GtEq => (BinOp::Gte, 4),
                 TokenKind::Shl => (BinOp::Shl, 8),
                 TokenKind::Shr => (BinOp::Shr, 8),
                 TokenKind::Plus => (BinOp::Add, 9),

@@ -2,6 +2,7 @@
 //! and mistakes that used to pass without a word.
 
 use super::*;
+use backend_audit::check_all;
 
 const PRELUDE: &str = r#"
 import std.map { Map, new_map };
@@ -108,4 +109,16 @@ fn silent_mistakes_are_errors() {
         assert_eq!(err.code, code, "{body}: {err}");
         assert!(err.message.contains(text), "{body}: {err}");
     }
+}
+
+/// `x & 7 == 3` was `x & (7 == 3)`, which no types allow.
+#[test]
+fn bitwise_operators_bind_stronger_than_comparisons() {
+    check_all("precedence", r#"
+fn main() {
+    let x = 11;
+    println(x & 7 == 3, x | 4 != 15, 8 < x ^ 1, x & 1 == 1 && x & 4 == 0);
+    match x { 8 | 11 => println("yes"), _ => println("no") }
+}
+"#, "true false true true\nyes\n");
 }
