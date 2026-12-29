@@ -165,12 +165,17 @@ fn symlinked_compiler_finds_std_next_to_its_real_executable() {
         dir.0.join("main.qed"),
         "import std.installed_probe as probe; fn main() { println(probe.answer()); }",
     ).unwrap();
-    let output = Command::new(bin.join("qedc"))
-        .current_dir(&dir.0)
-        .env_remove("QED_STD_PATH")
-        .args(["run", "main.qed", "--strict"])
-        .output()
-        .unwrap();
+    let mut run = Command::new(bin.join("qedc"));
+    let run = run.current_dir(&dir.0).env_remove("QED_STD_PATH").args(["run", "main.qed", "--strict"]);
+    // A test that starts a program right now may still have the copy open.
+    let output = loop {
+        match run.output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            output => break output.unwrap(),
+        }
+    };
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"42\n");
 }
