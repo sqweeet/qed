@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use crate::prover::conversions;
 use crate::sema::ir::{CheckedProgram, TFunction};
 use crate::syntax::ast::Type;
+use crate::syntax::number::Narrow;
 
 /// The types of slice elements in C. `long` differs from the `long long` of
 /// lengths where both have eight bytes.
@@ -24,10 +25,19 @@ typedef long eint;
 typedef i64 eint;
 #endif
 typedef double edouble;
+typedef signed char ei8;
+typedef short ei16;
+typedef unsigned short eu16;
+typedef int ei32;
+typedef unsigned eu32;
+typedef float ef32;
 typedef void *eptr;
 typedef Sl *erow;
 ";
-const UNTYPED: &str = "typedef many eint; typedef mdouble edouble; typedef mptr eptr; typedef Sl *QANY erow;\n";
+const UNTYPED: &str = "\
+typedef many eint; typedef mdouble edouble; typedef mptr eptr; typedef Sl *QANY erow;
+typedef mi8 ei8; typedef mi16 ei16; typedef mu16 eu16; typedef mi32 ei32; typedef mu32 eu32; typedef mf32 ef32;
+";
 
 /// `functions` are those that end up in the C text.
 pub(super) fn element_types<'a>(
@@ -90,5 +100,48 @@ impl Slices<'_> {
         };
         let payloads = layout.enum_variants.iter().filter_map(|(_, ty)| ty.as_ref());
         layout.fields.iter().map(|(_, ty, _)| ty).chain(payloads).any(|ty| self.search(ty, seen))
+    }
+}
+
+/// The name of a slice element in C, for everything but structs. Only a bool
+/// and an enum without payloads take a word although they need less.
+pub(super) fn element(ty: &Type) -> &'static str {
+    match ty {
+        Type::U8 => "u8",
+        Type::Int | Type::Bool | Type::Enum(_, _) => "eint",
+        Type::Float => "edouble",
+        Type::F32 => "ef32",
+        Type::Narrow(n) => match n {
+            Narrow::I8 => "ei8",
+            Narrow::U8 => "u8",
+            Narrow::I16 => "ei16",
+            Narrow::U16 => "eu16",
+            Narrow::I32 => "ei32",
+            Narrow::U32 => "eu32",
+        },
+        Type::Slice(_) => "erow",
+        Type::Str | Type::Ptr | Type::Pointer(_) | Type::Fn { .. } | Type::Null => "eptr",
+        Type::Void | Type::Struct(..) | Type::Generic(..) => unreachable!("no scalar: {ty}"),
+    }
+}
+
+/// The name of a value in a struct or behind a raw pointer, which any type may
+/// view. A field of `u8` or `bool` takes a word.
+pub(super) fn memory(ty: &Type) -> &'static str {
+    match ty {
+        Type::U8 => "many",
+        Type::Slice(_) => "mptr",
+        _ => match element(ty) {
+            "u8" => "u8",
+            "eint" => "many",
+            "edouble" => "mdouble",
+            "ef32" => "mf32",
+            "ei8" => "mi8",
+            "ei16" => "mi16",
+            "eu16" => "mu16",
+            "ei32" => "mi32",
+            "eu32" => "mu32",
+            _ => "mptr",
+        },
     }
 }

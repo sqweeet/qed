@@ -36,12 +36,12 @@ impl<'a> Machine<'a> {
                 self.frame().slots.get(*slot).cloned().flatten().unwrap_or(Value::Unset)
             }
             TExprKind::Unary { op, expr: inner } => {
-                let byte = expr.ty == Type::U8;
+                let ty = &expr.ty;
                 match (op, self.eval(inner)?) {
                     (UnaryOp::Not, Value::Bool(v)) => Value::Bool(!v),
                     (UnaryOp::Neg, Value::Float(v)) => Value::Float(-v),
-                    (UnaryOp::Neg, Value::Int(v)) => Value::Int(narrow(v.wrapping_neg(), byte)),
-                    (UnaryOp::BitNot, Value::Int(v)) => Value::Int(narrow(!v, byte)),
+                    (UnaryOp::Neg, Value::Int(v)) => Value::Int(ty.wrap_int(v.wrapping_neg())),
+                    (UnaryOp::BitNot, Value::Int(v)) => Value::Int(ty.wrap_int(!v)),
                     _ => return Err(Stop::Unknown),
                 }
             }
@@ -54,7 +54,7 @@ impl<'a> Machine<'a> {
                 if let (BinOp::Div | BinOp::Mod, Value::Int(y)) = (op, &b) {
                     self.require(*y != 0, expr.span, Check::Divisor)?;
                 }
-                binary(*op, a, b, expr.ty == Type::U8)?
+                binary(*op, a, b, &expr.ty)?
             }
             TExprKind::Cast { expr: inner, from_ty, to_ty } => {
                 let value = self.eval(inner)?;
@@ -166,11 +166,11 @@ impl<'a> Machine<'a> {
     }
 
     fn cast(&self, value: Value, from: &Type, to: &Type) -> Run<Value> {
-        let whole = |ty: &Type| matches!(ty, Type::Int | Type::U8 | Type::Enum(..));
+        let whole = |ty: &Type| ty.is_integer() || matches!(ty, Type::Enum(..));
         let pointer = |ty: &Type| matches!(ty, Type::Pointer(_));
         Ok(match value {
             _ if from == to => value,
-            Value::Int(v) if whole(from) && whole(to) => Value::Int(narrow(v, *to == Type::U8)),
+            Value::Int(v) if whole(from) && whole(to) => Value::Int(to.wrap_int(v)),
             Value::Int(v) if whole(from) && *to == Type::Float => Value::Float(v as f64),
             Value::Bool(v) if whole(to) => Value::Int(v.into()),
             Value::Float(v) if *to == Type::Int && v.abs() < 9e18 => Value::Int(v as i64),
@@ -183,11 +183,7 @@ impl<'a> Machine<'a> {
     }
 }
 
-fn narrow(v: i64, byte: bool) -> i64 {
-    if byte { v & 255 } else { v }
-}
-
-fn binary(op: BinOp, a: Value, b: Value, byte: bool) -> Run<Value> {
+fn binary(op: BinOp, a: Value, b: Value, ty: &Type) -> Run<Value> {
     use std::cmp::Ordering;
     let ordered = |order: Option<Ordering>| {
         Some(match op {
@@ -223,7 +219,7 @@ fn binary(op: BinOp, a: Value, b: Value, byte: bool) -> Run<Value> {
                 BinOp::Shr if (0..64).contains(&b) => a >> b,
                 _ => return Err(Stop::Unknown),
             };
-            Ok(Value::Int(narrow(value, byte)))
+            Ok(Value::Int(ty.wrap_int(value)))
         }
         (Value::Float(a), Value::Float(b)) => {
             if let Some(result) = ordered(a.partial_cmp(&b)) {

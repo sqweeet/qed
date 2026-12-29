@@ -3,7 +3,7 @@ use std::fmt::Write;
 
 use crate::sema::effects::has_effects;
 use crate::sema::ir::{TExpr, TFuncRef};
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{Narrow, Type};
 
 use super::names::{c_string, func_name};
 use super::value::Val;
@@ -45,14 +45,14 @@ impl CGen<'_> {
         let name = match sig.filter(|f| f.is_extern) {
             Some(f) => {
                 for (v, ty) in vals.iter_mut().zip(&f.param_types) {
-                    if *ty == Type::CInt32 {
+                    if *ty == Type::Narrow(Narrow::I32) {
                         *v = format!("(int){v}");
                     }
                 }
                 // Behind `...` every integer takes a whole register or stack
                 // slot, as in the assembly backends.
                 for (v, arg) in vals.iter_mut().zip(args).skip(f.param_types.len()) {
-                    if !matches!(arg.ty, Type::Float) {
+                    if !arg.ty.is_float() {
                         *v = format!("(i64){v}");
                     }
                 }
@@ -60,8 +60,12 @@ impl CGen<'_> {
             }
             None => func_name(target_sym),
         };
-        let narrow = matches!(ty, Type::Bool | Type::U8) && sig.is_some_and(|f| f.is_extern);
-        let cast = if narrow { "(u8)" } else { "" };
+        let cast = match ty {
+            _ if !sig.is_some_and(|f| f.is_extern) => String::new(),
+            Type::Bool | Type::U8 => "(u8)".to_string(),
+            Type::Narrow(_) => format!("({})", self.ctype(ty)),
+            _ => String::new(),
+        };
         self.call_result(&format!("{cast}{name}({})", vals.join(", ")), ty)
     }
 
@@ -94,7 +98,7 @@ impl CGen<'_> {
         // Reading the whole register and masking it is right for all of them.
         let ret = match f.return_type {
             _ if f.ret_is_i32 => "int".into(),
-            Type::Bool | Type::U8 => "unsigned".into(),
+            Type::Bool | Type::U8 | Type::Narrow(_) => "unsigned".into(),
             _ => self.ctype(&f.return_type),
         };
         let mut params = self.param_list(&f.param_types);

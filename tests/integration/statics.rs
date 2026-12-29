@@ -132,7 +132,7 @@ fn calls_change_variables_for_the_prover() {
 #[test]
 fn constants_have_fixed_values() {
     for (source, text) in [
-        ("let s = \"a\"; fn main() { }", "a variable of a module cannot hold 'str'"),
+        ("let s = null; fn main() { }", "the variable 's' needs a type"),
         ("let n = 1; const M = n + 1; fn main() { }", "'n' is a variable, not a constant"),
         ("const A = B; const B = A; fn main() { }", "the value of 'A' depends on this constant"),
         ("const A = [1, \"x\"]; fn main() { }", "expects 'int', found 'str'"),

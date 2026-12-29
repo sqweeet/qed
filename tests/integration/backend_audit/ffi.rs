@@ -144,7 +144,6 @@ fn foreign_declarations_that_cannot_work_are_rejected() {
         ("extern fn each(f: fn(bool) -> void); fn show(b: bool) {} fn main() { let g = show; each(g); }", "E0301"),
         ("extern fn each(f: fn(int[]) -> void); fn main() {}", "E0301"),
         ("extern fn get() -> fn(int) -> int; fn main() {}", "E0301"),
-        ("fn each(f: fn(i32) -> void) {} fn main() {}", "E0301"),
     ];
     for (source, code) in cases {
         let dir = TestDir(temp_test_dir("ffi_rejects"));

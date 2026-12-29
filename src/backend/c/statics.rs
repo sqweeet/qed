@@ -20,9 +20,6 @@ pub(super) fn emit(statics: &[Static], out: &mut String) {
                 continue;
             }
             Some(Type::U8) => "u8",
-            Some(Type::Str | Type::Slice(_)) => "eptr",
-            Some(Type::Float) => "edouble",
-            Some(_) => "eint",
         };
         writeln!(out, "static const {ty} {name}_data[] = {{ {values} }};").unwrap();
         writeln!(out, "static const Sl {name} = {{ (void *){name}_data, {} }};", data.values.len()).unwrap();

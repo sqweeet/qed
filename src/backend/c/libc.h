@@ -9,6 +9,12 @@ typedef __SIZE_TYPE__ qsize;
 typedef long long QANY many;
 typedef double QANY mdouble;
 typedef void *QANY mptr;
+typedef signed char QANY mi8;
+typedef short QANY mi16;
+typedef unsigned short QANY mu16;
+typedef int QANY mi32;
+typedef unsigned QANY mu32;
+typedef float QANY mf32;
 #define QSTR2(x) #x
 #define QSTR(x) QSTR2(x)
 #define QSYM(name) __asm__(QSTR(__USER_LABEL_PREFIX__) name)

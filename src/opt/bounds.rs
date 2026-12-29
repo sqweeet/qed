@@ -24,7 +24,7 @@ pub(super) fn reuse_checks(stmts: &mut [TStmt]) {
                 known.retain(|&(base, index)| base != *slot && index != *slot);
             }
             TStmt::StoreIndex { base, index, is_slice: true, check_bounds, value, elem_ty, .. }
-                if matches!(elem_ty, Type::Int | Type::U8 | Type::Bool | Type::Float) =>
+                if elem_ty.is_numeric() || *elem_ty == Type::Bool =>
             {
                 // Preserve the order of the store's own check and evaluation
                 // of its value. Only use facts from *previous* statements.

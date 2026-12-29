@@ -4,6 +4,7 @@ use crate::sema::effects::has_effects;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
+use super::alias;
 use super::names::c_string;
 use super::CGen;
 
@@ -94,16 +95,8 @@ impl CGen<'_> {
         self.trap_unless(cond, &format!("RUNTIME CONTRACT VIOLATION: {message}"));
     }
 
-    /// Element of a slice. Only bytes are packed; a bool takes eight.
     pub(super) fn slice_element(&mut self, data: &str, index: &str, elem: &Type) -> String {
-        let c = match elem {
-            _ if self.is_agg(elem) => self.ctype(elem),
-            Type::U8 => "u8".into(),
-            Type::Int | Type::Bool | Type::Enum(_, _) => "eint".into(),
-            Type::Float => "edouble".into(),
-            Type::Slice(_) => "erow".into(),
-            _ => "eptr".into(),
-        };
+        let c = if self.is_agg(elem) { self.ctype(elem) } else { alias::element(elem).into() };
         format!("(({c} *)({data}))[{index}]")
     }
 
@@ -113,17 +106,8 @@ impl CGen<'_> {
         format!("(({c} *)({data}))[{index}]")
     }
 
-    /// Every scalar field occupies eight bytes.
     fn field_type(&mut self, ty: &Type) -> String {
-        if self.is_agg(ty) {
-            return self.ctype(ty);
-        }
-        match ty {
-            Type::Float => "mdouble",
-            Type::Int | Type::U8 | Type::Bool | Type::Enum(_, _) => "many",
-            _ => "mptr",
-        }
-        .into()
+        if self.is_agg(ty) { self.ctype(ty) } else { alias::memory(ty).into() }
     }
 
     pub(super) fn field(&mut self, base: &str, offset: usize, ty: &Type) -> String {
