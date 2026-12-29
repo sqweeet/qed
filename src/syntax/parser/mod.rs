@@ -582,7 +582,8 @@ impl<'a> Parser<'a> {
         let ty = if self.eat(&TokenKind::Star) {
             let inner = self.parse_type()?;
             return Ok(Type::Pointer(Box::new(inner)));
-        } else if self.eat(&TokenKind::Fn) {
+        } else if self.check(&TokenKind::Fn) || self.at_closure_type() {
+            let is_closure = self.advance().kind != TokenKind::Fn;
             self.expect_kind(&TokenKind::LParen, "E0207", "expected '(' after 'fn' in function type")?;
             let mut params = Vec::new();
             if !self.check(&TokenKind::RParen) {
@@ -596,7 +597,8 @@ impl<'a> Parser<'a> {
             self.expect_kind(&TokenKind::RParen, "E0207", "expected ')' in function type")?;
             self.expect_kind(&TokenKind::Arrow, "E0207", "expected '->' in function type")?;
             let ret = self.parse_type()?;
-            return Ok(Type::Fn { params, ret: Box::new(ret) });
+            let ret = Box::new(ret);
+            return Ok(if is_closure { Type::Closure { params, ret } } else { Type::Fn { params, ret } });
         } else if self.eat(&TokenKind::LParen) {
             // `(fn(int) -> int)[]`: the brackets belong to the whole type.
             self.parse_paren_type()?
@@ -647,6 +649,12 @@ impl<'a> Parser<'a> {
             ty = Type::Slice(Box::new(ty));
         }
         Ok(ty)
+    }
+
+    /// `closure(`: the word is an ordinary name everywhere else.
+    fn at_closure_type(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(word) if word == "closure")
+            && self.peek_next_kind() == Some(&TokenKind::LParen)
     }
 
     // Shared cursor helpers

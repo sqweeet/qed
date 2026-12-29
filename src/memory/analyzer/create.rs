@@ -1,6 +1,7 @@
 //! New objects, arrays and enum values: what they own and what they hold.
 
 use crate::diagnostics::CompileError;
+use crate::sema::closures::is_environment;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
@@ -131,6 +132,7 @@ impl Analyzer<'_> {
         let types = self.ctx.types;
         let inline = types.is_aggregate(&whole.ty);
         let is_enum = types.is_data_enum(&whole.ty);
+        let borrows = is_environment(struct_key);
         let arena_slot = self.arena_slot();
         let owned: &[(usize, Type)] =
             types.layouts.get(struct_key).map(|l| l.owned_fields.as_slice()).unwrap_or_default();
@@ -146,7 +148,11 @@ impl Analyzer<'_> {
                 val.carriers = Some(vec![types.id(ty)]);
                 return Ok(given);
             }
-            let given = if is_owned && arena_slot.is_none() {
+            let given = if borrows && !is_owned && direct_local(source).is_some() {
+                // A closure only looks at a variable that it did not take.
+                this.check_alive(&part.val, source.span)?;
+                part
+            } else if is_owned && arena_slot.is_none() {
                 this.take(source, part, Taker::Field, setup)?
             } else {
                 let arena = arena_slot.filter(|_| !inline);

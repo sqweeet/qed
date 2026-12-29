@@ -119,6 +119,9 @@ pub fn resolve_type(
         Type::Struct(mod_alias, sname) => {
             resolve_named_type(module, mod_alias, sname, span, struct_exists, enums)
         }
+        Type::Closure { .. } => Err(CompileError::with_span(
+            "E0301", &module.display_name, &module.source, span, "a closure type cannot be used here",
+        )),
         Type::Fn { params, ret } => {
             let mut rp = Vec::with_capacity(params.len());
             for p in params {

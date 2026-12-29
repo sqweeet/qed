@@ -221,6 +221,6 @@ fn relocate(expr: &mut Expr, locate: &impl Fn(Span) -> Span) {
         }
         ExprKind::IntLit(_) | ExprKind::FloatLit(_) | ExprKind::StrLit(_)
         | ExprKind::BoolLit(_) | ExprKind::NullLit | ExprKind::Var(_) => {}
-        ExprKind::Value(_) | ExprKind::Function(_) => unreachable!("refused inside of a format string"),
+        ExprKind::Value(_) | ExprKind::Function { .. } => unreachable!("refused inside of a format string"),
     }
 }

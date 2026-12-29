@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::closure_name;
 use crate::sema::ir::*;
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
 use crate::syntax::ast::*;
@@ -38,11 +39,7 @@ impl<'a> FnChecker<'a> {
                         return Ok(te);
                     }
                 }
-                let error = self.err("E0309", span, format!("undefined variable or constant '{}'", name));
-                Err(match self.function.starts_with(FN_VALUE) {
-                    true => error.with_hint("a function value does not see the variables around it: pass them as arguments"),
-                    false => error,
-                })
+                Err(self.err("E0309", span, format!("undefined variable or constant '{}'", name)))
             }
             ExprKind::Unary { op, expr: inner } => {
                 let tinner = self.check_expr(inner)?;
@@ -164,7 +161,7 @@ impl<'a> FnChecker<'a> {
                 )?;
                 validate_value_type(self.module, &resolved_elem, span, false)?;
                 self.ensure_by_value(&resolved_elem, span)?;
-                if resolved_elem.is_owning_struct(self.struct_layouts)
+                if (resolved_elem.is_owning_struct(self.struct_layouts) || closure_name(&resolved_elem).is_some())
                     && !self.generics.is_instance(self.module.id, &self.function)
                 {
                     return Err(self
@@ -206,6 +203,7 @@ impl<'a> FnChecker<'a> {
                     Type::Fn { params, ret } => {
                         self.check_indirect_call(tcallee, &params, &ret, args, span)
                     }
+                    ty if closure_name(&ty).is_some() => self.call_closure(tcallee, args, span),
                     other => Err(self.err(
                         "E0301",
                         callee.span,
@@ -217,7 +215,10 @@ impl<'a> FnChecker<'a> {
             ExprKind::Move(inner) => self.check_move(inner, span),
             ExprKind::FormatStr { parts } => self.check_format_str(parts, span),
             ExprKind::Value(stmt) => self.check_value(stmt, None, span),
-            ExprKind::Function(_) => Err(self.err("E0301", span, "a function cannot be written here")),
+            ExprKind::Function { function, is_move } => {
+                let own_name = self.naming.take();
+                self.check_function_value(function, *is_move, own_name.as_deref(), span)
+            }
             ExprKind::Try(inner) => self.check_try(inner, span),
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.check_any_call(expr, None),
         }
@@ -288,6 +289,7 @@ impl<'a> FnChecker<'a> {
         if let Some(want) = expected {
             self.fit_literal(&mut value, want)?;
             value = self.to_interface(value, want);
+            value = self.fit_closure(value, want);
         }
         Ok(value)
     }
@@ -833,6 +835,9 @@ impl<'a> FnChecker<'a> {
         // `None == found`: only the other side has the type.
         let known = if is_equality && takes_type(lhs) && !takes_type(rhs) { Some(self.check_expr(rhs)?.ty) } else { None };
         let mut tlhs = self.check_expr_expected(lhs, known.as_ref())?;
+        if is_equality && closure_name(&tlhs.ty).is_some() {
+            return Err(self.err("E0301", span, format!("values of the type '{}' cannot be compared", tlhs.ty)));
+        }
         let compares = is_equality && self.compares_content(&tlhs.ty);
         // `found == None` and `list == []`: the left side has the type.
         let want = compares.then(|| tlhs.ty.clone());
@@ -1116,6 +1121,10 @@ impl<'a> FnChecker<'a> {
                     };
                     return self.check_indirect_call(callee, &params, &ret, args, span);
                 }
+                if closure_name(&vty).is_some() {
+                    let callee = TExpr { kind: TExprKind::LoadLocal(slot), ty: vty, span };
+                    return self.call_closure(callee, args, span);
+                }
                 return Err(self.err(
                     "E0301",
                     span,
@@ -1182,6 +1191,12 @@ impl<'a> FnChecker<'a> {
             if let Some(value @ ConstVal::Var { ty: Type::Fn { params, ret }, .. }) = consts.get(&(target_mod_id, name.to_string())) {
                 let callee = self.const_val_to_expr(value, span);
                 return self.check_indirect_call(callee, params, ret, args, span);
+            }
+            if let Some(value @ ConstVal::Var { ty, .. }) = consts.get(&(target_mod_id, name.to_string())) {
+                if closure_name(ty).is_some() {
+                    let callee = self.const_val_to_expr(value, span);
+                    return self.call_closure(callee, args, span);
+                }
             }
             let label = match module {
                 Some(m) => format!("{}.{}", m, name),
@@ -1293,6 +1308,10 @@ impl<'a> FnChecker<'a> {
                             span,
                         };
                         return self.check_indirect_call(callee, &params, &ret, args, span);
+                    }
+                    if closure_name(fty).is_some() {
+                        let kind = TExprKind::FieldLoad { base: Box::new(tbase), offset: *offset, field_ty: fty.clone() };
+                        return self.call_closure(TExpr { kind, ty: fty.clone(), span }, args, span);
                     }
                 }
             }
