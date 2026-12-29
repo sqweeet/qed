@@ -10,6 +10,7 @@ use super::checker::clone::CLONE;
 use super::checker::equal::SAME;
 use super::checker::key::HASH;
 use super::checker::show::SHOW;
+use super::closures::CALL;
 
 /// The functions that print, compare, copy or hash values, see `checker/show.rs`.
 const WRITTEN: [(&str, &str); 4] =
@@ -35,6 +36,16 @@ impl Names {
         self.instances.insert(symbol.to_string(), format!("{template}<{}>", args.join(", ")));
     }
 
+    pub(super) fn add_closure(&mut self, symbol: &str, params: &[Type], ret: &Type) {
+        let params = params.iter().map(|ty| self.shown(ty)).collect::<Vec<_>>();
+        let name = format!("closure({}) -> {}", params.join(", "), self.shown(ret));
+        self.instances.insert(symbol.to_string(), name);
+    }
+
+    pub(super) fn add_shown(&mut self, symbol: &str, shown: String) {
+        self.instances.insert(symbol.to_string(), shown);
+    }
+
     pub(super) fn with_types(&self, program: &Program) -> Self {
         let mut names = self.clone();
         for module in &program.modules {
@@ -53,6 +64,9 @@ impl Names {
         if let Some((_, shown)) = WRITTEN.iter().find(|(prefix, _)| symbol.starts_with(prefix)) {
             return shown.to_string();
         }
+        if let Some(closure) = symbol.strip_prefix(CALL) {
+            return format!("<{}>", shown(closure));
+        }
         match symbol.strip_prefix("__impl_").and_then(|rest| rest.rsplit_once("__")) {
             Some((object, method)) => format!("{}.{method}", shown(object)),
             None => shown(symbol),
@@ -68,9 +82,10 @@ impl Names {
                 let symbol = key.rsplit("::").next().unwrap_or(key);
                 self.instances.get(symbol).unwrap_or(name).clone()
             }
-            Type::Fn { params, ret } => {
+            Type::Fn { params, ret } | Type::Closure { params, ret } => {
+                let word = if matches!(ty, Type::Fn { .. }) { "fn" } else { "closure" };
                 let params = params.iter().map(|p| self.shown(p)).collect::<Vec<_>>();
-                format!("fn({}) -> {}", params.join(", "), self.shown(ret))
+                format!("{word}({}) -> {}", params.join(", "), self.shown(ret))
             }
             other => other.to_string(),
         }

@@ -71,11 +71,43 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
   - `arr.ptr` → `*T` (direct pointer for C FFI)
   - `arr[i]` is bounds-checked (`0 <= i < arr.len`), proven statically when possible.
   - `arr[start..end]` is a new slice with a copy of these elements. The end is not included; `..=end` includes it. Either end may be left out: `arr[..2]`, `arr[2..]`, `arr[..]`. It works for a `Vec<T>` too and always gives a `T[]`. `0 <= start <= end <= arr.len` is proven or checked like an index (`E0405`). To change a part of an array in place, pass the array and the two ends to the function.
-- **Methods of lists:** a slice and a `Vec<T>` have the methods `sort`, `sort_by`, `contains`, `index_of`, `min`, `max`, `binary_search`, `lower_bound` and `join`, a slice also `reverse` and `is_sorted`: `names.sort();`, `words.join(", ")`, `people.sort_by(fn(a: Person, b: Person) -> int => a.age - b.age);`. They are the functions of [`std/sort`](#12-standard-library-std) and `std/str` and need no import. `sort` orders numbers and strings, `sort_by` everything else.
-- **Functions without a name:** `sort_by(items, fn(a: int, b: int) -> int { return b - a; });`, or shorter, with a single expression: `fn(a: int, b: int) -> int => b - a`. Such a function sees its parameters, constants and other functions, but not the variables around it (`E0309`). Error messages call it `fn at line 12`. An array of functions has the type `(fn(int) -> int)[]`.
+- **Methods of lists:** a slice and a `Vec<T>` have the methods `sort`, `sort_by`, `contains`, `index_of`, `min`, `max`, `binary_search`, `lower_bound` and `join`, and with a function for each element `each`, `map`, `filter`, `fold`, `find_index`, `any`, `all`, `count` and `sort_by_key`; a slice also `reverse` and `is_sorted`: `names.sort();`, `words.join(", ")`, `people.sort_by(fn(a: Person, b: Person) -> int => a.age - b.age);`. They are the functions of [`std/sort`, `std/list`](#12-standard-library-std) and `std/str` and need no import. `sort` orders numbers and strings, `sort_by` everything else.
+- **Functions without a name:** `sort_by(items, fn(a: int, b: int) -> int { return b - a; });`, or shorter, with a single expression: `fn(a: int, b: int) -> int => b - a`. Error messages call such a function `fn at line 12`. An array of functions has the type `(fn(int) -> int)[]`. A function that uses variables from around it is a [closure](#closures).
 - **Function values (`fn(T1, T2) -> R`):** pointers to QED functions usable in locals, parameters, returns, struct fields, and calls (`let p = even; p(7)`, `pick(true)(9)`). Parameters and results may be structs and enums by value, so `map(list, load)` with a function that builds a `Row` works. Functions with `own` parameters or `requires`/`ensures` contracts cannot be coerced into plain function values (`E0301`/`E0402`); wrong arity is `E0318`; `null` is rejected (`E0301`) except for [C callback parameters](#11-c-interoperability-ffi). Calls through function values are real indirect calls and conservatively invalidate memory facts in the prover.
 - **Structs:** `new Struct { ... }` creates a heap pointer `*Struct` (alias on assignment); `Struct { ... }` / `mod.Struct { ... }` / `Generic<T> { ... }` creates an inline copyable value stored directly in locals, frames, arrays, and call arguments (copies are independent; nested value fields occupy their full size; recursive value fields are rejected). Value structs with owning fields are rejected with a dedicated diagnostic; keep those behind `*Struct`.
 - **Enums:** strongly typed named integer variants (`enum Color { Red, Green = 5, Blue }`).
+
+### Closures
+
+A function without a name may use the variables around it. Its type is `closure(T1, T2) -> R`; the word `closure` means something only there.
+
+```qed
+fn adder(n: int) -> closure(int) -> int { return fn(x: int) -> int => x + n; }
+
+fn main() {
+    let total = 0;
+    [1, 2, 3].each(fn(x: int) { total += x; });
+    println(total);                                       // 6
+    let add = adder(10);
+    println([1, 2].map(fn(x: int) -> int => add(x)));     // [11, 12]
+}
+```
+
+What happens to a variable that the function uses:
+
+| Variable | `fn(...)` | `move fn(...)` |
+|---|---|---|
+| a number, `bool`, `ptr`, function value or plain enum that is never changed | copied | copied |
+| a string, slice, pointer, or an enum or struct value | borrowed: the closure must not outlive it (`E0406`) | an owner moves into the closure, which frees it exactly once |
+| changed, in the closure or after it was made | shared: both see every change | the closure gets its own copy and keeps it between the calls |
+
+- `move fn` is for a closure that leaves the function: `let n = 0; return move fn() -> int { n += 1; return n; };` counts its calls.
+- A shared variable behaves like a field: it lives on the heap as long as the function around it runs, and `move x` leaves an empty value in it. The counter of a `for` loop can be copied, but not changed by a closure (`E0309`): every round has its own.
+- A closure has one owner, like a string. It can be stored in a field, `Vec`, `Option` or `Map` value, returned, and replaced; its captures are freed with it. It cannot be compared or be a key (`E0301`), or be cloned (`E0317`). A closure that was moved away stops the program when it is called.
+- A `fn(T) -> R`, named or not, fits where a `closure(T) -> R` is expected. The other way round is an error (`E0301`): a plain function pointer has no place for the captures. So C callbacks take only functions without captures.
+- `let fact = fn(n: int) -> int { if n < 2 { return 1; } return n * fact(n - 1); };` may call itself.
+- A closure costs one allocation when it is made, if it uses variables. A call selects the function by the kind of the closure and calls it directly; a function without captures stays a plain pointer.
+- The prover forgets what the function of a closure may write and keeps everything else. It does not know what a closure returns, so check the result with `if` or `assert` before you rely on it.
 
 ### Explicit Casts (`as`)
 
@@ -876,7 +908,8 @@ fn ascending(a: ptr, b: ptr) -> int {
 | **`std/set`** | `Set<T>` in insertion order, backed by `Map<T, bool>`: `new_set<T>()`, `set_with_capacity<T>(n)`, `insert(own k) -> bool`, `contains(k)`, `remove(k) -> bool`, `len`, `is_empty()`, `clear()`, `first()`, `next(i)`, `item_at(i)`, `remove_at(i)` *(borrowed)*, `items<T>(s) -> *Vec<T>` *(copies)*. |
 | **`std/str`** | [Text functions](#text) on UTF-8 bytes: `len`, `is_empty`, `equals`, `compare`, `bytes`, `byte_at`, `starts_with`, `ends_with`, `contains`, `count`, `find`, `find_from`, `rfind`, `slice`, `concat`, `repeat`, `replace`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `split`, `lines`, `words`, `join`, `join_slice`, `to_int`, `to_float`, `parse_int`, `parse_float` |
 | **`std/strbuf`** | `StrBuf`, `new_strbuf()`, `strbuf_with_capacity(bytes)` build text in linear time: `append(s)`, `append_byte(b)`, `append_int(n)`, `append_float(x)` *(shortest exact text)*, `append_bytes(u8[])`, `append_slice(s, start, end)` *(clamped like `str.slice`)*, `slice(start, end) -> str` *(clamped copy)*, `find(needle, from) -> int` *(or `-1`)*, `len`, `is_empty()`, `reserve(extra)`, `truncate(n)`, `clear()`, `to_str()` *(copy)*, `finish() -> str` *(takes the builder, copies nothing)*. Prefer it to `s = s + piece` in a loop. |
-| **`std/sort`** | `sort<T>(items: T[])` for `int`, `float` and `u8` *(linear time, `NaN` last)*, `sort_by<T>(items, compare: fn(T, T) -> int)` *(stable, O(n log n) at worst)*, `reverse<T>`, `is_sorted<T>`, `min<T>`, `max<T>` *(skip `NaN`)*, `lower_bound<T>(sorted, x)`, `binary_search<T>(sorted, x)` *(first match or `-1`)*. For a `Vec`: `sort_vec<T>`, `sort_vec_by<T>`, `sort_strings(*Vec<str>)`, `lower_bound_vec<T>`, `binary_search_vec<T>`, `min_vec<T>`, `max_vec<T>`. The comparator returns a negative, zero or positive `int`. Sorting allocates a buffer of the same length. |
+| **`std/list`** | For a slice: `each<T>(items, f: closure(T) -> void)`, `map<T, U>(items, f: closure(T) -> U) -> *Vec<U>`, `filter<T>(items, f: closure(T) -> bool) -> *Vec<T>` *(copies of the elements)*, `fold<T, U>(items, start: U, f: closure(U, T) -> U) -> U`, `find_index<T>` *(or `-1`)*, `any<T>`, `all<T>`, `count<T>`. The same for a `Vec` with the ending `_vec`. As methods they need no import. The function must not change the length of the list. |
+| **`std/sort`** | `sort<T>(items: T[])` for `int`, `float` and `u8` *(linear time, `NaN` last)*, `sort_by<T>(items, compare: closure(T, T) -> int)` *(stable, O(n log n) at worst)*, `sort_by_key<T, K>(items, key: closure(T) -> K)` *(by a number of each element)*, `reverse<T>`, `is_sorted<T>`, `min<T>`, `max<T>` *(skip `NaN`)*, `lower_bound<T>(sorted, x)`, `binary_search<T>(sorted, x)` *(first match or `-1`)*. For a `Vec`: `sort_vec<T>`, `sort_vec_by<T>`, `sort_vec_by_key<T, K>`, `sort_strings(*Vec<str>)`, `lower_bound_vec<T>`, `binary_search_vec<T>`, `min_vec<T>`, `max_vec<T>`. The comparator returns a negative, zero or positive `int`. Sorting allocates a buffer of the same length. |
 | **`std/fmt`** | `number(x: float)` *(shortest text that reads back to the same value: `0.1`, `1e+300`)*, `fixed(x, decimals)` *(correctly rounded)*, `hex(n)`, `binary(n)` *(64-bit pattern)*, `thousands(n)`, `zero_pad(n, width)`, `pad_left(s, width, fill)`, `pad_right(s, width, fill)`. Widths count characters, `fill` is a byte such as `' '`. All return owned strings. |
 | **`std/path`** | `join(base, child)`, `basename(p)`, `dirname(p)`, `ext(p)` return owned strings. `is_absolute(p)` returns a boolean. |
 | **`std/time`** | `unix()`, `unix_ms()`, `monotonic_ms()`, `sleep_ms(ms)`, `iso_utc(seconds)`. |

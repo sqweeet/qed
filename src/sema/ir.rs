@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::diagnostics::Span;
+use crate::sema::closures::closure_name;
 use crate::syntax::ast::{BinOp, FmtSpec, Type, UnaryOp};
 
 #[derive(Debug, Clone)]
@@ -84,11 +85,14 @@ impl Type {
     }
 
     /// The elements that die with a slice: a `str[]` owns its strings, a `T[][]`
-    /// its rows, and a slice of structs what they own. Other slices only refer
+    /// its rows, and a slice of structs what they own, and
+    /// closures their variables. Other slices only refer
     /// to their elements.
     pub fn owned_elements(&self, layouts: &HashMap<String, StructLayout>) -> Option<&Type> {
         match self {
-            Type::Slice(inner) if matches!(**inner, Type::Str | Type::Slice(_)) || inner.is_owning_struct(layouts) => {
+            Type::Slice(inner)
+                if matches!(**inner, Type::Str | Type::Slice(_)) || inner.is_owning_struct(layouts) || closure_name(inner).is_some() =>
+            {
                 Some(inner)
             }
             _ => None,

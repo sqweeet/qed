@@ -236,7 +236,7 @@ Targets (`--target`): `arm64-macos`, `x86_64-linux`, `x86_64-windows` (`win64`).
 - **Native Speed** — programs are compiled through C at `-O3` by the system compiler. `--backend asm` selects qedc's own code generator, and `-g` adds QED lines for `lldb` and `gdb`.
 - **Direct C FFI** — `extern fn` (also variadic), QED functions as C callbacks, `.c` and `.m` files compiled in parallel and cached, `-l<lib>` / `-framework <Name>`.
 - **Release Hardening (`--safe`)** — control-flow flattening, opaque predicates, MBA constants, encrypted strings, symbol stripping, stack/heap zeroing.
-- **Standard Library** — `std/math`, `std/str`, `std/strbuf`, `std/fmt`, `std/bytes`, `std/fs`, `std/io`, `std/path`, `std/os` (environment, running programs), `std/time`, `std/random`, `std/vec` (`Vec<T>`), `std/map`, `std/set`, `std/sort`, `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
+- **Standard Library** — `std/math`, `std/str`, `std/strbuf`, `std/fmt`, `std/bytes`, `std/fs`, `std/io`, `std/path`, `std/os` (environment, running programs), `std/time`, `std/random`, `std/vec` (`Vec<T>`), `std/map`, `std/set`, `std/sort`, `std/list` (`map`, `filter`, `each`), `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
 - **LLM Tooling** — `qedc spec` and structured `--json` diagnostics (`code`, `file`, `line`, `col`, `hint`, `counterexample`).
 
 ## Documentation

@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::{CLOSURE, ENV};
 use crate::sema::ir::{EnumDef, StructLayout};
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
 use crate::syntax::ast::{StructField, Type};
@@ -135,7 +136,7 @@ impl Pending<'_> {
             // Match the payloads requiring a destructor in memory::state.
             // An enum can move on its own, but a plain field copy cannot
             // transfer its active payload or invalidate the previous owner.
-            result.is_copyable = def.payloads.iter().flatten().all(|ty| {
+            result.is_copyable = !self.name.starts_with(CLOSURE) && def.payloads.iter().flatten().all(|ty| {
                 !matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Str)
                     && inline_key(ty).and_then(|k| layouts.get(&k)).is_none_or(|l| l.is_copyable)
             });
@@ -149,10 +150,12 @@ impl Pending<'_> {
                 .map(|((_, tag), ty)| (*tag, ty.clone())).collect();
             return Ok(result);
         }
+        // The captures of a closure that only looks at them.
+        let borrows = self.name.starts_with(ENV);
         for (StructField { name, is_owned, is_buffer, span, .. }, ty) in self.fields.iter().zip(&self.types) {
             let child = inline_key(ty).and_then(|k| layouts.get(&k));
             if let Some(child) = child {
-                if child.is_data_enum && !child.is_copyable && !*is_owned {
+                if child.is_data_enum && !child.is_copyable && !*is_owned && !borrows {
                     return Err(CompileError::with_span(
                         "E0301", &self.module.display_name, &self.module.source, *span,
                         format!("field '{}.{name}' of type '{}' holds memory, so the object has to own it",
@@ -165,7 +168,7 @@ impl Pending<'_> {
             result.fields.push((name.clone(), ty.clone(), offset));
             // A struct inside of another one goes where that one goes.
             let is_part = child.is_some_and(|l| !l.is_copyable);
-            if *is_owned || is_part || matches!(ty, Type::Slice(_)) {
+            if *is_owned || !borrows && (is_part || matches!(ty, Type::Slice(_))) {
                 result.owned_fields.push((offset, ty.clone()));
                 result.is_copyable &= !is_part && !matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Str);
             }

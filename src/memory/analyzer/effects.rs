@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::is_closure;
 use crate::sema::ir::TExpr;
 use crate::syntax::ast::Type;
 
@@ -115,7 +116,10 @@ impl Analyzer<'_> {
             self.map_loan(read, args, None, &mut found);
             if let Some(dead) = &found.dead {
                 self.lend_at(dead.span);
-                let what = format!("a value stored in {}", self.quoted_place(source));
+                let what = match is_closure(&source.ty) {
+                    true => "a variable that this closure uses".to_string(),
+                    false => format!("a value stored in {}", self.quoted_place(source)),
+                };
                 return Err(self.dead_error(&what, dead, source.span));
             }
             let mut unknown = Val::none();

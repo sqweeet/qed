@@ -1,0 +1,144 @@
+// QED Standard Library: functions that call another function for each element
+// of a slice or a Vec.
+//
+// All of them are methods too: `items.map(fn(x: int) -> int => x * k)`. The
+// function may use the variables around it. It must not add elements to the
+// list or remove them. Functions ending in _vec do the same for a Vec.
+
+import std.vec { Vec, with_capacity, new_vec };
+
+fn each<T>(items: T[], f: closure(T) -> void) {
+    for x in items {
+        f(x);
+    }
+}
+
+fn each_vec<T>(v: *Vec<T>, f: closure(T) -> void) {
+    for i in 0..v.len {
+        f(v.get(i));
+    }
+}
+
+fn map<T, U>(items: T[], f: closure(T) -> U) -> *Vec<U> {
+    let out = with_capacity<U>(items.len);
+    for x in items {
+        out.push(f(x));
+    }
+    return out;
+}
+
+fn map_vec<T, U>(v: *Vec<T>, f: closure(T) -> U) -> *Vec<U> {
+    let out = with_capacity<U>(v.len);
+    for i in 0..v.len {
+        out.push(f(v.get(i)));
+    }
+    return out;
+}
+
+// Copies of the elements for which `f` gives true.
+fn filter<T>(items: T[], f: closure(T) -> bool) -> *Vec<T> {
+    let out = new_vec<T>();
+    for x in items {
+        if f(x) {
+            out.push(x.clone());
+        }
+    }
+    return out;
+}
+
+fn filter_vec<T>(v: *Vec<T>, f: closure(T) -> bool) -> *Vec<T> {
+    let out = new_vec<T>();
+    for i in 0..v.len {
+        if f(v.get(i)) {
+            out.push(v.get(i).clone());
+        }
+    }
+    return out;
+}
+
+// `f(f(start, first), second)` and so on.
+fn fold<T, U>(items: T[], own start: U, f: closure(U, T) -> U) -> U {
+    let all = start;
+    for x in items {
+        all = f(all, x);
+    }
+    return all;
+}
+
+fn fold_vec<T, U>(v: *Vec<T>, own start: U, f: closure(U, T) -> U) -> U {
+    let all = start;
+    for i in 0..v.len {
+        all = f(all, v.get(i));
+    }
+    return all;
+}
+
+// Offset of the first element for which `f` gives true, or -1.
+fn find_index<T>(items: T[], f: closure(T) -> bool) -> int
+    ensures result >= -1 && result < items.len
+{
+    for i in 0..items.len {
+        if f(items[i]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn find_index_vec<T>(v: *Vec<T>, f: closure(T) -> bool) -> int
+    ensures result >= -1
+{
+    for i in 0..v.len {
+        if f(v.get(i)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn any<T>(items: T[], f: closure(T) -> bool) -> bool {
+    return find_index<T>(items, f) >= 0;
+}
+
+fn any_vec<T>(v: *Vec<T>, f: closure(T) -> bool) -> bool {
+    return find_index_vec<T>(v, f) >= 0;
+}
+
+fn all<T>(items: T[], f: closure(T) -> bool) -> bool {
+    for x in items {
+        if !f(x) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn all_vec<T>(v: *Vec<T>, f: closure(T) -> bool) -> bool {
+    for i in 0..v.len {
+        if !f(v.get(i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The number of elements for which `f` gives true.
+fn count<T>(items: T[], f: closure(T) -> bool) -> int {
+    let found = 0;
+    for x in items {
+        if f(x) {
+            found += 1;
+        }
+    }
+    return found;
+}
+
+fn count_vec<T>(v: *Vec<T>, f: closure(T) -> bool) -> int {
+    let found = 0;
+    for i in 0..v.len {
+        if f(v.get(i)) {
+            found += 1;
+        }
+    }
+    return found;
+}

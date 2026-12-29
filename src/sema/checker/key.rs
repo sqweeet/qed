@@ -6,6 +6,7 @@
 use std::fmt::Write;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::closure_name;
 use crate::sema::infer::{module_id, to_source, Written};
 use crate::sema::ir::*;
 use crate::sema::mono::mangle_type;
@@ -171,6 +172,7 @@ impl FnChecker<'_> {
         }
         match ty {
             Type::Int | Type::U8 | Type::Bool | Type::Str => None,
+            _ if closure_name(ty).is_some() => Some("a closure has no hash".to_string()),
             Type::Enum(key, _) => {
                 let def = self.enums.values().find(|def| def.canonical_key == *key)?;
                 def.payloads.iter().flatten().find_map(|payload| self.key_problem(payload))

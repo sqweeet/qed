@@ -7,6 +7,7 @@ use crate::prover::hash::HashMap;
 use crate::prover::linear::Form;
 use crate::prover::prepare::is_replaced;
 use crate::prover::solver::Origin;
+use crate::sema::closures::is_closure_call;
 use crate::sema::ir::{TContract, TExpr};
 use crate::syntax::ast::Type;
 
@@ -48,8 +49,10 @@ impl<'a> FnVerifier<'a> {
             }
         };
         let result = result.unwrap_or_else(|| {
-            // The contract of the callee is all a caller may rely on.
-            self.havoc_value(&format!("__ret_{}", callee.display_name), ret_ty, Origin::Free)
+            // The contract of the callee is all a caller may rely on. A closure
+            // has no way to state one.
+            let origin = if is_closure_call(key) { Origin::Lost } else { Origin::Free };
+            self.havoc_value(&format!("__ret_{}", callee.display_name), ret_ty, origin)
         });
 
         if let Some(slot) = callee.result_slot {
