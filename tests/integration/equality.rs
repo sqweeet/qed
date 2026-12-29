@@ -56,3 +56,15 @@ fn values_of_different_types_are_not_compared() {
         assert!(error.contains(message), "{body}\n{error}");
     }
 }
+
+/// The other side of the comparison says what `None` is.
+#[test]
+fn a_value_without_a_type_may_stand_on_the_left() {
+    check_all("equality_left", r#"
+fn load(i: int) -> Result<int, str> { print(i, ""); if i > 1 { return Ok(i); } return Err(f"bad {i}"); }
+fn main() {
+    let o: Option<int> = None; let list = [1];
+    println(None == o, Some(1) == o, None != o, o == None, [] == list, Some(3) == Some(3));
+    println(Err("bad 0") == load(0), Ok(5) == load(5), Ok(1) != load(1));
+}"#, "true false false true false true\n0 5 1 true true true\n");
+}

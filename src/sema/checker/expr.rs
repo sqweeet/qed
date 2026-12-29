@@ -838,8 +838,11 @@ impl<'a> FnChecker<'a> {
         rhs: &Expr,
         span: Span,
     ) -> Result<TExpr, CompileError> {
-        let mut tlhs = self.check_expr(lhs)?;
-        let compares = matches!(op, BinOp::Eq | BinOp::Neq) && self.compares_content(&tlhs.ty);
+        let is_equality = matches!(op, BinOp::Eq | BinOp::Neq);
+        // `None == found`: only the other side has the type.
+        let known = if is_equality && takes_type(lhs) && !takes_type(rhs) { Some(self.check_expr(rhs)?.ty) } else { None };
+        let mut tlhs = self.check_expr_expected(lhs, known.as_ref())?;
+        let compares = is_equality && self.compares_content(&tlhs.ty);
         // `found == None` and `list == []`: the left side has the type.
         let want = compares.then(|| tlhs.ty.clone());
         let mut trhs = self.check_expr_expected(rhs, want.as_ref())?;
@@ -1301,5 +1304,15 @@ impl<'a> FnChecker<'a> {
         }
         let args = self.check_args(&format!("{struct_name}.{name}"), sig, Some(tbase), args, span)?;
         Ok(call(sig, args, span))
+    }
+}
+
+/// `None`, `Some(1)`, `Err("x")` or `[]`: the context may have to say the type.
+fn takes_type(expr: &Expr) -> bool {
+    let is_type = |base: &Expr| matches!(&base.kind, ExprKind::Var(name) if name == "Option" || name == "Result");
+    match &expr.kind {
+        ExprKind::FieldAccess { base, .. } | ExprKind::MethodCall { base, .. } => is_type(base),
+        ExprKind::ArrayLit { elems } => elems.is_empty(),
+        _ => false,
     }
 }
