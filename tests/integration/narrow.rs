@@ -33,6 +33,26 @@ fn narrow_numbers_work_in_structs_enums_lists_and_maps() {
 }
 
 #[test]
+fn slices_own_enums_with_narrow_and_owning_payloads() {
+    check_all("narrow_enums", include_str!("narrow/enums.qed"), &lines(include_str!("narrow/enums.txt")));
+}
+
+/// A float literal takes the type that the other arguments ask for.
+#[test]
+fn literals_follow_the_inferred_type() {
+    check_all("narrow_inference", "struct Pair<T> { a: T; b: T; }
+fn larger<T>(a: T, b: T) -> T { if a > b { return a; } return b; }
+fn main() {
+    let x: f32 = 0.1;
+    let y: i16 = -3;
+    let p = new Pair { a: 0.7, b: x };
+    println(larger(x, 0.3), larger(-0.5, x), larger(-4, y), p.a, larger(1.5, 2.5));
+    let z: f32 = larger(0.1, 0.2);
+    println(z as float == 0.2, z);
+}", "0.3 0.1 -3 0.7 2.5\nfalse 0.2\n");
+}
+
+#[test]
 fn every_number_type_can_be_sorted() {
     check_all("narrow_sort", include_str!("narrow/sort.qed"), &lines(include_str!("narrow/sort.txt")));
 }
