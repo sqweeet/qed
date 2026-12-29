@@ -231,7 +231,7 @@ impl Codegen {
         match ty {
             Type::Float => "ldr d0",
             Type::F32 => "ldr s0",
-            Type::U8 => "ldrb w0",
+            Type::U8 | Type::Narrow(Narrow::U8) => "ldrb w0",
             Type::Narrow(Narrow::I8) => "ldrsb x0",
             Type::Narrow(Narrow::I16) => "ldrsh x0",
             Type::Narrow(Narrow::U16) => "ldrh w0",
@@ -292,6 +292,7 @@ impl Codegen {
     pub(super) fn emit_narrow(&mut self, n: Narrow) {
         self.ins(match n {
             Narrow::I8 => "sxtb x0, w0",
+            Narrow::U8 => "uxtb w0, w0",
             Narrow::I16 => "sxth x0, w0",
             Narrow::U16 => "uxth w0, w0",
             Narrow::I32 => "sxtw x0, w0",

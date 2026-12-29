@@ -1,0 +1,13 @@
+let a = 2;
+a * 21
+fn f(x) {
+    return x + a;
+}
+f(1)
+let a = 10;
+f(1)
+struct P { x: int }
+P { x: 3 }
+missing
+f("a")
+["t", nil, 1.5]

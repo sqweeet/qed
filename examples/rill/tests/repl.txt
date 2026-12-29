@@ -1,0 +1,19 @@
+Rill. An empty line ends an open input, Ctrl+D leaves.
+> > 42
+> . . > 3
+> > 3
+> > P { x: 3 }
+> error: nothing is called 'missing' here
+  --> input 9:1:1
+   |
+ 1 | missing;
+   | ^
+> error: '+' cannot join str and int
+  --> input 3:2:14
+   |
+ 2 |     return x + a;
+   |              ^
+  in f, line 2
+  in main, line 1
+> ["t", nil, 1.5]
+> 

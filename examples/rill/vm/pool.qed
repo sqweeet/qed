@@ -1,0 +1,71 @@
+// A pool of objects of one type. The place of an object is its number. Places
+// of freed objects are used again.
+
+struct Pool<T> {
+    own items: *Vec<*T>;
+    own marked: *Vec<bool>;
+    own free_places: *Vec<int>;
+}
+
+fn new_pool<T>() -> *Pool<T> {
+    return new Pool<T> { items: new_vec(), marked: new_vec(), free_places: new_vec() };
+}
+
+impl<T> Pool<T> {
+    fn add(self, own item: *T) -> int {
+        if self.free_places.len > 0 {
+            let at = self.free_places.pop();
+            self.items[at] = item;
+            return at;
+        }
+        self.items.push(item);
+        self.marked.push(false);
+        return self.items.len - 1;
+    }
+
+    fn get(self, at: int) -> *T
+        requires at >= 0 && at < self.items.len
+    {
+        return self.items[at];
+    }
+
+    fn used(self) -> int { return self.items.len - self.free_places.len; }
+
+    // Marks an object. True the first time.
+    fn mark(self, at: int) -> bool
+        requires at >= 0 && at < self.marked.len
+    {
+        if self.marked[at] { return false; }
+        self.marked[at] = true;
+        return true;
+    }
+
+    // Frees everything without a mark and returns how many objects are left.
+    fn sweep(self) -> int {
+        let live = 0;
+        for i in 0..self.items.len {
+            if self.marked[i] {
+                self.marked[i] = false;
+                live += 1;
+            } else if self.items[i] != null {
+                self.items[i] = null;
+                self.free_places.push(i);
+            }
+        }
+        return live;
+    }
+}
+
+struct Tracked { n: int; }
+
+test "a pool uses its places again" {
+    let p: *Pool<Tracked> = new_pool();
+    for i in 0..10 { p.add(new Tracked { n: i }); }
+    for i in 0..10 step 2 { p.mark(i); }
+    assert(p.sweep() == 5, "half is left");
+    assert(p.get(4).n == 4, "marked objects stay");
+    let at = p.add(new Tracked { n: 77 });
+    assert(at % 2 == 1 && p.get(at).n == 77, "a free place");
+    assert(p.items.len == 10, "no new place");
+    assert(p.sweep() == 0, "marks are gone after a sweep");
+}

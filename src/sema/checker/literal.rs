@@ -91,7 +91,7 @@ pub(crate) fn range_hint(want: &Type) -> String {
         _ => {
             let (min, max) = want.int_range().unwrap_or((i64::MIN, i64::MAX));
             let bits = match want {
-                Type::Narrow(Narrow::I8) => 8,
+                Type::Narrow(Narrow::I8 | Narrow::U8) => 8,
                 Type::Narrow(Narrow::I16 | Narrow::U16) => 16,
                 _ => 32,
             };

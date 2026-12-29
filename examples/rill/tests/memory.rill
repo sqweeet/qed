@@ -1,0 +1,48 @@
+// Work for the garbage collector: far more is made than fits at once.
+struct Node { value: int, next }
+
+fn chain(length) {
+    let first = nil;
+    for i in 0..length { first = Node { value: i, next: first }; }
+    return first;
+}
+
+// A deep structure is marked and freed without recursion.
+let long = chain(100000);
+let sum = 0;
+for round in 0..30 {
+    let short = chain(1000);
+    short.next.next = short; // a cycle
+    sum += short.value;
+}
+println(sum, long.value, long.next.next.value);
+
+// A closure keeps what it uses, in a list that is replaced all the time.
+let makers = [];
+for i in 0..200 {
+    let text = "item ${i}";
+    makers.push(fn() { return text + "!"; });
+    let junk = [];
+    for k in 0..200 { junk.push({ k: [k, "${k}"] }); }
+}
+println(makers[0](), makers[199]());
+
+// Callbacks that allocate while a list is sorted and mapped.
+let words = [];
+let seed = 7;
+for i in 0..2000 { seed = (seed * 1103515245 + 12345) % 2147483648; words.push("w${seed % 1000}"); }
+words.sort_by(fn(w) { return "${w}".len() * 1000 + int("${w}".slice(1, w.len())); });
+println(words[0], words[1999], words.map(fn(w) { return [w]; }).len());
+
+let counts = {};
+for w in words { counts[w] = counts.get(w, 0) + 1; }
+let total = 0;
+for k, n in counts { total += n; }
+println(total, counts.len() < 1000);
+long = nil;
+
+// Deep recursion, and the end of it.
+fn depth(n) { return if n == 0 { 0 } else { 1 + depth(n - 1) }; }
+println(depth(100000));
+fn forever(n) { return forever(n + 1) + 1; }
+println(try(forever, 0));

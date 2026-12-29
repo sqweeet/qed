@@ -1,0 +1,269 @@
+// Compiles statements and functions. Expressions are in emit.qed.
+import syntax.source { Pos };
+import syntax.ast {
+    Expr, ExprKind, Stmt, StmtKind, Block, Function, Let, Assign, IfStmt, While, For, StructDecl, BinaryOp,
+};
+import check.types { Type, NO_CHECK };
+import check.world { World, Decl };
+import code.chunk { Op, Instr, Const, Proto, Program, Shape, effect };
+import code.emit { emit_expr, binary_code };
+
+// The jumps out of a loop that wait for their target.
+struct LoopExits { own breaks: *Vec<int>; own continues: *Vec<int>; }
+
+// One function that is being compiled.
+struct Builder {
+    world: *World;
+    program: *Program;
+    own proto: *Proto;
+    height: int;
+    own loops: *Vec<*LoopExits>;
+}
+
+// Compiles a whole program and returns the number of its main function.
+fn compile_program(world: *World, program: *Program, main: *Function) -> int {
+    // Structs first: their numbers are those of the type checker.
+    for s in main.body.stmts {
+        if let StmtKind.Struct(d) = s.kind { declare_shape(world, program, d); }
+    }
+    return compile_function(world, program, main);
+}
+
+fn declare_shape(world: *World, program: *Program, d: *StructDecl) {
+    let shape = new Shape { name: d.name, fields: new_vec(), methods: new_map() };
+    for f in d.fields { shape.fields.push(program.name(f.name)); }
+    for m in d.methods {
+        let name = program.name(m.name);
+        shape.methods.insert(name, compile_function(world, program, m));
+    }
+    program.shapes.push(shape);
+}
+
+fn compile_function(world: *World, program: *Program, f: *Function) -> int {
+    let b = new Builder {
+        world: world, program: program, height: 0, loops: new_vec(),
+        proto: new Proto {
+            name: f.name, params: f.params.len, slots: f.slots, height: 0,
+            code: new_vec(), places: new_vec(), captures: f.captures.clone(),
+        },
+    };
+    for p in f.params {
+        let decl = world.decls[p.decl];
+        if p.check != NO_CHECK {
+            b.emit(p.pos, Op.LoadLocal, decl.slot, 0);
+            b.emit(p.pos, Op.Check, p.check, program.name(f"'{p.name}'"));
+            b.emit(p.pos, Op.Pop, 0, 0);
+        }
+        if decl.captured { b.emit(p.pos, Op.WrapCell, decl.slot, 0); }
+    }
+    b.block(f.body);
+    b.emit(f.pos, Op.Nil, 0, 0);
+    b.emit(f.pos, Op.Return, 0, 0);
+    program.protos.push(move b.proto);
+    return program.protos.len - 1;
+}
+
+impl Builder {
+    fn emit(self, pos: Pos, op: Op, a: int, b: int) -> int {
+        let i = Instr { op: op, a: a, b: b };
+        self.proto.code.push(i);
+        self.proto.places.push(pos);
+        // Two copies of the operands are there for a moment in some
+        // instructions, so the peak is taken before the result.
+        self.height += effect(i);
+        if self.height > self.proto.height { self.proto.height = self.height; }
+        return self.proto.code.len - 1;
+    }
+
+    fn here(self) -> int { return self.proto.code.len; }
+
+    // Lets the jump at `at` go to the next instruction.
+    fn land(self, at: int)
+        requires at >= 0 && at < self.proto.code.len
+    {
+        let i = self.proto.code[at];
+        if i.op == Op.ForNext || i.op == Op.ForNextPair { i.b = self.here(); } else { i.a = self.here(); }
+        self.proto.code[at] = i;
+    }
+
+    fn load(self, pos: Pos, decl: int, capture: int)
+        requires decl >= 0 && decl < self.world.decls.len
+    {
+        let d = self.world.decls[decl];
+        if d.global { self.emit(pos, Op.LoadGlobal, d.slot, self.program.name(d.name)); }
+        else if capture >= 0 { self.emit(pos, Op.LoadCapture, capture, 0); }
+        else { self.emit(pos, if d.captured { Op.LoadCell } else { Op.LoadLocal }, d.slot, 0); }
+    }
+
+    fn store(self, pos: Pos, decl: int, capture: int)
+        requires decl >= 0 && decl < self.world.decls.len
+    {
+        let d = self.world.decls[decl];
+        if d.global { self.emit(pos, Op.StoreGlobal, d.slot, self.program.name(d.name)); }
+        else if capture >= 0 { self.emit(pos, Op.StoreCapture, capture, 0); }
+        else { self.emit(pos, if d.captured { Op.StoreCell } else { Op.StoreLocal }, d.slot, 0); }
+    }
+
+    // The first value of a variable.
+    fn define(self, pos: Pos, decl: int)
+        requires decl >= 0 && decl < self.world.decls.len
+    {
+        let d = self.world.decls[decl];
+        let op = if d.global { Op.DefineGlobal } else if d.captured { Op.NewCell } else { Op.StoreLocal };
+        self.emit(pos, op, d.slot, 0);
+    }
+
+    fn block(self, b: *Block) {
+        // Functions of a block at the top may be used before their place.
+        for s in b.stmts {
+            if let StmtKind.Fn(f) = s.kind {
+                if self.world.decls[f.decl].global { self.function(f.function, f.decl, s.pos); }
+            }
+        }
+        for s in b.stmts { self.stmt(s); }
+    }
+
+    fn function(self, f: *Function, decl: int, pos: Pos)
+        requires decl >= 0 && decl < self.world.decls.len
+    {
+        let d = self.world.decls[decl];
+        let own_cell = !d.global && d.captured;
+        // The function may refer to itself: its cell has to be there first.
+        if own_cell {
+            self.emit(pos, Op.Nil, 0, 0);
+            self.emit(pos, Op.NewCell, d.slot, 0);
+        }
+        self.emit(pos, Op.Closure, compile_function(self.world, self.program, f), 0);
+        if own_cell { self.emit(pos, Op.StoreCell, d.slot, 0); } else { self.define(pos, decl); }
+    }
+
+    fn check(self, pos: Pos, check: int, what: str) {
+        if check != NO_CHECK { self.emit(pos, Op.Check, check, self.program.name(what)); }
+    }
+
+    fn stmt(self, s: *Stmt) {
+        let pos = s.pos;
+        match s.kind {
+            StmtKind.Expr(e) => { emit_expr(self, e); self.emit(pos, Op.Pop, 0, 0); }
+            StmtKind.Let(l) => {
+                emit_expr(self, l.value);
+                self.check(l.value.pos, l.check, f"'{l.name}'");
+                self.define(pos, l.decl);
+            }
+            StmtKind.Assign(a) => self.assign(a, pos),
+            StmtKind.If(i) => self.if_stmt(i),
+            StmtKind.While(w) => self.while_loop(w),
+            StmtKind.For(f) => self.for_loop(f, pos),
+            StmtKind.Return(r) => {
+                if r.value == null { self.emit(pos, Op.Nil, 0, 0); } else {
+                    emit_expr(self, r.value);
+                    self.check(r.value.pos, r.check, "the result of this function");
+                }
+                self.emit(pos, Op.Return, 0, 0);
+            }
+            StmtKind.Break => {
+                let at = self.emit(pos, Op.Jump, 0, 0);
+                self.loops.last().breaks.push(at);
+            }
+            StmtKind.Continue => {
+                let at = self.emit(pos, Op.Jump, 0, 0);
+                self.loops.last().continues.push(at);
+            }
+            StmtKind.Block(b) => self.block(b),
+            StmtKind.Fn(f) => { if !self.world.decls[f.decl].global { self.function(f.function, f.decl, pos); } }
+            StmtKind.Struct(_) => {}
+        }
+    }
+
+    fn assign(self, a: *Assign, pos: Pos) {
+        let at = a.target.pos;
+        match a.target.kind {
+            ExprKind.Name(n) => {
+                if a.op != None { self.load(at, n.decl, n.capture); }
+                self.assigned(a, pos, f"'{n.name}'");
+                self.store(pos, n.decl, n.capture);
+            }
+            ExprKind.Index(i) => {
+                emit_expr(self, i.object);
+                emit_expr(self, i.index);
+                if a.op != None {
+                    self.emit(at, Op.Dup, 2, 0);
+                    self.emit(at, Op.Index, 0, 0);
+                }
+                self.assigned(a, pos, "the element");
+                self.emit(at, Op.SetIndex, 0, 0);
+            }
+            ExprKind.Field(f) => {
+                emit_expr(self, f.object);
+                let name = self.program.name(f.name);
+                if a.op != None {
+                    self.emit(at, Op.Dup, 1, 0);
+                    self.emit(at, Op.Field, name, 0);
+                }
+                self.assigned(a, pos, f"'{f.name}'");
+                self.emit(at, Op.SetField, name, 0);
+            }
+            _ => {}
+        }
+    }
+
+    // The new value; for `op=` the old one is on the stack.
+    fn assigned(self, a: *Assign, pos: Pos, what: str) {
+        emit_expr(self, a.value);
+        if let Some(op) = a.op { self.emit(pos, binary_code(op), 0, 0); }
+        self.check(a.value.pos, a.check, what);
+    }
+
+    fn if_stmt(self, i: *IfStmt) {
+        emit_expr(self, i.cond);
+        let no = self.emit(i.cond.pos, Op.JumpIfFalse, 0, 0);
+        self.block(i.yes);
+        if i.no == null { self.land(no); return; }
+        let end = self.emit(i.cond.pos, Op.Jump, 0, 0);
+        self.land(no);
+        self.stmt(i.no);
+        self.land(end);
+    }
+
+    fn open_loop(self) { self.loops.push(new LoopExits { breaks: new_vec(), continues: new_vec() }); }
+
+    fn close_loop(self, pos: Pos, start: int, exit: int)
+        requires exit >= 0 && exit < self.proto.code.len
+    {
+        for at in self.loops.last().continues { self.land(at); }
+        self.emit(pos, Op.Loop, start, 0);
+        self.land(exit);
+        for at in self.loops.last().breaks { self.land(at); }
+        self.loops.pop();
+    }
+
+    fn while_loop(self, w: *While) {
+        let start = self.here();
+        emit_expr(self, w.cond);
+        let exit = self.emit(w.cond.pos, Op.JumpIfFalse, 0, 0);
+        self.open_loop();
+        self.block(w.body);
+        self.close_loop(w.cond.pos, start, exit);
+    }
+
+    fn for_loop(self, f: *For, pos: Pos) {
+        emit_expr(self, f.source);
+        self.emit(f.source.pos, Op.ForPrepare, f.state, 0);
+        let start = self.here();
+        let pair = f.second_decl >= 0;
+        let exit = self.emit(pos, if pair { Op.ForNextPair } else { Op.ForNext }, f.state, 0);
+        // Every round has its own variables.
+        self.wrap(pos, f.decl);
+        if pair { self.wrap(pos, f.second_decl); }
+        self.open_loop();
+        self.block(f.body);
+        self.close_loop(pos, start, exit);
+    }
+
+    fn wrap(self, pos: Pos, decl: int)
+        requires decl >= 0 && decl < self.world.decls.len
+    {
+        let d = self.world.decls[decl];
+        if d.captured { self.emit(pos, Op.WrapCell, d.slot, 0); }
+    }
+}

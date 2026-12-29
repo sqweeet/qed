@@ -1,0 +1,197 @@
+// The functions that come with the language.
+import std.math;
+import std.io;
+import std.time;
+import std.bytes;
+import std.str { parse_int, parse_float };
+import syntax.source { Pos };
+import check.types { Type, Signature };
+import check.world { World, DeclKind };
+import lib.registry { Native, natives };
+import lib.arguments { int_arg, float_arg, text_arg, host_text, list_value };
+import regex.machine { compile_regex };
+import code.chunk { Op };
+import vm.value { Value };
+import vm.show { write_value, show, SHOW_DEPTH };
+import vm.buffer { new_buffer };
+import vm.arith { compare };
+import vm.machine { Machine };
+
+// Makes the natives known to the resolver and the type checker. They are the
+// first globals, in the order of the table.
+fn declare_natives(world: *World) {
+    for info in natives() {
+        let params: *Vec<Type> = new_vec();
+        let count = if info.most < 0 { info.needed } else { info.most };
+        for _i in 0..count { params.push(Type.Any); }
+        // Line 0: a program may use the name for something else.
+        let id = world.declare_global(info.name, Pos { line: 0, col: 0 }, DeclKind.Function);
+        world.decls[id].ty = Type.Fn(new Signature {
+            params: params, needed: info.needed, open: info.most < 0, result: info.result.to_type(Type.Any),
+        });
+    }
+}
+
+fn call_native(m: *Machine, id: Native, base: int, given: int) -> Result<Value, str> {
+    match id {
+        Native.Print | Native.Println => {
+            let out = new_buffer();
+            for i in 0..given {
+                if i > 0 { out.add(' '); }
+                write_value(m.heap, m.program, m.stack[base + i], false, SHOW_DEPTH, out);
+            }
+            if id == Native.Println { out.add('\n'); }
+            m.out.write_bytes(out.finish());
+            return Ok(Value.Nil);
+        }
+        Native.Str => {
+            if let Value.Str(_) = m.stack[base] { return Ok(m.stack[base]); }
+            return Ok(m.heap.new_text(show(m.heap, m.program, m.stack[base])));
+        }
+        Native.Int => return to_int(m, m.stack[base]),
+        Native.Float => return to_float(m, m.stack[base]),
+        Native.Type => return Ok(m.heap.text_of(m.type_of(m.stack[base]))),
+        Native.Error => return Err(host_text(show(m.heap, m.program, m.stack[base]))),
+        Native.Try => return attempt(m, base, given),
+        Native.Clock => return Ok(Value.Float(time.monotonic_ms() as float / 1000.0)),
+        Native.Input => {
+            m.out.flush();
+            return match io.next_line() { Some(line) => Ok(m.heap.text_of(line)), None => Ok(Value.Nil) };
+        }
+        Native.Args => {
+            let items: *Vec<Value> = new_vec();
+            for a in m.args { items.push(m.heap.text_of(a)); }
+            return Ok(m.heap.new_list(items));
+        }
+        Native.Range => return numbers(m, base, given),
+        Native.Sqrt => return Ok(Value.Float(math.sqrt(float_arg(m, base, 0, "sqrt")?))),
+        Native.Floor => return whole(m, base, "floor", math.floor),
+        Native.Ceil => return whole(m, base, "ceil", math.ceil),
+        Native.Round => return whole(m, base, "round", math.round),
+        Native.Sin => return Ok(Value.Float(math.sin(float_arg(m, base, 0, "sin")?))),
+        Native.Cos => return Ok(Value.Float(math.cos(float_arg(m, base, 0, "cos")?))),
+        Native.Exp => return Ok(Value.Float(math.exp(float_arg(m, base, 0, "exp")?))),
+        Native.Log => return Ok(Value.Float(math.log(float_arg(m, base, 0, "log")?))),
+        Native.Pow => return Ok(Value.Float(math.pow(float_arg(m, base, 0, "pow")?, float_arg(m, base, 1, "pow")?))),
+        Native.Abs => {
+            if let Value.Int(n) = m.stack[base] { return Ok(Value.Int(if n < 0 { 0 - n } else { n })); }
+            let x = float_arg(m, base, 0, "abs")?;
+            return Ok(Value.Float(if x < 0.0 { -x } else { x }));
+        }
+        Native.Min | Native.Max => {
+            let best = m.stack[base];
+            for i in 1..given {
+                let v = m.stack[base + i];
+                let order = compare(m.heap, Op.Less, v, best)?;
+                if (id == Native.Min && order < 0) || (id == Native.Max && order == 1) { best = v; }
+            }
+            return Ok(best);
+        }
+        Native.Chr => {
+            let n = int_arg(m, base, 0, "chr")?;
+            if n < 0 || n > 255 { return Err(f"'chr' makes a byte from 0 to 255, not {n}"); }
+            let one = make u8[1];
+            one[0] = n as u8;
+            return Ok(m.heap.new_text(one));
+        }
+        Native.Regex => {
+            let r = compile_regex(host_text(text_arg(m, base, 0, "regex")?))?;
+            return Ok(m.heap.new_regex(r));
+        }
+        Native.ReadFile => {
+            return match bytes.read_file(host_text(text_arg(m, base, 0, "read_file")?)) {
+                Ok(data) => Ok(m.heap.new_text(data)),
+                Err(_) => Ok(Value.Nil),
+            };
+        }
+        Native.Collect => { m.collect(); return Ok(Value.Nil); }
+        Native.HeapSize => return Ok(Value.Int(m.heap.objects())),
+        Native.List => {
+            let n = int_arg(m, base, 0, "list")?;
+            if n < 0 { return Err(f"a list cannot have {n} elements"); }
+            if n > MAX_LIST { return Err(f"a list of {n} elements is too long"); }
+            let items: *Vec<Value> = new_vec();
+            for _i in 0..n { items.push(m.stack[base + 1]); }
+            return Ok(m.heap.new_list(items));
+        }
+    }
+}
+
+const MAX_LIST = 1000000000;
+
+// Nil for a text that is no number.
+fn to_int(m: *Machine, v: Value) -> Result<Value, str> {
+    return match v {
+        Value.Int(_) => Ok(v),
+        Value.Bool(b) => Ok(Value.Int(if b { 1 } else { 0 })),
+        Value.Float(x) => cut_float(x),
+        Value.Str(at) => match parse_int(host_text(m.heap.texts.get(at).bytes)) { Ok(n) => Ok(Value.Int(n)), Err(_) => Ok(Value.Nil) },
+        _ => Err(f"{v.type_name()} cannot become an int"),
+    };
+}
+
+fn to_float(m: *Machine, v: Value) -> Result<Value, str> {
+    return match v {
+        Value.Float(_) => Ok(v),
+        Value.Int(n) => Ok(Value.Float(n as float)),
+        Value.Str(at) => match parse_float(host_text(m.heap.texts.get(at).bytes)) { Ok(x) => Ok(Value.Float(x)), Err(_) => Ok(Value.Nil) },
+        _ => Err(f"{v.type_name()} cannot become a float"),
+    };
+}
+
+fn cut_float(x: float) -> Result<Value, str> {
+    if !(x > -9223372036854775000.0 && x < 9223372036854775000.0) { return Err(f"{x} does not fit into an int"); }
+    return Ok(Value.Int(x as int));
+}
+
+fn whole(m: *Machine, base: int, name: str, round: fn(float) -> float) -> Result<Value, str> {
+    if let Value.Int(_) = m.stack[base] { return Ok(m.stack[base]); }
+    return cut_float(round(float_arg(m, base, 0, name)?));
+}
+
+// A list of numbers: range(end), range(from, end) or range(from, end, step).
+fn numbers(m: *Machine, base: int, given: int) -> Result<Value, str> {
+    let first = int_arg(m, base, 0, "range")?;
+    let from = if given == 1 { 0 } else { first };
+    let to = if given == 1 { first } else { int_arg(m, base, 1, "range")? };
+    let step = if given == 3 { int_arg(m, base, 2, "range")? } else { 1 };
+    if step == 0 { return Err("the step of 'range' must not be 0"); }
+    let items: *Vec<Value> = new_vec();
+    let n = from;
+    while (step > 0 && n < to) || (step < 0 && n > to) {
+        if items.len >= MAX_LIST { return Err("this range is too long for a list"); }
+        items.push(Value.Int(n));
+        let next = n + step;
+        if (next > n) != (step > 0) { break; }
+        n = next;
+    }
+    return Ok(m.heap.new_list(items));
+}
+
+// try(f, ...) calls f and turns an error into a value.
+fn attempt(m: *Machine, base: int, given: int) -> Result<Value, str> {
+    let top = m.top;
+    let depth = m.frames.len;
+    let hidden = m.hidden;
+    let lines = m.trace.len;
+    for i in 0..given { m.push(m.stack[base + i]); }
+    let ok = true;
+    let value = Value.Nil;
+    match m.call(given - 1) {
+        Ok(v) => { value = v; }
+        Err(message) => {
+            ok = false;
+            while m.frames.len > depth { m.frames.pop(); }
+            while m.trace.len > lines { m.trace.pop(); }
+            m.hidden = hidden;
+            m.top = top;
+            value = m.heap.text_of(message);
+        }
+    }
+    let result = m.heap.new_map();
+    if let Value.Map(at) = result {
+        m.heap.put(at, m.heap.text_of("ok"), Value.Bool(ok));
+        m.heap.put(at, m.heap.text_of(if ok { "value" } else { "error" }), value);
+    }
+    return Ok(result);
+}

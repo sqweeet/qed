@@ -1,0 +1,115 @@
+// Bytecode. A program is a list of compiled functions; they share constants and
+// names. The REPL adds to one program with every input.
+import syntax.source { Pos };
+import syntax.ast { Capture };
+
+enum Op {
+    // Push something: a constant, nil, true, false, the number `a`.
+    Const, Nil, True, False, Int,
+    Pop, Dup,
+    LoadLocal, StoreLocal,
+    // The slot holds a cell that inner functions share. NewCell pops a value
+    // into a new cell, WrapCell puts the value of the slot itself into one.
+    LoadCell, StoreCell, NewCell, WrapCell,
+    LoadCapture, StoreCapture,
+    LoadGlobal, StoreGlobal, DefineGlobal,
+    Add, Sub, Mul, Div, Mod,
+    Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual,
+    BitAnd, BitOr, BitXor, ShiftLeft, ShiftRight,
+    Negate, Not, Invert,
+    // Jumps go to instruction `a`. And and Or keep the value when they jump.
+    Jump, JumpIfFalse, And, Or, Loop,
+    Call, CallMethod, Return,
+    Index, SetIndex, Field, SetField,
+    List, Map, Range, Template, Closure, NewStruct,
+    // Checks that the value on top has the type `a`; `b` is the name of the place.
+    Check,
+    // Loops: `a` is the first of the slots of the loop, `b` where it ends.
+    ForPrepare, ForNext, ForNextPair,
+}
+
+struct Instr { op: Op; a: int; b: int; }
+
+enum Const { Int(int), Float(float), Text(str) }
+
+struct Proto {
+    own name: str;
+    params: int;
+    slots: int;
+    // The most values on the stack above the slots.
+    height: int;
+    own code: *Vec<Instr>;
+    // The place in the source of every instruction.
+    own places: *Vec<Pos>;
+    own captures: *Vec<Capture>;
+}
+
+// A struct as the machine sees it: numbers of names, and functions.
+struct Shape {
+    own name: str;
+    own fields: *Vec<int>;
+    // Name of a method -> its function.
+    own methods: *Map<int, int>;
+}
+
+// What NewStruct makes: which field gets the value given first, second, ...
+struct Order { shape: int; own fields: *Vec<int>; }
+
+struct Program {
+    own protos: *Vec<*Proto>;
+    own constants: *Vec<Const>;
+    own names: *Vec<str>;
+    own name_ids: *Map<str, int>;
+    own shapes: *Vec<*Shape>;
+    own orders: *Vec<*Order>;
+}
+
+fn new_program() -> *Program {
+    return new Program {
+        protos: new_vec(), constants: new_vec(), names: new_vec(), name_ids: new_map(),
+        shapes: new_vec(), orders: new_vec(),
+    };
+}
+
+impl Program {
+    fn name(self, text: str) -> int {
+        if let Some(id) = self.name_ids.get(text) { return id; }
+        let id = self.names.len;
+        self.names.push(text.clone());
+        self.name_ids.insert(text.clone(), id);
+        return id;
+    }
+
+    fn constant(self, own c: Const) -> int {
+        // Equal numbers near each other share a constant.
+        for i in self.constants.len - 1..=0 step -1 {
+            if self.constants.len - i > 8 { break; }
+            if self.constants[i] == c { return i; }
+        }
+        self.constants.push(c);
+        return self.constants.len - 1;
+    }
+}
+
+// How many values an instruction adds to the stack.
+fn effect(i: Instr) -> int {
+    return match i.op {
+        Op.Const | Op.Nil | Op.True | Op.False | Op.Int => 1,
+        Op.LoadLocal | Op.LoadCell | Op.LoadCapture | Op.LoadGlobal | Op.Closure => 1,
+        Op.Pop | Op.StoreLocal | Op.StoreCell | Op.NewCell | Op.StoreCapture => -1,
+        Op.StoreGlobal | Op.DefineGlobal | Op.Return | Op.JumpIfFalse | Op.ForPrepare => -1,
+        Op.Add | Op.Sub | Op.Mul | Op.Div | Op.Mod => -1,
+        Op.Equal | Op.NotEqual | Op.Less | Op.LessEqual | Op.Greater | Op.GreaterEqual => -1,
+        Op.BitAnd | Op.BitOr | Op.BitXor | Op.ShiftLeft | Op.ShiftRight => -1,
+        Op.Index | Op.Range | Op.And | Op.Or => -1,
+        Op.WrapCell | Op.Negate | Op.Not | Op.Invert | Op.Jump | Op.Loop | Op.Field | Op.Check => 0,
+        Op.ForNext | Op.ForNextPair => 0,
+        Op.Dup => i.a,
+        Op.Call | Op.CallMethod => -i.a,
+        Op.SetIndex => -3,
+        Op.SetField => -2,
+        Op.List | Op.Template => 1 - i.a,
+        Op.Map => 1 - 2 * i.a,
+        Op.NewStruct => 1 - i.b,
+    };
+}

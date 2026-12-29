@@ -56,6 +56,11 @@ pub fn validate_value_type(
         ));
     }
     if let Type::Struct(_, name) = ty {
+        if foreign && name.starts_with(TUPLE) {
+            let text = "a C function cannot take or return a tuple";
+            return Err(CompileError::with_span("E0301", &module.display_name, &module.source, span, text)
+                .with_hint("pass the members one by one, or declare an `extern struct`"));
+        }
         if foreign {
             return Err(CompileError::with_span(
                 "E0301",
@@ -67,7 +72,7 @@ pub fn validate_value_type(
                     name
                 ),
             )
-            .with_hint(format!("use a pointer '*{}' in extern fn signatures", name)));
+            .with_hint(format!("use a pointer '*{name}', or declare it as `extern struct {name}`")));
         }
     }
     Ok(())
@@ -123,23 +128,15 @@ pub fn resolve_type(
             let mut rp = Vec::with_capacity(params.len());
             for p in params {
                 let t = resolve_type(module, p, span, struct_exists, enums, foreign)?;
-                validate_value_type(module, &t, span, foreign)?;
+                validate_value_type(module, &t, span, false)?;
                 rp.push(t);
             }
             let rt = resolve_type(module, ret, span, struct_exists, enums, foreign)?;
             if rt != Type::Void {
-                validate_value_type(module, &rt, span, foreign)?;
+                validate_value_type(module, &rt, span, false)?;
             }
             Ok(Type::Fn { params: rp, ret: Box::new(rt) })
         }
-        Type::Generic(_, name, _) if name.starts_with(TUPLE) => Err(CompileError::with_span(
-            "E0301",
-            &module.display_name,
-            &module.source,
-            span,
-            "a C function cannot take or return a tuple",
-        )
-        .with_hint("pass the members one by one")),
         Type::Generic(_, name, _) => Err(CompileError::with_span(
             "E0322",
             &module.display_name,

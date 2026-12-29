@@ -1,0 +1,8 @@
+// Mistakes the checker finds, all in one run. 
+fn area(w: int, h: int) -> int { return w * h; }
+struct Point { x: int, y: int }
+let total: int = "three";
+println(area(2), area("a", 2));
+let p = Point { x: 1 };
+println(p.z);
+total = 1.5;

@@ -1,0 +1,329 @@
+// Turns source text into tokens.
+import syntax.source { Pos, Source, Problem, problem, problem_with_hint, new_source };
+import syntax.token { Tok, Token, keyword };
+import std.strbuf { StrBuf, new_strbuf };
+
+struct Lexer {
+    source: *Source;
+    at: int;
+    line: int;
+    line_start: int;
+    // Open braces inside of each "${...}" that has not ended yet.
+    own nesting: *Vec<int>;
+    own tokens: *Vec<Token>;
+}
+
+fn is_digit(b: u8) -> bool { return b >= '0' && b <= '9'; }
+
+fn is_letter(b: u8) -> bool {
+    return match b { 'a'..='z' | 'A'..='Z' | '_' => true, _ => b >= 128 };
+}
+
+fn digit_value(b: u8) -> int {
+    return match b {
+        '0'..='9' => (b - '0') as int,
+        'a'..='f' => (b - 'a') as int + 10,
+        'A'..='F' => (b - 'A') as int + 10,
+        _ => 99,
+    };
+}
+
+impl Lexer {
+    fn peek(self, ahead: int) -> u8 {
+        let i = self.at + ahead;
+        return if i < self.source.text.len { self.source.text[i] } else { 0 };
+    }
+
+    fn here(self) -> Pos {
+        return Pos { line: self.line, col: self.at - self.line_start + 1 };
+    }
+
+    fn done(self) -> bool { return self.at >= self.source.text.len; }
+
+    fn take(self, b: u8) -> bool {
+        if self.done() || self.source.text[self.at] != b { return false; }
+        self.at += 1;
+        return true;
+    }
+
+    fn new_line(self) {
+        self.line += 1;
+        self.line_start = self.at;
+    }
+
+    fn skip_space(self) -> Result<void, *Problem> {
+        while !self.done() {
+            let b = self.peek(0);
+            if b == '\n' {
+                self.at += 1;
+                self.new_line();
+            } else if b == ' ' || b == '\t' || b == '\r' {
+                self.at += 1;
+            } else if b == '/' && self.peek(1) == '/' {
+                while !self.done() && self.peek(0) != '\n' { self.at += 1; }
+            } else if b == '/' && self.peek(1) == '*' {
+                self.skip_comment()?;
+            } else {
+                break;
+            }
+        }
+        return Ok;
+    }
+
+    // Comments of this kind may contain each other.
+    fn skip_comment(self) -> Result<void, *Problem> {
+        let start = self.here();
+        let depth = 0;
+        loop {
+            if self.done() { return Err(problem(start, "this comment has no end")); }
+            if self.peek(0) == '/' && self.peek(1) == '*' {
+                depth += 1;
+                self.at += 2;
+            } else if self.peek(0) == '*' && self.peek(1) == '/' {
+                depth -= 1;
+                self.at += 2;
+                if depth == 0 { return Ok; }
+            } else {
+                let b = self.peek(0);
+                self.at += 1;
+                if b == '\n' { self.new_line(); }
+            }
+        }
+    }
+
+    fn word(self) -> Tok {
+        let start = self.at;
+        while !self.done() && (is_letter(self.peek(0)) || is_digit(self.peek(0))) { self.at += 1; }
+        let text = text_of(self.source.text, start, self.at);
+        if let Some(tok) = keyword(text) { return tok; }
+        return Tok.Name(text);
+    }
+
+    fn number(self) -> Result<Tok, *Problem> {
+        let start = self.here();
+        if self.peek(0) == '0' && (self.peek(1) == 'x' || self.peek(1) == 'b') {
+            let base = if self.peek(1) == 'x' { 16 } else { 2 };
+            self.at += 2;
+            return self.digits(start, base);
+        }
+        let from = self.at;
+        while is_digit(self.peek(0)) || self.peek(0) == '_' { self.at += 1; }
+        let whole = true;
+        if self.peek(0) == '.' && is_digit(self.peek(1)) {
+            whole = false;
+            self.at += 1;
+            while is_digit(self.peek(0)) || self.peek(0) == '_' { self.at += 1; }
+        }
+        if self.peek(0) == 'e' || self.peek(0) == 'E' {
+            let skip = if self.peek(1) == '-' || self.peek(1) == '+' { 2 } else { 1 };
+            if is_digit(self.peek(skip)) {
+                whole = false;
+                self.at += skip;
+                while is_digit(self.peek(0)) { self.at += 1; }
+            }
+        }
+        if is_letter(self.peek(0)) {
+            return Err(problem(self.here(), "a number cannot be followed by a letter"));
+        }
+        let text = text_of(self.source.text, from, self.at).replace("_", "");
+        if whole {
+            return match text.parse_int() {
+                Ok(n) => Ok(Tok.Int(n)),
+                Err(_) => Err(problem_with_hint(start, f"{text} does not fit in an int", "write it as a float, such as 1e30")),
+            };
+        }
+        return match text.parse_float() {
+            Ok(x) => Ok(Tok.Float(x)),
+            Err(_) => Err(problem(start, f"{text} does not fit in a float")),
+        };
+    }
+
+    fn digits(self, start: Pos, base: int) -> Result<Tok, *Problem> {
+        let n = 0;
+        let count = 0;
+        loop {
+            let b = self.peek(0);
+            if b == '_' { self.at += 1; continue; }
+            let d = digit_value(b);
+            if d >= base { break; }
+            count += 1;
+            if count > 64 || (base == 16 && count > 16) {
+                return Err(problem(start, "this number does not fit in an int"));
+            }
+            n = n * base + d;
+            self.at += 1;
+        }
+        if count == 0 || is_letter(self.peek(0)) || is_digit(self.peek(0)) {
+            return Err(problem(self.here(), f"expected a digit of a number with base {base}"));
+        }
+        return Ok(Tok.Int(n));
+    }
+
+    // Reads up to the closing quote or the next "${". The opening one is gone.
+    fn text_piece(self, start: Pos, first: bool) -> Result<Tok, *Problem> {
+        let out = new_strbuf();
+        loop {
+            if self.done() || self.peek(0) == '\n' {
+                return Err(problem(start, "this string has no end"));
+            }
+            let b = self.peek(0);
+            let place = self.here();
+            self.at += 1;
+            if b == '"' {
+                let text = out.finish();
+                return Ok(if first { Tok.Text(text) } else { Tok.Tail(text) });
+            }
+            if b == '$' && self.peek(0) == '{' {
+                self.at += 1;
+                self.nesting.push(0);
+                let text = out.finish();
+                return Ok(if first { Tok.Head(text) } else { Tok.Middle(text) });
+            }
+            if b != '\\' {
+                out.append_byte(b);
+                continue;
+            }
+            let e = self.peek(0);
+            self.at += 1;
+            match e {
+                'n' => out.append_byte('\n'),
+                't' => out.append_byte('\t'),
+                'r' => out.append_byte('\r'),
+                'e' => out.append_byte(27),
+                '"' | '\\' | '$' => out.append_byte(e),
+                'x' => {
+                    let hi = digit_value(self.peek(0));
+                    let lo = digit_value(self.peek(1));
+                    if hi > 15 || lo > 15 || hi + lo == 0 {
+                        return Err(problem(place, "expected two hexadecimal digits from 01 to ff after \\x"));
+                    }
+                    self.at += 2;
+                    out.append_byte((hi * 16 + lo) as u8);
+                }
+                _ => {
+                    return Err(problem_with_hint(place, "unknown escape in a string",
+                        "use \\n, \\t, \\r, \\e, \\\", \\\\, \\$ or \\xHH"));
+                }
+            }
+        }
+    }
+
+    fn symbol(self) -> Result<Tok, *Problem> {
+        let start = self.here();
+        let b = self.peek(0);
+        self.at += 1;
+        let tok = match b {
+            '(' => Tok.LeftParen,
+            ')' => Tok.RightParen,
+            '[' => Tok.LeftBracket,
+            ']' => Tok.RightBracket,
+            '{' => {
+                if self.nesting.len > 0 { self.nesting[self.nesting.len - 1] += 1; }
+                Tok.LeftBrace
+            }
+            '}' => {
+                if self.nesting.len > 0 {
+                    if self.nesting.last() == 0 {
+                        self.nesting.pop();
+                        return self.text_piece(start, false);
+                    }
+                    self.nesting[self.nesting.len - 1] -= 1;
+                }
+                Tok.RightBrace
+            }
+            ',' => Tok.Comma,
+            ';' => Tok.Semicolon,
+            ':' => Tok.Colon,
+            '~' => Tok.Tilde,
+            '^' => Tok.Caret,
+            '&' => Tok.Amp,
+            '|' => Tok.Pipe,
+            '.' => if self.take('.') { Tok.DotDot } else { Tok.Dot },
+            '+' => if self.take('=') { Tok.PlusAssign } else { Tok.Plus },
+            '-' => if self.take('=') { Tok.MinusAssign } else if self.take('>') { Tok.Arrow } else { Tok.Minus },
+            '*' => if self.take('=') { Tok.StarAssign } else { Tok.Star },
+            '/' => if self.take('=') { Tok.SlashAssign } else { Tok.Slash },
+            '%' => if self.take('=') { Tok.PercentAssign } else { Tok.Percent },
+            '=' => if self.take('=') { Tok.Equal } else if self.take('>') { Tok.FatArrow } else { Tok.Assign },
+            '<' => if self.take('=') { Tok.LessEqual } else if self.take('<') { Tok.ShiftLeft } else { Tok.Less },
+            '>' => if self.take('=') { Tok.GreaterEqual } else if self.take('>') { Tok.ShiftRight } else { Tok.Greater },
+            '!' => {
+                if !self.take('=') {
+                    return Err(problem_with_hint(start, "unexpected character '!'", "write 'not' for a negation"));
+                }
+                Tok.NotEqual
+            }
+            _ => {
+                let shown = if b > 32 && b < 127 { f"unexpected character '{text_of([b], 0, 1)}'" } else { f"unexpected byte {b}" };
+                return Err(problem(start, shown));
+            }
+        };
+        return Ok(tok);
+    }
+
+    fn next(self) -> Result<Token, *Problem> {
+        self.skip_space()?;
+        let pos = self.here();
+        if self.done() {
+            if self.nesting.len > 0 { return Err(problem(pos, "a '${' in a string has no '}'")); }
+            return Ok(Token { kind: Tok.End, pos: pos });
+        }
+        let b = self.peek(0);
+        if is_letter(b) { return Ok(Token { kind: self.word(), pos: pos }); }
+        if is_digit(b) { return Ok(Token { kind: self.number()?, pos: pos }); }
+        if b == '"' {
+            self.at += 1;
+            return Ok(Token { kind: self.text_piece(pos, true)?, pos: pos });
+        }
+        return Ok(Token { kind: self.symbol()?, pos: pos });
+    }
+}
+
+fn text_of(bytes: u8[], start: int, end: int) -> str {
+    let out = new_strbuf();
+    for i in start..end { out.append_byte(bytes[i]); }
+    return out.finish();
+}
+
+// All tokens of the source. The last one is Tok.End.
+fn tokenize(source: *Source) -> Result<*Vec<Token>, *Problem> {
+    let lexer = new Lexer {
+        source: source, at: 0, line: 1, line_start: 0,
+        nesting: new_vec(), tokens: new_vec(),
+    };
+    loop {
+        let token = lexer.next()?;
+        let last = token.kind == Tok.End;
+        lexer.tokens.push(move token);
+        if last { break; }
+    }
+    return Ok(move lexer.tokens);
+}
+
+test "numbers and operators" {
+    let s = new_source("t", "x += 0xff - 1_000 * 2.5e3 .. >>");
+    let Ok(all) = tokenize(s) else { assert(false, "tokens"); return; };
+    assert(all.len == 10, "count");
+    assert(all[0].kind == Tok.Name("x"), "name");
+    assert(all[2].kind == Tok.Int(255), "hex");
+    assert(all[4].kind == Tok.Int(1000), "int");
+    assert(all[6].kind == Tok.Float(2500.0), "float");
+    assert(all[7].kind == Tok.DotDot, "range");
+}
+
+test "strings with values inside" {
+    let s = new_source("t", "\"a ${ {b} } c ${\"in ${x}\"}\\n\"");
+    let Ok(all) = tokenize(s) else { assert(false, "tokens"); return; };
+    assert(all[0].kind == Tok.Head("a "), "head");
+    assert(all[4].kind == Tok.Middle(" c "), "middle");
+    assert(all[5].kind == Tok.Head("in "), "inner head");
+    assert(all[8].kind == Tok.Tail("\n"), "tail");
+}
+
+test "bad input" {
+    let bad = ["\"abc", "/* a /* b */", "12ab", "99999999999999999999", "a ! b", "\"\\q\"", "\"${a\"", "0x"];
+    for text in bad {
+        let s = new_source("t", text);
+        assert(tokenize(s).is_err(), "accepted bad input");
+    }
+}

@@ -1,0 +1,119 @@
+// The words of the language.
+import syntax.source { Pos };
+
+enum Tok {
+    End,
+    Int(int),
+    Float(float),
+    Text(str),
+    // The pieces of "a ${x} b ${y} c": Head "a ", Middle " b ", Tail " c".
+    Head(str),
+    Middle(str),
+    Tail(str),
+    Name(str),
+    // Keywords.
+    Let, Fn, Struct, If, Else, While, For, In, Return, Break, Continue,
+    True, False, Nil, And, Or, Not,
+    // Punctuation.
+    LeftParen, RightParen, LeftBrace, RightBrace, LeftBracket, RightBracket,
+    Comma, Semicolon, Colon, Dot, DotDot, Arrow, FatArrow,
+    Assign, PlusAssign, MinusAssign, StarAssign, SlashAssign, PercentAssign,
+    Plus, Minus, Star, Slash, Percent,
+    Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual,
+    Amp, Pipe, Caret, Tilde, ShiftLeft, ShiftRight,
+}
+
+struct Token {
+    own kind: Tok;
+    pos: Pos;
+}
+
+fn keyword(word: str) -> Option<Tok> {
+    return match word {
+        "let" => Some(Tok.Let),
+        "fn" => Some(Tok.Fn),
+        "struct" => Some(Tok.Struct),
+        "if" => Some(Tok.If),
+        "else" => Some(Tok.Else),
+        "while" => Some(Tok.While),
+        "for" => Some(Tok.For),
+        "in" => Some(Tok.In),
+        "return" => Some(Tok.Return),
+        "break" => Some(Tok.Break),
+        "continue" => Some(Tok.Continue),
+        "true" => Some(Tok.True),
+        "false" => Some(Tok.False),
+        "nil" => Some(Tok.Nil),
+        "and" => Some(Tok.And),
+        "or" => Some(Tok.Or),
+        "not" => Some(Tok.Not),
+        _ => None,
+    };
+}
+
+impl Tok {
+    // How an error message names the token.
+    fn describe(self) -> str {
+        return match self {
+            Tok.End => "the end of the file",
+            Tok.Int(n) => f"the number {n}",
+            Tok.Float(x) => f"the number {x}",
+            Tok.Text(_) | Tok.Head(_) => "a string",
+            Tok.Middle(_) | Tok.Tail(_) => "'}'",
+            Tok.Name(name) => f"'{name}'",
+            Tok.Let => "'let'",
+            Tok.Fn => "'fn'",
+            Tok.Struct => "'struct'",
+            Tok.If => "'if'",
+            Tok.Else => "'else'",
+            Tok.While => "'while'",
+            Tok.For => "'for'",
+            Tok.In => "'in'",
+            Tok.Return => "'return'",
+            Tok.Break => "'break'",
+            Tok.Continue => "'continue'",
+            Tok.True => "'true'",
+            Tok.False => "'false'",
+            Tok.Nil => "'nil'",
+            Tok.And => "'and'",
+            Tok.Or => "'or'",
+            Tok.Not => "'not'",
+            Tok.LeftParen => "'('",
+            Tok.RightParen => "')'",
+            Tok.LeftBrace => "'{'",
+            Tok.RightBrace => "'}'",
+            Tok.LeftBracket => "'['",
+            Tok.RightBracket => "']'",
+            Tok.Comma => "','",
+            Tok.Semicolon => "';'",
+            Tok.Colon => "':'",
+            Tok.Dot => "'.'",
+            Tok.DotDot => "'..'",
+            Tok.Arrow => "'->'",
+            Tok.FatArrow => "'=>'",
+            Tok.Assign => "'='",
+            Tok.PlusAssign => "'+='",
+            Tok.MinusAssign => "'-='",
+            Tok.StarAssign => "'*='",
+            Tok.SlashAssign => "'/='",
+            Tok.PercentAssign => "'%='",
+            Tok.Plus => "'+'",
+            Tok.Minus => "'-'",
+            Tok.Star => "'*'",
+            Tok.Slash => "'/'",
+            Tok.Percent => "'%'",
+            Tok.Equal => "'=='",
+            Tok.NotEqual => "'!='",
+            Tok.Less => "'<'",
+            Tok.LessEqual => "'<='",
+            Tok.Greater => "'>'",
+            Tok.GreaterEqual => "'>='",
+            Tok.Amp => "'&'",
+            Tok.Pipe => "'|'",
+            Tok.Caret => "'^'",
+            Tok.Tilde => "'~'",
+            Tok.ShiftLeft => "'<<'",
+            Tok.ShiftRight => "'>>'",
+        };
+    }
+}

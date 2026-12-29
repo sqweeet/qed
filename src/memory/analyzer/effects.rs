@@ -92,7 +92,9 @@ impl Analyzer<'_> {
     fn check_args(&mut self, summary: &Summary, args: &Args, callee: &str) -> Result<(), CompileError> {
         for (index, effect) in summary.params.iter().enumerate().take(args.vals.len()) {
             let (source, val) = (args.sources[index], args.vals[index].clone());
-            self.end_iterations(&val, &effect.changes, source.span);
+            let via = effect.changes_via.iter().map(|ty| (None, *ty)).collect();
+            self.end_iterations(&val, &effect.changes, false, source.span);
+            self.end_iterations(&val, &via, true, source.span);
             if effect.fills {
                 self.lend_strings(source, &val, callee)?;
             }
