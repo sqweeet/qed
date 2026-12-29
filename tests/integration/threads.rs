@@ -3,6 +3,9 @@ use super::*;
 use backend_audit::check_all;
 use qed::diagnostics::CompileError;
 
+#[path = "thread_globals.rs"]
+mod variables;
+
 const HEAD: &str = r#"
 import std.thread { spawn, start, new_mutex, new_atomic, new_channel, parallel_map, parallel_for, cpu_count, Thread, Mutex, Channel, AtomicInt, Task, Guard };
 import std.vec { Vec, new_vec };

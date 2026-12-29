@@ -49,7 +49,7 @@ fn problem(threads: &Threads, ty: &Type, owned: bool, seen: &mut Vec<(Type, bool
     }
     seen.push((ty.clone(), owned));
     match ty {
-        Type::Int | Type::U8 | Type::Float | Type::Bool | Type::Void | Type::CInt32 | Type::Fn { .. } | Type::Null => None,
+        Type::Int | Type::U8 | Type::Float | Type::Bool | Type::Void | Type::Narrow(_) | Type::F32 | Type::Fn { .. } | Type::Null => None,
         Type::Ptr | Type::Generic(..) => Some(format!("nobody knows what a '{ty}' leads to")),
         Type::Str => if owned { None } else { borrowed() },
         Type::Slice(elem) => match ty.owned_elements(layouts) {

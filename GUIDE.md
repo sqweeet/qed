@@ -1164,7 +1164,7 @@ fn main() {
 **What the compiler checks.** A program that it accepts has no data race between threads of this module, as long as raw `ptr` casts and C code keep their promises.
 
 - `E0420`: a value that crosses to another thread owns all it leads to: numbers, `str`, slices, `Vec`, `Map`, structs with `own` fields, enums of these, and handles. A plain `*T` or `str` field, a `ptr`, a raw array of owners (`own *S` from `new`) or a guard cannot cross.
-- `E0421`: a function that may run in a thread does not use the variables of a module, also not through other functions. A call through a function value counts as a call of every function of that type.
+- `E0421`: a function that may run in a thread does not use the variables of a module, also not through other functions, contracts or a function that C calls back. A call through a function value counts as a call of every function used as a value. Give the thread a copy, or a `clone()` of a handle that the variable holds; a parallel loop may borrow the variable as `shared`.
 - `E0422`: the body of a parallel loop only reads `shared`. It may use the handles in it. The result of `parallel_map` or `spawn` cannot be a part of the argument; return a copy.
 - The prover knows nothing about a value after `lock()`, `load()`, `recv()` or `len()` beyond its type, because another thread may have changed it.
 
