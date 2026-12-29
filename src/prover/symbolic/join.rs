@@ -29,6 +29,7 @@ impl FnVerifier<'_> {
             env: HashMap::default(),
             path: std::mem::take(&mut state.path),
             opaque: then.opaque || other.opaque,
+            skipped: then.skipped || other.skipped,
             terminated: false,
             fields: agree(&then.fields, &other.fields, SymVal::same),
             exposed: then.exposed.union(&other.exposed).copied().collect(),
@@ -112,7 +113,7 @@ impl FnVerifier<'_> {
                 }
                 SymVal::Str(id)
             }
-            _ => self.havoc_value(name, ty, Origin::Free),
+            _ => self.havoc_value(name, ty, Origin::Lost),
         }
     }
 

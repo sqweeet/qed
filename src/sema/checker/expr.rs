@@ -493,6 +493,7 @@ impl<'a> FnChecker<'a> {
                 callee_key: sig.key.clone(),
                 args,
                 ret_is_i32: sig.ret_is_i32,
+                by_index: false,
                 runtime_requires: Vec::new(),
             },
             ty: ret_ty,
@@ -1006,14 +1007,15 @@ impl<'a> FnChecker<'a> {
             let mut_te_expected = expected_ty.clone();
             let mut te = self.check_expr_expected(fexpr, Some(&mut_te_expected))?;
             if !self.types_compatible(expected_ty, &te.ty) {
-                let mut err = self.err(
-                    "E0301",
-                    fexpr.span,
-                    format!(
-                        "field '{}' of '{}' expects '{}', found '{}'",
-                        fname, layout.display_name, expected_ty, te.ty
-                    ),
-                );
+                let part = match fname.strip_prefix('_') {
+                    Some(at) if name.starts_with(TUPLE) => format!("member {at}"),
+                    _ => format!("field '{fname}'"),
+                };
+                let message = format!("{part} of '{}' expects '{expected_ty}', found '{}'", layout.display_name, te.ty);
+                let mut err = self.err("E0301", fexpr.span, message);
+                if name.starts_with(TUPLE) {
+                    err = err.with_hint("change the value, or the type of the tuple");
+                }
                 if let Some(h) = self.mismatch_hint(expected_ty, &te.ty) {
                     err = err.with_hint(h);
                 }
@@ -1172,6 +1174,12 @@ impl<'a> FnChecker<'a> {
         };
 
         let Some(sig) = self.sigs[target_mod_id].get(name) else {
+            // A variable of a module that holds a function.
+            let consts = self.consts;
+            if let Some(value @ ConstVal::Var { ty: Type::Fn { params, ret }, .. }) = consts.get(&(target_mod_id, name.to_string())) {
+                let callee = self.const_val_to_expr(value, span);
+                return self.check_indirect_call(callee, params, ret, args, span);
+            }
             let label = match module {
                 Some(m) => format!("{}.{}", m, name),
                 None => name.to_string(),
@@ -1186,6 +1194,7 @@ impl<'a> FnChecker<'a> {
                 callee_key: sig.key.clone(),
                 args: targs,
                 ret_is_i32: sig.ret_is_i32,
+                by_index: false,
                 runtime_requires: Vec::new(),
             },
             ty: sig.return_type.clone(),

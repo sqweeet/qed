@@ -10,6 +10,8 @@ pub enum Origin {
     Field,
     /// A variable that a loop changes: some values may never come up.
     Loop,
+    /// What a call returned: the callee may never return some values.
+    Result,
     /// The prover lost track of the real value, so a model proves nothing.
     Lost,
 }

@@ -5,6 +5,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::*;
 use crate::syntax::ast::*;
 
+use super::pattern::is_tuple_literal;
 use super::FnChecker;
 
 /// A checked arm. No condition means that it takes everything.
@@ -21,12 +22,18 @@ impl FnChecker<'_> {
         arms: &[MatchArm],
         span: Span,
     ) -> Result<TStmt, CompileError> {
+        if is_tuple_literal(scrutinee) {
+            return self.match_parts(scrutinee, arms, span);
+        }
         let value = self.check_expr(scrutinee)?;
         let ty = value.ty.clone();
+        if self.is_tuple(&ty) || arms.iter().any(|arm| arm.pattern.is_deep()) {
+            return self.match_deep(value, arms, span);
+        }
         if !matches!(ty, Type::Int | Type::U8 | Type::Narrow(_) | Type::Bool | Type::Str | Type::Enum(..)) {
             return Err(self
                 .err("E0319", scrutinee.span, format!("cannot match on value of type '{ty}'"))
-                .with_hint("match supports enum, int, u8, bool, and str"));
+                .with_hint("match supports enum, int, u8, bool, str and tuples"));
         }
         let def = match &ty {
             Type::Enum(key, _) => self.find_enum_def_by_key(key).cloned(),
@@ -122,7 +129,7 @@ impl FnChecker<'_> {
         Ok(Arm { cond, body: self.check_block_stmts(&arm.body)?, span: arm.span })
     }
 
-    fn check_pattern_value(&mut self, pattern: &Expr, ty: &Type) -> Result<TExpr, CompileError> {
+    pub(super) fn check_pattern_value(&mut self, pattern: &Expr, ty: &Type) -> Result<TExpr, CompileError> {
         let value = self.check_expr_expected(pattern, Some(ty))?;
         if value.ty != *ty {
             let message = format!("match pattern expects '{ty}', found '{}'", value.ty);
@@ -153,18 +160,11 @@ impl FnChecker<'_> {
                 return Err(self.err("E0319", span, format!("a range cannot match '{}'", def.display_name)));
             }
             let (name, bound) = self.parse_data_enum_pattern(&part.value, def)?;
-            let Some(at) = def.variants.iter().position(|(n, _)| *n == name) else {
-                let known: Vec<&str> = def.variants.iter().map(|(n, _)| n.as_str()).collect();
-                return Err(self
-                    .err("E0319", span, format!("enum '{}' has no variant '{name}'", def.display_name))
-                    .with_hint(format!("available variants: {}", known.join(", "))));
-            };
-            let tag = def.variants[at].1;
+            let (tag, payload) = self.find_variant(def, &name, span)?;
             if !covered.insert(tag) {
                 let message = format!("unreachable/duplicate match arm for variant '{name}'");
                 return Err(self.err("E0319", arm.span, message));
             }
-            let payload = def.payloads.get(at).cloned().flatten();
             let full = format!("{}.{name}", def.display_name);
             match (payload, bound.as_deref()) {
                 (Some(_), None) => {
@@ -196,7 +196,18 @@ impl FnChecker<'_> {
         Ok(Arm { cond, body, span: arm.span })
     }
 
-    fn parse_data_enum_pattern(
+    /// The tag of a variant and the type of its payload.
+    pub(super) fn find_variant(&self, def: &EnumDef, name: &str, span: Span) -> Result<(i64, Option<Type>), CompileError> {
+        let Some(at) = def.variants.iter().position(|(n, _)| n == name) else {
+            let known: Vec<&str> = def.variants.iter().map(|(n, _)| n.as_str()).collect();
+            return Err(self
+                .err("E0319", span, format!("enum '{}' has no variant '{name}'", def.display_name))
+                .with_hint(format!("available variants: {}", known.join(", "))));
+        };
+        Ok((def.variants[at].1, def.payloads.get(at).cloned().flatten()))
+    }
+
+    pub(super) fn parse_data_enum_pattern(
         &self,
         pexpr: &Expr,
         edef: &EnumDef,
@@ -271,13 +282,13 @@ impl FnChecker<'_> {
     }
 }
 
-fn compare(op: BinOp, lhs: TExpr, rhs: TExpr) -> TExpr {
+pub(super) fn compare(op: BinOp, lhs: TExpr, rhs: TExpr) -> TExpr {
     let span = lhs.span;
     let kind = TExprKind::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs), check_div_zero: false };
     TExpr { kind, ty: Type::Bool, span }
 }
 
-fn either(first: Option<TExpr>, second: TExpr) -> TExpr {
+pub(super) fn either(first: Option<TExpr>, second: TExpr) -> TExpr {
     match first {
         Some(first) => compare(BinOp::Or, first, second),
         None => second,

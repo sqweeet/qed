@@ -27,8 +27,13 @@ fn structs_cross_by_value_with_the_c_backend_only() {
         ("value.qed", include_str!("cstruct/value.qed")), ("value.c", include_str!("cstruct/value.c")),
         ("calls.qed", include_str!("cstruct/calls.qed")), ("calls.c", include_str!("cstruct/calls.c")),
         ("shapes.qed", include_str!("cstruct/shapes.qed")),
+        ("shared.qed", include_str!("cstruct/shared.qed")), ("shared.c", include_str!("cstruct/shared.c")),
     ]);
-    for (name, expected) in [("value", include_str!("cstruct/value.txt")), ("calls", include_str!("cstruct/calls.txt"))] {
+    for (name, expected) in [
+        ("value", include_str!("cstruct/value.txt")),
+        ("calls", include_str!("cstruct/calls.txt")),
+        ("shared", include_str!("cstruct/shared.txt")),
+    ] {
         let main = format!("{name}.qed");
         for (mode, mut opts) in modes() {
             opts.extra_c_files = vec![dir.join(format!("{name}.c"))];
@@ -42,6 +47,13 @@ fn structs_cross_by_value_with_the_c_backend_only() {
         }
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// In enums, lists, maps, arenas, generic code and variables of a module.
+#[test]
+fn a_c_layout_works_wherever_a_struct_does() {
+    check_all("cstruct_mixed", include_str!("cstruct/mixed.qed"), &lines(include_str!("cstruct/mixed.txt")));
+    check_all("cstruct_variables", include_str!("cstruct/variables.qed"), &lines(include_str!("cstruct/variables.txt")));
 }
 
 #[test]
@@ -75,6 +87,11 @@ fn main() { let b = new Box { v: 1, tag: 255, flag: false }; println(tag(b)); se
 fn f(b: *Box) -> i32 requires b != null ensures result == 1 { b.v = 1; poke(Ref { at: b, n: 1 }); return b.v; }",
         "extern struct Box { v: i32; } extern struct Ref { at: ptr; } extern fn poke(r: Ref) -> void;
 fn f(b: *Box) -> i32 requires b != null ensures result == 1 { b.v = 1; poke(Ref { at: b }); return b.v; }",
+        "extern struct Box { v: i32; } extern struct Ref { at: *Box; } extern fn poke(r: Ref) -> void;
+let b: *Box = new Box { v: 1 };
+fn f() -> i32 ensures result == 1 { b.v = 1; poke(Ref { at: b }); return b.v; }",
+        "extern struct Rgb { r: u8; g: u8; b: u8; } let c: Rgb = Rgb { r: 1, g: 1, b: 1 };
+fn f(p: *Rgb) -> u8 ensures result == 1 { c.r = 1; p.r = 2; return c.r; }",
         "extern struct Box { v: bool; }
 fn f(a: *Box, b: *Box) -> bool requires a != null && b != null ensures result { a.v = true; b.v = false; return a.v; }",
         "extern struct Box { v: u8; }

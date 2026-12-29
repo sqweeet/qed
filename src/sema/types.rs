@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::syntax::ast::{Param, Type};
+use crate::syntax::ast::{Param, Type, TUPLE};
 use crate::syntax::loader::LoadedModule;
 
 use super::ir::EnumDef;
@@ -56,6 +56,11 @@ pub fn validate_value_type(
         ));
     }
     if let Type::Struct(_, name) = ty {
+        if foreign && name.starts_with(TUPLE) {
+            let text = "a C function cannot take or return a tuple";
+            return Err(CompileError::with_span("E0301", &module.display_name, &module.source, span, text)
+                .with_hint("pass the members one by one, or declare an `extern struct`"));
+        }
         if foreign {
             return Err(CompileError::with_span(
                 "E0301",

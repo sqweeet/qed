@@ -111,6 +111,7 @@ impl<'a> Adapters<'a> {
                 callee_key: key.clone(),
                 args,
                 ret_is_i32: target.ret_is_i32,
+                by_index: false,
                 runtime_requires: Vec::new(),
             },
             &target.return_type,

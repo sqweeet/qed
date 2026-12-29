@@ -97,6 +97,29 @@ let i = indices[1] as int;                       // an index is an int
 - **Function values (`fn(T1, T2) -> R`):** pointers to QED functions usable in locals, parameters, returns, struct fields, and calls (`let p = even; p(7)`, `pick(true)(9)`). Parameters and results may be structs and enums by value, so `map(list, load)` with a function that builds a `Row` works. Functions with `own` parameters or `requires`/`ensures` contracts cannot be coerced into plain function values (`E0301`/`E0402`); wrong arity is `E0318`; `null` is rejected (`E0301`) except for [C callback parameters](#11-c-interoperability-ffi). Calls through function values are real indirect calls and conservatively invalidate memory facts in the prover.
 - **Structs:** `new Struct { ... }` creates a heap pointer `*Struct` (alias on assignment); `Struct { ... }` / `mod.Struct { ... }` / `Generic<T> { ... }` creates an inline copyable value stored directly in locals, frames, arrays, and call arguments (copies are independent; nested value fields occupy their full size; recursive value fields are rejected). Value structs with owning fields are rejected with a dedicated diagnostic; keep those behind `*Struct`.
 - **Enums:** strongly typed named integer variants (`enum Color { Red, Green = 5, Blue }`).
+- **Tuples:** `(int, str)`, see below.
+
+### Tuples
+
+A tuple holds two to eight values of any types (`E0232`). It is the short way to return several values:
+
+```qed
+fn divide(a: int, b: int) -> (int, int) requires b > 0 { return (a / b, a % b); }
+
+let (q, r) = divide(17, 5);        // one variable for each member, `_` skips one
+let t = (1, "a");                  // type (int, str)
+println(t.0, t.1, t);              // 1 a (1, "a")
+(q, r) = (r, q);                   // all values are computed first, then stored
+for (name, age) in people { ... }  // the elements of a list of tuples
+let (a, (b, _)) = (1, (2, 3));     // tuples inside tuples
+```
+
+- `(x)` is `x` in parentheses, both as a value and as a type. There is no tuple of one member.
+- `==`, printing, `clone()` and generic arguments work as for a struct, and a tuple of allowed key types is a key of a `Map`: `new_map<(int, int), str>()`. `<` and `sort()` are not defined, use `sort_by`.
+- `for (a, b) in map` takes the keys apart; `for key, value in map` gives keys and values.
+- A tuple is stored by value and owns its members: `(node, 1)` takes `node` the way an `own` field does, and `(node.clone(), 1)` leaves it. `let (a, b) = f();` gives the parts to the variables. `let (a, b) = t;` only borrows them from `t`, `let (a, b) = move t;` takes them. To exchange members that own memory, write `(t.0, t.1) = (move t.1, move t.0);`.
+- `result.0` names a member of the result in `ensures`.
+- A C function cannot take or return a tuple (`E0301`).
 
 ### Explicit Casts (`as`)
 
@@ -131,7 +154,34 @@ let verbose = false;
 fn hit() { hits += 1; }
 ```
 
-Other modules reach it as `stats.hits` after `import stats;`, or by name after `import stats { hits };`. It holds a number, a `bool` or an enum without payload, and it starts with a constant. Keep strings, slices and pointers in a struct and pass that on. A call may change any variable, so the prover forgets their values where the called function writes them.
+Other modules reach it as `stats.hits` after `import stats;`, or by name after `import stats { hits };`.
+
+A variable can hold any value, also one that owns memory. Such a variable needs a type, unless its first value is a number, a `bool`, an enum without payload or a text:
+
+```qed
+import std.vec { Vec };
+import std.map { Map };
+
+let names: *Vec<str> = new_vec();
+let ages: *Map<str, int> = new_map();
+let title = "start";
+
+fn add(name: str) { names.push(name.clone()); }
+
+fn main() {
+    add("Ada");
+    ages["Ada"] = 36;
+    title = f"{names.len} names";   // frees the old text
+    println(title, names[0]);
+}
+```
+
+- **Start.** The first values are computed before `main`: imported modules first, then from top to bottom. A first value may call functions, but none that uses a variable without a value yet (`E0320`). `qedc test` does the same once, before the first test. The tests of a run share the variables, so a test must not rely on their first values.
+- **Ownership.** The variable owns what it holds. Assigning a new value frees the old one, `move names` takes the value out and leaves `null`, an empty slice or the empty variant. Give the variable a new value before other functions use it. Reading it gives a borrow, and this borrow ends with every call that may replace the value: `let s = names[0]; reset(); println(s);` is `E0406` if `reset` assigns `names`. Use `names[0].clone()` to keep the text.
+- **Function values.** A function that uses a variable with memory, itself or through a call, cannot be stored or passed as a value (`E0406`), because nobody could tell which borrows its call ends. Functions that only use numbers, `bool`, enums without payload and function variables can.
+- **End.** Nothing is freed when the program ends. The operating system takes the memory back, and no code runs that could still use it.
+- **Proofs.** A call may change any variable that the called function writes, itself or through other calls. The prover then forgets its value and everything that it leads to.
+- **Threads.** Every `let` of a module is mutable state that all functions share. `const` never changes.
 
 Local variables are mutable and infer their type from the initializer:
 
@@ -203,6 +253,12 @@ let kind = match c {
 
 - Missing an enum variant without a wildcard `_ => { ... }` arm is a compile error (`E0319`).
 - An arm takes several values with `|` and, for whole numbers, a range: `1..5` without the end, `1..=5` with it. A bitwise or in a pattern needs parentheses: `(1 | 2)`. Variants with payloads can share an arm that does not name them: `Shape.Circle(_) | Shape.Dot`.
+- **Tuples and nested patterns:** `(0, _)`, `Some((name, 1))`, `Deep((Some(s), n))`. A name binds the part, unless it is a constant. The arms together have to take every value; the error names one that is missing (`E0319`). `match (a, b) { ... }` compares two values at once and takes neither of them.
+
+```qed
+let text = match (x % 3, x % 5) { (0, 0) => "FizzBuzz", (0, _) => "Fizz", (_, 0) => "Buzz", _ => f"{x}" };
+```
+
 - An arm is a block or one statement that ends with `;` or `,`: `None => break,`.
 - `match` also works on whole numbers of any size, `bool`, and `str` (wildcard `_` recommended).
 - **Data-carrying enums** (`std.option.Option<T> = None | Some(T)`, `std.result.Result<T,E> = Ok(T) | Err(E)`, or custom `enum E<T> { A(T), B }`): constructors take the type from their payload, `let o = Some(0)`, or from the context: `None` and `Ok(0)` need a variable, parameter or return value with a type (`E0322`); patterns `Some(x)` bind a payload scoped to that arm; integer casts are forbidden (`E0314`). Ordinary `match` borrows the payload; `match move r` moves it out; a borrowed payload cannot escape/return past its owner (`E0406`).
@@ -584,7 +640,7 @@ struct Holder {
 - **Strings are copied when an owner needs one:** a literal or a borrowed string stored in an `own str` field, an `own` parameter, an enum payload or an element of `str[]` becomes a new owned string, so a literal is never passed to `free`. Use `move` to hand over a string without the copy. Slices and `*T` are never copied silently: storing a borrowed one where ownership is needed is `E0406`.
 - **`str[]` owns its strings and `T[][]` its rows.** Storing a new element frees the old one. A row is never copied behind your back: `rows[0] = r;` moves `r`, `rows[0] = r[..];` stores a copy, and `move rows[0]` takes the row out and leaves an empty one there. To swap two rows write `let t = move g[0]; g[0] = move g[1]; g[1] = t;`. Other slices of pointers (`make *T[n]`, `[a, b]`) only refer to their elements.
 - **A slice owns the enums in it** if a payload has memory of its own: a string, a slice, a struct with owning fields, or such an enum again. So `Option<str>[]` and `Result<Row, str>[]` free their payloads, a new element frees the old one, and `move items[0]` leaves the empty variant there. An enum whose payloads hold nothing but strings is copied where a string would be: `items[1] = items[0];`. Any other borrowed enum needs `items[1] = items[0].clone();`, else it is `E0406`. If the only memory behind an enum are plain pointers (`Option<*Node>[]`), the slice just refers to them, as a slice of pointers does.
-- **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. Mark the field `own`, or keep the owner somewhere else.
+- **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. This includes a struct that a function builds from its own strings and returns: `fn label(k: int) -> Tag { return Tag { text: f"{k}" }; }` loses the text when `text` is a plain field, and frees it when it is `own text: str`. Mark the field `own`, or keep the owner somewhere else.
 
 ### Structs That Own Memory, Stored by Value
 
@@ -662,7 +718,7 @@ There is one case the compiler does not check. If you take single nodes out of a
 ### `Vec<T>` Bounds & Ownership
 
 - `m[key]` on a `Map` is `m.at(key)`: a missing key stops the program, so ask `m.contains(key)` or use `get` when it may be missing. `m[key] = value` inserts or replaces, `m[key] += 1` needs an existing key. `m[key].x = 5` changes a struct where it lies, and `m.take(key)` removes the entry and returns `Some(value)`, or `None`.
-- `v[i]` is `v.get(i)`, and `v[i] = x` is `v.set(i, x)`. An element that is a struct by value can be changed in place: `v[i].x = 5`, `v[i].move_by(2)`. `let p = v[i]` copies such a struct. This also works in containers of containers: `grid[y][x].on = true`. A write that would only reach a copy nobody sees, like `make_point().x = 5`, is `E0301`.
+- `v[i]` is `v.get(i)`, and `v[i] = x` is `v.set(i, x)`. The prover treats `v[i]` and `s[i]` (a byte of a text) like the index of a slice: an index that is always out of range is an error, and one that may be gets a runtime check (an error with `--strict`). A call that you write out, `v.get(i)`, has a `requires`, so it is an error if some input of the function breaks it. An element that is a struct by value can be changed in place: `v[i].x = 5`, `v[i].move_by(2)`. `let p = v[i]` copies such a struct. This also works in containers of containers: `grid[y][x].on = true`. A write that would only reach a copy nobody sees, like `make_point().x = 5`, is `E0301`.
 - `new_vec<T>()` establishes `len == 0`; `get`/`set` require `0 <= idx < self.len`; `pop` requires `self.len > 0`.
 - Verified effect summaries make `push` prove `len == old_len+1`, `pop` prove `len == old_len-1`, `clear` prove `len == 0`, and `set`/`get` preserve `len` across aliases (facts are invalidated by unknown calls, loop exits, and conflicting joins).
 - `get` borrows an element (mutating/clearing/moving the container while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, and `clear`/drop destroy exactly the live `0..len` range. `own data: *T` by itself only frees the backing buffer; growth moves elements without freeing them.
@@ -751,7 +807,7 @@ Even without writing contracts, the prover automatically checks:
 
 - **Hybrid mode (default):**
   - `Proven` → zero runtime overhead.
-  - `Disproven` (with concrete counterexample) → **compile error**.
+  - `Disproven` (with concrete counterexample) → **compile error**. The compiler runs the function on the values before it reports them, so the check really fails for them. A state that no input leads to is not a counterexample: a value that a loop, a call or a write through another pointer left unknown makes the obligation `Unknown`. If the function cannot be run here (it calls C code), it is an error only if the check fails for every value.
   - `Unknown` (e.g. nonlinear math, floats, unannotated loops) → emits a fast runtime check.
 - **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
 
@@ -1171,6 +1227,7 @@ Tests: 1 passed, 1 failed.
 - `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).
 - `--backend c|asm` — code generator. The default is `c`: `qedc` emits C and the system compiler optimizes it with `-O3`. `asm` is qedc's own assembly generator. It is always used for `--safe`, for another `--target` and for `qedc asm`. Both give the same results (see below).
 - `--no-opt` — no QED optimizer passes, and `-O0` with the C backend. The build is the fastest and the code maps directly to the source, which suits a debugger. Tail recursion is not turned into loops.
+- `--keep-checks` — also leaves the runtime checks of proven facts in the program. It costs speed and is only useful to test the prover: such a check must never fail.
 - `-g` — debug data with QED file names, lines and variable names for `lldb` or `gdb`. Best together with `--no-opt`. On macOS it also writes `<out>.dSYM`. Needs the C backend.
 - `--safe` — enable binary hardening: Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR constant encoding, rolling-XOR runtime string encryption (strings inside constant arrays stay readable), internal symbol hiding + linker strip, stack frame zeroing on return, and heap zeroing before `free`.
 - `--safe-seed <u64>` — deterministic PRNG seed for `--safe` builds (implies `--safe`).
@@ -1199,7 +1256,7 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | Range | Category | Key Codes |
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
-| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
+| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
 | `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at; `E0326` an `extern struct` passed by value in an assembly backend |
 | `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |

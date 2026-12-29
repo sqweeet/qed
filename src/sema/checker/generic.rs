@@ -179,7 +179,18 @@ impl<'a> FnChecker<'a> {
                 .err("E0322", span, format!("the arguments of '{name}<{list}>' want '{param}' to be both '{a}' and '{b}'"))
                 .with_hint("convert one of them with `as`, or name the type yourself"));
         }
+        let tuple = name.starts_with(TUPLE);
+        if tuple && known.found.values().any(|ty| *ty == Type::Void) {
+            return Err(self
+                .err("E0301", span, "a member of a tuple cannot have type 'void'")
+                .with_hint("this function returns nothing: call it in a statement of its own"));
+        }
         if let Some(param) = known.missing() {
+            if tuple {
+                return Err(self
+                    .err("E0322", span, "cannot tell the types of the members of this tuple")
+                    .with_hint("give the variable a type: `let x: (..., ...) = ...;`"));
+            }
             return Err(self
                 .err("E0322", span, format!("cannot tell the type '{param}' of '{name}<{list}>' from this call"))
                 .with_hint(format!("name it: `{name}<int>(...)`, or give the variable a type")));

@@ -1,6 +1,6 @@
 mod consts;
 mod layout;
-pub(crate) use consts::{collect_consts, Constants};
+pub(crate) use consts::{collect_consts, is_memory, Constants};
 pub(crate) use layout::build_struct_layouts;
 
 use std::collections::HashMap;

@@ -3,6 +3,7 @@
 //! calls without a matching summary, unknown functions.
 use std::collections::HashMap as Table;
 
+use crate::sema::collect::is_memory;
 use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
@@ -87,6 +88,8 @@ pub(super) struct World<'a> {
     anything: Effects,
     /// Union over all functions whose address is taken.
     indirect: Effects,
+    /// The structs with the variables of modules that can hold memory.
+    pub memory: Vec<Type>,
     /// How many elements or variables each piece of static data has.
     pub statics: Table<&'a str, usize>,
 }
@@ -133,8 +136,15 @@ impl<'a> World<'a> {
             effects: HashMap::default(),
             anything: Effects { fields: FieldSet(vec![u64::MAX; first / 64 + 1]), text: true, links: true, foreign: true },
             indirect: Effects::default(),
+            memory: Vec::new(),
             statics: Table::new(),
         };
+        for (module, name) in layouts.keys().filter_map(|key| key.split_once("::")) {
+            let ty = Type::Struct(Some(module.to_string()), name.to_string());
+            if is_memory(&ty) {
+                world.memory.push(ty);
+            }
+        }
         world.find_puns(functions, tests);
         for info in world.structs.iter().filter(|info| info.punned) {
             info.fields.iter().for_each(|(_, ty, _)| world.enums.open_storage(ty));

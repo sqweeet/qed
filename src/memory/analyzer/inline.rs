@@ -141,7 +141,9 @@ impl Analyzer<'_> {
         Ok(match ty {
             Type::Slice(elem) => empty_slice(elem, span),
             Type::Enum(..) if types.is_data_enum(ty) => {
-                let Some((tag, payload)) = types.empty_variant(ty) else {
+                let from_tuple = matches!(&source.kind, TExprKind::FieldLoad { base, .. }
+                    if direct_local(base).is_some_and(|slot| self.is_tuple_var(slot)));
+                let Some((tag, payload)) = types.empty_variant(ty).or(from_tuple.then_some((-1, None))) else {
                     return Err(self.no_empty_variant_error(source, ty, span));
                 };
                 variant(ty, ty.size_bytes_with(types.layouts), tag, payload, span)

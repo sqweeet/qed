@@ -63,8 +63,8 @@ impl<'a> FnVerifier<'a> {
                 }
                 self.cast(state, val, from_ty, to_ty)
             }
-            TExprKind::Call { callee_key, args, .. } => {
-                self.call(callee_key, args, &expr.ty, span, state)?
+            TExprKind::Call { callee_key, args, by_index, .. } => {
+                self.call((callee_key, *by_index), args, &expr.ty, span, state)?
             }
             TExprKind::CallIndirect { callee, args } => {
                 if let Some(place) = expr.taken_place() {

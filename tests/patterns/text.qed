@@ -1,0 +1,99 @@
+// Scanning of bytes, and nested loops whose counters depend on each other.
+fn skip_spaces(s: u8[], from: int) -> int
+    requires from >= 0 && from <= s.len
+    ensures result >= from && result <= s.len
+{
+    let i = from;
+    while i < s.len && s[i] == ' ' { i += 1; }
+    return i;
+}
+
+fn count_words(s: u8[]) -> int
+    ensures result >= 0
+{
+    let i = 0;
+    let words = 0;
+    while i < s.len {
+        while i < s.len && s[i] == ' ' { i += 1; }
+        if i < s.len { words += 1; }
+        while i < s.len && s[i] != ' ' { i += 1; }
+    }
+    return words;
+}
+
+fn read_number(s: u8[], from: int) -> int
+    requires from >= 0 && from <= s.len
+{
+    let value = 0;
+    let i = from;
+    while i < s.len {
+        if s[i] < '0' || s[i] > '9' { break; }
+        value = value * 10 + (s[i] as int - 48);
+        i += 1;
+    }
+    return value;
+}
+
+fn find(text: u8[], part: u8[]) -> int
+    ensures result >= -1 && result <= text.len
+{
+    let i = 0;
+    while i + part.len <= text.len {
+        let j = 0;
+        while j < part.len && text[i + j] == part[j] { j += 1; }
+        if j == part.len { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+fn trim_end(s: u8[]) -> int
+    ensures result >= 0 && result <= s.len
+{
+    let n = s.len;
+    while n > 0 && s[n - 1] == ' ' { n -= 1; }
+    return n;
+}
+
+fn pairs(a: int[]) -> int
+    ensures result >= 0
+{
+    let count = 0;
+    for i in 0..a.len {
+        for j in i + 1..a.len {
+            if a[i] == a[j] { count += 1; }
+        }
+    }
+    return count;
+}
+
+fn bubble_sort(a: int[]) {
+    let n = a.len;
+    while n > 1 {
+        for i in 1..n {
+            if a[i - 1] > a[i] {
+                let t = a[i];
+                a[i] = a[i - 1];
+                a[i - 1] = t;
+            }
+        }
+        n -= 1;
+    }
+}
+
+fn is_palindrome(s: u8[]) -> bool {
+    for i in 0..s.len / 2 {
+        if s[i] != s[s.len - 1 - i] { return false; }
+    }
+    return true;
+}
+
+fn checksum(s: u8[]) -> int
+    ensures result >= 0 && result < 65521
+{
+    let sum = 1;
+    for b in s { sum = (sum + b as int) % 65521; }
+    return sum;
+}
+
+fn main() { }

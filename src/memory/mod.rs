@@ -6,6 +6,7 @@
 //! - `part`: borrows that stay inside one part of an object
 //! - `summary`: what a call does to its arguments; `release`: memory it frees
 //! - `callgraph`: the order of the analysis, callees first
+//! - `globals`: variables of modules, as parameters of the functions using them
 //! - `analyzer`: checks and lowers one function
 
 mod analyzer;
@@ -13,6 +14,7 @@ mod build;
 mod callgraph;
 mod drops;
 mod freed;
+mod globals;
 mod links;
 mod part;
 mod release;
@@ -46,6 +48,13 @@ pub fn analyze_and_lower(
     program: &mut CheckedProgram,
     cfg: &MemoryConfig,
 ) -> Result<(), CompileError> {
+    let globals = globals::Globals::open(program)?;
+    analyze_program(program, cfg)?;
+    globals.close(program);
+    Ok(())
+}
+
+fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(), CompileError> {
     let layouts = program.struct_layouts.clone();
     let types = types::Types::new(&layouts);
     let (order, taken) = callgraph::call_order(program);

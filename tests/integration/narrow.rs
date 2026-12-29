@@ -37,6 +37,11 @@ fn slices_own_enums_with_narrow_and_owning_payloads() {
     check_all("narrow_enums", include_str!("narrow/enums.qed"), &lines(include_str!("narrow/enums.txt")));
 }
 
+#[test]
+fn tuples_hold_and_match_narrow_numbers() {
+    check_all("narrow_tuples", include_str!("narrow/tuples.qed"), &lines(include_str!("narrow/tuples.txt")));
+}
+
 /// A float literal takes the type that the other arguments ask for.
 #[test]
 fn literals_follow_the_inferred_type() {
@@ -140,5 +145,21 @@ fn narrow_numbers_do_not_convert_on_their_own() {
     ] {
         let error = verify(source, VerifyMode::Hybrid).expect_err(source);
         assert!(error.message.contains(part), "{source}: {error}");
+    }
+}
+
+#[test]
+fn counterexamples_with_narrow_numbers_are_replayed() {
+    let need = "fn need(n: i32) requires n > 0 { println(n); }";
+    for (body, is_error) in [
+        ("fn f(x: i32) -> i32 ensures result != 7 { return x; }\nfn main() {}", true),
+        ("fn main() { let a: i32 = 2147483647; need(a + 1); }", true),
+        ("fn low(n: i32) -> i32 { return n + 1; }\nfn main() { need(low(3)); }", false),
+        ("fn low(n: u8) -> i8 { return n as i8; }\nfn main() { need(low(3) as i32); }", false),
+        ("fn main() { let t = (2 as i16, 3); match t { (1..5, 3) => { println(1); } _ => { println(0); } } }", false),
+    ] {
+        let source = format!("{need}\n{body}\n");
+        let result = verify(&source, VerifyMode::Hybrid);
+        assert_eq!(result.is_err(), is_error, "{source}{:?}", result.err().map(|e| e.to_string()));
     }
 }
