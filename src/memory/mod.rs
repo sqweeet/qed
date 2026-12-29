@@ -53,18 +53,22 @@ pub fn analyze_and_lower(
         };
         let mut summaries: HashMap<String, Summary> = HashMap::new();
         let mut done: Vec<Option<Outcome>> = (0..program.functions.len()).map(|_| None).collect();
-        for (group, recursive) in &order {
-            analyze_group(&ctx, program, group, *recursive, &mut plans, &mut summaries, &mut done)?;
-        }
+        let result = order.iter().try_for_each(|(group, recursive)| {
+            analyze_group(&ctx, program, group, *recursive, &mut plans, &mut summaries, &mut done)
+        });
         // A string returned through a function value has one kind of owner,
-        // so functions with one signature agree on it.
+        // so functions with one signature agree on it. An error may only show
+        // that they do not agree yet.
         let disagree = indirect.str_disagreements(&summaries);
-        if !disagree.is_empty() {
-            for (index, func) in program.functions.iter().enumerate() {
-                plans[index].returns_owned_str |= disagree.contains(&func.key);
-            }
+        let mut changed = false;
+        for (plan, func) in plans.iter_mut().zip(&program.functions) {
+            changed |= disagree.contains(&func.key) && !plan.returns_owned_str;
+            plan.returns_owned_str |= disagree.contains(&func.key);
+        }
+        if changed {
             continue;
         }
+        result?;
 
         let mut tests = Vec::with_capacity(program.tests.len());
         for test in &program.tests {

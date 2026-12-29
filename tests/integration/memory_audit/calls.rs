@@ -158,3 +158,17 @@ fn postconditions_read_values_that_are_alive() {
         &["use after free of 'p'"],
     );
 }
+
+#[test]
+fn functions_behind_one_pointer_agree_on_strings() {
+    // `full` builds a string, so `plain` has to return a copy: the caller of
+    // the pointer frees the result of both.
+    good(
+        "borrowing_and_building_target",
+        r#"struct U { own name: str; }
+         fn plain(u: *U) -> str { return u.name; }
+         fn full(u: *U) -> str { return f"<{u.name}>"; }
+         fn main() { let u = new U { name: f"u{1}" }; let f = plain; let n = f(u); u.name = "q"; println(n); f = full; println(f(u)); }"#,
+        "u1\n<q>\n",
+    );
+}
