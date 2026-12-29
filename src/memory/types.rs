@@ -136,6 +136,17 @@ impl<'a> Types<'a> {
         }
     }
 
+    /// The pointers in a field of this type with their offsets: a value struct
+    /// lies inside the object, so its fields are fields of that object too.
+    pub fn leaves(&self, ty: &Type) -> Vec<(usize, Type)> {
+        let layout = struct_key(ty).and_then(|key| self.layouts.get(&key));
+        let Some(layout) = layout.filter(|_| self.is_aggregate(ty) && !self.is_data_enum(ty)) else {
+            return vec![(0, ty.clone())];
+        };
+        let fields = layout.fields.iter().filter(|(_, field, _)| self.tracks(field));
+        fields.flat_map(|(_, field, at)| self.leaves(field).into_iter().map(move |(rel, t)| (at + rel, t))).collect()
+    }
+
     /// True for functions of the modules that define `Vec` and `Map`.
     pub fn manages_cells(&self, func_key: &str) -> bool {
         let module = |key: &str| key.split("::").next().unwrap_or("").to_string();

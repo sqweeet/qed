@@ -33,6 +33,20 @@ impl Analyzer<'_> {
         Ok(Res { expr: expr.clone(), val })
     }
 
+    /// `a.b.c` where `b` is a value struct inside the object `a`: returns `a`
+    /// and the offset of `c` in it.
+    pub(super) fn inner_field<'e>(&self, base: &'e TExpr, offset: usize) -> Option<(&'e TExpr, usize)> {
+        let (mut at, mut total) = (base, offset);
+        while self.ctx.types.is_aggregate(&at.ty) {
+            let TExprKind::FieldLoad { base, offset, .. } = &at.kind else { return None };
+            if self.ctx.types.is_data_enum(&at.ty) {
+                return None;
+            }
+            (at, total) = (base, total + offset);
+        }
+        (total != offset || !std::ptr::eq(at, base)).then_some((at, total))
+    }
+
     pub(super) fn load_field(
         &mut self,
         base: &Res,
@@ -53,7 +67,10 @@ impl Analyzer<'_> {
             let whole = types.id(base_ty);
             for loan in &base.val.loans {
                 if loan.ty != whole {
-                    out.add_loan(*loan);
+                    let fits = loan.reach.is_tied() || types.is_data_enum(base_ty) || self.related(loan.ty, id);
+                    if fits {
+                        out.add_loan(*loan);
+                    }
                 } else if !loan.reach.is_tied() {
                     out.add_loan(Loan { ty: id, ..*loan });
                 } else if types.is_data_enum(base_ty) {
@@ -62,7 +79,7 @@ impl Analyzer<'_> {
                         out.add_loan(Loan { reach: Reach::Inside, ty: id, ..*loan });
                     }
                 } else {
-                    self.load_plain(loan, Some(offset), id, &mut out);
+                    self.load_inner(loan, offset, ty, &mut out);
                 }
             }
             return self.live_value(out, span);
@@ -75,10 +92,17 @@ impl Analyzer<'_> {
                 let buffer = cells && part.reach == Reach::Inside;
                 out.add_loan(if buffer { Loan { reach: Reach::Cells, ..part } } else { part });
             } else {
-                self.load_plain(loan, Some(offset), id, &mut out);
+                self.load_inner(loan, offset, ty, &mut out);
             }
         }
         self.live_value(out, span)
+    }
+
+    /// A plain field, or all fields of a value struct that lies there.
+    fn load_inner(&mut self, object: &Loan, offset: usize, ty: &Type, out: &mut Val) {
+        for (rel, leaf) in self.ctx.types.leaves(ty) {
+            self.load_plain(object, Some(offset + rel), self.ctx.types.id(&leaf), out);
+        }
     }
 
     pub(super) fn load_element(
@@ -152,9 +176,7 @@ impl Analyzer<'_> {
             (Root::Param(index), Some(at)) => self.state.replaced.contains(&(index, at)),
             _ => false,
         };
-        // A store into a value struct needs to know where the struct is.
-        let is_place = id != ANY && self.ctx.types.hides_pointers(id);
-        (is_place || !replaced).then(|| Loan::new(root, Reach::Via, id, field))
+        (!replaced).then(|| Loan::new(root, Reach::Via, id, field))
     }
 
     /// An owned parameter came from the caller, who knows its plain pointers.
@@ -248,6 +270,18 @@ impl Analyzer<'_> {
             return Err(self.dead_error("the value stored here", dead, span));
         }
         Ok(val)
+    }
+}
+
+/// `base` again, with `object` in place of the part of it that is `source`.
+pub(super) fn with_object(base: &TExpr, source: &TExpr, object: TExpr) -> TExpr {
+    match &base.kind {
+        TExprKind::FieldLoad { base: inner, offset, field_ty } if !std::ptr::eq(base, source) => {
+            let inner = Box::new(with_object(inner, source, object));
+            let kind = TExprKind::FieldLoad { base: inner, offset: *offset, field_ty: field_ty.clone() };
+            TExpr { kind, ..base.clone() }
+        }
+        _ => object,
     }
 }
 

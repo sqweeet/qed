@@ -191,6 +191,65 @@ fn value_structs_inside_objects() {
 }
 
 #[test]
+fn fields_of_inner_structs_are_separate() {
+    let hold = "struct Hold { own name: str; d: Deep; rows: View[]; }
+         fn hold() -> *Hold { return new Hold { name: \"h\", d: Deep { v: View { s: \"\", b: null }, n: 1 }, rows: make View[2] }; }
+         fn set(h: *Hold, s: str) -> str { h.d.v.s = s; return h.d.v.s; }";
+    good(
+        "set_again_in_a_loop",
+        &format!("{hold}
+         fn main() {{ let h = hold(); for i in 0..3 {{ let line = f\"l{{i}}\"; h.d.v.s = line; print(h.d.v.s, set(h, line), \"\"); print(line, \"\"); }} h.d.v.s = \"end\"; println(h.d.v.s); }}"),
+        "l0 l0 l0 l1 l1 l1 l2 l2 l2 end\n",
+    );
+    good(
+        "the_other_field_is_alive",
+        &format!("{hold}
+         fn main() {{ let h = hold(); let x = mk(1); h.d.v = View {{ s: h.name, b: x }}; h.name = \"new\"; println(h.d.v.b.name); h.d.v.s = h.name; println(h.d.v.s, x.name); }}"),
+        "b1\nnew b1\n",
+    );
+    bad(
+        "one_field_of_a_new_struct",
+        &format!("{hold}
+         fn main() {{ let h = hold(); let x = mk(1); h.d.v = View {{ s: x.name, b: x }}; h.d.v.b = null; x.name = \"q\"; println(h.d.v.s); }}"),
+        &["points to freed memory", "'x'"],
+    );
+    bad(
+        "copy_of_an_inner_struct",
+        &format!("{hold}
+         fn main() {{ let h = hold(); h.d.v.s = h.name; let v = h.d.v; h.name = \"q\"; println(v.s); }}"),
+        &["'v' points to freed memory", "'h'"],
+    );
+    bad(
+        "element_of_an_owned_slice",
+        &format!("{hold}
+         fn main() {{ let h = hold(); let x = mk(1); h.rows[1].s = x.name; x.name = \"q\"; println(h.rows[1].s); }}"),
+        &["points to freed memory", "'x'"],
+    );
+}
+
+#[test]
+fn nodes_may_be_taken_one_after_another() {
+    let list = "struct N { v: int; own next: *N; prev: *N; }
+         struct L { own head: *N; tail: *N; }
+         fn list(n: int) -> *L { let l = new L { head: null, tail: null }; for i in 0..n { let next = new N { v: i, next: move l.head, prev: null }; l.head = next; if l.head.next != null { l.head.next.prev = l.head; } else { l.tail = l.head; } } return l; }";
+    good(
+        "two_pops_in_one_function",
+        &format!("{list}
+         fn drop_two(l: *L) {{ if l.head != null {{ let n = move l.head; l.head = move n.next; }} if l.head != null {{ let n = move l.head; l.head = move n.next; }} if l.head != null {{ l.head.prev = null; }} }}
+         fn main() {{ let l = list(5); drop_two(l); println(l.head.v, l.tail.v); }}"),
+        "2 0\n",
+    );
+    good(
+        "nodes_change_places",
+        &format!("{list}
+         fn swap(l: *L) {{ let a = move l.head; if a == null {{ return; }} let b = move a.next; if b == null {{ l.head = a; return; }} a.next = move b.next; b.next = a; l.head = b; }}
+         fn spill(from: *L, to: *L) {{ while from.head != null {{ let n = move from.head; from.head = move n.next; n.next = move to.head; to.head = n; }} from.tail = null; }}
+         fn main() {{ let l = list(4); swap(l); println(l.head.v, l.head.next.v, l.head.next.next.v); let to = list(1); spill(l, to); println(to.head.v, l.head == null); }}"),
+        "2 3 1\n0 true\n",
+    );
+}
+
+#[test]
 fn a_local_stored_in_a_plain_field_and_used_again() {
     good(
         "value_struct_with_a_part",

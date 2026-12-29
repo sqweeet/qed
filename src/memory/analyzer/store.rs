@@ -8,7 +8,7 @@ use super::super::build::{address, compare, field, store_field, when};
 use super::super::state::Except;
 use super::super::value::{Cause, Loan, Owns, Reach, Root, Val};
 use super::super::walk::direct_local;
-use super::place::same_place;
+use super::place::{same_place, with_object};
 use super::take::Taker;
 use super::{Analyzer, Res};
 
@@ -43,7 +43,8 @@ impl Analyzer<'_> {
                 _ => None,
             };
         }
-        let parts = self.sequence(&[base, value], out);
+        let (source, at) = self.inner_field(base, offset).unwrap_or((base, offset));
+        let parts = self.sequence(&[source, value], out);
         self.replaced_field = None;
         let [object, val] = <[Res; 2]>::try_from(parts?).expect("two operands");
         let object = self.keep_temp(object, out);
@@ -60,9 +61,9 @@ impl Analyzer<'_> {
             if is_place {
                 self.store_into_value(&object, &val, span)?;
             } else if types.tracks(ty) {
-                self.hold_in(&object.val, Some(offset), ty, &val.val, span)?;
+                self.hold_in(&object.val, Some(at), ty, &val.val, span)?;
             }
-            let (base, value) = (object.expr, val.expr);
+            let (base, value) = (with_object(base, source, object.expr), val.expr);
             out.push(TStmt::StoreField { base, offset, field_ty: ty.clone(), value, span });
             return Ok(());
         }
@@ -112,16 +113,15 @@ impl Analyzer<'_> {
         }
         let Some(slot) = direct_local(whole) else {
             let id = self.ctx.types.id(&object.expr.ty);
-            // The struct was read as a pointer of unknown origin that lies in
-            // some field, which tells where the struct itself is.
-            for place in object.val.loans.iter().filter(|l| l.ty == id && l.reach != Reach::Whole) {
-                let holder = match place.reach {
-                    Reach::Via => Loan::new(self.holder_root(place.root), Reach::Whole, id, None),
-                    _ => *place,
-                };
-                self.hold_value(&Val::borrowed(vec![holder]), place.field, &val.expr.ty, &val.val, span)?;
-            }
-            return Ok(());
+            // An element of a slice or a container, which holds the borrow. It
+            // was read as a plain value that lies in some field of the holder.
+            let places = object.val.loans.iter().filter(|l| l.ty == id && l.reach != Reach::Whole);
+            let inside = |l: &Loan| match l.reach {
+                Reach::Via => Loan { root: self.holder_root(l.root), reach: Reach::Inside, ..*l },
+                _ => *l,
+            };
+            let places = Val::borrowed(places.map(inside).collect());
+            return self.hold_value(&places, None, &val.expr.ty, &val.val, span);
         };
         self.check_arena_escape(slot, &val.val, span)?;
         let into = self.state.slot_mut(slot);

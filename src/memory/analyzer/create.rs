@@ -73,7 +73,7 @@ impl Analyzer<'_> {
         (offset, ty): (Option<usize>, &Type),
         part: &Val,
     ) {
-        let ties: Vec<_> = part.lasting().map(|loan| self.held(offset, ty, *loan)).collect();
+        let ties = self.held(offset, ty, part);
         let (into, place) = match arena {
             Some(slot) => {
                 let root = Root::Slot(slot);

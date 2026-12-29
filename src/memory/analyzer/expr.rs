@@ -7,6 +7,7 @@ use crate::syntax::ast::{BinOp, Type};
 
 use super::super::build::{int, not, store, when};
 use super::super::value::Val;
+use super::place::with_object;
 use super::{Analyzer, Res};
 
 impl<'a> Analyzer<'a> {
@@ -70,10 +71,11 @@ impl<'a> Analyzer<'a> {
                 Res { expr: TExpr { kind, ty, span }, val }
             }
             TExprKind::FieldLoad { base, offset, field_ty } => {
-                let base = self.operand(base, out)?;
-                let val = self.load_field(&base, *offset, field_ty, span)?;
+                let (source, at) = self.inner_field(base, *offset).unwrap_or((base, *offset));
+                let object = self.operand(source, out)?;
+                let val = self.load_field(&object, at, field_ty, span)?;
                 let kind = TExprKind::FieldLoad {
-                    base: Box::new(base.expr),
+                    base: Box::new(with_object(base, source, object.expr)),
                     offset: *offset,
                     field_ty: field_ty.clone(),
                 };

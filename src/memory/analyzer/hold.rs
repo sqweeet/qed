@@ -12,8 +12,21 @@ use super::place::field_in;
 use super::Analyzer;
 
 impl Analyzer<'_> {
-    pub(super) fn held(&self, offset: Option<usize>, ty: &Type, loan: Loan) -> Held {
-        Held { offset, ty: self.ctx.types.id(ty), loan: Some(loan), dead: None }
+    /// The borrows of `value` in a field of type `ty`. Those of a value struct
+    /// go to the fields of the struct that can hold them.
+    pub(super) fn held(&self, offset: Option<usize>, ty: &Type, value: &Val) -> Vec<Held> {
+        let entry = |offset, ty: &Type, loan| Held { offset, ty: self.ctx.types.id(ty), loan: Some(loan), dead: None };
+        let Some(at) = offset else { return value.lasting().map(|loan| entry(None, ty, *loan)).collect() };
+        let leaves = self.ctx.types.leaves(ty);
+        let mut out = Vec::new();
+        for loan in value.lasting() {
+            let fits = |leaf: &Type| self.related(loan.ty, self.ctx.types.id(leaf));
+            let unknown = !leaves.iter().any(|(_, leaf)| fits(leaf));
+            for (rel, leaf) in leaves.iter().filter(|(_, leaf)| unknown || fits(leaf)) {
+                out.push(entry(Some(at + rel), leaf, *loan));
+            }
+        }
+        out
     }
 
     /// Records that `value` is stored without ownership in the object that
@@ -29,11 +42,14 @@ impl Analyzer<'_> {
         self.check_alive(value, span)?;
         if let (Some(root), Some(at)) = (self.exact_root(object), offset) {
             // A direct store replaces what the field held before.
-            self.replace_field(root, at);
-            if matches!(root, Root::Param(_)) && value.raw {
-                let unknown = Loan::new(Root::Holder, Reach::Via, self.ctx.types.id(ty), offset);
-                let entry = self.held(offset, ty, unknown);
-                self.state.root_mut(root).hold(entry);
+            for (rel, leaf) in self.ctx.types.leaves(ty) {
+                let offset = Some(at + rel);
+                self.replace_field(root, at + rel);
+                if matches!(root, Root::Param(_)) && value.raw {
+                    let ty = self.ctx.types.id(&leaf);
+                    let loan = Some(Loan::new(Root::Holder, Reach::Via, ty, offset));
+                    self.state.root_mut(root).hold(Held { offset, ty, loan, dead: None });
+                }
             }
         }
         self.hold_value(object, offset, ty, value, span)
@@ -48,7 +64,7 @@ impl Analyzer<'_> {
         value: &Val,
         span: Span,
     ) -> Result<(), CompileError> {
-        let mut entries: Vec<Held> = value.lasting().map(|loan| self.held(offset, ty, *loan)).collect();
+        let mut entries: Vec<Held> = self.held(offset, ty, value);
         // The value may have been moved here without an owner. What it borrowed
         // from itself is unknown from now on.
         entries.extend(value.held.iter().filter(|h| !h.is_own()).cloned());
@@ -160,9 +176,11 @@ impl Analyzer<'_> {
     /// The borrows of a part that leaves the object. `from` tells where the
     /// part was. If its field is not known, the borrows of all parts count, and
     /// a borrow of the object may lead into this part or into another one.
+    /// Pointers to other nodes of a chain are trusted, see `fields.rs`.
     pub(super) fn held_by_part(&self, from: &Loan) -> Vec<Held> {
         let mut out = Vec::new();
         let holder = self.state.root(from.root);
+        let nodes = self.trusted_nodes(from);
         for entry in holder.held.iter().filter(|h| may_match(h.offset, from.field)) {
             let entry = Held { offset: None, ..entry.clone() };
             let Some(own) = entry.loan.filter(|_| entry.is_own()) else {
@@ -170,7 +188,15 @@ impl Analyzer<'_> {
                 continue;
             };
             let part = |loan: Loan| Held { loan: Some(loan), ..entry.clone() };
-            if from.field.is_none() || own.field != from.field {
+            if !own.reach.is_tied() {
+                // Only the caller knows this pointer, whoever holds it now.
+                if let root @ Root::Param(_) = self.origin(from.root) {
+                    out.push(part(Loan { root, ..own }));
+                }
+                continue;
+            }
+            let is_node = own.reach == Reach::Inside && nodes.contains(&own.ty);
+            if !is_node && (from.field.is_none() || own.field != from.field) {
                 out.push(part(Loan { root: from.root, ..own }));
             }
             if may_match(own.field, from.field) {

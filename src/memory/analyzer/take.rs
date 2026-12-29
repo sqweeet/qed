@@ -240,8 +240,9 @@ impl Analyzer<'_> {
         match &object.kind {
             TExprKind::LoadLocal(slot) => Ok(self.load_local(*slot, object)?.val),
             TExprKind::FieldLoad { base, offset, field_ty } => {
-                let base = Res { expr: (**base).clone(), val: self.peek(base)? };
-                self.load_field(&base, *offset, field_ty, object.span)
+                let (base, offset) = self.inner_field(base, *offset).unwrap_or((base, *offset));
+                let base = Res { expr: base.clone(), val: self.peek(base)? };
+                self.load_field(&base, offset, field_ty, object.span)
             }
             TExprKind::Cast { expr, .. } => self.peek(expr),
             _ => Ok(Val::none()),
