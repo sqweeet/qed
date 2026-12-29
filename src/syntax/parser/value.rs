@@ -23,6 +23,42 @@ impl Parser<'_> {
         Ok(Expr { kind: ExprKind::Value(Box::new(stmt?)), span })
     }
 
+    /// `fn(a: int, b: int) -> int { return b - a; }` or `fn(...) -> int => b - a`.
+    pub(super) fn parse_function_value(&mut self) -> Result<Expr, CompileError> {
+        if self.in_format {
+            return Err(self
+                .error_here("E0229", "a function cannot be written inside a format string")
+                .with_hint("bind it to a variable first"));
+        }
+        let span = self.expect_kind(&TokenKind::Fn, "E0205", "expected 'fn'")?.span;
+        if matches!(self.peek_kind(), TokenKind::Ident(_)) {
+            return Err(self
+                .error_here("E0205", "a function inside another one has no name of its own")
+                .with_hint("write `let name = fn(...) -> ... { ... };`, or move it out"));
+        }
+        let saved = std::mem::replace(&mut self.allow_struct_lit, true);
+        let function = self.nested(|p| {
+            let params = p.parse_params(None)?;
+            let return_type = if p.eat(&TokenKind::Arrow) { p.parse_type()? } else { Type::Void };
+            let (requires, ensures) = p.parse_fn_contracts()?;
+            let body = if p.eat(&TokenKind::FatArrow) {
+                let value = p.parse_expr()?;
+                let span = value.span;
+                let stmt = match return_type {
+                    Type::Void => Stmt::Expr { expr: value, span },
+                    _ => Stmt::Return { value: Some(value), span },
+                };
+                Block { stmts: vec![stmt], span }
+            } else {
+                p.parse_block()?
+            };
+            let name = String::new();
+            Ok(FunctionDecl { name, type_params: Vec::new(), params, return_type, requires, ensures, body, span })
+        });
+        self.allow_struct_lit = saved;
+        Ok(Expr { kind: ExprKind::Function(Box::new(function?)), span })
+    }
+
     fn parse_if_value(&mut self) -> Result<Stmt, CompileError> {
         let span = self.expect_kind(&TokenKind::If, "E0212", "expected 'if'")?.span;
         let cond = self.parse_expr_no_struct_lit()?;

@@ -217,6 +217,9 @@ pub struct TestDecl {
     pub span: Span,
 }
 
+/// Names of functions written as values, followed by the line.
+pub const FN_VALUE: &str = "__fn_";
+
 #[derive(Debug, Clone)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
@@ -449,7 +452,10 @@ pub enum ExprKind {
     /// `e?`: the payload of `Ok` or `Some`, or a return with the other one.
     Try(Box<Expr>),
     /// `if` or `match` whose branches end with `Stmt::Yield`.
-    Value(Box<Stmt>),
+/// A function without a name. The expansion of generics gives it one and
+    /// moves it to the module.
+    Function(Box<FunctionDecl>),
+        Value(Box<Stmt>),
     CallValue {
         callee: Box<Expr>,
         args: Vec<Expr>,

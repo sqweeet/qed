@@ -38,7 +38,11 @@ impl<'a> FnChecker<'a> {
                         return Ok(te);
                     }
                 }
-                Err(self.err("E0309", span, format!("undefined variable or constant '{}'", name)))
+                let error = self.err("E0309", span, format!("undefined variable or constant '{}'", name));
+                Err(match self.function.starts_with(FN_VALUE) {
+                    true => error.with_hint("a function value does not see the variables around it: pass them as arguments"),
+                    false => error,
+                })
             }
             ExprKind::Unary { op, expr: inner } => {
                 let tinner = self.check_expr(inner)?;
@@ -258,6 +262,7 @@ impl<'a> FnChecker<'a> {
             }
             ExprKind::FormatStr { parts } => self.check_format_str(parts, span),
             ExprKind::Value(stmt) => self.check_value(stmt, None, span),
+            ExprKind::Function(_) => Err(self.err("E0301", span, "a function cannot be written here")),
             ExprKind::Try(inner) => self.check_try(inner, span),
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.check_any_call(expr, None),
         }

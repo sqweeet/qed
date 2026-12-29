@@ -24,7 +24,8 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 - Primitives: `int` (i64), `u8` / `byte` (0..255), `float` (f64), `bool`, `str` (C `const char*`), `ptr` (C `void*`), `void`.
 - `i32` — valid ONLY in `extern fn` signatures for C `int` (auto-converts to/from `int`).
 - Raw C pointers: `*int`, `*float`, `*u8` (1-byte stride!), `*str`, `*MyStruct`.
-- Function values: `fn(T1, T2) -> R` first-class pointers to named QED functions (`let p = even; p(7)`, parameters/returns/struct fields, `pick(true)(9)`); functions with `own` parameters, `requires`/`ensures`, or unsupported aggregate ABI are rejected as plain function values (`E0301`/`E0402`), arity is `E0318`, and `null` is rejected (`E0301`).
+- Functions without a name: `sort_by(a, fn(x: int, y: int) -> int { return y - x; })` or `fn(x: int) -> int => x + 1`; they do not see the variables around them (`E0309`). Array of functions: `(fn(int) -> int)[]`.
+- Function values: `fn(T1, T2) -> R` first-class pointers to QED functions (`let p = even; p(7)`, parameters/returns/struct fields, `pick(true)(9)`); functions with `own` parameters, `requires`/`ensures`, or unsupported aggregate ABI are rejected as plain function values (`E0301`/`E0402`), arity is `E0318`, and `null` is rejected (`E0301`).
 - Safe length-tracked slices: `int[]`, `float[]`, `u8[]` with `.len`, `.ptr`, and SMT-proven bounds!
 - User types: `struct Name { field: Type; }` (`new Name { ... }` yields heap pointer `*Name`; `Name { ... }` yields an inline copy-by-value struct for copyable fields, including nested value fields and generics; by-value owning structs and extern aggregate args are rejected), and `enum Name { A, B = 5, C }`.
 - Number literals and constants take the type of their context (`byte == '\n'`, `bytes[0] = 65`, `x * 2` with a float `x`); values never convert on their own.

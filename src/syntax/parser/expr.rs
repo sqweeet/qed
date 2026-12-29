@@ -236,6 +236,7 @@ impl<'a> Parser<'a> {
             TokenKind::New => self.parse_new_expr(),
             TokenKind::Make => self.parse_make_expr(),
             TokenKind::If | TokenKind::Match => self.parse_value(),
+            TokenKind::Fn => self.parse_function_value(),
             TokenKind::LBracket => self.parse_array_lit(),
             TokenKind::LParen => {
                 self.advance();

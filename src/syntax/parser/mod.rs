@@ -466,7 +466,7 @@ impl<'a> Parser<'a> {
         Ok(TestDecl { name, body, span })
     }
 
-    fn parse_params(&mut self, self_ty: Option<&Type>) -> Result<Vec<Param>, CompileError> {
+    pub(super) fn parse_params(&mut self, self_ty: Option<&Type>) -> Result<Vec<Param>, CompileError> {
         Ok(self.parse_param_list(self_ty, false)?.0)
     }
 
@@ -559,6 +559,11 @@ impl<'a> Parser<'a> {
             self.expect_kind(&TokenKind::Arrow, "E0207", "expected '->' in function type")?;
             let ret = self.parse_type()?;
             return Ok(Type::Fn { params, ret: Box::new(ret) });
+        } else if self.eat(&TokenKind::LParen) {
+            // `(fn(int) -> int)[]`: the brackets belong to the whole type.
+            let inner = self.parse_type()?;
+            self.expect_kind(&TokenKind::RParen, "E0207", "expected ')' after the type")?;
+            inner
         } else {
             let name = self.expect_ident(
                 "E0207",

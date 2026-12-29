@@ -714,6 +714,9 @@ impl Monomorphizer {
         self.function.clone_from(&f.name);
         for p in &mut f.params {
             self.rewrite_type(cur_mod, &mut p.ty, p.span, new_structs, new_impls)?;
+            if let Some(value) = &mut p.default {
+                self.rewrite_expr(cur_mod, value, new_structs, new_impls, new_fns)?;
+            }
         }
         self.rewrite_type(cur_mod, &mut f.return_type, f.span, new_structs, new_impls)?;
         for c in &mut f.requires {
@@ -889,6 +892,15 @@ impl Monomorphizer {
                 self.rewrite_expr(cur_mod, i, new_structs, new_impls, new_fns)
             }
             ExprKind::Value(stmt) => self.rewrite_stmt(cur_mod, stmt, new_structs, new_impls, new_fns),
+            ExprKind::Function(function) => {
+                // The name of the function around it tells the copies in the
+                // instances of a generic function apart.
+                let name = format!("{FN_VALUE}{}_{}_{}", span.line, span.start, self.function);
+                function.name.clone_from(&name);
+                new_fns.push((cur_mod, (**function).clone()));
+                expr.kind = ExprKind::Var(name);
+                Ok(())
+            }
             ExprKind::CallValue { callee, args } => {
                 self.rewrite_expr(cur_mod, callee, new_structs, new_impls, new_fns)?;
                 for a in args {
@@ -1259,6 +1271,7 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
     match &mut expr.kind {
         ExprKind::Unary { expr: i, .. } | ExprKind::Move(i) | ExprKind::Try(i) => subst_expr(i, map),
         ExprKind::Value(stmt) => subst_stmt(stmt, map),
+        ExprKind::Function(function) => subst_fn(function, map),
         ExprKind::CallValue { callee, args } => {
             subst_expr(callee, map);
             for a in args {
