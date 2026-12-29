@@ -8,6 +8,7 @@
 //! pass and every backend on the same order.
 use crate::sema::effects::has_effects;
 use crate::sema::ir::*;
+use crate::sema::visit::expr_mut;
 use crate::syntax::ast::{AssignOp, Type};
 
 use super::index::{is_check, is_lookup, unchecked_index};
@@ -91,7 +92,7 @@ impl FnChecker<'_> {
     /// Runs the value before the target path is read.
     pub(super) fn settle_value(&mut self, mut value: TExpr, place: &TExpr, ty: &Type, setup: &mut Vec<TStmt>) -> TExpr {
         let runs = has_effects(&value);
-        let watched = has_effects(place) && !reads_only_locals(&value);
+        let watched = has_effects(place) && !reads_only_locals(&value) && !is_apart(&value, place);
         if !(runs && !self.has_fixed_address(place) || watched) {
             return value;
         }
@@ -144,6 +145,17 @@ fn take(e: &mut TExpr) -> TExpr {
 
 /// True if no call can change the result. A method reaches an inline struct
 /// through its address, so a local that holds one does not count.
+/// A struct or enum variable that the target does not mention: finding the
+/// target cannot change it, and without a copy it can still be given away.
+fn is_apart(value: &TExpr, place: &TExpr) -> bool {
+    let TExprKind::LoadLocal(slot) = value.kind else { return false };
+    let mut used = false;
+    expr_mut(&mut place.clone(), &mut |e| {
+        used |= matches!(e.kind, TExprKind::LoadLocal(at) | TExprKind::Move { slot: at } if at == slot);
+    });
+    !used
+}
+
 fn reads_only_locals(e: &TExpr) -> bool {
     match &e.kind {
         TExprKind::IntLit(_) | TExprKind::BoolLit(_) | TExprKind::FloatLit(_) => true,
