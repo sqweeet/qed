@@ -33,7 +33,7 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 - **Boolean literals (`bool`):** `true`, `false`.
 - **Null literal (`null`):** compatible with `ptr`, `*T`, and `str`.
 - **String literals (`str`):** `"hello\n"` (supports `\n`, `\r`, `\t`, `\\`, `\"`, `\0`). `str == str` compares string contents (`strcmp`); `str == null` and `str != null` compare pointers safely (use `str.equals(a, b)` for null-safe content equality).
-- **Format strings (`str`):** `f"x={x}, sum={a + b}"` (use `{{` and `}}` for literal braces).
+- **Format strings (`str`):** `f"x={x}, sum={a + b}"` (use `{{` and `}}` for literal braces). A layout may follow the value: `f"{price:.2}"`, see [Format Strings](#7-strings--format-strings).
 
 ---
 
@@ -59,7 +59,7 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
   - `arr.len` → `int` (always `>= 0`)
   - `arr.ptr` → `*T` (direct pointer for C FFI)
   - `arr[i]` is bounds-checked (`0 <= i < arr.len`), proven statically when possible.
-- **Function values (`fn(T1, T2) -> R`):** pointers to named QED functions usable in locals, parameters, returns, struct fields, and calls (`let p = even; p(7)`, `pick(true)(9)`). Functions with `own` parameters or `requires`/`ensures` contracts cannot be coerced into plain function values (`E0301`/`E0402`); wrong arity is `E0318`; `null` is rejected (`E0301`). Calls through function values are real indirect calls and conservatively invalidate memory facts in the prover.
+- **Function values (`fn(T1, T2) -> R`):** pointers to named QED functions usable in locals, parameters, returns, struct fields, and calls (`let p = even; p(7)`, `pick(true)(9)`). Functions with `own` parameters or `requires`/`ensures` contracts cannot be coerced into plain function values (`E0301`/`E0402`); wrong arity is `E0318`; `null` is rejected (`E0301`) except for [C callback parameters](#11-c-interoperability-ffi). Calls through function values are real indirect calls and conservatively invalidate memory facts in the prover.
 - **Structs:** `new Struct { ... }` creates a heap pointer `*Struct` (alias on assignment); `Struct { ... }` / `mod.Struct { ... }` / `Generic<T> { ... }` creates an inline copyable value stored directly in locals, frames, arrays, and call arguments (copies are independent; nested value fields occupy their full size; recursive value fields are rejected). Value structs with owning fields are rejected with a dedicated diagnostic; keep those behind `*Struct`.
 - **Enums:** strongly typed named integer variants (`enum Color { Red, Green = 5, Blue }`).
 
@@ -107,6 +107,10 @@ let p: *int = null;              // required when initializing with null
 13. Logical OR: `||` (short-circuiting)
 
 Compound assignments: `=`, `+=`, `-=`, `*=`, `/=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
+
+An assignment evaluates the indices of its target from left to right, then the value, then the path to the object. Every part runs once, also in `get(x).n += 1`. In `b.data[i] = b.grow()` the element goes into the buffer that `grow` left behind, and the bounds check uses its length.
+
+A compound assignment reads the current value before it runs the right side: `x.n += f()` adds to the `x.n` from before the call. If a call finds the object, as in `get(x).n += f()`, that call and the read come after the right side.
 
 Bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`) require matching `int` or `u8` operands.
 
@@ -199,7 +203,8 @@ Valid signatures for the entry module's `main`:
 
 ### Built-in Functions
 
-- `print(a, b, ...)` / `println(a, b, ...)` — prints any number of values (space-separated; `println` appends `\n`). Supports `int`, `u8`, `float`, `bool`, `str`, `ptr`, `*T`, `enum`.
+- `print(a, b, ...)` / `println(a, b, ...)` — prints any number of values (space-separated; `println` appends `\n`). Supports `int`, `u8`, `float`, `bool`, `str`, `ptr`, `*T`, `enum` and slices of them (`[1, 2, 3]`, strings inside are quoted). All arguments are evaluated first, then the text goes to C `stdout` in one write, so it keeps its order with C `printf`.
+- `eprint(a, b, ...)` / `eprintln(a, b, ...)` — the same for standard error. A function of your own with one of these names takes precedence.
 - `assert(cond, "message");` — aborts with an error message if `cond` is false (used in runtime checks and `test` blocks).
 - `prove(cond);` / `prove(cond, "message");` — compile-time formal proof obligation.
 - `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free.
@@ -279,7 +284,17 @@ let v = pick_second<int>(10, 99);
 
 - `s.len` returns the byte length as `int` (`strlen`).
 - `"hello " + name` allocates a concatenated `str` (auto-freed via RAII, or bump-allocated inside an active `arena`).
-- `f"count={v.len}, ok={flag}, braces={{}}"` formats any combination of `int`, `u8`, `float`, `bool`, `str`, `ptr`, and `enum` expressions into a `str` (auto-freed via RAII or allocated in the active `arena`).
+- `f"count={v.len}, ok={flag}, braces={{}}"` formats any combination of `int`, `u8`, `float`, `bool`, `str`, `ptr`, and `enum` expressions and slices of them into a `str` (auto-freed via RAII or allocated in the active `arena`).
+- A layout after `:` has the form `[<|>][0][width][.precision]`:
+
+| Example | Result | Meaning |
+| :--- | :--- | :--- |
+| `{3.14159:.2}` | `3.14` | Digits after the point (0 to 99), rounded. Only for `float`. |
+| `{42:5}` | `   42` | At least 5 characters (1 to 999). Numbers go to the right, `str` and `bool` to the left. |
+| `{name:<10}`, `{name:>10}` | `Ann       `, `       Ann` | Left or right. Width counts UTF-8 characters, not bytes. |
+| `{-42:05}` | `-0042` | Filled with zeros after the sign. Only for numbers. |
+
+- `print` and `f""` write a `float` as the shortest decimal that reads back to the same value: `0.1 + 0.2` is `0.30000000000000004`, `1.0` is `1`. Values from `0.0001` up to but not including `1e16` use plain digits, all others an exponent of at least two digits (`1e+16`, `2.5e-07`). The special values are `inf`, `-inf`, `nan` and `-0`.
 - Because `str` is a C `const char*`, it passes directly to C functions (`fopen`, `puts`, `strlen`) and casts to `*u8` for byte-level indexing.
 
 ---
@@ -414,7 +429,7 @@ Even without writing contracts, the prover automatically checks:
 - `s.len` of a string is a stable, non-negative value until bytes may be written through a `*u8`.
 - A pointer that is also used with another type (`s as *int`, or `*T` passed as `ptr`) may change every field of the types involved.
 - An `extern fn` may write whatever its pointer parameters lead to. One without pointer parameters is assumed to leave the memory of the program alone, unless some `extern fn` takes a callback.
-- `place = value` runs the calls and the index inside of `place` first, left to right, then `value`. If one of them replaces a pointer or slice that leads to the place, the store and its bounds check use the new one.
+- `place = value` runs the indices inside of `place` first, left to right, then `value`, then the calls that lead to the object. If one of them replaces a pointer or slice that leads to the place, the store and its bounds check use the new one.
 - `slice[index]` and call arguments are read left to right. If the index or a later argument may replace a slice or string that was read before it (`p.buf[p.grow()]`, `sum(p.buf, p.grow())`), its length is unknown and `--strict` rejects the proof. Put the result of the call in a local variable first.
 - A method works on the struct itself, not on a copy, also when the receiver is a value struct in a local variable, a field or an element (`v.set(1)`, `h.p.set(1)`, `a[i].set(1)`).
 - When a later argument of a call changes a struct that an earlier argument passes by value, the callee may get the old or the new fields. The prover assumes neither.
@@ -519,8 +534,40 @@ extern "exit" fn c_exit(code: i32);
 ```
 
 - Every QED struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`) occupies an **8-byte slot** in declaration order (`int64_t`, `double`, pointers in C). Do not mirror QED slices (`T[]`) directly in C structs — pass `slice.ptr` and `slice.len` instead.
-- `i32` converts automatically to/from QED `int` (including proper sign extension on return).
-- Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
+- `i32` converts automatically to/from QED `int` (including proper sign extension on return). `bool` and `u8` results use the low byte of the C result.
+- The names of C math functions (`sqrt`, `round`, `exp`, ...) belong to the C library. The C backend lets the compiler replace such a call with its own code, so give your own functions other names.
+- Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. They are compiled with `-O2` and [cached](#native-files-and-the-object-cache). Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
+
+**Variadic C functions** end their parameter list with `...`:
+
+```qed
+extern fn snprintf(buf: ptr, size: int, fmt: str, ...) -> i32;
+
+let text = make u8[64];
+snprintf(text.ptr as ptr, text.len, "%lld items, %.2f kg, %s", 3, 1.5, "ok");
+```
+
+- Behind `...` you may pass numbers, strings, pointers and functions. Integers travel as 64 bits, so format them with `%lld`; `%d` and other `int` readers see the low half. Slices and structs are rejected (`E0301`).
+- `...` is required. Apple ARM64 passes these arguments on the stack, so a fixed parameter list would send garbage. Known C variadics (`printf` and `scanf` families, `open`, `fcntl`, `ioctl`, `execl`, `curl_easy_setopt` and others) are rejected without it (`E0323`).
+- A function value cannot hold a variadic function.
+
+**Callbacks** are parameters with a function type. C calls the QED function directly:
+
+```qed
+extern fn qsort(base: ptr, count: int, size: int, compare: fn(ptr, ptr) -> i32);
+
+fn ascending(a: ptr, b: ptr) -> int {
+    let x = a as *int; let y = b as *int;
+    if x[0] < y[0] { return -1; }
+    if x[0] > y[0] { return 1; }
+    return 0;
+}
+```
+
+- `i32` is allowed in the types of a callback. The QED function uses `int` there.
+- For a callback with `i32`, `u8` or `bool` parameters, pass the function by its name. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
+- `null` is a valid argument for a callback parameter. Slices, structs and functions cannot be parameters of a callback.
+- A callback may run on another thread. QED does not check data races.
 
 ---
 
@@ -649,6 +696,7 @@ Run with `qedc test [file.qed] [--strict] [--safe]`. Test files do not require a
 | `qedc test [file.qed] ...` | Verify and run all `test "..."` blocks |
 | `qedc verify [file.qed] [--strict] [--json]` | Run type checker, formal prover, and memory analyzer without linking |
 | `qedc asm [file.qed] [--target <t>]` | Print generated native assembly to stdout |
+| `qedc runtime` | Print the C file that assembly from `qedc asm` links with when it prints values or formats strings |
 | `qedc spec` | Print compact LLM reference specification |
 
 ### Flags
@@ -656,12 +704,28 @@ Run with `qedc test [file.qed] [--strict] [--safe]`. Test files do not require a
 - `--strict` — require 100% static proofs (no runtime fallback checks).
 - `--json` — output structured JSON diagnostics / verification report.
 - `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).
-- `--no-opt` — disable the optimization pipeline (constant folding, DCE, copy propagation, inlining, TCO, register allocation, loop rotation, peephole).
+- `--backend c|asm` — code generator. The default is `c`: `qedc` emits C and the system compiler optimizes it with `-O3`. `asm` is qedc's own assembly generator. It is always used for `--safe`, for another `--target` and for `qedc asm`. Both give the same results (see below).
+- `--no-opt` — no QED optimizer passes, and `-O0` with the C backend. The build is the fastest and the code maps directly to the source, which suits a debugger. Tail recursion is not turned into loops.
+- `-g` — debug data with QED file names, lines and variable names for `lldb` or `gdb`. Best together with `--no-opt`. On macOS it also writes `<out>.dSYM`. Needs the C backend.
 - `--safe` — enable binary hardening: Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR constant encoding, rolling-XOR runtime string encryption, internal symbol hiding + linker strip, stack frame zeroing on return, and heap zeroing before `free`.
 - `--safe-seed <u64>` — deterministic PRNG seed for `--safe` builds (implies `--safe`).
-- `--emit-asm <file.s>` — save generated assembly alongside `qedc build`.
+- `--emit-asm <file.s>` — save the assembly of the program alongside `qedc build`. With the C backend this is what the C compiler generated.
 - `-o <path>` — output binary path.
 - `-l<lib>`, `-L<dir>`, `-Wl,<arg>`, `-framework <Name>` — linker flags.
+
+### Code Generation
+
+The meaning of a program does not depend on the backend, the target or the optimization level: integers wrap, shift counts are taken modulo 64, a `float` cast to `int` saturates and turns NaN into 0, operands are evaluated from left to right, floating-point operations are never fused, and a loop without an exit runs forever. A raw pointer may view memory as any type. Reading through an unproven null pointer faults and never removes a check; only a load whose result nobody uses may disappear.
+
+Unless `--no-opt` is given, a function that ends in a call of itself (also `n + f(...)` and `n * f(...)` for `int`) runs as a loop and does not use up the stack, whatever its parameters are. Two functions that call each other may use a frame per call.
+
+The C backend works with clang and gcc. It uses `clang` on macOS, `cc` on Linux and `gcc` (MinGW-w64) on Windows.
+
+### Native Files and the Object Cache
+
+`.c`, `.m`, `.mm`, `.cc`, `.cpp` and `.cxx` files, and the C parts of the standard library, are compiled with `-O2` in parallel. Other files (`.o`, `.a`, `.s`) go to the linker. Objects are cached in the user's cache directory: `~/Library/Caches/qed` on macOS, `$XDG_CACHE_HOME/qed` or `~/.cache/qed` on Linux, `%LOCALAPPDATA%\qed\cache` on Windows. `QED_CACHE_DIR` selects another place.
+
+An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time. A file whose result depends on more than that (headers named by macros or tested with `__has_include`, `.incbin` data, `__DATE__` and `__TIME__`) is compiled every time, and so is everything while a variable like `CPATH` changes the search path. Objects unused for 30 days are removed. The directory can be deleted at any time.
 
 ---
 
@@ -670,7 +734,7 @@ Run with `qedc test [file.qed] [--strict] [--safe]`. Test files do not require a
 | Range | Category | Key Codes |
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
-| `E02xx` | Parser, Imports & Packages | `E0200`–`E0228` syntax errors; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
-| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0322` generic instantiation error |
+| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
+| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0322` generic instantiation error; `E0323` C variadic function declared without `...` |
 | `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |

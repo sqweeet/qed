@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::Span;
-use crate::sema::ir::{CheckedProgram, StructLayout, TExpr, TExprKind, TFunction, TStmt};
+use crate::sema::ir::{CheckedProgram, StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::fold::{is_local_only_expr, remap_stmts};
@@ -88,6 +88,7 @@ fn inline_round(program: &mut CheckedProgram) -> bool {
             candidates: &candidates,
             budget: &mut budget,
             layouts: &program.struct_layouts,
+            registry: &program.func_registry,
             changed: false,
         };
         ctx.inline_stmts(&mut body);
@@ -105,6 +106,7 @@ struct InlineCtx<'a> {
     candidates: &'a HashMap<String, TFunction>,
     budget: &'a mut usize,
     layouts: &'a HashMap<String, StructLayout>,
+    registry: &'a HashMap<String, TFuncRef>,
     changed: bool,
 }
 
@@ -211,7 +213,7 @@ impl<'a> InlineCtx<'a> {
                 } = expr.kind
                 {
                     let mut prefix = Vec::new();
-                    self.inline_in_args(&mut args, &mut prefix);
+                    self.inline_in_args(&callee_key, &mut args, &mut prefix);
                     out.extend(prefix);
                     if let Some(callee) = self.candidates.get(&target_sym) {
                         let cost = stmts_cost(&callee.body);
@@ -400,28 +402,31 @@ impl<'a> InlineCtx<'a> {
         });
     }
 
-    fn inline_in_args(&mut self, args: &mut [TExpr], prefix: &mut Vec<TStmt>) {
-        self.inline_in_list(args, prefix, Self::hoist_place_to_temp);
+    /// Only the receiver of `value.method()` is a place: its parameter is a
+    /// pointer. A struct passed by value is copied when it is evaluated.
+    fn inline_in_args(&mut self, callee_key: &str, args: &mut [TExpr], prefix: &mut Vec<TStmt>) {
+        let params = self.registry.get(callee_key).map_or(&[][..], |f| &f.param_types);
+        self.inline_in_list(args, params, prefix);
     }
 
     fn inline_in_expr_list(&mut self, exprs: &mut [TExpr], prefix: &mut Vec<TStmt>) {
-        self.inline_in_list(exprs, prefix, Self::hoist_expr_to_temp);
+        self.inline_in_list(exprs, &[], prefix);
     }
 
-    fn inline_in_list(
-        &mut self,
-        exprs: &mut [TExpr],
-        prefix: &mut Vec<TStmt>,
-        hoist: fn(&mut Self, &mut TExpr, &mut Vec<TStmt>),
-    ) {
+    fn inline_in_list(&mut self, exprs: &mut [TExpr], params: &[Type], prefix: &mut Vec<TStmt>) {
         for i in 0..exprs.len() {
             let mut sub_pre = Vec::new();
             self.inline_in_expr(&mut exprs[i], &mut sub_pre);
             if !sub_pre.is_empty() {
                 // Preserve strict left-to-right evaluation order for earlier non-local expressions
-                for earlier in &mut exprs[..i] {
-                    if !is_local_only_expr(earlier) {
-                        hoist(self, earlier, prefix);
+                for (n, earlier) in exprs[..i].iter_mut().enumerate() {
+                    if is_local_only_expr(earlier) {
+                        continue;
+                    }
+                    if matches!(params.get(n), Some(Type::Pointer(_))) {
+                        self.hoist_place_to_temp(earlier, prefix);
+                    } else {
+                        self.hoist_expr_to_temp(earlier, prefix);
                     }
                 }
                 prefix.extend(sub_pre);
@@ -509,12 +514,13 @@ impl<'a> InlineCtx<'a> {
             }
             TExprKind::Call {
                 target_sym,
+                callee_key,
                 args,
                 runtime_requires,
                 ..
             } => {
                 // First inline nested calls inside arguments (bottom-up!)
-                self.inline_in_args(args, prefix);
+                self.inline_in_args(callee_key, args, prefix);
 
                 if !runtime_requires.is_empty() || target_sym == self.caller_sym {
                     return;
@@ -540,7 +546,7 @@ impl<'a> InlineCtx<'a> {
             TExprKind::CallIndirect { callee, args } => {
                 self.inline_in_expr(callee, prefix);
                 let mut arg_pre = Vec::new();
-                self.inline_in_args(args, &mut arg_pre);
+                self.inline_in_expr_list(args, &mut arg_pre);
                 if !arg_pre.is_empty() && !is_local_only_expr(callee) {
                     self.hoist_expr_to_temp(callee, prefix);
                 }

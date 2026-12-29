@@ -38,17 +38,7 @@ pub fn optimize_program(program: &mut CheckedProgram, config: &OptConfig) {
     }
 
     // Round 1: simplify & lower tail recursion before measuring inline sizes
-    for func in &mut program.functions {
-        fold::fold_stmts(&mut func.body);
-        dce::eliminate_dead_code(&mut func.body);
-        if !func.involves_value_aggregate(&program.struct_layouts) {
-            tco::eliminate_tail_recursion(func);
-        }
-    }
-    for tfn in &mut program.tests {
-        fold::fold_stmts(&mut tfn.body);
-        dce::eliminate_dead_code(&mut tfn.body);
-    }
+    simplify(program);
 
     // Round 2: the inliner checks the ABI of each caller and callee separately.
     inline::inline_functions(program);
@@ -71,5 +61,29 @@ pub fn optimize_program(program: &mut CheckedProgram, config: &OptConfig) {
         }
         cse::eliminate(func);
         bounds::reuse_checks(&mut func.body);
+    }
+}
+
+/// Passes worth running before the C compiler, which repeats the others
+/// better. It cannot know that a tail call must not grow the stack, and it
+/// vectorizes more loops when index arithmetic is already outside of them.
+pub fn optimize_for_c(program: &mut CheckedProgram) {
+    simplify(program);
+    for func in program.functions.iter_mut().chain(&mut program.tests) {
+        if !func.involves_value_aggregate(&program.struct_layouts) {
+            licm::hoist_invariants(func);
+        }
+    }
+}
+
+fn simplify(program: &mut CheckedProgram) {
+    for func in &mut program.functions {
+        fold::fold_stmts(&mut func.body);
+        dce::eliminate_dead_code(&mut func.body);
+        tco::eliminate_tail_recursion(func);
+    }
+    for tfn in &mut program.tests {
+        fold::fold_stmts(&mut tfn.body);
+        dce::eliminate_dead_code(&mut tfn.body);
     }
 }

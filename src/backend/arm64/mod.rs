@@ -6,6 +6,7 @@ mod float;
 mod float_block;
 mod float_loops;
 mod memory;
+mod print;
 mod protect;
 mod reductions;
 mod stmt;
@@ -14,6 +15,7 @@ mod vector;
 use std::collections::HashMap;
 use std::fmt::Write;
 
+use crate::backend::frame::{call_sigs, collect_struct_scratch, CallSig};
 use crate::opt::regalloc::{plan_arm64, RegPlan, SlotLoc};
 use crate::sema::ir::{CheckedProgram, StructLayout, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
@@ -39,13 +41,10 @@ pub fn emit_arm64_macos(program: &CheckedProgram, test_mode: bool, opt_enabled: 
         current_result_slot: None,
         current_return_type: Type::Void,
         loop_stack: Vec::new(),
-        uses_fmt_int: false,
-        uses_fmt_flt: false,
         uses_fmt_str: false,
-        uses_fmt_ptr: false,
-        uses_bool_strs: false,
         uses_arena: false,
         layouts: program.struct_layouts.clone(),
+        call_sigs: call_sigs(program),
         cur_struct_slot_rels: Vec::new(),
         cur_expr_scratch: HashMap::new(),
         cur_extra_base: 0,
@@ -104,13 +103,10 @@ pub(super) struct Codegen {
     pub(super) current_result_slot: Option<usize>,
     pub(super) current_return_type: Type,
     pub(super) loop_stack: Vec<(String, String)>,
-    pub(super) uses_fmt_int: bool,
-    pub(super) uses_fmt_flt: bool,
     pub(super) uses_fmt_str: bool,
-    pub(super) uses_fmt_ptr: bool,
-    pub(super) uses_bool_strs: bool,
     pub(super) uses_arena: bool,
     pub(super) layouts: HashMap<String, StructLayout>,
+    call_sigs: HashMap<String, CallSig>,
     pub(super) cur_struct_slot_rels: Vec<Option<usize>>,
     pub(super) cur_expr_scratch: HashMap<usize, (usize, usize)>,
     pub(super) cur_extra_base: i64,
@@ -120,29 +116,10 @@ pub(super) struct Codegen {
 impl Codegen {
     fn finish(self) -> String {
         let mut out = self.text;
-        if self.uses_fmt_int
-            || self.uses_fmt_flt
-            || self.uses_fmt_str
-            || self.uses_fmt_ptr
-            || self.uses_bool_strs
-            || !self.strings.is_empty()
-        {
+        if self.uses_fmt_str || !self.strings.is_empty() {
             writeln!(out, ".section __TEXT,__cstring,cstring_literals").unwrap();
-            if self.uses_fmt_int {
-                writeln!(out, "Lqed_fmt_int:\n    .asciz \"%lld\"").unwrap();
-            }
-            if self.uses_fmt_flt {
-                writeln!(out, "Lqed_fmt_flt:\n    .asciz \"%.6g\"").unwrap();
-            }
             if self.uses_fmt_str {
                 writeln!(out, "Lqed_fmt_str:\n    .asciz \"%s\"").unwrap();
-            }
-            if self.uses_fmt_ptr {
-                writeln!(out, "Lqed_fmt_ptr:\n    .asciz \"%p\"").unwrap();
-            }
-            if self.uses_bool_strs {
-                writeln!(out, "Lqed_true:\n    .asciz \"true\"").unwrap();
-                writeln!(out, "Lqed_false:\n    .asciz \"false\"").unwrap();
             }
             for (i, s) in self.strings.iter().enumerate() {
                 writeln!(
@@ -357,7 +334,7 @@ impl Codegen {
             None
         };
         let (scratch_map, extra_bytes) =
-            crate::backend::collect_struct_scratch(func, &self.layouts, cursor);
+            collect_struct_scratch(func, &self.layouts, &self.call_sigs, cursor);
         let frame_bytes = save_total + spill_bytes + extra_bytes;
         let leaf_no_frame = plan.is_leaf
             && plan.saved_int_regs.is_empty()

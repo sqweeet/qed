@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::sema::externs::as_value;
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::*;
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
@@ -312,39 +313,7 @@ impl<'a> FnChecker<'a> {
                         .with_hint("bind the value to a variable first or pass it directly")),
                 }
             }
-            ExprKind::FormatStr { parts } => {
-                let mut tparts = Vec::with_capacity(parts.len());
-                for p in parts {
-                    match p {
-                        FmtPart::Lit(s) => {
-                            tparts.push(TExpr {
-                                kind: TExprKind::StrLit(s.clone()),
-                                ty: Type::Str,
-                                span,
-                            });
-                        }
-                        FmtPart::Expr(e) => {
-                            let te = self.check_expr(e)?;
-                            if te.ty == Type::Void {
-                                return Err(self.err(
-                                    "E0301",
-                                    e.span,
-                                    "cannot format a 'void' expression in format string",
-                                ));
-                            }
-                            tparts.push(te);
-                        }
-                    }
-                }
-                Ok(TExpr {
-                    kind: TExprKind::StrBuild {
-                        parts: tparts,
-                        arena_slot: None,
-                    },
-                    ty: Type::Str,
-                    span,
-                })
-            }
+            ExprKind::FormatStr { parts } => self.check_format_str(parts, span),
             ExprKind::Call {
                 module, name, args, ..
             } => self.check_call(module, name, args, span),
@@ -684,6 +653,11 @@ impl<'a> FnChecker<'a> {
                 )
                 .with_hint("wrap it in a small non-owning function or call it directly"));
         }
+        if sig.variadic {
+            return Err(self
+                .err("E0301", span, format!("variadic function '{}' cannot be used as a function value", sig.display_name))
+                .with_hint("wrap it in a function with fixed parameters"));
+        }
         if sig.has_contracts {
             return Err(self
                 .err(
@@ -698,7 +672,7 @@ impl<'a> FnChecker<'a> {
         }
         let mut params = Vec::with_capacity(sig.params.len());
         for (_, pty) in &sig.params {
-            let p = if *pty == Type::CInt32 { Type::Int } else { pty.clone() };
+            let p = as_value(pty);
             if matches!(p, Type::Void | Type::Null)
                 || p.is_value_aggregate(self.struct_layouts)
             {
@@ -936,6 +910,7 @@ impl<'a> FnChecker<'a> {
             return Ok(TExpr {
                 kind: TExprKind::StrBuild {
                     parts: vec![tlhs, trhs],
+                    specs: Vec::new(),
                     arena_slot: None,
                 },
                 ty: Type::Str,
@@ -1207,30 +1182,8 @@ impl<'a> FnChecker<'a> {
         {
             return self.check_map_intrinsic(name, args, span);
         }
-        if module.is_none() && (name == "print" || name == "println") {
-            let mut targs = Vec::with_capacity(args.len());
-            for a in args {
-                let ta = self.check_expr(a)?;
-                if ta.ty == Type::Void {
-                    return Err(self.err("E0301", a.span, "cannot print a 'void' value"));
-                }
-                if ta.ty.is_value_aggregate(self.struct_layouts) {
-                    return Err(self.err(
-                        "E0301",
-                        a.span,
-                        "cannot print a value aggregate directly; print its fields",
-                    ));
-                }
-                targs.push(ta);
-            }
-            return Ok(TExpr {
-                kind: TExprKind::BuiltinPrint {
-                    newline: name == "println",
-                    args: targs,
-                },
-                ty: Type::Void,
-                span,
-            });
+        if let Some((newline, stderr)) = self.print_builtin(name).filter(|_| module.is_none()) {
+            return self.check_print(newline, stderr, args, span);
         }
 
         if module.is_none() && name == "free" {
@@ -1285,13 +1238,14 @@ impl<'a> FnChecker<'a> {
             return Err(self.err("E0317", span, format!("undefined function '{}'", label)));
         };
 
-        if args.len() != sig.params.len() {
+        if args.len() < sig.params.len() || args.len() > sig.params.len() && !sig.variadic {
             return Err(self.err(
                 "E0318",
                 span,
                 format!(
-                    "function '{}' expects {} argument(s), got {}",
+                    "function '{}' expects {}{} argument(s), got {}",
                     name,
+                    if sig.variadic { "at least " } else { "" },
                     sig.params.len(),
                     args.len()
                 ),
@@ -1300,13 +1254,10 @@ impl<'a> FnChecker<'a> {
 
         let mut targs = Vec::with_capacity(args.len());
         for (i, (a, (_, expected_raw))) in args.iter().zip(sig.params.iter()).enumerate() {
-            let expected = if *expected_raw == Type::CInt32 {
-                Type::Int
-            } else {
-                expected_raw.clone()
-            };
+            let expected = as_value(expected_raw);
             let mut ta = self.check_expr_expected(a, Some(&expected))?;
-            if !self.types_compatible(&expected, &ta.ty) {
+            let no_callback = sig.is_extern && ta.ty == Type::Null && matches!(expected, Type::Fn { .. });
+            if !no_callback && !self.types_compatible(&expected, &ta.ty) {
                 let mut err = self.err(
                     "E0301",
                     a.span,
@@ -1323,10 +1274,19 @@ impl<'a> FnChecker<'a> {
                 }
                 return Err(err);
             }
+            if sig.is_extern {
+                self.check_callback(expected_raw, &ta)?;
+            }
             if ta.ty == Type::Null {
                 ta.ty = expected;
             }
             targs.push(ta);
+        }
+        if args.len() > 100 {
+            return Err(self.err("E0306", span, format!("'{name}' cannot take more than 100 arguments")));
+        }
+        for a in &args[sig.params.len()..] {
+            targs.push(self.check_variadic_arg(a)?);
         }
 
         Ok(TExpr {

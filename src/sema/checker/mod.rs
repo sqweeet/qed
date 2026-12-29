@@ -1,4 +1,7 @@
 mod expr;
+mod foreign;
+mod place;
+mod print;
 mod stmt;
 
 use std::collections::HashMap;

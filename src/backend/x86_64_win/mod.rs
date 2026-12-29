@@ -1,12 +1,14 @@
 mod asm;
 mod expr;
 mod memory;
+mod print;
 mod protect;
 mod stmt;
 
 use std::collections::HashMap;
 use std::fmt::Write;
 
+use crate::backend::frame::{call_sigs, collect_struct_scratch, CallSig};
 use crate::opt::regalloc::{plan_x86_64_win, RegPlan, SlotLoc};
 use crate::sema::ir::{CheckedProgram, StructLayout, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
@@ -34,13 +36,10 @@ pub fn emit_x86_64_windows(program: &CheckedProgram, test_mode: bool, opt_enable
         current_result_slot: None,
         current_return_type: Type::Void,
         loop_stack: Vec::new(),
-        uses_fmt_int: false,
-        uses_fmt_flt: false,
         uses_fmt_str: false,
-        uses_fmt_ptr: false,
-        uses_bool_strs: false,
         uses_arena: false,
         layouts: program.struct_layouts.clone(),
+        call_sigs: call_sigs(program),
         cur_struct_slot_rels: Vec::new(),
         cur_expr_scratch: HashMap::new(),
         cur_extra_base: 0,
@@ -96,13 +95,10 @@ pub(super) struct Codegen {
     pub(super) current_result_slot: Option<usize>,
     pub(super) current_return_type: Type,
     pub(super) loop_stack: Vec<(String, String)>,
-    pub(super) uses_fmt_int: bool,
-    pub(super) uses_fmt_flt: bool,
     pub(super) uses_fmt_str: bool,
-    pub(super) uses_fmt_ptr: bool,
-    pub(super) uses_bool_strs: bool,
     pub(super) uses_arena: bool,
     pub(super) layouts: HashMap<String, StructLayout>,
+    call_sigs: HashMap<String, CallSig>,
     pub(super) cur_struct_slot_rels: Vec<Option<usize>>,
     pub(super) cur_expr_scratch: HashMap<usize, (usize, usize)>,
     pub(super) cur_extra_base: i64,
@@ -112,29 +108,10 @@ pub(super) struct Codegen {
 impl Codegen {
     fn finish(self) -> String {
         let mut out = self.text;
-        if self.uses_fmt_int
-            || self.uses_fmt_flt
-            || self.uses_fmt_str
-            || self.uses_fmt_ptr
-            || self.uses_bool_strs
-            || !self.strings.is_empty()
-        {
+        if self.uses_fmt_str || !self.strings.is_empty() {
             writeln!(out, ".section .rdata,\"dr\"").unwrap();
-            if self.uses_fmt_int {
-                writeln!(out, ".Lqed_fmt_int:\n    .asciz \"%lld\"").unwrap();
-            }
-            if self.uses_fmt_flt {
-                writeln!(out, ".Lqed_fmt_flt:\n    .asciz \"%.6g\"").unwrap();
-            }
             if self.uses_fmt_str {
                 writeln!(out, ".Lqed_fmt_str:\n    .asciz \"%s\"").unwrap();
-            }
-            if self.uses_fmt_ptr {
-                writeln!(out, ".Lqed_fmt_ptr:\n    .asciz \"%p\"").unwrap();
-            }
-            if self.uses_bool_strs {
-                writeln!(out, ".Lqed_true:\n    .asciz \"true\"").unwrap();
-                writeln!(out, ".Lqed_false:\n    .asciz \"false\"").unwrap();
             }
             for (i, s) in self.strings.iter().enumerate() {
                 writeln!(
@@ -344,7 +321,7 @@ impl Codegen {
             None
         };
         let (scratch_map, extra_total) =
-            crate::backend::collect_struct_scratch(func, &self.layouts, cursor);
+            collect_struct_scratch(func, &self.layouts, &self.call_sigs, cursor);
         let total_below_rbp = saved_count * 8 + raw_spill_bytes + extra_total;
         let aligned_total = ((total_below_rbp + 15) / 16) * 16;
         let sub_rsp_bytes = aligned_total - saved_count * 8;

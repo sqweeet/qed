@@ -50,7 +50,11 @@ impl<'a> Lexer<'a> {
                 b':' => { self.advance(); TokenKind::Colon }
                 b'.' => {
                     self.advance();
-                    if self.eat(b'.') { TokenKind::DotDot } else { TokenKind::Dot }
+                    match (self.eat(b'.'), self.peek()) {
+                        (true, Some(b'.')) => { self.eat(b'.'); TokenKind::Ellipsis }
+                        (true, _) => TokenKind::DotDot,
+                        _ => TokenKind::Dot,
+                    }
                 }
                 b'%' => { self.advance(); TokenKind::Percent }
                 b'~' => { self.advance(); TokenKind::Tilde }

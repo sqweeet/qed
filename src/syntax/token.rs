@@ -55,6 +55,7 @@ pub enum TokenKind {
     Colon,
     Dot,
     DotDot,   // ..
+    Ellipsis, // ...
     Arrow,    // ->
     FatArrow, // =>
 

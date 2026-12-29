@@ -592,6 +592,7 @@ fn pin_expr(expr: &TExpr, pinned: &mut [bool]) {
         | TExprKind::StrBuild {
             parts: elems,
             arena_slot,
+            ..
         } => {
             if let Some(s) = arena_slot {
                 if *s < pinned.len() {

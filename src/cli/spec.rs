@@ -6,10 +6,11 @@ QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems langua
 - `qedc --version` / `qedc -V` — Print the compiler version.
 - `qedc new <name> [--lib]` / `qedc init [--lib]` — Scaffold a new QED application or library with `qed.toml` and `src/main.qed` (or `src/lib.qed`).
 - `qedc verify [file.qed] [--strict] [--json]` — Type-check & formally verify contracts/proofs/bounds.
-- `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--json]`
-- `qedc run [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--json] [-- <program args...>]`
-- `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--json]` — Run all `test "..."` blocks.
+- `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--backend c|asm] [-g] [--json]`
+- `qedc run [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json] [-- <program args...>]`
+- `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json]` — Run all `test "..."` blocks.
 - `qedc asm [file.qed] [--target <t>] [--strict] [--safe] [--no-opt]` — Print generated native assembly.
+- `qedc runtime` — Print the C file that assembly from `qedc asm` links with.
 - `qedc spec` — Print this specification.
 
 When `[file.qed]` is omitted, `qedc` automatically walks upward to find `qed.toml` (using `[package].entry`, `[build]` defaults `strict`/`safe`/`target`/`c_files`/`libs`/`frameworks`, and `[dependencies]` with `path = "..."` or `git = "..."` + optional `rev`/`branch`/`tag`). `qedc build` outputs `build/<name>` by default.
@@ -89,6 +90,7 @@ match o {
 - Inline struct fields can hold data enums with copyable payloads. For enum payloads that own memory (including strings, pointers and slices), keep the enum in a local and match it before storing the contents.
 - Parameterized enums with payloads (`enum E<T> { A(T), B }`) monomorphize to tag + inline payload; constructors infer from the expected type (`let o: Option<int> = Option.Some(1)`), patterns bind one payload value, casts between integers and data enums are rejected (`E0314`), and exhaustive match/local-borrow/non-exhaustive checks apply (`E0319`).
 - Bitwise operators (on `int` / `u8`): `&`, `|`, `^`, `~`, `<<`, `>>`, plus `&=`, `|=`, `^=`, `<<=`, `>>=`.
+- Assignment order: target indices left to right, then the value, then the path to the object; bounds are checked last. Each part runs once, also in `get(x).n += 1`. `x.n += f()` reads `x.n` before it calls `f`; in `get(x).n += f()` both `get` and the read come after `f`.
 
 ### Safe Slices (`T[]`), Ownership (RAII), `defer` & `arena`
 ```
@@ -107,7 +109,7 @@ let moved = move nums;         // transfers ownership (using `nums` after move i
 
 ### Loops, Strings, Methods & Generics
 - **Range, slice, Vec and string loops (auto-proven bounds!):** `for i in 0..arr.len { ... }`, `for x in arr { ... }`, `for x in vec { ... }` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8" { ... }` (bytes `u8` up to the first NUL) automatically synthesize `invariant` facts. Sources are evaluated once, lengths once, and mutating/moving/freeing a live `Vec` source (including aliases or mutating calls) is rejected (`E0410`).
-- **Strings out-of-the-box:** `s.len`, `"a" + "b"` concatenation, and `f"x={x}, name={name}"` format strings (auto-freed via RAII or allocated in active `arena`).
+- **Strings out-of-the-box:** `s.len`, `"a" + "b"` concatenation, and `f"x={x}, name={name}"` format strings (auto-freed via RAII or allocated in active `arena`). Layouts: `{x:.2}` digits after the point, `{n:5}` width, `{n:05}` zeros, `{s:<10}`/`{s:>10}` alignment (`[<|>][0][width][.precision]`, bad ones are `E0229`/`E0301`).
 - **Methods (`impl`):** `impl Vec2 { fn len_sq(self) -> float { return self.x * self.x + self.y * self.y; } }` called as `v.len_sq()` (supports `own self`, contracts, and chaining `v.add(u).len_sq()`).
 - **Compile-time Generics (monomorphized):** `struct Box<T> { val: T; }`, `impl<T> Box<T> { ... }`, `fn id<T>(x: T) -> T { return x; }`, instantiated via `new Box<int> { val: 1 }`, `id<int>(42)`, `vec.new_vec<float>()`.
 
@@ -122,8 +124,11 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 ### Entry Points, Structs, C FFI & Tests
 - `fn main()` / `fn main() -> int` / `fn main(argc: int, argv: *str) -> int`
 - `struct Vec2 { x: float; y: float; }` → `let v = new Vec2 { x: 1.0, y: 2.0 }; v.x = 3.0; free(v);`
-- `extern fn sqrt(x: float) -> float;` / `extern "c_sym" fn name(...) -> i32;`
-- Builtins: `print(...)`, `println(...)`, `assert(cond, "msg");`, `free(p);`, `test "name" { ... }`.
+- `extern fn sqrt(x: float) -> float;` / `extern "c_sym" fn name(a: ptr) -> i32;`
+- C variadics need `...`: `extern fn snprintf(buf: ptr, n: int, fmt: str, ...) -> i32;` (integers pass as 64 bits, use `%lld`; no slices or structs; a known C variadic without `...` is `E0323`).
+- C callbacks: `extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr) -> i32);`, call `qsort(a.ptr as ptr, a.len, 8, compare)`. The QED function uses `int` for `i32`. Callbacks with `i32`/`u8`/`bool` parameters must be passed by function name; `null` is allowed.
+- `print`, `println` and `f""` write a `float` as the shortest text that reads back to the same value (`0.1`, `1`, `0.30000000000000004`), plain from `1e-4` to `1e16` and with an exponent otherwise (`1e+16`, `2.5e-07`). Slices print as `[1, 2, 3]`.
+- Builtins: `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` (stderr), `assert(cond, "msg");`, `free(p);`, `test "name" { ... }`.
 
 ## 4. Formal Verification (Built-in SMT-lite Prover)
 - `requires <bool>` / `ensures <bool>` (using `result` and `result.len` for slices; checked at every exit after `defer`, also in `void` functions; parameters mean the passed values) / `invariant <bool>` (checked on entry, fallthrough, AND `continue;`) / `prove(<bool>);`. `assert(cond, ...)` injects `cond` as a path fact.
@@ -131,12 +136,15 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 - Integer `/` and `%` automatically verify `divisor != 0` (`E0404`). Division truncates toward zero, `MIN / -1 == MIN`, and `MIN % -1 == 0` on every target.
 - Indexing a safe slice `arr[i]` automatically verifies `0 <= i && i < arr.len` (`E0405`); `make T[n]` / `new T[n]` automatically verify `n >= 0` (`E0405`); dereferencing a statically known `null` pointer fails with `E0409`. Raw `p[i]` is proven like a slice when `new T[n]` is visible in the same function (definite violation: `E0405`); every other raw access is not checked and is counted in the report (`N unchecked raw accesses`, JSON `unchecked_raw_accesses`).
 - Inline value structs copy on assignment/argument/array insertion/return (self-assignment safe, nested fields and struct arrays use full recursive sizes, and internal calls pass a hidden result address and independent frame copies; no heap allocation).
-- `s.len` of a string is a stable value `>= 0` until bytes may be written through a `*u8`. `place = value` evaluates calls and the index in `place`, then `value`, then checks the bounds of the slice that `place` names at that moment. A slice or string whose field may be replaced by its own index or by a later argument (`p.buf[p.grow()]`) has no known length: call first, index after.
+- `s.len` of a string is a stable value `>= 0` until bytes may be written through a `*u8`. `place = value` checks the bounds of the slice that `place` names after `value` has run. A slice or string whose field may be replaced by its own index or by a later argument (`p.buf[p.grow()]`) has no known length: call first, index after.
 - Struct field facts are tracked per object identity across aliases, value copies and `defer`: constructors establish field values (`new_vec` gives `len == 0`), verified body summaries propagate `Vec` `push` (`old_len+1`), `pop` (`old_len-1`), `clear` (`0`), and `set`/`get` (unchanged), while unknown calls, loop exits, and conflicting branch joins invalidate facts. Call arguments with runtime preconditions are evaluated once and checked against saved values.
 - `Vec<T>` owns exactly its live `0..len` elements: `get` borrows (mutating/clearing/moving while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, `clear`/drop destroy only live elements, and borrowed string literals inserted into owning positions are copied (`own data: *T` by itself only owns the buffer).
 - Hybrid mode (default): disproven obligations fail with a counterexample; unprovable ones get fast runtime checks. `--strict` requires 100% static proofs.
 
 ## 5. Optimizer & Release Hardening (`--safe`)
-- By default, `qedc` runs a multi-pass optimizing pipeline: constant folding & reassociation, algebraic/shift strength reduction, dead code & dead store elimination, control-flow-aware constant/copy propagation, small-function inlining, tail-recursion & associative accumulator-recursion elimination (TCO), loop-weighted register allocation (ARM64 `x19..x28`/`d8..d15` + leaf `x12..x15`/`d16..d31`; x86_64 Linux `rbx`/`r12..r15` + leaf `xmm8..xmm15`; x86_64 Windows `rbx`/`rsi`/`rdi`/`r12..r15` + leaf `xmm2..xmm5`, honoring the Microsoft x64 ABI positional argument registers and mandatory 32-byte shadow space), leaf-frame omission, shrink-wrapping, bottom-tested loop rotation, zero-spill fast codegen, and target assembly peephole (disable with `--no-opt`).
+- `build`, `run` and `test` emit C by default and compile it with the system compiler at `-O3` (`clang`, `cc` or MinGW `gcc`). `--no-opt` skips the QED passes and uses `-O0`. `-g` adds debug data with QED lines and variable names.
+- `--backend asm` selects qedc's own assembly generator. `--safe`, another `--target` and `qedc asm` always use it. It has its own optimizer: constant folding & reassociation, strength reduction, dead code & dead store elimination, constant/copy propagation, small-function inlining, loop-weighted register allocation, loop rotation and a target peephole pass.
+- Both backends turn tail recursion & associative accumulator recursion into loops, and give the same results: wrapping integers, shift counts modulo 64, saturating `float as int` (NaN is 0), left-to-right evaluation, no fused multiply-add.
+- Native files (`.c`, `.m`, `.mm`, `.cc`, `.cpp`, `.cxx`) are compiled with `-O2` in parallel. Objects are cached by compiler, flags, source and included headers in the user's cache directory (`QED_CACHE_DIR` overrides it).
 - `--safe` (with optional `--safe-seed <N>`) hardens the binary: Control Flow Flattening + opaque predicates + MBA constant encoding + compile-time rolling-XOR string encryption + internal symbol hiding & linker strip + stack frame zeroing on return.
 "#;

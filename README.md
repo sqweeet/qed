@@ -223,6 +223,7 @@ qedc build  [file.qed] [extra.c ...] [-o <out>] [--strict] [--safe] [--target <t
 qedc test   [file.qed] [extra.c ...] [--strict] [--safe]
 qedc verify [file.qed] [--strict] [--json]
 qedc asm    [file.qed] [--target <t>] [--strict] [--safe]
+qedc runtime  # C file to link with the output of qedc asm
 qedc spec   # compact language specification for LLMs
 ```
 
@@ -232,7 +233,8 @@ Targets (`--target`): `arm64-macos`, `x86_64-linux`, `x86_64-windows` (`win64`).
 
 - **Formal Verification** — `requires`, `ensures`, `invariant`, `prove`, div-by-zero, slice bounds & null-deref checks with concrete counterexamples (`--strict` for 100% static proofs).
 - **Zero-GC Memory** — lexical RAII auto-drop, `own` fields/params, `move`, `defer`, O(1) `arena` bump allocator, static UAF/double-free/escape checks.
-- **Direct C FFI** — `extern fn`, direct `.c` file linking, `-l<lib>` / `-framework <Name>`.
+- **Native Speed** — programs are compiled through C at `-O3` by the system compiler. `--backend asm` selects qedc's own code generator, and `-g` adds QED lines for `lldb` and `gdb`.
+- **Direct C FFI** — `extern fn` (also variadic), QED functions as C callbacks, `.c` and `.m` files compiled in parallel and cached, `-l<lib>` / `-framework <Name>`.
 - **Release Hardening (`--safe`)** — control-flow flattening, opaque predicates, MBA constants, encrypted strings, symbol stripping, stack/heap zeroing.
 - **Standard Library** — `std/math`, `std/str`, `std/bytes`, `std/fs`, `std/path`, `std/time`, `std/random`, `std/os`, `std/io`, `std/vec` (`Vec<T>`), `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
 - **LLM Tooling** — `qedc spec` and structured `--json` diagnostics (`code`, `file`, `line`, `col`, `hint`, `counterexample`).

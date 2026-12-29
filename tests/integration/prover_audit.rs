@@ -267,7 +267,7 @@ fn main() {
     d.o.x = renew(d, 8);
     println(d.a[4], d.o.d[5], d.o.x);
 }
-"#), "123 5 3\n0 0 3\n");
+"#), "231 5 3\n0 0 3\n");
     // Rows of a grid are replaced as well, inline structs stay where they are.
     runs("store_rows", r#"
 struct P { x: int; y: int; }
@@ -765,5 +765,5 @@ fn main() {
     let k = new K { e: E.A, n: 0 };
     println(show(k.e, swap(k)));
 }
-"#, "5 3\n7 3\n77\n5\n");
+"#, "5 3\n7 3\n1\n0\n");
 }

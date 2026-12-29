@@ -395,7 +395,7 @@ impl<'a> Parser<'a> {
         };
         self.expect_kind(&TokenKind::Fn, "E0204", "expected 'fn' after 'extern'")?;
         let name = self.expect_ident("E0204", "expected extern function name")?;
-        let params = self.parse_params(None)?;
+        let (params, variadic) = self.parse_param_list(None, true)?;
         let return_type = if self.eat(&TokenKind::Arrow) {
             self.parse_type()?
         } else {
@@ -412,6 +412,7 @@ impl<'a> Parser<'a> {
             name,
             link_name,
             params,
+            variadic,
             return_type,
             requires,
             ensures,
@@ -462,10 +463,27 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_params(&mut self, self_ty: Option<&Type>) -> Result<Vec<Param>, CompileError> {
+        Ok(self.parse_param_list(self_ty, false)?.0)
+    }
+
+    /// A trailing `...` marks a C variadic function.
+    fn parse_param_list(&mut self, self_ty: Option<&Type>, is_extern: bool) -> Result<(Vec<Param>, bool), CompileError> {
         self.expect_kind(&TokenKind::LParen, "E0205", "expected '(' after function name")?;
         let mut params = Vec::new();
+        let mut variadic = false;
         if !self.check(&TokenKind::RParen) {
             loop {
+                if self.check(&TokenKind::Ellipsis) {
+                    if !is_extern {
+                        return Err(self.error_here("E0205", "'...' is only allowed in 'extern fn'"));
+                    }
+                    if params.is_empty() {
+                        return Err(self.error_here("E0205", "C needs a named parameter before '...'"));
+                    }
+                    self.advance();
+                    variadic = true;
+                    break;
+                }
                 let p_span = self.peek().span;
                 let is_owned = self.eat(&TokenKind::Own);
                 let p_name = self.expect_ident("E0205", "expected parameter name")?;
@@ -494,7 +512,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect_kind(&TokenKind::RParen, "E0205", "expected ')' after parameters")?;
-        Ok(params)
+        Ok((params, variadic))
     }
 
     pub(super) fn parse_type(&mut self) -> Result<Type, CompileError> {

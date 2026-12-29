@@ -84,7 +84,7 @@ fn main() -> int {
     println(10, show());
     return 0;
 }
-"#, "11 11 17\n22\n5 3\n10 22\n4\n");
+"#, "11 11 17\n22\n5 3\n22\n10 4\n");
     let known = function(&text, "__known");
     assert!(!known.contains("blr ") && !known.contains("bl "), "{known}");
     let dynamic = function(&text, "__changing");

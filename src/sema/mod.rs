@@ -1,8 +1,11 @@
 pub(crate) mod checker;
 pub(crate) mod collect;
+pub mod effects;
+pub(crate) mod externs;
 pub mod ir;
 pub(crate) mod mono;
 pub(crate) mod types;
+pub mod visit;
 
 use std::collections::HashMap;
 
@@ -26,6 +29,8 @@ pub(crate) struct FuncSig {
     pub param_owned: Vec<bool>,
     pub return_type: Type,
     pub ret_is_i32: bool,
+    pub is_extern: bool,
+    pub variadic: bool,
     pub has_contracts: bool,
     pub param_inferred_consumed: Vec<bool>,
 }

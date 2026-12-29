@@ -95,8 +95,8 @@ impl Copies<'_> {
     }
 }
 
-/// The backends load the pointers and slices on the way to an assigned place
-/// first, then run the index and the value. If one of these can replace such a
+/// Some stores of the assembly backends load the pointers and slices on the way
+/// to an assigned place first, then run the index and the value. If one of these can replace such a
 /// pointer, the store would use freed memory and the length of another slice.
 /// Temporaries move the loads behind them. The calls keep their order.
 pub(super) fn order_stores(func: &mut TFunction, world: &World) {

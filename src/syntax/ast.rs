@@ -184,6 +184,8 @@ pub struct ExternFnDecl {
     pub name: String,
     pub link_name: Option<String>,
     pub params: Vec<Param>,
+    /// Declared with a trailing `...`.
+    pub variadic: bool,
     pub return_type: Type,
     pub requires: Vec<ContractClause>,
     pub ensures: Vec<ContractClause>,
@@ -419,7 +421,17 @@ pub enum ExprKind {
 #[derive(Debug, Clone)]
 pub enum FmtPart {
     Lit(String),
-    Expr(Expr),
+    Expr(Expr, FmtSpec),
+}
+
+/// Layout of one interpolation: `{x:[<|>][0][width][.precision]}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FmtSpec {
+    /// `Some(true)` aligns to the right, `None` depends on the type.
+    pub right: Option<bool>,
+    pub zeros: bool,
+    pub width: u16,
+    pub precision: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -19,7 +19,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = '.exe' if os.name == 'nt' else ''
-MODES = ((), ('--no-opt',), ('--safe', '--safe-seed', '1337'),
+MODES = ((), ('--no-opt',), ('--backend', 'asm'), ('--backend', 'asm', '--no-opt'), ('--safe', '--safe-seed', '1337'),
          ('--safe', '--safe-seed', '42', '--no-opt'))
 MIN, MAX = -(1 << 63), (1 << 63) - 1
 

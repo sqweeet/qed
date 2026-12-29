@@ -1,10 +1,12 @@
 use std::collections::HashSet;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::effects::has_effects;
 use crate::sema::ir::*;
 use crate::sema::types::{resolve_type, validate_value_type};
 use crate::syntax::ast::*;
 
+use super::place::after_setup;
 use super::FnChecker;
 
 impl<'a> FnChecker<'a> {
@@ -726,6 +728,11 @@ impl<'a> FnChecker<'a> {
                     }
                 };
                 let rhs = self.check_expr_expected(value, Some(&elem_ty))?;
+                let mut setup = Vec::new();
+                let later = has_effects(&rhs) || has_effects(&tbase);
+                let tbase = self.settle_indices(tbase, later || has_effects(&tidx), &mut setup);
+                let tidx = self.settle_index(tidx, later, &mut setup);
+                let (tbase, rhs) = self.settle_compound(tbase, op, rhs, &mut setup);
                 let cur_load = TExpr {
                     kind: TExprKind::IndexLoad {
                         base: Box::new(tbase.clone()),
@@ -738,7 +745,8 @@ impl<'a> FnChecker<'a> {
                     span,
                 };
                 let final_val = self.build_assign_value(cur_load, &elem_ty, op, rhs, span)?;
-                Ok(TStmt::StoreIndex {
+                let final_val = self.settle_value(final_val, &tbase, &elem_ty, &mut setup);
+                let store = TStmt::StoreIndex {
                     base: tbase,
                     index: tidx,
                     elem_ty,
@@ -746,12 +754,17 @@ impl<'a> FnChecker<'a> {
                     check_bounds: false,
                     value: final_val,
                     span,
-                })
+                };
+                Ok(after_setup(setup, store))
             }
             AssignTarget::Field { base, field } => {
                 let tbase = self.check_expr(base)?;
                 let (offset, field_ty) = self.lookup_struct_field(&tbase.ty, field, span)?;
                 let rhs = self.check_expr_expected(value, Some(&field_ty))?;
+                let mut setup = Vec::new();
+                let later = has_effects(&rhs) || has_effects(&tbase);
+                let tbase = self.settle_indices(tbase, later, &mut setup);
+                let (tbase, rhs) = self.settle_compound(tbase, op, rhs, &mut setup);
                 let cur_load = TExpr {
                     kind: TExprKind::FieldLoad {
                         base: Box::new(tbase.clone()),
@@ -762,13 +775,15 @@ impl<'a> FnChecker<'a> {
                     span,
                 };
                 let final_val = self.build_assign_value(cur_load, &field_ty, op, rhs, span)?;
-                Ok(TStmt::StoreField {
+                let final_val = self.settle_value(final_val, &tbase, &field_ty, &mut setup);
+                let store = TStmt::StoreField {
                     base: tbase,
                     offset,
                     field_ty,
                     value: final_val,
                     span,
-                })
+                };
+                Ok(after_setup(setup, store))
             }
         }
     }

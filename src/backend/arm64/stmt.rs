@@ -1,5 +1,5 @@
 use crate::opt::regalloc::{expr_is_leaf, stmt_is_leaf};
-use crate::sema::ir::{TExpr, TExprKind, TStmt};
+use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::Codegen;
@@ -131,6 +131,15 @@ impl Codegen {
         self.emit_expr(cond, slot_types);
         let op_str = if branch_if_true { "cbnz" } else { "cbz" };
         self.ins(&format!("{} x0, {}", op_str, target_lbl));
+    }
+
+    fn emit_ensures(&mut self, ensures: &[TContract], slot_types: &[Type]) {
+        for ens in ensures {
+            let ok_lbl = self.next_label("ens_ok");
+            self.emit_branch_if_true(&ens.expr, &ok_lbl, slot_types);
+            self.emit_trap_with_message(&format!("postcondition '{}' failed", ens.raw_text));
+            self.line(&format!("{}:", ok_lbl));
+        }
     }
 
     /// Fast conditional branch if false.
@@ -645,6 +654,14 @@ impl Codegen {
                 if self.current_return_type.is_value_aggregate(&self.layouts) {
                     if let Some(expr) = value {
                         self.emit_expr(expr, slot_types);
+                        if let Some(rslot) = self.current_result_slot.filter(|_| !runtime_ensures.is_empty()) {
+                            // The conditions read `result` from its own slot.
+                            let size = self.current_return_type.size_bytes_with(&self.layouts);
+                            self.emit_struct_slot_addr(rslot, "x1");
+                            self.emit_copy_bytes("x1", "x0", size);
+                            self.emit_ensures(runtime_ensures, slot_types);
+                            self.emit_struct_slot_addr(rslot, "x0");
+                        }
                         if let Some(rel) = self.cur_hidden_ret_rel {
                             let off = self.cur_extra_base + rel as i64;
                             self.emit_frame_addr("x1", off);
@@ -652,15 +669,6 @@ impl Codegen {
                             let size = self.current_return_type.size_bytes_with(&self.layouts);
                             self.emit_copy_bytes("x1", "x0", size);
                         }
-                    }
-                    for ens in runtime_ensures {
-                        let ok_lbl = self.next_label("ens_ok");
-                        self.emit_branch_if_true(&ens.expr, &ok_lbl, slot_types);
-                        self.emit_trap_with_message(&format!(
-                            "postcondition '{}' failed",
-                            ens.raw_text
-                        ));
-                        self.line(&format!("{}:", ok_lbl));
                     }
                     if self.cur_leaf_no_frame {
                         self.ins("ret");
@@ -680,28 +688,12 @@ impl Codegen {
                                 "x0"
                             };
                             self.emit_store_local(rslot, reg);
-                            for ens in runtime_ensures {
-                                let ok_lbl = self.next_label("ens_ok");
-                                self.emit_branch_if_true(&ens.expr, &ok_lbl, slot_types);
-                                self.emit_trap_with_message(&format!(
-                                    "postcondition '{}' failed",
-                                    ens.raw_text
-                                ));
-                                self.line(&format!("{}:", ok_lbl));
-                            }
+                            self.emit_ensures(runtime_ensures, slot_types);
                             self.emit_load_local(rslot, reg);
                         }
                     }
                 } else {
-                    for ens in runtime_ensures {
-                        let ok_lbl = self.next_label("ens_ok");
-                        self.emit_branch_if_true(&ens.expr, &ok_lbl, slot_types);
-                        self.emit_trap_with_message(&format!(
-                            "postcondition '{}' failed",
-                            ens.raw_text
-                        ));
-                        self.line(&format!("{}:", ok_lbl));
-                    }
+                    self.emit_ensures(runtime_ensures, slot_types);
                     self.ins("mov x0, #0");
                 }
                 if self.cur_leaf_no_frame {

@@ -1,3 +1,4 @@
+use crate::backend::frame::ReturnFix;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
 
@@ -104,11 +105,12 @@ impl Codegen {
             }
             TExprKind::Call {
                 target_sym,
+                callee_key,
                 args,
-                ret_is_i32,
                 runtime_requires,
                 ..
             } => {
+                let (ret, variadic) = self.call_sigs.get(callee_key).map_or((ReturnFix::Full, None), |s| (s.ret, s.variadic));
                 let sret_rel = if expr.ty.is_value_aggregate(&self.layouts) {
                     self.cur_expr_scratch
                         .get(&(expr as *const TExpr as usize))
@@ -119,10 +121,10 @@ impl Codegen {
                 self.emit_call(
                     target_sym,
                     args,
-                    *ret_is_i32,
+                    ret,
+                    variadic,
                     runtime_requires,
                     slot_types,
-                    &expr.ty,
                     sret_rel,
                 );
                 if expr.ty.is_value_aggregate(&self.layouts) {
@@ -296,8 +298,8 @@ impl Codegen {
                 self.emit_expr(inner, slot_types);
                 self.ins("bl _strlen");
             }
-            TExprKind::StrBuild { parts, arena_slot } => {
-                self.emit_str_build(parts, *arena_slot, slot_types);
+            TExprKind::StrBuild { parts, specs, arena_slot } => {
+                self.emit_str_build(parts, specs, *arena_slot, slot_types);
             }
             TExprKind::NewArray {
                 elem_ty,
@@ -540,8 +542,8 @@ impl Codegen {
                     self.ins("bl _free");
                 }
             }
-            TExprKind::BuiltinPrint { newline, args } => {
-                self.emit_print(*newline, args, slot_types);
+            TExprKind::BuiltinPrint { newline, stderr, args } => {
+                self.emit_print(*newline, *stderr, args, slot_types);
             }
         }
     }
@@ -575,14 +577,40 @@ impl Codegen {
         }
     }
 
+    /// Extends a narrow C result to a QED value.
+    fn emit_return_fix(&mut self, ret: ReturnFix) {
+        match ret {
+            ReturnFix::Full => {}
+            ReturnFix::Int32 => self.ins("sxtw x0, w0"),
+            ReturnFix::Byte => self.ins("and w0, w0, #0xff"),
+            ReturnFix::Bool => {
+                self.ins("tst w0, #0xff");
+                self.ins("cset x0, ne");
+            }
+        }
+    }
+
+    /// Evaluates one argument. A struct that a later argument may change is
+    /// copied now; the callee only copies it on entry.
+    fn emit_arg(&mut self, arg: &TExpr, slot_types: &[Type]) {
+        self.emit_expr(arg, slot_types);
+        let is_result = matches!(arg.kind, TExprKind::NewStruct { .. } | TExprKind::Call { .. });
+        let scratch = self.cur_expr_scratch.get(&(arg as *const TExpr as usize)).copied();
+        if let Some((_, size)) = scratch.filter(|_| !is_result) {
+            self.emit_expr_scratch_addr(arg, "x1");
+            self.emit_copy_bytes("x1", "x0", size);
+            self.ins("mov x0, x1");
+        }
+    }
+
     fn emit_call(
         &mut self,
         target_sym: &str,
         args: &[TExpr],
-        ret_is_i32: bool,
+        ret: ReturnFix,
+        variadic: Option<usize>,
         runtime_requires: &[(TExpr, String)],
         slot_types: &[Type],
-        _ret_ty: &Type,
         sret_rel: Option<usize>,
     ) {
         for (req_expr, msg) in runtime_requires {
@@ -592,13 +620,11 @@ impl Codegen {
             self.line(&format!("{}:", ok_lbl));
         }
         let has_vs_arg = args.iter().any(|a| a.ty.is_value_aggregate(&self.layouts));
-        let force_general = sret_rel.is_some() || has_vs_arg;
+        let force_general = sret_rel.is_some() || has_vs_arg || variadic.is_some();
 
         if !force_general && args.is_empty() {
             self.ins(&format!("bl {}", target_sym));
-            if ret_is_i32 {
-                self.ins("sxtw x0, w0");
-            }
+            self.emit_return_fix(ret);
             return;
         }
 
@@ -606,9 +632,7 @@ impl Codegen {
         if !force_general && args.len() == 1 {
             self.emit_expr(&args[0], slot_types);
             self.ins(&format!("bl {}", target_sym));
-            if ret_is_i32 {
-                self.ins("sxtw x0, w0");
-            }
+            self.emit_return_fix(ret);
             return;
         }
 
@@ -632,16 +656,14 @@ impl Codegen {
                 }
             }
             self.ins(&format!("bl {}", target_sym));
-            if ret_is_i32 {
-                self.ins("sxtw x0, w0");
-            }
+            self.emit_return_fix(ret);
             return;
         }
 
         let mut reg_plan = Vec::with_capacity(args.len());
         let (mut int_idx, mut flt_idx) = if sret_rel.is_some() { (1usize, 0usize) } else { (0usize, 0usize) };
         for arg in args {
-            self.emit_expr(arg, slot_types);
+            self.emit_arg(arg, slot_types);
             if arg.ty == Type::Float {
                 self.ins("str d0, [sp, #-16]!");
                 reg_plan.push((true, flt_idx));
@@ -651,6 +673,11 @@ impl Codegen {
                 reg_plan.push((false, int_idx));
                 int_idx += 1;
             }
+        }
+        if let Some(named) = variadic {
+            self.emit_variadic_call(target_sym, &reg_plan, named);
+            self.emit_return_fix(ret);
+            return;
         }
         for &(is_flt, idx) in reg_plan.iter().rev() {
             self.ins(&format!(
@@ -664,9 +691,25 @@ impl Codegen {
             self.emit_frame_addr("x0", off);
         }
         self.ins(&format!("bl {}", target_sym));
-        if ret_is_i32 {
-            self.ins("sxtw x0, w0");
+        self.emit_return_fix(ret);
+    }
+
+    /// Apple passes everything behind `...` on the stack, eight bytes each.
+    /// The arguments wait in 16-byte cells, the last one on top.
+    fn emit_variadic_call(&mut self, target_sym: &str, cells: &[(bool, usize)], named: usize) {
+        let tail = ((cells.len() - named) * 8).next_multiple_of(16);
+        self.ins(&format!("sub sp, sp, #{}", tail));
+        for (i, &(is_flt, idx)) in cells.iter().enumerate() {
+            let cell = tail + 16 * (cells.len() - 1 - i);
+            if i < named {
+                self.ins(&format!("ldr {}{}, [sp, #{}]", if is_flt { "d" } else { "x" }, idx, cell));
+            } else {
+                self.ins(&format!("ldr x9, [sp, #{}]", cell));
+                self.ins(&format!("str x9, [sp, #{}]", 8 * (i - named)));
+            }
         }
+        self.ins(&format!("bl {}", target_sym));
+        self.ins(&format!("add sp, sp, #{}", tail + 16 * cells.len()));
     }
 
     fn emit_call_indirect(&mut self, callee: &TExpr, args: &[TExpr], slot_types: &[Type]) {
@@ -972,77 +1015,6 @@ impl Codegen {
             )
         {
             self.ins("and x0, x0, #255");
-        }
-    }
-
-    fn emit_print(&mut self, newline: bool, args: &[TExpr], slot_types: &[Type]) {
-        for (i, arg) in args.iter().enumerate() {
-            if i > 0 {
-                self.ins("mov x0, #32");
-                self.ins("bl _putchar");
-            }
-            self.emit_expr(arg, slot_types);
-            match arg.ty {
-                Type::Int | Type::U8 | Type::Enum(_, _) => {
-                    self.uses_fmt_int = true;
-                    self.ins("sub sp, sp, #16");
-                    self.ins("str x0, [sp]");
-                    self.ins("adrp x0, Lqed_fmt_int@PAGE");
-                    self.ins("add x0, x0, Lqed_fmt_int@PAGEOFF");
-                    self.ins("bl _printf");
-                    self.ins("add sp, sp, #16");
-                }
-                Type::Float => {
-                    self.uses_fmt_flt = true;
-                    self.ins("sub sp, sp, #16");
-                    self.ins("str d0, [sp]");
-                    self.ins("adrp x0, Lqed_fmt_flt@PAGE");
-                    self.ins("add x0, x0, Lqed_fmt_flt@PAGEOFF");
-                    self.ins("bl _printf");
-                    self.ins("add sp, sp, #16");
-                }
-                Type::Str => {
-                    self.uses_fmt_str = true;
-                    self.ins("sub sp, sp, #16");
-                    self.ins("str x0, [sp]");
-                    self.ins("adrp x0, Lqed_fmt_str@PAGE");
-                    self.ins("add x0, x0, Lqed_fmt_str@PAGEOFF");
-                    self.ins("bl _printf");
-                    self.ins("add sp, sp, #16");
-                }
-                Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. } | Type::Null => {
-                    self.uses_fmt_ptr = true;
-                    self.ins("sub sp, sp, #16");
-                    self.ins("str x0, [sp]");
-                    self.ins("adrp x0, Lqed_fmt_ptr@PAGE");
-                    self.ins("add x0, x0, Lqed_fmt_ptr@PAGEOFF");
-                    self.ins("bl _printf");
-                    self.ins("add sp, sp, #16");
-                }
-                Type::Bool => {
-                    self.uses_fmt_str = true;
-                    self.uses_bool_strs = true;
-                    self.ins("adrp x1, Lqed_true@PAGE");
-                    self.ins("add x1, x1, Lqed_true@PAGEOFF");
-                    self.ins("adrp x2, Lqed_false@PAGE");
-                    self.ins("add x2, x2, Lqed_false@PAGEOFF");
-                    self.ins("cmp x0, #0");
-                    self.ins("csel x1, x1, x2, ne");
-                    self.ins("sub sp, sp, #16");
-                    self.ins("str x1, [sp]");
-                    self.ins("adrp x0, Lqed_fmt_str@PAGE");
-                    self.ins("add x0, x0, Lqed_fmt_str@PAGEOFF");
-                    self.ins("bl _printf");
-                    self.ins("add sp, sp, #16");
-                }
-                Type::Void | Type::CInt32 | Type::Struct(_, _) | Type::Generic(_, _, _) => {
-                    unreachable!()
-                }
-            }
-        }
-        if newline {
-            self.ins("mov x0, #10");
-            self.ins("bl _putchar");
         }
     }
 }

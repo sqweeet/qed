@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::diagnostics::Span;
-use crate::syntax::ast::{BinOp, Type, UnaryOp};
+use crate::syntax::ast::{BinOp, FmtSpec, Type, UnaryOp};
 
 #[derive(Debug, Clone)]
 pub struct StructLayout {
@@ -100,6 +100,8 @@ pub struct TFuncRef {
     pub param_owned: Vec<bool>,
     pub return_type: Type,
     pub ret_is_i32: bool,
+    /// C variadic: calls may pass more arguments than `param_types` names.
+    pub variadic: bool,
     pub requires: Vec<TContract>,
     pub ensures: Vec<TContract>,
     pub result_slot: Option<usize>,
@@ -334,6 +336,7 @@ pub enum TExprKind {
     },
     BuiltinPrint {
         newline: bool,
+        stderr: bool,
         args: Vec<TExpr>,
     },
     BuiltinFree {
@@ -363,6 +366,8 @@ pub enum TExprKind {
     },
     StrBuild {
         parts: Vec<TExpr>,
+        /// Layout of each part, or empty when all parts use the default.
+        specs: Vec<FmtSpec>,
         arena_slot: Option<usize>,
     },
     NewArray {
