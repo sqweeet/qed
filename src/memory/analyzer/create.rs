@@ -60,7 +60,7 @@ impl Analyzer<'_> {
         let owning = whole.ty.owned_elements(self.ctx.types.layouts).is_some();
         let parts = if owning {
             self.give_each(&sources, parts, out, &mut |this, index, part, setup| match arena_slot {
-                None => this.take(sources[index], part, Taker::Element, setup),
+                None => this.take(sources[index], part, Taker::Slice, setup),
                 Some(_) => {
                     let holder = Holder { arena: arena_slot, owning: true };
                     this.give_plain(sources[index], part, holder, setup)

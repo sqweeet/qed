@@ -198,7 +198,7 @@ impl Analyzer<'_> {
         let mut args = [buffer.expr, at.expr];
         let object = buffer.val;
         self.note_write(&object, &base.ty, base.span)?;
-        let owning = (matches!(elem_ty, Type::Str | Type::Slice(_)) || self.ctx.types.is_owner(elem_ty))
+        let owning = self.ctx.types.is_owned_element(elem_ty)
             && (is_slice || object.loans.iter().any(|l| self.ctx.types.is_owning_slice(l.ty)));
         if owning && !self.only_in_arena(&object, base)? {
             self.save_all(&mut args, out);
