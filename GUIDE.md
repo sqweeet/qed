@@ -1009,7 +1009,7 @@ Tests: 1 passed, 1 failed.
 | :--- | :--- |
 | `qedc new <name> [--lib]` | Create a new project directory with `qed.toml` and starter code |
 | `qedc init [--lib]` | Initialize `qed.toml` in the current directory |
-| `qedc run [file.qed] ... [-- <args...>]` | Verify, compile to a temp binary, execute with optional program args |
+| `qedc run [file.qed] ... [-- <args...>]` | Verify, compile to a temp binary, execute with optional program args. The exit code is that of the program, or 128 plus the signal number when a signal stopped it |
 | `qedc build [file.qed] ... [-o <out>]` | Verify, compile, and link a native binary (`build/<name>` in projects) |
 | `qedc test [file.qed] ...` | Verify and run all `test "..."` blocks |
 | `qedc verify [file.qed] [--strict] [--json]` | Run type checker, formal prover, and memory analyzer without linking |

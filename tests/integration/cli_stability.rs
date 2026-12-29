@@ -174,3 +174,15 @@ fn symlinked_compiler_finds_std_next_to_its_real_executable() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"42\n");
 }
+
+#[test]
+fn run_tells_that_a_program_crashed() {
+    let dir = TestDir(temp_test_dir("cli_fault"));
+    let source = "struct N { v: int; }\nfn main() { let a = make *N[2]; println(a[0].v); }\n";
+    fs::write(dir.0.join("main.qed"), source).unwrap();
+    let output = cli(&dir).args(["run", "main.qed"]).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("the program was stopped by a memory fault"), "{output:?}");
+    #[cfg(unix)]
+    assert!(matches!(output.status.code(), Some(138 | 139)), "{output:?}");
+}

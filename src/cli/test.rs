@@ -110,9 +110,8 @@ fn find_line_end(text: &[u8], mark: &[u8]) -> Option<usize> {
 
 /// Why a test failed, unless its own message says so.
 fn reason(status: ExitStatus) -> String {
-    #[cfg(unix)]
-    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
-        return format!(": stopped by signal {signal}");
+    if let Some(fault) = super::fault::of(status) {
+        return format!(": {}", fault.text);
     }
     match status.code() {
         Some(1) => String::new(),

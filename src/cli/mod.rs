@@ -1,5 +1,6 @@
 pub mod args;
 pub mod spec;
+mod fault;
 mod test;
 
 use std::env;
@@ -451,7 +452,14 @@ fn cmd_exec(args: &[String], is_test: bool) {
         process::exit(1);
     };
     let code = match (status, tests) {
-        (Some(status), _) => status.unwrap_or_else(|e| failed(e)).code().unwrap_or(1),
+        (Some(status), _) => {
+            let status = status.unwrap_or_else(|e| failed(e));
+            let fault = fault::of(status);
+            if let Some(fault) = &fault {
+                eprintln!("error: the program was {}", fault.text);
+            }
+            fault.map(|f| f.code).or(status.code()).unwrap_or(1)
+        }
         (None, tests) => report_tests(tests.expect("one of them ran").unwrap_or_else(|e| failed(e)), &parsed),
     };
     if parsed.json && code == 0 {
