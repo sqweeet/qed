@@ -29,11 +29,13 @@ typedef Sl *erow;
 ";
 const UNTYPED: &str = "typedef many eint; typedef mdouble edouble; typedef mptr eptr; typedef Sl *QANY erow;\n";
 
-pub(super) fn element_types(program: &CheckedProgram, tests: &[TFunction]) -> &'static str {
-    let functions = || program.functions.iter().chain(tests);
+/// `functions` are those that end up in the C text.
+pub(super) fn element_types<'a>(
+    program: &CheckedProgram, functions: impl Iterator<Item = &'a TFunction>,
+) -> &'static str {
     let mut hidden = false;
     let mut slices = Slices { program, known: HashMap::new() };
-    conversions(functions(), &program.func_registry, &mut |from, to| {
+    conversions(functions, &program.func_registry, &mut |from, to| {
         let same = from == to || *from == Type::Null || matches!(to, Type::Pointer(e) if **e == *from);
         hidden = hidden || !same && (slices.behind(from) || slices.behind(to));
     });

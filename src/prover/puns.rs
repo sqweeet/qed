@@ -6,7 +6,7 @@ use crate::sema::ir::{TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
 use super::effects::{Effects, World};
-use super::walk::{each_expr, each_stmt, own_exprs};
+use super::walk::{contracts, each_expr, each_stmt, own_exprs};
 
 impl World<'_> {
     fn pun(&mut self, from: &Type, to: &Type) {
@@ -60,12 +60,6 @@ pub(crate) fn conversions<'a>(
                 TStmt::Return { value: Some(value), .. } => f(&value.ty, &func.return_type),
                 _ => {}
             }
-            let contracts = match stmt {
-                TStmt::Return { runtime_ensures: c, .. }
-                | TStmt::While { invariants: c, .. }
-                | TStmt::For { invariants: c, .. } => c.as_slice(),
-                _ => &[],
-            };
             let mut visit = |e: &TExpr| each_expr(e, &mut |e| match &e.kind {
                 TExprKind::Cast { from_ty, to_ty, .. } => f(from_ty, to_ty),
                 TExprKind::Call { callee_key, args, .. } => {
@@ -84,7 +78,7 @@ pub(crate) fn conversions<'a>(
                 TExprKind::ArrayLit { elem_ty, elems, .. } => elems.iter().for_each(|e| f(&e.ty, elem_ty)),
                 _ => {}
             });
-            contracts.iter().for_each(|c| visit(&c.expr));
+            contracts(stmt).iter().for_each(|c| visit(&c.expr));
             own_exprs(stmt, &mut |e| visit(e));
         });
     }

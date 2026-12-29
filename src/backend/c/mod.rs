@@ -14,6 +14,7 @@ mod expr;
 mod names;
 mod ops;
 mod print;
+mod reach;
 mod statics;
 mod stmt;
 mod value;
@@ -74,7 +75,8 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
 
     let tests: &[TFunction] = if test_mode { &program.tests } else { &[] };
     let mut protos = String::new();
-    for f in program.functions.iter().chain(tests) {
+    let functions = reach::reachable(&program.functions, tests);
+    for f in functions.iter().copied().chain(tests) {
         g.function(f, &mut protos);
     }
     if g.debug.is_some() {
@@ -95,7 +97,7 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
     for size in &g.agg_sizes {
         writeln!(c, "typedef struct QANY {{ i64 w[{}]; }} ag{size};", size / 8).unwrap();
     }
-    c.push_str(alias::element_types(program, tests));
+    c.push_str(alias::element_types(program, functions.iter().copied().chain(tests)));
     statics::emit(&program.statics, &mut c);
     c.push_str(&g.extern_decls);
     c.push_str(&protos);

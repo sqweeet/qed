@@ -21,6 +21,16 @@ pub(super) fn is_libm(name: &str) -> bool {
     LIBM1.contains(&name) || LIBM2.contains(&name)
 }
 
+/// Functions C knows by heart: symbol, result, parameters and definition. It
+/// counts literals while compiling and copies short texts in place. `memset`
+/// stays a plain call, or wiping a buffer before `free` would disappear.
+const KNOWN: &[(&str, &str, &str, &str)] = &[
+    ("strlen", "i64", "void *", "(void *s) { return (i64)__builtin_strlen(s); }"),
+    ("strcmp", "int", "void *, void *", "(void *a, void *b) { return __builtin_strcmp(a, b); }"),
+    ("memcmp", "int", "void *, void *, i64", "(void *a, void *b, i64 n) { return __builtin_memcmp(a, b, n); }"),
+    ("memcpy", "void *", "void *, void *, i64", "(void *a, void *b, i64 n) { return __builtin_memcpy(a, b, n); }"),
+];
+
 impl CGen<'_> {
     pub(super) fn call(&mut self, target_sym: &str, callee_key: &str, args: &[TExpr], ty: &Type) -> Val {
         let sig = self.registry.get(callee_key);
@@ -105,6 +115,11 @@ impl CGen<'_> {
             return name.clone();
         }
         let name = format!("x{}{}", self.externs.len(), &func_name(sym)[1..]);
+        if let Some((_, _, _, body)) = KNOWN.iter().find(|k| (k.0, k.1, k.2) == (sym, ret.as_str(), params.as_str())) {
+            writeln!(self.extern_decls, "static inline {ret} {name}{body}").unwrap();
+            self.externs.insert(key, name.clone());
+            return name;
+        }
         writeln!(self.extern_decls, "extern {ret} {name}({params}) QSYM({});", c_string(sym)).unwrap();
         self.externs.insert(key, name.clone());
         name

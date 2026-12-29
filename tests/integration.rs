@@ -5399,3 +5399,6 @@ mod backend_audit;
 
 #[path = "integration/aliasing.rs"]
 mod aliasing;
+
+#[path = "integration/c_codegen.rs"]
+mod c_codegen;
