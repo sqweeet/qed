@@ -6,6 +6,7 @@ mod index;
 mod lift;
 mod literal;
 mod map;
+mod matching;
 mod place;
 mod print;
 mod stmt;

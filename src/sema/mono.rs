@@ -783,7 +783,7 @@ impl Monomorphizer {
             Stmt::Match { scrutinee, arms, .. } => {
                 self.rewrite_expr(cur_mod, scrutinee, new_structs, new_impls, new_fns)?;
                 for arm in arms {
-                    if let MatchPattern::Expr(pe) = &mut arm.pattern {
+                    for pe in arm.pattern.exprs_mut() {
                         self.rewrite_expr(cur_mod, pe, new_structs, new_impls, new_fns)?;
                     }
                     self.rewrite_block(cur_mod, &mut arm.body, new_structs, new_impls, new_fns)?;
@@ -1161,7 +1161,7 @@ fn subst_stmt(stmt: &mut Stmt, map: &HashMap<String, Type>) {
         Stmt::Match { scrutinee, arms, .. } => {
             subst_expr(scrutinee, map);
             for arm in arms {
-                if let MatchPattern::Expr(pe) = &mut arm.pattern {
+                for pe in arm.pattern.exprs_mut() {
                     subst_expr(pe, map);
                 }
                 subst_block(&mut arm.body, map);

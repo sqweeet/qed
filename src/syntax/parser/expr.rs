@@ -9,6 +9,11 @@ impl<'a> Parser<'a> {
         self.nested(|p| p.parse_binary(1))
     }
 
+    /// An expression without `|` and what binds weaker, unless in parentheses.
+    pub(super) fn parse_pattern_value(&mut self) -> Result<Expr, CompileError> {
+        self.nested(|p| p.parse_binary(4))
+    }
+
     // Precedence climbing keeps recursion bounded by the number of
     // precedence levels even on long left-associative operator chains.
     fn parse_binary(&mut self, minimum: u8) -> Result<Expr, CompileError> {

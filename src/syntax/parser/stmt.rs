@@ -134,7 +134,11 @@ impl<'a> Parser<'a> {
                 self.advance();
                 MatchPattern::Wildcard
             } else {
-                MatchPattern::Expr(self.parse_expr()?)
+                let mut parts = vec![self.parse_pattern_part()?];
+                while self.eat(&TokenKind::Pipe) {
+                    parts.push(self.parse_pattern_part()?);
+                }
+                MatchPattern::Any(parts)
             };
             self.expect_kind(&TokenKind::FatArrow, "E0224", "expected '=>' after match pattern")?;
             let body = parse_body(self)?;
@@ -151,6 +155,16 @@ impl<'a> Parser<'a> {
             arms,
             span,
         })
+    }
+
+    /// A value or `a..b`. `|` separates alternatives here; a bitwise or needs
+    /// parentheses.
+    fn parse_pattern_part(&mut self) -> Result<PatternPart, CompileError> {
+        let value = self.parse_pattern_value()?;
+        let is_range = self.eat(&TokenKind::DotDot);
+        let inclusive = is_range && self.eat(&TokenKind::Eq);
+        let end = is_range.then(|| self.parse_pattern_value()).transpose()?;
+        Ok(PatternPart { value, end, inclusive })
     }
 
     fn parse_prove_stmt(&mut self) -> Result<Stmt, CompileError> {

@@ -142,7 +142,16 @@ match state {
 }
 ```
 
+```qed
+let kind = match c {
+    'a'..='z' | 'A'..='Z' | '_' => "letter",
+    '0'..='9' => "digit",
+    _ => "other",
+};
+```
+
 - Missing an enum variant without a wildcard `_ => { ... }` arm is a compile error (`E0319`).
+- An arm takes several values with `|` and, for `int` and `u8`, a range: `1..5` without the end, `1..=5` with it. A bitwise or in a pattern needs parentheses: `(1 | 2)`. Variants with payloads can share an arm that does not name them: `Shape.Circle(_) | Shape.Dot`.
 - `match` also works on `int`, `u8`, `bool`, and `str` (wildcard `_` recommended).
 - **Data-carrying enums** (`std.option.Option<T> = None | Some(T)`, `std.result.Result<T,E> = Ok(T) | Err(E)`, or custom `enum E<T> { A(T), B }`): constructors infer the concrete type from the expected variable/return/call context (`let o: Option<int> = Option.Some(0)`); patterns `Option.Some(x)` bind a payload scoped to that arm; integer casts are forbidden (`E0314`). Ordinary `match` borrows the payload; `match move r` moves it out; a borrowed payload cannot escape/return past its owner (`E0406`).
 

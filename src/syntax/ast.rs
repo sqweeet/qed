@@ -233,7 +233,27 @@ pub struct MatchArm {
 #[derive(Debug, Clone)]
 pub enum MatchPattern {
     Wildcard,
-    Expr(Expr),
+    /// `a | b | 1..=9`: one of these.
+    Any(Vec<PatternPart>),
+}
+
+/// A value, or a range if there is an end.
+#[derive(Debug, Clone)]
+pub struct PatternPart {
+    pub value: Expr,
+    pub end: Option<Expr>,
+    /// `..=`: the end belongs to the range.
+    pub inclusive: bool,
+}
+
+impl MatchPattern {
+    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let parts = match self {
+            Self::Wildcard => &mut [][..],
+            Self::Any(parts) => parts.as_mut_slice(),
+        };
+        parts.iter_mut().flat_map(|p| std::iter::once(&mut p.value).chain(&mut p.end))
+    }
 }
 
 #[derive(Debug, Clone)]
