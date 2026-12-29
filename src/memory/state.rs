@@ -94,6 +94,23 @@ impl State {
         self.slots.truncate(len);
     }
 
+    /// Every run of a loop body gives objects new ids. Those that are not in
+    /// the state at its start mean nothing in the next run.
+    pub fn forget_objects(&mut self, start: &State) {
+        let slots = self.slots.iter_mut().enumerate().map(|(i, val)| (val, start.slots.get(i)));
+        let params = self.params.iter_mut().zip(start.params.iter().map(Some));
+        for (val, known) in slots.chain(params) {
+            let stale = |h: &Held| h.only != 0 && known.is_none_or(|k| !k.held.contains(h));
+            if val.held.iter().any(stale) {
+                let val = Rc::make_mut(val);
+                for entry in std::mem::take(&mut val.held) {
+                    let only = if stale(&entry) { 0 } else { entry.only };
+                    val.hold(Held { only, ..entry });
+                }
+            }
+        }
+    }
+
     /// Drops loans whose root is not one of the first `len` slots.
     pub fn forget_roots_from(&mut self, len: usize) {
         let stale = |l: &Loan| matches!(l.root, Root::Slot(s) if s >= len);
@@ -190,6 +207,8 @@ pub(super) fn unroot(val: &mut Rc<Val>, root: Root) {
 pub(super) enum Fate {
     Keep,
     End,
+    /// It ends in the object with this id. The root has others like it.
+    EndIn(u32),
     /// It ends if two parameters lead to the same object.
     Doubt(u16),
 }
@@ -231,7 +250,7 @@ pub(super) fn end_loans_of(
         for loan in std::mem::take(&mut val.loans) {
             match ending.loan(&loan) {
                 Fate::Keep => val.add_loan(loan),
-                Fate::End => {
+                Fate::End | Fate::EndIn(_) => {
                     val.dead.get_or_insert_with(|| dead.clone());
                 }
                 Fate::Doubt(doubt) => {
@@ -249,6 +268,10 @@ pub(super) fn end_loans_of(
             match ending.entry(place, &entry) {
                 Fate::Keep => val.hold(entry),
                 Fate::End => val.hold(Held { loan: None, dead: Some(dead.clone()), ..entry }),
+                Fate::EndIn(only) => {
+                    val.hold(entry.clone());
+                    val.hold(Held { loan: None, dead: Some(dead.clone()), only, ..entry });
+                }
                 Fate::Doubt(doubt) => {
                     if entry.loan.is_some_and(|l| l.doubt != 0) {
                         val.hold(entry.clone());

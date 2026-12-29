@@ -3,14 +3,16 @@
 
 use std::rc::Rc;
 
-use crate::diagnostics::CompileError;
+use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::TExpr;
 use crate::syntax::ast::Type;
 
+use super::super::part::Within;
+use super::super::release::Release;
 use super::super::state::{add_drop, Ending, Except, Fate};
 use super::super::summary::{param_of, Exit, Summary};
-use super::super::types::{ANY, UNKNOWN};
-use super::super::value::{Cause, Held, Loan, Owns, Reach, Release, Root, Val, BEYOND};
+use super::super::types::{TyId, ANY, UNKNOWN};
+use super::super::value::{Cause, Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::super::walk::direct_local;
 use super::borrow::Released;
 use super::mapping::Args;
@@ -39,9 +41,11 @@ impl Analyzer<'_> {
         self.check_args(summary, &args, callee)?;
 
         // Everything is translated first: the releases change what is known.
-        let result = if tracked { self.call_result(summary, &args, &whole.ty) } else { Val::none() };
+        let result = if tracked { self.call_result(summary, &args, &whole.ty, span) } else { Val::none() };
         let stores = self.stores_of_call(summary, &args);
+        let moved = self.parts_moved(summary, &args, span);
         let mut releases = Vec::new();
+        let mut behind = Vec::new();
         for (index, source) in sources.iter().enumerate() {
             for release in summary.releases_of(index) {
                 // The way back may lead to the argument itself: it is not spared.
@@ -51,10 +55,14 @@ impl Analyzer<'_> {
                 };
                 for (at, types) in self.released_places(&release, summary, &args) {
                     releases.push((at, types, except));
+                    if release.via && at.reach.is_tied() && !behind.contains(&(index, at.root)) {
+                        behind.push((index, at.root));
+                    }
                 }
             }
         }
-        for (index, offset) in summary.exit.iter().flat_map(|e| e.replaced.iter().copied()) {
+        let replaced = || summary.exit.iter().flat_map(|e| e.replaced.iter().copied());
+        for (index, offset) in replaced() {
             if let Some(root) = args.vals.get(index).and_then(|val| self.exact_root(val)) {
                 self.replace_field(root, offset);
             }
@@ -62,16 +70,17 @@ impl Analyzer<'_> {
         for (at, types, except) in releases {
             self.release_at(at, &types, Cause::Changed, span, except);
         }
+        self.call_losses(summary, &args, &behind, span);
+        for (index, offset) in replaced() {
+            args.vals.get(index).into_iter().for_each(|val| self.refresh(val, offset));
+        }
         self.call_fields(summary, &args.vals, span);
         for (object, entry) in stores {
             self.hold_seen(&object, entry, &|target, own| target.outside(own), span)?;
         }
-        // Borrows inside a consumed argument live on wherever it went.
-        for val in args.vals.iter().filter(|v| v.is_owned()) {
-            for object in args.vals.iter().filter(|o| o.tied().next().is_some()) {
-                self.hold_part(object, None, &val.held, span)?;
-            }
-        }
+        // Borrows inside a value that has a new owner live on there.
+        self.place_args(summary, &args, span)?;
+        self.place_moved(moved, span)?;
         self.state.vague |= summary.exit.is_none();
         Ok(result)
     }
@@ -139,10 +148,14 @@ impl Analyzer<'_> {
                     }
                     _ => 0,
                 };
-                let nodes = self.trusted_nodes(&at);
+                let mut nodes = self.trusted_nodes(&at);
+                nodes.extend(self.nodes_of(&clash.by, args.sources[clash.by.param]));
+                if clash.nodes {
+                    nodes.push(clash.used.ty);
+                }
                 let mut used = Val::none();
                 let any_node = types.iter().any(|ty| self.ctx.types.is_link(*ty));
-                let trusted = Trusted { root: at.root, nodes, any_node };
+                let trusted = Trusted { root: at.root, nodes: nodes.clone(), any_node };
                 self.map_loan(&clash.used, args, Some(&trusted), &mut used);
                 let released =
                     Released { at, types: &types, doubt, nodes: Vec::new(), table: self.ctx.types };
@@ -150,16 +163,22 @@ impl Analyzer<'_> {
                 for (loan, fate) in used.loans.iter().zip(fates) {
                     match fate {
                         Fate::Keep => {}
-                        Fate::End => {
+                        Fate::End | Fate::EndIn(_) => {
                             let alone = clash.by.param == index;
                             return Err(self.argument_conflict_error(args.sources[index], at.root, callee, alone));
                         }
-                        Fate::Doubt(doubt) => self.note_loan_use(&Loan { doubt, ..*loan }),
+                        Fate::Doubt(doubt) => self.note_loan_use(&Loan { doubt, ..*loan }, nodes.contains(&loan.ty)),
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// The object of an argument may be a part of something. Then its own type
+    /// tells which nodes it leads to, see `Types::trusted_nodes`.
+    fn nodes_of(&self, release: &Release, source: &TExpr) -> Vec<TyId> {
+        self.ctx.types.trusted_nodes(&source.ty, release.field.filter(|_| !release.via))
     }
 
     /// The callee stores strings it does not own through this pointer.
@@ -185,18 +204,34 @@ impl Analyzer<'_> {
             if unknown && !matches!(self.exact_root(object), Some(Root::Param(_))) {
                 continue;
             }
+            let parts = entry.loan.filter(|l| entry.is_own() && !l.reach.is_tied());
+            if let Some((_, parts)) = parts.and_then(|l| self.within_arg(*into, entry.offset, l, args)) {
+                let inside = |w: Within| (object.clone(), Held { within: Some(w), ..entry.clone() });
+                out.extend(parts.into_iter().map(inside));
+                continue;
+            }
             out.extend(self.map_held(entry, args).into_iter().map(|e| (object.clone(), e)));
         }
         for (into, entry) in &summary.stores {
             let mut object = Val::none();
             self.map_loan(into, args, None, &mut object);
             let object = Rc::new(object);
-            out.extend(self.map_held(entry, args).into_iter().map(|e| (object.clone(), e)));
+            let own = param_of(into).zip(entry.loan.filter(|l| l.root == into.root));
+            let within = own.and_then(|(index, loan)| self.within_arg(index, Some(BEYOND), loan, args));
+            for entry in self.map_held(entry, args) {
+                match &within {
+                    Some((root, parts)) if entry.loan.is_some_and(|l| l.root == *root) => {
+                        let inside = |w: &Within| (object.clone(), Held { within: Some(*w), ..entry.clone() });
+                        out.extend(parts.iter().map(inside));
+                    }
+                    _ => out.push((object.clone(), entry)),
+                }
+            }
         }
         out
     }
 
-    fn call_result(&mut self, summary: &Summary, args: &Args, ty: &Type) -> Val {
+    fn call_result(&mut self, summary: &Summary, args: &Args, ty: &Type, span: Span) -> Val {
         let types = self.ctx.types;
         let result = &summary.result;
         let mut found = Val::none();
@@ -218,7 +253,7 @@ impl Analyzer<'_> {
             self.map_held(held, args).into_iter().for_each(|entry| out.hold(entry));
         }
         if out.owns == Owns::Yes {
-            self.parts_from_args(summary, args, ty).into_iter().for_each(|entry| out.hold(entry));
+            self.parts_from_args(summary, args, ty, span).into_iter().for_each(|entry| out.hold(entry));
             if !types.has_drop(ty) {
                 out.owns = Owns::No;
                 out.raw = true;
@@ -232,31 +267,6 @@ impl Analyzer<'_> {
         };
         if out.id == 0 {
             out.id = self.fresh_id();
-        }
-        out
-    }
-
-    /// A new object may contain consumed arguments, or parts that the callee
-    /// took out of the others, as `pop` does.
-    fn parts_from_args(&self, summary: &Summary, args: &Args, ty: &Type) -> Vec<Held> {
-        let mut out = Vec::new();
-        if *ty == Type::Str {
-            return out;
-        }
-        for entry in args.vals.iter().filter(|v| v.is_owned()).flat_map(|v| &v.held) {
-            let inside = |l: Loan| if l.root == Root::Holder { Loan { reach: Reach::Inside, field: None, ..l } } else { l };
-            out.push(Held { offset: None, loan: entry.loan.map(inside), ..entry.clone() });
-        }
-        let parts = self.ctx.types.released_with(ty);
-        let text = self.ctx.types.id(&Type::Str);
-        for (index, val) in args.vals.iter().enumerate() {
-            let Some(effect) = summary.params.get(index) else { continue };
-            let taken = effect.releases.iter().filter(|(_, t)| *t != text && parts.binary_search(t).is_ok());
-            for (field, ty) in taken {
-                for object in val.tied() {
-                    out.extend(self.held_by_part(&object.part(*field, *ty)));
-                }
-            }
         }
         out
     }
@@ -283,7 +293,7 @@ impl Analyzer<'_> {
     fn note_kept(&mut self, index: usize, entry: Held, exit: &mut Exit) {
         if let Some(loan) = &entry.loan {
             // The caller decides whether it is dead.
-            self.note_loan_use(loan);
+            self.note_loan_use(loan, false);
         }
         if entry.offset == Some(BEYOND) {
             if entry.dead.is_some() {
@@ -302,7 +312,11 @@ impl Analyzer<'_> {
                 return;
             }
         }
-        if entry.loan.is_some_and(|l| l.ty == UNKNOWN) {
+        if let Some(loan) = entry.loan.filter(|l| l.ty == UNKNOWN) {
+            if entry.offset != Some(BEYOND) {
+                let ty = self.ctx.types.id(&self.func.params[index].2);
+                self.note_move(Loan::new(Root::Param(index), Reach::Whole, ty, None), entry.offset, &loan);
+            }
             return;
         }
         let loan = entry.loan.map(|l| Loan { doubt: 0, ..l });

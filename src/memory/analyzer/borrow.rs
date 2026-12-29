@@ -5,9 +5,10 @@ use std::rc::Rc;
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::Type;
 
+use super::super::release::{Clash, Release};
 use super::super::state::{Ending, Except, Fate};
 use super::super::types::{TyId, Types, ANY};
-use super::super::value::{may_match, Cause, Clash, Dead, Held, Loan, Reach, Release, Root, Val};
+use super::super::value::{may_match, Cause, Dead, Held, Loan, Reach, Root, Val};
 use super::Analyzer;
 
 /// Memory of some types is released. `at` tells where it was: owned by the
@@ -50,6 +51,8 @@ impl Ending for Released<'_> {
     fn entry(&self, place: Root, held: &Held) -> Fate {
         let Some(loan) = &held.loan else { return Fate::Keep };
         match loan.root {
+            // See `parts.rs`.
+            Root::Holder if place == self.at.root && held.within.is_some() => Fate::Keep,
             Root::Holder if place == self.at.root && self.nodes.contains(&loan.ty) => Fate::Keep,
             Root::Holder => self.loan(&Loan { root: place, ..*loan }),
             _ => self.loan(loan),
@@ -112,14 +115,14 @@ impl Analyzer<'_> {
     /// released already.
     pub(super) fn note_use(&mut self, val: &Val) {
         for loan in val.loans.iter().filter(|l| l.doubt != 0) {
-            self.note_loan_use(loan);
+            self.note_loan_use(loan, false);
         }
     }
 
-    pub(super) fn note_loan_use(&mut self, loan: &Loan) {
+    pub(super) fn note_loan_use(&mut self, loan: &Loan, nodes: bool) {
         if loan.doubt != 0 {
             let by = self.doubts[loan.doubt as usize - 1];
-            self.summary.clashes.insert(Clash { used: Loan { doubt: 0, ..*loan }, by });
+            self.summary.clashes.insert(Clash { used: Loan { doubt: 0, ..*loan }, by, nodes });
         }
     }
 
@@ -192,12 +195,16 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn trusted_nodes(&self, at: &Loan) -> Vec<TyId> {
-        let holder = match at.root {
-            Root::Slot(slot) => &self.slots.types[slot],
-            Root::Param(index) => &self.func.params[index].2,
-            Root::Holder => return Vec::new(),
-        };
+        let Some(holder) = self.type_of(at.root) else { return Vec::new() };
         self.ctx.types.trusted_nodes(holder, at.field.filter(|_| at.reach.is_tied()))
+    }
+
+    pub(super) fn type_of(&self, root: Root) -> Option<&Type> {
+        match root {
+            Root::Slot(slot) => Some(&self.slots.types[slot]),
+            Root::Param(index) => Some(&self.func.params[index].2),
+            Root::Holder => None,
+        }
     }
 
     pub(super) fn doubt_of(&mut self, release: Release) -> u16 {

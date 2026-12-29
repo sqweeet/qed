@@ -58,7 +58,14 @@ impl Analyzer<'_> {
             // Container code moves elements out of its own buffer.
             let types = self.ctx.types.released_with(&ty);
             self.release(&res.val, None, &types, Cause::Taken, span, Except::default());
-            return Ok(Res { expr: res.expr, val: Val::owned() });
+            let mut val = Val::owned();
+            if let Some((owner, field)) = self.buffer_owner(source) {
+                let object = self.peek(owner)?;
+                self.lose(&object, (&owner.ty, Some(field)), &ty, Cause::Taken, span);
+                let from = object.tied().flat_map(|l| self.callers(l.root));
+                from.for_each(|index| val.hold(from_caller(index)));
+            }
+            return Ok(Res { expr: res.expr, val });
         }
         if ty == Type::Str {
             let expr = self.copy_string(res.expr);
@@ -97,7 +104,7 @@ impl Analyzer<'_> {
         let Some(slot) = direct_local(source) else { return false };
         let Some(index) = self.func.params.iter().position(|p| p.1 == slot) else { return false };
         let whole = |l: &Loan| l.root == Root::Param(index) && l.reach == Reach::Whole;
-        if val.loans.len() != 1 || !whole(&val.loans[0]) {
+        if !val.single_loan().is_some_and(|l| whole(&l)) {
             return false;
         }
         self.wanted.consumed[index] = true;
@@ -206,15 +213,16 @@ impl Analyzer<'_> {
         }
 
         let types = self.ctx.types.released_with(&field_ty);
-        let held: Vec<_> = res.val.tied().flat_map(|l| self.held_by_part(l)).collect();
+        let object = self.peek(&source_object)?;
+        let held = self.held_by_field(&object, (&source_object.ty, offset), &res.val, &field_ty, span);
         // The object itself stays: it cannot be a part of its own field.
         let except = match holder {
             Some(slot) => Except { slot: Some(slot), id: self.state.slot(slot).id },
             None => Except::default(),
         };
-        let object = self.peek(&source_object)?;
         let whole = self.note_taken(&object, offset);
         self.release(&res.val, None, &types, Cause::Taken, span, except);
+        self.lose(&object, (&source_object.ty, Some(offset)), &field_ty, Cause::Taken, span);
         let mut val = Val { id: self.fresh_id(), taken: whole, ..Val::owned() };
         held.into_iter().for_each(|entry| val.hold(entry));
         Ok(Res { expr, val })

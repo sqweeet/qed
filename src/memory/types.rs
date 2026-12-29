@@ -93,6 +93,10 @@ impl<'a> Types<'a> {
         id
     }
 
+    pub fn name(&self, ty: TyId) -> Type {
+        self.names.borrow()[ty as usize].clone()
+    }
+
     pub fn element(&self, buffer: TyId) -> Option<TyId> {
         self.elements.borrow().get(&buffer).copied()
     }
@@ -300,17 +304,6 @@ impl<'a> Types<'a> {
         let found = self.owns_itself(&name, ty);
         self.links.borrow_mut().insert(ty, found);
         found
-    }
-
-    /// Node types whose plain pointers are trusted when `field` of an object of
-    /// type `holder` releases something. The nodes of a list or a tree point at
-    /// each other, and its owner may keep a pointer to the last one. Which node
-    /// was released is not known, so the programmer keeps these pointers right.
-    pub fn trusted_nodes(&self, holder: &Type, field: Option<usize>) -> Vec<TyId> {
-        let layout = self.pointee(holder);
-        let fields = layout.iter().flat_map(|l| &l.owned_fields);
-        let led_by = fields.filter(|(at, _)| field.is_none_or(|f| f == *at)).map(|(_, ty)| ty);
-        std::iter::once(holder).chain(led_by).map(|ty| self.id(ty)).filter(|id| self.is_link(*id)).collect()
     }
 
     fn owns_itself(&self, name: &Type, ty: TyId) -> bool {

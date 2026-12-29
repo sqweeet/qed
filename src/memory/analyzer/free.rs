@@ -25,6 +25,7 @@ impl Analyzer<'_> {
         let res = self.expr(target, out)?;
         let val = res.val.clone();
         if val.owns == Owns::Yes {
+            self.note_value_freed(&val, &target.ty);
             let expr = self.spill(res.expr, out);
             self.drop_loaded(&expr, out);
             return Ok(());
@@ -97,6 +98,7 @@ impl Analyzer<'_> {
         if let Some(&hidden) = self.hidden.get(&slot) {
             out.push(self.clear_slot(hidden, span));
         }
+        self.note_slot_freed(slot);
         self.taken_gone(slot, Cause::Freed, span);
         self.end_root(slot, Cause::Freed, span);
         let gone = Gone { freed: true, span, always: true };
@@ -127,6 +129,7 @@ impl Analyzer<'_> {
     ) -> Result<(), CompileError> {
         let place = self.owned_place(target);
         let taken = self.take_field(target, res, out)?;
+        self.note_value_freed(&taken.val, &target.ty);
         if let Some(field) = place {
             self.chain_gone(field, &BTreeSet::new(), Cause::Freed, target.span);
         }

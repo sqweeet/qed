@@ -3,12 +3,15 @@
 //! - `value`: what is known about one pointer: owner, borrows, validity
 //! - `state`: these facts for all slots at one program point, and their join
 //! - `types`: what a type owns; `drops`: shared destructors
-//! - `summary`: what a call does to its arguments
+//! - `part`: borrows that stay inside one part of an object
+//! - `summary`: what a call does to its arguments; `release`: memory it frees
 //! - `analyzer`: checks and lowers one function
 
 mod analyzer;
 mod build;
 mod drops;
+mod part;
+mod release;
 mod state;
 mod summary;
 mod types;

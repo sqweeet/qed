@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use crate::sema::ir::TExpr;
 
+use super::super::release::Release;
 use super::super::summary::{param_of, Summary};
 use super::super::types::{add_types, TyId, ANY};
-use super::super::value::{Held, Loan, Reach, Release, Root, Val};
+use super::super::value::{Held, Loan, Reach, Root, Val};
 use super::place::Trusted;
 use super::Analyzer;
 

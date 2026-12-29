@@ -61,7 +61,8 @@ impl Analyzer<'_> {
             if is_place {
                 self.store_into_value(&object, &val, span)?;
             } else if types.tracks(ty) {
-                self.hold_in(&object.val, Some(at), ty, &val.val, span)?;
+                let own = self.own_loans(&object, value);
+                self.hold_in(&object.val, Some(at), ty, &val.val, &own, span)?;
             }
             let (base, value) = (with_object(base, source, object.expr), val.expr);
             out.push(TStmt::StoreField { base, offset, field_ty: ty.clone(), value, span });
@@ -91,13 +92,14 @@ impl Analyzer<'_> {
         if self.overwrite(&object, offset, given.val.is_nothing(), span) {
             let except = Except { slot: direct_local(&target), id: object.id };
             self.release(&object, Some(offset), &released, Cause::Changed, span, except);
+            self.lose(&object, (&target.ty, Some(offset)), ty, Cause::Changed, span);
         } else {
             object.loans.iter().for_each(|l| self.note_release(&l.part(Some(offset), l.ty), &released));
         }
         if let Some(root) = self.exact_root(&object) {
             self.replace_field(root, offset);
         }
-        self.hold_part(&object, Some(offset), &given.val.held, span)
+        self.hold_part(&object, (Some(offset), self.ctx.types.id(ty)), &given.val.held, span)
     }
 
     /// The object is a value struct. In a local, its pointers become part of
@@ -121,7 +123,7 @@ impl Analyzer<'_> {
                 _ => *l,
             };
             let places = Val::borrowed(places.map(inside).collect());
-            return self.hold_value(&places, None, &val.expr.ty, &val.val, span);
+            return self.hold_value(&places, None, &val.expr.ty, &val.val, &[], span);
         };
         self.check_arena_escape(slot, &val.val, span)?;
         let into = self.state.slot_mut(slot);
@@ -243,6 +245,7 @@ impl Analyzer<'_> {
             check_bounds,
         };
         let old = self.spill(TExpr { kind: place, ty: Type::Str, span }, out);
+        let list = base.ty.clone();
         out.push(TStmt::StoreIndex {
             base,
             index,
@@ -256,6 +259,7 @@ impl Analyzer<'_> {
         out.extend(self.drop_code(old));
         let text = [self.ctx.types.id(&Type::Str)];
         self.release(&object, None, &text, Cause::Overwritten, span, Except::default());
+        self.lose(&object, (&list, None), &Type::Str, Cause::Overwritten, span);
         Ok(())
     }
 
@@ -296,7 +300,7 @@ impl Analyzer<'_> {
                 }
             }
         }
-        self.hold_in(object, None, elem_ty, &val.val, span)?;
+        self.hold_in(object, None, elem_ty, &val.val, &[], span)?;
         Ok(val)
     }
 

@@ -6,16 +6,19 @@
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::Type;
 
-use super::super::types::UNKNOWN;
-use super::super::value::{may_match, Held, Loan, Reach, Root, Val, BEYOND};
+use super::super::part::Within;
+use super::super::release::Move;
+use super::super::types::{TyId, UNKNOWN};
+use super::super::value::{Held, Loan, Reach, Root, Val, BEYOND};
 use super::place::field_in;
+use super::within::within;
 use super::Analyzer;
 
 impl Analyzer<'_> {
     /// The borrows of `value` in a field of type `ty`. Those of a value struct
     /// go to the fields of the struct that can hold them.
     pub(super) fn held(&self, offset: Option<usize>, ty: &Type, value: &Val) -> Vec<Held> {
-        let entry = |offset, ty: &Type, loan| Held { offset, ty: self.ctx.types.id(ty), loan: Some(loan), dead: None };
+        let entry = |offset, ty: &Type, loan| Held::new(offset, self.ctx.types.id(ty), loan);
         let Some(at) = offset else { return value.lasting().map(|loan| entry(None, ty, *loan)).collect() };
         let leaves = self.ctx.types.leaves(ty);
         let mut out = Vec::new();
@@ -30,13 +33,15 @@ impl Analyzer<'_> {
     }
 
     /// Records that `value` is stored without ownership in the object that
-    /// `object` points to. Rejects borrows the object may outlive.
+    /// `object` points to. Rejects borrows the object may outlive. `own` tells
+    /// where in this object the value points, see `own_loans`.
     pub(super) fn hold_in(
         &mut self,
         object: &Val,
         offset: Option<usize>,
         ty: &Type,
         value: &Val,
+        own: &[Loan],
         span: Span,
     ) -> Result<(), CompileError> {
         self.check_alive(value, span)?;
@@ -47,12 +52,15 @@ impl Analyzer<'_> {
                 self.replace_field(root, at + rel);
                 if matches!(root, Root::Param(_)) && value.raw {
                     let ty = self.ctx.types.id(&leaf);
-                    let loan = Some(Loan::new(Root::Holder, Reach::Via, ty, offset));
-                    self.state.root_mut(root).hold(Held { offset, ty, loan, dead: None });
+                    let loan = Loan::new(Root::Holder, Reach::Via, ty, offset);
+                    self.state.root_mut(root).hold(Held::new(offset, ty, loan));
                 }
             }
         }
-        self.hold_value(object, offset, ty, value, span)
+        if let Some(at) = offset {
+            self.ctx.types.leaves(ty).iter().for_each(|(rel, _)| self.refresh(object, at + rel));
+        }
+        self.hold_value(object, offset, ty, value, own, span)
     }
 
     /// Adds the borrows of `value` to those the object holds already.
@@ -62,10 +70,20 @@ impl Analyzer<'_> {
         offset: Option<usize>,
         ty: &Type,
         value: &Val,
+        own: &[Loan],
         span: Span,
     ) -> Result<(), CompileError> {
+        let place = object.single_loan().filter(|_| !own.is_empty());
         for entry in self.held(offset, ty, value) {
-            self.hold_entry(object, entry, span)?;
+            match place.filter(|p| entry.loan.is_some_and(|l| l.root == p.root)) {
+                Some(place) => {
+                    for loan in own {
+                        let within = Some(Within { ty: place.ty, offset: entry.offset, loan: *loan });
+                        self.hold_entry(object, Held { within, ..entry.clone() }, span)?;
+                    }
+                }
+                None => self.hold_entry(object, entry, span)?,
+            }
         }
         // The value may have been moved here without an owner. Its own borrows
         // are behind this field then. What it borrowed from itself is unknown
@@ -95,16 +113,16 @@ impl Analyzer<'_> {
         }
     }
 
-    /// The object gets a part, and the borrows that the part holds.
+    /// The object gets a part of type `ty`, and the borrows that the part holds.
     pub(super) fn hold_part(
         &mut self,
         object: &Val,
-        field: Option<usize>,
+        (field, ty): (Option<usize>, TyId),
         held: &[Held],
         span: Span,
     ) -> Result<(), CompileError> {
         for entry in held {
-            let entry = Held { offset: field, ..entry.clone() };
+            let entry = Held { offset: field, within: within(entry, ty), ..entry.clone() };
             self.hold_seen(object, entry, &|target, own| target.part(field, own.ty).outside(own), span)?;
         }
         Ok(())
@@ -123,7 +141,13 @@ impl Analyzer<'_> {
             return self.hold_entry(object, entry, span);
         };
         for target in &object.loans {
-            self.hold_at(target, Held { loan: Some(outside(target, &own)), ..entry.clone() });
+            // The object borrows from itself, whatever it is a part of.
+            let within = match target.reach {
+                _ if self.is_arena(target.root) => None,
+                Reach::Inside => within(&entry, target.ty),
+                _ => entry.within,
+            };
+            self.hold_at(target, Held { loan: Some(outside(target, &own)), within, ..entry.clone() });
         }
         Ok(())
     }
@@ -145,7 +169,12 @@ impl Analyzer<'_> {
                 // An object of unknown origin: it may live longer than any local.
                 match loan.root {
                     Root::Param(index) => self.summary.params[index].escapes |= loan.reach.is_tied(),
-                    _ => return Err(self.outlives_error(&loan, span)),
+                    _ => {
+                        // It may be a local that moved into a plain field. The
+                        // next attempt lends it and knows how long it lives.
+                        self.plain_moves.clone().into_iter().for_each(|at| self.lend_at(at));
+                        return Err(self.outlives_error(&loan, span));
+                    }
                 }
             }
             let outlives = |target: &Loan| matches!((target.root, loan.root), (Root::Param(_), Root::Slot(_)));
@@ -161,7 +190,9 @@ impl Analyzer<'_> {
             let into = Loan { doubt: 0, ..*target };
             let loan = Loan { doubt: 0, ..loan };
             let store = (into, Held { offset: None, loan: Some(loan), ..entry.clone() });
-            if loan.ty != UNKNOWN && !self.summary.stores.contains(&store) {
+            if loan.ty == UNKNOWN {
+                self.note_move(into, entry.offset, &loan);
+            } else if !self.summary.stores.contains(&store) {
                 self.summary.stores.push(store);
             }
         }
@@ -172,6 +203,14 @@ impl Analyzer<'_> {
             loan.root = Root::Holder;
         }
         self.state.root_mut(target.root).hold(entry);
+    }
+
+    /// The object at `into` owns something that came from a parameter.
+    pub(super) fn note_move(&mut self, into: Loan, offset: Option<usize>, loan: &Loan) {
+        let from = if loan.root == Root::Holder { into.root } else { loan.root };
+        if let Root::Param(from) = from {
+            self.summary.moves.insert(Move { from, into, offset });
+        }
     }
 
     /// Arena memory may be stored only in objects that die no later.
@@ -187,49 +226,11 @@ impl Analyzer<'_> {
         Ok(())
     }
 
-    /// The borrows of a part that leaves the object. `from` tells where the
-    /// part was. If its field is not known, the borrows of all parts count, and
-    /// a borrow of the object may lead into this part or into another one.
-    /// Pointers to other nodes of a chain are trusted, see `fields.rs`.
-    pub(super) fn held_by_part(&self, from: &Loan) -> Vec<Held> {
-        let mut out = Vec::new();
-        let holder = self.state.root(from.root);
-        let nodes = self.trusted_nodes(from);
-        for entry in holder.held.iter().filter(|h| may_match(h.offset, from.field)) {
-            let entry = Held { offset: None, ..entry.clone() };
-            let Some(own) = entry.loan.filter(|_| entry.is_own()) else {
-                out.push(entry);
-                continue;
-            };
-            let part = |loan: Loan| Held { loan: Some(loan), ..entry.clone() };
-            if !own.reach.is_tied() {
-                // Only the caller knows this pointer, whoever holds it now.
-                if let root @ Root::Param(_) = self.origin(from.root) {
-                    out.push(part(Loan { root, ..own }));
-                }
-                continue;
-            }
-            let is_node = own.reach == Reach::Inside && nodes.contains(&own.ty);
-            if !is_node && (from.field.is_none() || own.field != from.field) {
-                out.push(part(Loan { root: from.root, ..own }));
-            }
-            if may_match(own.field, from.field) {
-                out.push(part(Loan { reach: Reach::Inside, field: None, ..own }));
-            }
-        }
-        if let Root::Param(index) = self.origin(from.root) {
-            out.push(from_caller(index));
-        }
-        out
-    }
-
     /// The root whose object `object` surely points to. The objects of an arena
     /// share one root.
     pub(super) fn exact_root(&self, object: &Val) -> Option<Root> {
-        match object.loans.as_slice() {
-            [loan] if loan.reach == Reach::Whole && !object.raw && !self.is_arena(loan.root) => Some(loan.root),
-            _ => None,
-        }
+        let loan = object.single_loan().filter(|l| l.reach == Reach::Whole)?;
+        (!object.raw && !self.is_arena(loan.root)).then_some(loan.root)
     }
 }
 
@@ -237,5 +238,5 @@ impl Analyzer<'_> {
 /// caller knows. They count as pointers read from this parameter.
 pub(super) fn from_caller(param: usize) -> Held {
     let loan = Loan::new(Root::Param(param), Reach::Via, UNKNOWN, None);
-    Held { offset: None, ty: UNKNOWN, loan: Some(loan), dead: None }
+    Held::new(None, UNKNOWN, loan)
 }

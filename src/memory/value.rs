@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use crate::diagnostics::Span;
 
+use super::part::Within;
 use super::types::TyId;
 
 /// Something that owns memory: a local slot, or the object behind a borrowed
@@ -91,31 +92,6 @@ pub(super) fn may_match(a: Option<usize>, b: Option<usize>) -> bool {
     a.is_none() || b.is_none() || a == b
 }
 
-/// A release of memory that belongs to a parameter, or that plain pointers
-/// stored in it lead to (`via`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct Release {
-    pub param: usize,
-    pub via: bool,
-    pub field: Option<usize>,
-}
-
-impl Release {
-    /// Where the released memory of type `ty` was.
-    pub fn place(&self, ty: TyId) -> Loan {
-        let reach = if self.via { Reach::Beyond } else { Reach::Inside };
-        Loan::new(Root::Param(self.param), reach, ty, self.field)
-    }
-}
-
-/// The function uses `used` after the release `by`. Both belong to parameters,
-/// so a call where they are the same memory is an error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct Clash {
-    pub used: Loan,
-    pub by: Release,
-}
-
 /// The offset of a borrow that is not in the holder itself, but in some object
 /// that a plain pointer of the holder leads to.
 pub(super) const BEYOND: usize = usize::MAX;
@@ -129,9 +105,18 @@ pub(super) struct Held {
     pub ty: TyId,
     pub loan: Option<Loan>,
     pub dead: Option<Rc<Dead>>,
+    /// Set if the borrow stays inside one part of the holder.
+    pub within: Option<Within>,
+    /// `Val::id` of the only object whose borrow is dead, if the holder has
+    /// many of the same type. Zero if it may be any of them.
+    pub only: u32,
 }
 
 impl Held {
+    pub fn new(offset: Option<usize>, ty: TyId, loan: Loan) -> Self {
+        Self { offset, ty, loan: Some(loan), dead: None, within: None, only: 0 }
+    }
+
     /// True for a borrow of the holder itself.
     pub fn is_own(&self) -> bool {
         self.loan.is_some_and(|l| l.root == Root::Holder)
@@ -257,6 +242,14 @@ impl Val {
         self.raw || self.literal || self.lent || !self.loans.is_empty() || self.dead.is_some()
     }
 
+    /// The only loan of the value. The same loan with and without a doubt, from
+    /// two paths, counts as one.
+    pub fn single_loan(&self) -> Option<Loan> {
+        let (first, rest) = self.loans.split_first()?;
+        let bare = |l: &Loan| Loan { doubt: 0, ..*l };
+        rest.iter().all(|l| bare(l) == bare(first)).then(|| bare(first))
+    }
+
     /// Loans that end with their owner, unlike pointers of unknown ownership.
     pub fn tied(&self) -> impl Iterator<Item = &Loan> {
         self.loans.iter().filter(|l| l.reach.is_tied())
@@ -279,6 +272,7 @@ impl Val {
             h.offset == entry.offset
                 && h.ty == entry.ty
                 && h.loan == entry.loan
+                && (h.within, h.only) == (entry.within, entry.only)
                 && h.dead.is_some() == entry.dead.is_some()
         };
         if !self.held.iter().any(same) {

@@ -16,14 +16,17 @@ mod fields;
 mod free;
 mod hold;
 mod loops;
+mod losses;
 mod mapping;
 mod order;
+mod parts;
 mod place;
 mod ret;
 mod scope;
 mod stmt;
 mod store;
 mod take;
+mod within;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -36,9 +39,10 @@ use crate::syntax::ast::Type;
 use super::build::{null, store, Slots};
 use super::drops::DropGlue;
 use super::state::State;
+use super::release::Release;
 use super::summary::{IndirectCalls, Summary};
 use super::types::{add_types, TyId, Types};
-use super::value::{Cause, Dead, Loan, Reach, Release, Root, Val};
+use super::value::{Cause, Dead, Loan, Reach, Root, Val};
 use super::walk::each_expr;
 
 /// Facts shared by all functions of the program.

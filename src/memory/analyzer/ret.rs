@@ -159,7 +159,7 @@ impl<'a> Analyzer<'a> {
         let whole = |l: &Loan| l.reach == Reach::Whole;
         let param = direct_local(value)
             .and_then(|slot| self.func.params.iter().position(|p| p.1 == slot))
-            .filter(|_| res.val.loans.len() == 1 && whole(&res.val.loans[0]));
+            .filter(|_| res.val.single_loan().is_some_and(|l| whole(&l)));
         self.returns.push(Returned { val: res.val, param, error, span });
         Ok(res.expr)
     }

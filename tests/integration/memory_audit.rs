@@ -22,6 +22,10 @@ mod calls;
 mod control_flow;
 #[path = "memory_audit/evaluation.rs"]
 mod evaluation;
+#[path = "memory_audit/moves.rs"]
+mod moves;
+#[path = "memory_audit/parts.rs"]
+mod parts;
 #[path = "memory_audit/plain_fields.rs"]
 mod plain_fields;
 #[path = "memory_audit/structures.rs"]

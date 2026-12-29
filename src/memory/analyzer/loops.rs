@@ -96,7 +96,8 @@ impl<'a> Analyzer<'a> {
             self.slots.truncate(slots);
             self.state = head.clone();
             self.state.truncate(slots);
-            let (done, back, after) = self.iteration(parts)?;
+            let (done, mut back, after) = self.iteration(parts)?;
+            back.forget_objects(&head);
             let mut next = head.clone();
             next.join(&back, &mut self.wanted.partly_owned);
             if next == head {

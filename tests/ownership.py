@@ -91,6 +91,18 @@ impl Cur {
     fn alone(self) -> int { if self.up != null { self.up.clear(); } return 1; }
 }
 fn hang(v: *Vec<*Cur>, i: int) { let c = cur(i); c.up = v; v.push(c); }
+fn marked(i: int) -> *Cur { let c = cur(i); c.seek(0); c.view.s = c.first.name; c.first.tag = c.first.name; c.first.peer = c.at; return c; }
+fn refit(c: *Cur, i: int) { c.first = mk(i); c.at = c.first; c.view.s = c.first.name; }
+fn strip(c: *Cur) -> *Node { return move c.first; }
+fn gut(own c: *Cur) -> *Node { return move c.first; }
+fn pull(v: *Vec<*Cur>) -> *Node { if v.len == 0 { return null; } let c = v.pop(); return move c.first; }
+fn patch(v: *Vec<*Cur>, i: int) { if v.len == 0 { return; } let c = v.pop(); if i % 2 == 0 { c.first = mk(i); } v.push(c); }
+fn graft(v: *Vec<*Cur>) { if v.len < 2 { return; } let a = v.pop(); let b = v.pop(); a.first = move b.first; v.push(a); }
+fn shift(v: *Vec<*Node>, w: *Vec<*Node>) { while v.len > 0 { w.push(v.pop()); } }
+fn halve(v: *Vec<*Cur>, w: *Vec<*Node>) { if v.len > 0 { let c = v.pop(); w.push(move c.first); } }
+fn give(a: *Node, b: *Node) { if a != null && b != null { b.next = move a.next; } }
+fn pack(v: *Vec<*Node>, i: int) -> *Node { let n = mk(i); if v.len > 0 { n.next = v.pop(); } return n; }
+fn sift(v: *Vec<*Cur>, i: int) { let w = new_vec<*Cur>(); while v.len > 0 { let c = v.pop(); if c.all.len != i { w.push(c); } } while w.len > 0 { v.push(w.pop()); } }
 '''
 
 DEFAULT = {'str': '"end"', '*Node': 'null', 'int': '0'}
@@ -205,7 +217,11 @@ class Program:
             options += [f'{node}.next', f'move {node}.next'] if node else []
             options += [f'{nodes}.get(0)', f'{nodes}.pop()'] if nodes else []
             options += [f'{box}.node', f'move {box}.node', f'{box}.swap_out({sub("*Node")})'] if box else []
+            options += [f'pack({nodes}, {i})'] * 2 if nodes else []
             options += [f'deep({sub("*Node")}, {self.rng.randrange(4)})'] + ([f'cut({node})'] if node else [])
+            curs = self.of(scope, '*Vec<*Cur>')
+            options += [f'strip({cur})', f'gut({cur})', f'move {cur}.first'] if cur else []
+            options += [f'pull({curs})'] * 2 if curs else []
         if ty == 'Option<str>':
             options += [f'Option.Some({sub("str")})', f'word({i})']
         if ty == 'Option<*Node>':
@@ -231,14 +247,15 @@ class Program:
             options += [f'{nodes}.get(0)'] if nodes else []
         if ty.startswith('fn'):
             options.append('twice')
-            options += [f'{cur}.at', f'{cur}.view.n', f'{cur}.first'] if cur else []
+        if ty == 'peer' and cur:
+            options += [f'{cur}.at', f'{cur}.view.n', f'{cur}.first']
         if ty == 'View' and cur:
             options += [f'{cur}.view'] * 2
         if ty == '*Box':
             options.append(f'box({i})')
         if ty == '*Cur':
             rows = self.of(scope, '*Vec<*Cur>')
-            options += [f'cur({i})'] + ([f'{rows}.pop()', f'{rows}.get(0)'] if rows else [])
+            options += [f'cur({i})', f'marked({i})'] + ([f'{rows}.pop()', f'{rows}.get(0)'] if rows else [])
         calls = [c for c in self.known if c[2] == ty]
         if calls and depth and rng.random() < 0.5:
             name, params, _ = rng.choice(calls)
@@ -267,6 +284,7 @@ class Program:
         rng, i = self.rng, self.number(scope)
         text, node = (lambda: self.value('str', scope, 1)), (lambda: self.value('*Node', scope, 1))
         lent = self.of(scope, '*Node')
+        row, curs = self.of(scope, '*Vec<*Node>'), self.of(scope, '*Vec<*Cur>')
         options = {
             'int': [f'println({name});'],
             'str': [f'println({name});', f'println({name} == "even", {name});', f'{name} = {text()};', f'{name} = {name} + "y";'],
@@ -275,13 +293,14 @@ class Program:
                       f'if {name} != null {{ {name}.tag = "z"; {name}.val += 1; }}', f'{name} = move {name}.next;', f'eat(move {name});',
                       f'defer show({name});', f'if {name} != null {{ let t = move {name}.name; {name}.name = t + "m"; }}',
                       f'if {name} != null {{ let t = move {name}.next; show(t); {name}.next = {node()}; }}', f'if {name} != null {{ free({name}.next); }}']
-                     + ([f'linked({name}, {lent});', f'adopt({name}, {lent});', f'both({name}, {lent});', f'trade({name}, {lent});'] if lent else []),
+                     + ([f'linked({name}, {lent});', f'adopt({name}, {lent});', f'both({name}, {lent});', f'trade({name}, {lent});', f'give({name}, {lent});'] if lent else []),
             '*Vec<str>': [f'{name}.push({text()});', f'{name}.push({text()});', f'if {name}.len > 0 {{ {name}.set(0, {text()}); }}',
                           f'if {name}.len > 0 {{ println({name}.get(0)); }}', f'if {name}.len > 0 {{ {name}.pop(); }}', f'{name}.clear();',
                           f'{name} = {self.value(ty, scope, 1)};'],
             '*Vec<*Node>': [f'{name}.push({node()});', f'{name}.push({node()});', f'if {name}.len > 0 {{ {name}.set(0, {node()}); }}',
                             f'if {name}.len > 0 {{ show({name}.get(0)); }}', f'if {name}.len > 0 {{ {name}.pop(); }}', f'{name}.clear();',
-                            f'if {name}.len > 0 {{ eat({name}.pop()); }}'],
+                            f'if {name}.len > 0 {{ eat({name}.pop()); }}', f'for n in {name} {{ show(n); }}']
+                           + ([f'shift({row}, {name});'] * 3 if row != name else []) + ([f'halve({curs}, {name});'] * 2 if curs else []),
             '*Box': [f'push({name}, {i});', f'println(pop({name}));', f'show({name}.node);', f'{name}.node = {node()};',
                      f'{name}.texts.push({text()});', f'{name}.words[0] = {text()};', f'{name}.words = [{text()}, "r"];', f'{name} = box({i});',
                      f'{name}.texts = new_vec<str>();', f'println({name}.words[1], {name}.texts.len);',
@@ -293,10 +312,14 @@ class Program:
             '*Cur': [f'{name}.tell();', f'{name}.tell();', f'{name}.seek({i});', f'{name}.mark();', f'{name}.aim({text()}, {lent or "null"});',
                      f'{name}.wipe();', f'{name}.reset();', f'{name}.over();', f'{name}.first = {node()};', f'{name}.at = {name}.first;',
                      f'{name}.say({text()});', f'{name}.look({text()});', f'{name}.face({lent or "null"});', f'{name}.word = "lit";', f'{name} = {self.value(ty, scope, 1)};',
-                     f'if {name}.first != null {{ {name}.first.name = {text()}; }}', f'{name}.all.push({node()});', f'{name}.alone();'],
+                     f'if {name}.first != null {{ {name}.first.name = {text()}; }}', f'{name}.all.push({node()});', f'{name}.alone();',
+                     f'refit({name}, {i});', f'show(strip({name}));'],
             '*Vec<*Cur>': [f'hang({name}, {i});', f'hang({name}, {i});', f'{name}.clear();', f'for c in {name} {{ c.tell(); }}',
                            f'if {name}.len > 0 {{ let c = {name}.get(0); c.alone(); }}', f'if {name}.len > 0 {{ {name}.get(0).mark(); }}',
-                           f'if {name}.len > 0 {{ let c = {name}.pop(); c.seek(0); c.tell(); }}'],
+                           f'if {name}.len > 0 {{ let c = {name}.pop(); c.seek(0); c.tell(); }}', f'{name}.push(marked({i}));', f'{name}.push(marked({i}));',
+                           f'patch({name}, {i});', f'graft({name});', f'sift({name}, {i});', f'show(pull({name}));',
+                           f'for c in {name} {{ refit(c, {i}); c.tell(); }}', f'for c in {name} {{ c.at = c.first; c.tell(); }}',
+                           f'if {name}.len > 0 {{ let c = {name}.pop(); c.tell(); show(c.first); }}'],
             '*Vec<*Vec<str>>': [f'{name}.push({self.value("*Vec<str>", scope, 1)});', f'if {name}.len > 0 {{ {name}.get(0).push({text()}); }}',
                                 f'{name}.clear();', f'for row in {name} {{ for cell in row {{ print(cell, ""); }} }}'],
             '*Map<str, *Node>': [f'{name}.insert({text()}, {node()});', f'{name}.remove({text()});', f'{name}.clear();',

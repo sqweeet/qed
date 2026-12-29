@@ -9,6 +9,7 @@ use super::super::value::{Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::super::walk::direct_local;
 use super::store::Holder;
 use super::take::Taker;
+use super::within::within;
 use super::{Analyzer, Res};
 
 impl Analyzer<'_> {
@@ -74,6 +75,7 @@ impl Analyzer<'_> {
         part: &Val,
     ) {
         let ties = self.held(offset, ty, part);
+        let ty = self.ctx.types.id(ty);
         let (into, place) = match arena {
             Some(slot) => {
                 let root = Root::Slot(slot);
@@ -96,7 +98,8 @@ impl Analyzer<'_> {
             let outside = |l: Loan| if l.root == Root::Holder { whole.part(offset, l.ty).outside(&l) } else { l };
             // A part without an owner is behind the plain field that got it.
             let offset = if part.is_owned() { offset } else { Some(BEYOND) };
-            into.hold(Held { offset, loan: entry.loan.map(outside), ..entry.clone() });
+            let within = within(entry, ty).filter(|_| place == Root::Holder);
+            into.hold(Held { offset, loan: entry.loan.map(outside), within, ..entry.clone() });
         }
     }
 

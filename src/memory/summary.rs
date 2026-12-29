@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::sema::ir::{CheckedProgram, TExprKind, TFunction};
 use crate::syntax::ast::Type;
 
+use super::release::{Clash, Losses, Move, Release};
 use super::state::add_drop;
 use super::types::{add_types, TyId};
-use super::value::{Clash, Held, Loan, Owns, Release, Val};
+use super::value::{Held, Loan, Owns, Val};
 use super::walk::each_expr_in;
 
 /// Released memory: the field of the object that owned it, if known, and its
@@ -22,6 +23,13 @@ pub(super) struct ParamEffect {
     pub consumes: bool,
     /// Owned contents that may be released.
     pub releases: BTreeSet<Part>,
+    /// Objects that lost a field, in the argument or in something that came out
+    /// of it.
+    pub losses: Losses,
+    /// The same for objects that plain pointers stored in it lead to.
+    pub losses_via: Losses,
+    /// Types of the values that came out of the argument and were freed.
+    pub frees: BTreeSet<TyId>,
     /// `own` fields whose whole chain of nodes may be freed, with the plain
     /// fields that surely have a new value then.
     pub drops: BTreeMap<usize, BTreeSet<usize>>,
@@ -71,6 +79,9 @@ pub(super) struct Summary {
     pub takes: BTreeSet<Loan>,
     /// Memory that must not be shared between arguments.
     pub clashes: BTreeSet<Clash>,
+    /// Parts of parameters that other parameters own now, with the borrows that
+    /// they brought along.
+    pub moves: BTreeSet<Move>,
 }
 
 impl Summary {
@@ -90,6 +101,7 @@ impl Summary {
             reads: BTreeSet::new(),
             takes: BTreeSet::new(),
             clashes: BTreeSet::new(),
+            moves: BTreeSet::new(),
         }
     }
 
@@ -103,6 +115,9 @@ impl Summary {
             mine.leaks |= theirs.leaks;
             mine.fills |= theirs.fills;
             mine.releases.extend(&theirs.releases);
+            theirs.losses.iter().for_each(|(loss, fresh)| add_drop(&mut mine.losses, *loss, fresh));
+            theirs.losses_via.iter().for_each(|(loss, fresh)| add_drop(&mut mine.losses_via, *loss, fresh));
+            mine.frees.extend(&theirs.frees);
             theirs.drops.iter().for_each(|(field, fresh)| add_drop(&mut mine.drops, *field, fresh));
             mine.splits.extend(&theirs.splits);
             mine.ends |= theirs.ends;
@@ -121,6 +136,12 @@ impl Summary {
         self.reads.extend(&other.reads);
         self.takes.extend(&other.takes);
         self.clashes.extend(&other.clashes);
+        self.moves.extend(&other.moves);
+    }
+
+    /// May something that came out of parameter `index` be back there?
+    pub fn puts_back(&self, index: usize) -> bool {
+        self.moves.iter().any(|m| m.from == index && param_of(&m.into) == Some(index))
     }
 
     /// The places where memory of parameter `param` may be released.
@@ -154,7 +175,7 @@ impl Summary {
         for (into, entry) in &exit.kept {
             let same = |(at, held): &(usize, Held)| {
                 at == into
-                    && (held.offset, held.ty, held.loan) == (entry.offset, entry.ty, entry.loan)
+                    && (held.offset, held.ty, held.loan, held.within) == (entry.offset, entry.ty, entry.loan, entry.within)
                     && held.dead.is_some() == entry.dead.is_some()
             };
             if !mine.kept.iter().any(same) {

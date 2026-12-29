@@ -45,7 +45,8 @@ impl Ending for ChainGone<'_> {
     }
 
     fn entry(&self, place: Root, held: &Held) -> Fate {
-        let Some(loan) = held.loan.filter(|_| held.is_own() && place == self.root) else { return Fate::Keep };
+        let concerned = held.is_own() && held.within.is_none() && place == self.root;
+        let Some(loan) = held.loan.filter(|_| concerned) else { return Fate::Keep };
         let inside = matches!(loan.reach, Reach::Inside | Reach::Cells) && loan.field == Some(self.field);
         // Pointers inside the chain are freed with it, and an object behind a
         // plain pointer is most likely one of its nodes.
@@ -93,6 +94,7 @@ impl Analyzer<'_> {
             let known = replaced.chain(fresh.iter().copied()).collect();
             add_drop(&mut self.state.dropped, (param, field), &known);
         }
+        self.lose_chain((root, field), fresh, cause, span);
         let dead = Rc::new(Dead { owner: self.root_name(root), cause, span });
         self.end_loans(&ChainGone { root, field, nodes, fresh }, &dead, Except::default());
     }
