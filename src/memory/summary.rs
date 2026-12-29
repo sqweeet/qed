@@ -25,6 +25,8 @@ pub(super) struct ParamEffect {
     /// `own` fields whose whole chain of nodes may be freed, with the plain
     /// fields that surely have a new value then.
     pub drops: BTreeMap<usize, BTreeSet<usize>>,
+    /// A consumed argument may be freed with its whole chain of nodes.
+    pub ends: bool,
     /// `own` fields that may lose some nodes of their chain to another owner.
     pub splits: BTreeSet<usize>,
     /// The same for objects reached through plain pointers stored in it. The
@@ -103,6 +105,7 @@ impl Summary {
             mine.releases.extend(&theirs.releases);
             theirs.drops.iter().for_each(|(field, fresh)| add_drop(&mut mine.drops, *field, fresh));
             mine.splits.extend(&theirs.splits);
+            mine.ends |= theirs.ends;
             mine.releases_via.extend(&theirs.releases_via);
             add_types(&mut mine.changes, &theirs.changes);
         }

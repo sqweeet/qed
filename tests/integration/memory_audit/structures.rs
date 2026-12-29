@@ -195,6 +195,7 @@ fn main() { let l = new List { head: null }; push(l); }"),
 #[test]
 fn pointers_into_a_freed_chain_end() {
     let queue = r#"
+import std/vec { Vec, new_vec };
 struct Item { own name: str; own next: *Item; peer: *Item; }
 struct Queue { own head: *Item; tail: *Item; }
 fn item(n: int) -> *Item { return new Item { name: f"i{n}", next: null, peer: null }; }
@@ -214,6 +215,9 @@ impl Queue {
     fn eat(self) { let all = move self.head; if all != null { println(all.name); } }
     fn clear(self) { if self.head == null { return; } self.head = null; self.tail = null; }
 }
+fn consume(own i: *Item) { if i != null { println(i.name); } }
+fn pass(own i: *Item) { consume(move i); }
+fn keep(v: *Vec<*Item>, own i: *Item) { v.push(i); }
 fn queue(n: int) -> *Queue { let q = new Queue { head: null, tail: null }; for i in 0..n { q.put(i); } return q; }
 "#;
     let dangling = ["points to freed memory"];
@@ -225,6 +229,7 @@ fn queue(n: int) -> *Queue { let q = new Queue { head: null, tail: null }; for i
         ("head_moved_and_freed", "let all = move q.head; free(all);"),
         ("in_a_method", "q.forget();"),
         ("moved_in_a_method", "q.eat();"),
+        ("given_to_a_function", "pass(move q.head);"),
     ] {
         let source = format!("{queue}fn main() {{ let q = queue(3); {body} println(q.tail.name); }}");
         rejected(name, &source, "E0406", &dangling);
@@ -246,5 +251,10 @@ fn queue(n: int) -> *Queue { let q = new Queue { head: null, tail: null }; for i
         "chain_moves_back",
         &format!("{queue}fn main() {{ let q = queue(3); let all = move q.head; q.head = all; println(q.tail.name); q.head = move q.head.next; println(q.tail.name); }}"),
         "i2\ni2\n",
+    );
+    runs(
+        "chain_lives_on_elsewhere",
+        &format!("{queue}fn main() {{ let v = new_vec<*Item>(); let q = queue(3); keep(v, move q.head); println(q.tail.name, v.len); }}"),
+        "i2 1\n",
     );
 }

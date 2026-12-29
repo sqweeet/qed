@@ -22,6 +22,12 @@ use super::Analyzer;
 /// Stands for every field of the root.
 const ANY_FIELD: usize = usize::MAX;
 
+/// `Val::taken` of an argument that the function owns. Only the caller knows
+/// which field held it.
+pub(super) fn whole_param(index: usize) -> Field {
+    (Root::Param(index), ANY_FIELD)
+}
+
 /// Every node that `field` of the root's object owned is freed.
 struct ChainGone<'f> {
     root: Root,
@@ -123,15 +129,31 @@ impl Analyzer<'_> {
     /// The slot frees its value. If that was the whole chain of some field, the
     /// pointers in the old owner end too.
     pub(super) fn taken_gone(&mut self, slot: usize, cause: Cause, span: Span) {
-        let Some(field) = self.state.slot(slot).taken else { return };
-        // The mark is stale if the field has got another value by now.
-        if self.state.slot(slot).is_owned() && self.state.empty.contains(&field) {
-            self.chain_gone(field, &BTreeSet::new(), cause, span);
+        let val = self.state.slot(slot);
+        if val.is_owned() {
+            self.origin_gone(val.taken, cause, span);
+        }
+    }
+
+    /// The value that was taken out of `origin` is freed.
+    fn origin_gone(&mut self, origin: Option<Field>, cause: Cause, span: Span) {
+        match origin {
+            Some((Root::Param(index), ANY_FIELD)) => self.summary.params[index].ends = true,
+            // The mark is stale if the field has got another value by now.
+            Some(field) if self.state.empty.contains(&field) => {
+                self.chain_gone(field, &BTreeSet::new(), cause, span);
+            }
+            _ => {}
         }
     }
 
     /// What a call does to the fields of its arguments.
     pub(super) fn call_fields(&mut self, summary: &Summary, args: &[Rc<Val>], span: Span) {
+        for (effect, val) in summary.params.iter().zip(args) {
+            if effect.ends && val.is_owned() {
+                self.origin_gone(val.taken, Cause::Changed, span);
+            }
+        }
         let changes = |s: &Summary| s.params.iter().any(|p| !p.releases.is_empty() || !p.releases_via.is_empty());
         if changes(summary) {
             self.state.empty.clear();
