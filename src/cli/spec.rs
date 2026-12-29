@@ -63,7 +63,7 @@ import std.fmt as fmt;                  // number(float)->str (shortest text tha
 // No import needed: Option, Result, Vec, new_vec, Map, new_map, Set, new_set, StrBuf, new_strbuf. Some(x), None, Ok(x), Err(e) are short for Option.Some(x) ...
 import std/option { Option };           // enum Option<T> { None, Some(T) }: is_some(), is_none(), get_or(fallback) (reads), unwrap_or(own fallback) (takes the payload)
 import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }: is_ok(), is_err(), get_or(fallback), unwrap_or(own fallback)
-import std/map { Map, new_map };        // hash map in insertion order, keys int/u8/bool/str/plain enum: new_map<K,V>(), map_with_capacity<K,V>(n), len, insert(own k, own v)->bool (true if new), get(k)->Option<V>, get_or(k, fallback), at(k) (borrowed, k must exist), contains(k), remove(k)->bool, is_empty(), clear()
+import std/map { Map, new_map };        // hash map in insertion order, keys int/u8/bool/str/plain enum: new_map<K,V>(), map_with_capacity<K,V>(n), len, insert(own k, own v)->bool (true if new), get(k)->Option<V>, get_or(k, fallback), at(k) (borrowed, k must exist), contains(k), remove(k)->bool, take(k)->Option<V> (removes the entry, gives its value away), is_empty(), clear()
 // for (let i = m.first(); i >= 0; i = m.next(i)) { m.key_at(i); m.value_at(i); m.set_at(i, own v); }  m.find(k)->int position or -1, m.entry(k, own v)->int position, added if missing, m.remove_at(i)
 // map.add<K>(m, k, delta) counts into Map<K,int>; map.keys<K,V>(m), map.values<K,V>(m) -> *Vec of copies. get and get_or copy numbers, plain structs and str; *T, T[] and enums holding them or str are borrowed until the map changes, and map.values is E0406 for them
 import std/set { Set, new_set };        // hash set in insertion order: new_set<T>(), set_with_capacity<T>(n), len, insert(own k)->bool, contains(k), remove(k)->bool, is_empty(), clear(), first()/next(i)/item_at(i)/remove_at(i) as in Map, set.items<T>(s)->*Vec<T>
@@ -71,7 +71,7 @@ import std/math { clamp_i, PI };        // selective direct imports (functions, 
 // std/math: libm sqrt cbrt hypot pow exp log log2 log10 sin cos tan asin acos atan atan2 sinh cosh tanh floor ceil trunc round fmod fabs; min_f max_f clamp_f sign_f lerp is_nan is_inf is_finite radians degrees;
 // ints: abs_i min_i max_i clamp_i sign_i floor_div floor_mod sqrt_i gcd lcm pow_i(base, exp) (stops on overflow); PI TAU E SQRT2 MAX_INT MIN_INT MAX_FLOAT
 import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), with_capacity<T>(n), from_slice<T>(T[]) (copies strings), extend_slice<T>(v,T[])
-// m[key] on a Map is m.at(key) (the key must exist), m[key] = v inserts or replaces, m[key] += 1
+// m[key] on a Map is m.at(key) (the key must exist), m[key] = v inserts or replaces, m[key] += 1, m[key].field = x (in place)
 // v[i], v[i] = x, v[i].field = x (in place, also for value structs) are bounds-checked get/set
 // v.push(own x), v.get(i)/set(i, own x)/remove(i)/swap_remove(i)/swap(i,j) [require 0<=i<len], v.insert(i, own x) [requires 0<=i<=len], v.pop()/first()/last() [require len>0]
 // v.extend(own *Vec<T>), v.reverse(), v.reserve(extra), v.truncate(n), v.is_empty(), v.clear(); vec.index_of<T>(v,x)->int (-1 if absent), vec.contains<T>(v,x)->bool

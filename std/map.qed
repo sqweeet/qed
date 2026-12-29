@@ -68,6 +68,10 @@ fn clone_str_val(s: str) -> str {
     return buf as str;
 }
 
+fn take_value<T>(own x: T) -> T {
+    return x;
+}
+
 fn release_value<T>(own x: T) {
 }
 
@@ -232,9 +236,14 @@ impl<K, V> Map<K, V> {
 
     // The value under a key that must be there. It stays in the map: borrowed.
     fn at(self, key: K) -> V {
+        return self.vals[self.position(key)];
+    }
+
+    // Like find, for a key that must be there. `m[key].x = 5` goes through it.
+    fn position(self, key: K) -> int {
         let i = self.find(key);
         assert(i >= 0, "Map.at: no such key");
-        return self.vals[i];
+        return i;
     }
 
     // The value, or None. Text is copied. A *T, a T[] and an enum that holds
@@ -318,13 +327,29 @@ impl<K, V> Map<K, V> {
         return true;
     }
 
+    // Removes the entry and gives its value away.
+    fn take(self, key: K) -> Option<V> {
+        let i = self.find(key);
+        if i < 0 {
+            return Option.None;
+        }
+        let value = take_value<V>(self.vals[i]);
+        self.forget_entry(i);
+        return Option.Some(value);
+    }
+
     // Removes the entry at a position from find, first or next. A loop can go
     // on with next(i).
     fn remove_at(self, i: int) {
         self.check_position(i);
+        release_value<V>(self.vals[i]);
+        self.forget_entry(i);
+    }
+
+    // Removes an entry whose value is gone.
+    fn forget_entry(self, i: int) {
         self.forget_place(__qed_hash(self.keys[i]), i + 1);
         release_value<K>(self.keys[i]);
-        release_value<V>(self.vals[i]);
         self.states[i] = 0 as u8;
         self.len -= 1;
         if self.len == 0 {

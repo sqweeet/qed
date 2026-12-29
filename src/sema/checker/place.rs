@@ -10,13 +10,14 @@ use crate::sema::effects::has_effects;
 use crate::sema::ir::*;
 use crate::syntax::ast::{AssignOp, Type};
 
-use super::index::unchecked_index;
+use super::index::{is_check, is_lookup, unchecked_index};
 use super::FnChecker;
 
 impl FnChecker<'_> {
     /// Moves the indices inside a target path to `setup` when they have
     /// effects, or when code that runs later could change what they read.
     pub(super) fn settle_indices(&mut self, mut place: TExpr, later: bool, setup: &mut Vec<TStmt>) -> TExpr {
+        let is_element = self.is_element(&place);
         match &mut place.kind {
             TExprKind::FieldLoad { base, .. }
             | TExprKind::SlicePtr { slice: base }
@@ -25,10 +26,16 @@ impl FnChecker<'_> {
             }
             TExprKind::IndexLoad { base, index, .. } => {
                 // A vector checks its bounds when the element is reached.
-                let index = unchecked_index(index);
-                let index_runs = has_effects(index);
+                let at = unchecked_index(index);
+                let index_runs = has_effects(at);
                 **base = self.settle_indices(take(base), later || index_runs, setup);
-                *index = self.settle_index(take(index), later, setup);
+                *at = self.settle_index(take(at), later, setup);
+                check_same(index, base);
+            }
+            TExprKind::Call { args, .. } if is_element => {
+                let index_runs = has_effects(&args[1]);
+                args[0] = self.settle_indices(take(&mut args[0]), later || index_runs, setup);
+                args[1] = self.settle_index(take(&mut args[1]), later, setup);
             }
             _ => {}
         }
@@ -53,11 +60,18 @@ impl FnChecker<'_> {
 
     fn save_calls(&mut self, mut place: TExpr, setup: &mut Vec<TStmt>) -> TExpr {
         let runs = has_effects(&place);
+        if let TExprKind::IndexLoad { base, index, .. } = &mut place.kind {
+            **base = self.save_calls(take(base), setup);
+            check_same(index, base);
+            if is_lookup(index) {
+                **index = self.save(take(index), setup);
+            }
+            return place;
+        }
         match &mut place.kind {
             TExprKind::FieldLoad { base, .. }
             | TExprKind::SlicePtr { slice: base }
-            | TExprKind::Cast { expr: base, .. }
-            | TExprKind::IndexLoad { base, .. } => {
+            | TExprKind::Cast { expr: base, .. } => {
                 **base = self.save_calls(take(base), setup);
                 place
             }
@@ -102,6 +116,16 @@ impl FnChecker<'_> {
         let slot = self.alloc_anon_slot("__assign", ty.clone());
         setup.push(TStmt::StoreLocal { slot, value, span });
         TExpr { kind: TExprKind::LoadLocal(slot), ty, span }
+    }
+}
+
+/// The check of an index looks at the container that `base` is the buffer of.
+fn check_same(index: &mut TExpr, base: &TExpr) {
+    if !is_check(index) {
+        return;
+    }
+    if let (TExprKind::Call { args, .. }, TExprKind::FieldLoad { base: container, .. }) = (&mut index.kind, &base.kind) {
+        args[0] = TExpr::clone(container);
     }
 }
 

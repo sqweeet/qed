@@ -1,7 +1,8 @@
 //! `m[key]` and `for key, value in m` on a `std.map.Map`.
 //!
 //! `m[key]` is `m.at(key)`, which stops the program when the key is missing,
-//! and `m[key] = value` is `m.insert(key, value)`. A loop goes over the
+//! and `m[key] = value` is `m.insert(key, value)`. `m[key].x = 5` changes a
+//! struct in the buffer of the values, see `index.rs`. A loop goes over the
 //! positions of the entries, like one written with `first` and `next`.
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::effects::has_effects;
@@ -15,13 +16,19 @@ use super::FnChecker;
 const MAP: &str = "map of the loop";
 const AT: &str = "position of the loop";
 
+/// Where a `Map` keeps its values, and the types of both.
+pub(super) struct MapLayout {
+    pub values: usize,
+    pub key: Type,
+    pub value: Type,
+}
+
 impl FnChecker<'_> {
-    /// The types of the keys and the values.
-    pub(super) fn map_layout(&self, ty: &Type) -> Option<(Type, Type)> {
+    pub(super) fn map_layout(&self, ty: &Type) -> Option<MapLayout> {
         let Type::Pointer(object) = ty else { return None };
         let Type::Struct(Some(module), name) = object.as_ref() else { return None };
         let layout = self.struct_layouts.get(&format!("{module}::{name}"))?;
-        layout.map_drop.clone().map(|(.., key, value)| (key, value))
+        layout.map_drop.clone().map(|(_, values, .., key, value)| MapLayout { values, key, value })
     }
 
     pub(super) fn check_map_key(&mut self, key: &Expr, expected: &Type) -> Result<TExpr, CompileError> {

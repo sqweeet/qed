@@ -30,8 +30,8 @@ impl FnChecker<'_> {
 
     pub(super) fn check_index(&mut self, base: &Expr, index: &Expr, span: Span) -> Result<TExpr, CompileError> {
         let place = self.check_expr(base)?;
-        if let Some((key, _)) = self.map_layout(&place.ty) {
-            let key = self.check_map_key(index, &key)?;
+        if let Some(map) = self.map_layout(&place.ty) {
+            let key = self.check_map_key(index, &map.key)?;
             return self.container_call("at", vec![place, key], span);
         }
         let index = self.check_index_value(index)?;
@@ -53,9 +53,9 @@ impl FnChecker<'_> {
         span: Span,
     ) -> Result<TStmt, CompileError> {
         let place = self.check_expr(base)?;
-        if let Some((key, value_ty)) = self.map_layout(&place.ty) {
-            let key = self.check_map_key(index, &key)?;
-            return self.check_map_assign(place, key, (op, value), &value_ty, span);
+        if let Some(map) = self.map_layout(&place.ty) {
+            let key = self.check_map_key(index, &map.key)?;
+            return self.check_map_assign(place, key, (op, value), &map.value, span);
         }
         let index = self.check_index_value(index)?;
         let vec = self.vec_layout(&place.ty);
@@ -138,39 +138,74 @@ impl FnChecker<'_> {
             return Ok(true);
         }
         let span = object.span;
-        let args = match &mut object.kind {
+        let (method, args) = match &mut object.kind {
             TExprKind::LoadLocal(_) | TExprKind::IndexLoad { .. } => return Ok(true),
             TExprKind::FieldLoad { base, .. } => return self.reach_in_place(base),
-            TExprKind::Call { callee_key, args, .. } if callee_key.ends_with("__get") => args,
+            TExprKind::Call { callee_key, args, .. } => (callee_key.rsplit("__").next(), args),
             _ => return Ok(false),
         };
-        let Some(vec) = self.vec_layout(&args[0].ty) else { return Ok(false) };
-        if has_effects(&args[0]) {
+        let Some(container) = args.first().map(|a| &a.ty) else { return Ok(false) };
+        let (data, elem, check) = match (method, self.vec_layout(container), self.map_layout(container)) {
+            (Some("get"), Some(vec), _) => (vec.data, vec.elem, "check_index"),
+            (Some("at"), _, Some(map)) => (map.values, map.value, "position"),
+            _ => return Ok(false),
+        };
+        if !self.is_repeatable(&args[0]) {
             return Err(self
-                .err("E0301", span, "an element of a vector that a call returns cannot be used in place")
-                .with_hint("give the vector a name first: `let items = ...;`"));
+                .err("E0301", span, "an element of a container that a call returns cannot be used in place")
+                .with_hint("give the container a name first: `let items = ...;`"));
         }
         let args = std::mem::take(args);
-        let data = Type::Pointer(Box::new(vec.elem.clone()));
+        let ty = Type::Pointer(Box::new(elem.clone()));
         let base = TExpr {
-            kind: TExprKind::FieldLoad { base: Box::new(args[0].clone()), offset: vec.data, field_ty: data.clone() },
-            ty: data,
+            kind: TExprKind::FieldLoad { base: Box::new(args[0].clone()), offset: data, field_ty: ty.clone() },
+            ty,
             span,
         };
-        let index = self.container_call("check_index", args, span)?;
-        *object = load(base, index, vec.elem, false, span);
+        let index = self.container_call(check, args, span)?;
+        *object = load(base, index, elem, false, span);
         Ok(true)
+    }
+
+    /// The place names its container twice, for the check and for the buffer.
+    /// Finding it may take a lookup in another container, but no other call.
+    fn is_repeatable(&self, e: &TExpr) -> bool {
+        match &e.kind {
+            TExprKind::FieldLoad { base, .. } => self.is_repeatable(base),
+            TExprKind::Call { args, .. } if self.is_element(e) => args.iter().all(|arg| self.is_repeatable(arg)),
+            _ => !has_effects(e),
+        }
+    }
+
+    /// `v[i]` of a `Vec` or `m[key]` of a `Map` that is only read.
+    pub(super) fn is_element(&self, e: &TExpr) -> bool {
+        let TExprKind::Call { callee_key, args, .. } = &e.kind else { return false };
+        let Some(container) = args.first().map(|a| &a.ty) else { return false };
+        match callee_key.rsplit("__").next() {
+            Some("get") => self.vec_layout(container).is_some(),
+            Some("at") => self.map_layout(container).is_some(),
+            _ => false,
+        }
     }
 }
 
-/// The index of an element inside the buffer of a `Vec`, before its check.
+/// The index of an element inside the buffer of a `Vec`, before its check, or
+/// the key of a `Map`, before it is looked up.
 pub(super) fn unchecked_index(index: &mut TExpr) -> &mut TExpr {
-    let is_check = matches!(&index.kind, TExprKind::Call { callee_key, .. } if callee_key.ends_with("__check_index"));
-    if !is_check {
+    if !is_check(index) {
         return index;
     }
     let TExprKind::Call { args, .. } = &mut index.kind else { unreachable!("checked above") };
     &mut args[1]
+}
+
+pub(super) fn is_check(index: &TExpr) -> bool {
+    is_lookup(index) || matches!(&index.kind, TExprKind::Call { callee_key, .. } if callee_key.ends_with("__check_index"))
+}
+
+/// True if the index is the position of a key, which takes a search.
+pub(super) fn is_lookup(index: &TExpr) -> bool {
+    matches!(&index.kind, TExprKind::Call { callee_key, .. } if callee_key.ends_with("__position"))
 }
 
 fn load(base: TExpr, index: TExpr, elem_ty: Type, is_slice: bool, span: Span) -> TExpr {

@@ -5348,6 +5348,8 @@ mod ranges;
 mod function_values;
 #[path = "integration/type_calls.rs"]
 mod type_calls;
+#[path = "integration/map_index.rs"]
+mod map_index;
 #[path = "integration/match_patterns.rs"]
 mod match_patterns;
 #[path = "integration/enum_fields.rs"]
