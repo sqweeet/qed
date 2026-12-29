@@ -367,3 +367,17 @@ fn main(){ f(new_mutex(new P { n: 1})); }"#,
     verify("fn main() { let m = new_mutex(1); let g = m.lock(); g.value = 4; prove(g.value == 4); }", VerifyMode::Strict).unwrap();
     rejects("E0402", &["fn main() { let c: *Channel<int> = new_channel(0); }"]);
 }
+
+/// The arrow in `start<(View, fn(int) -> int)>` is no closing bracket. The call
+/// was not recognized, and nothing was checked.
+#[test]
+fn function_types_in_type_arguments_hide_no_call() {
+    let id = "fn id(n: int) -> int { return n; }\n";
+    let main = "fn main() { let b = new Big { name: \"a\", n: 1 };";
+    let start = format!("{id}fn f(t: (View, fn(int) -> int)) {{ t.0.of.n = 1; }}\n{main} let t = start(f, (View {{ of: b }}, id)); b.n = 2; t.join(); }}");
+    let send = format!("{id}{main} let c: *Channel<(View, fn(int) -> int)> = new_channel(1); c.send((View {{ of: b }}, id)); b.n = 2; }}");
+    let guard = format!("{id}{main} let m = new_mutex((View {{ of: b }}, id)); b.n = 2; println(m.lock().value.1(3)); }}");
+    rejects("E0420", &[&start, &send, &guard]);
+    let shared = format!("{id}fn f(t: (*Big, fn(int) -> int), i: int) {{ t.0.n = i; }}\n{main} parallel_for(9, (b, id), f); }}");
+    rejects("E0422", &[&shared]);
+}

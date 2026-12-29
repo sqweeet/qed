@@ -113,7 +113,8 @@ fn error(func: &TFunction, code: &'static str, span: Span, message: String, hint
 fn plain_name(shown: &str) -> String {
     let mut depth = 0;
     let mut out = String::new();
-    for c in shown.chars() {
+    // The arrow of a function type closes nothing.
+    for c in shown.replace("->", "").chars() {
         match c {
             '<' => depth += 1,
             '>' => depth -= 1,

@@ -25,6 +25,11 @@ pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
             "start" | "Channel.send" => sendable(threads, entry, arg(1), "")?,
             "new_mutex" => sendable(threads, entry, arg(0), "")?,
             "parallel_map" => sendable(threads, entry, &result(), "the result of the loop, ")?,
+            // Every call has to be recognized, or its checks would be missing.
+            name if !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') || name.is_empty() => {
+                let message = format!("'{name}' of 'std.thread' cannot be checked");
+                return Err(error(entry.func, "E0420", entry.span, message, "use simpler type arguments"));
+            }
             _ => {}
         }
     }
