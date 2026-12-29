@@ -190,12 +190,20 @@ impl FnChecker<'_> {
             count += 1;
         });
         let addressed = self.passes_address(e);
+        let mut setups = Vec::with_capacity(last + 1);
+        operands_mut(e, &mut |operand| {
+            if setups.len() <= last {
+                let mut setup = Vec::new();
+                self.lift_expr(operand, &mut setup);
+                setups.push(setup);
+            }
+        });
         let mut at = 0;
         operands_mut(e, &mut |operand| {
             if at <= last {
-                self.lift_expr(operand, out);
+                out.append(&mut setups[at]);
             }
-            if at < last {
+            if at < last && !self.stays(operand, &mut setups[at + 1..]) {
                 if at == 0 && addressed {
                     self.save_place(operand, out);
                 } else {

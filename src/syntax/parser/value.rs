@@ -110,7 +110,7 @@ impl Parser<'_> {
             let span = self.peek().span;
             let nested = matches!(self.peek_kind(), TokenKind::If | TokenKind::Match);
             if nested && !self.ends_block() || self.starts_statement() {
-                stmts.push(self.parse_stmt()?);
+                self.parse_stmts_into(&mut stmts)?;
                 continue;
             }
             match self.nested(|p| p.parse_assign_or_expr_stmt(false))? {

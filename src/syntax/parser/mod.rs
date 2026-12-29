@@ -2,6 +2,7 @@ mod expr;
 mod format;
 mod loops;
 mod stmt;
+mod tuple;
 mod value;
 
 use crate::diagnostics::{CompileError, Span};
@@ -581,9 +582,7 @@ impl<'a> Parser<'a> {
             return Ok(Type::Fn { params, ret: Box::new(ret) });
         } else if self.eat(&TokenKind::LParen) {
             // `(fn(int) -> int)[]`: the brackets belong to the whole type.
-            let inner = self.parse_type()?;
-            self.expect_kind(&TokenKind::RParen, "E0207", "expected ')' after the type")?;
-            inner
+            self.parse_paren_type()?
         } else {
             let name = self.expect_ident(
                 "E0207",

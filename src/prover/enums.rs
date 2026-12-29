@@ -27,6 +27,15 @@ impl<'a> Enums<'a> {
         matches!(ty, Type::Enum(key, _) if self.open.contains(key.as_str()))
     }
 
+    /// The number of the first variant, if the type is a plain enum.
+    pub(super) fn first(&self, key: &str) -> Option<i64> {
+        self.tags.get(key)?.first().copied()
+    }
+
+    pub(super) fn contains(&self, key: &str, value: i64) -> bool {
+        self.tags.get(key).is_none_or(|tags| tags.contains(&value))
+    }
+
     /// The value is one of the variants. `None` if the type is no plain enum.
     pub(super) fn is_variant(&self, ty: &Type, value: Option<&LinExpr>) -> Option<Form> {
         let Type::Enum(key, _) = ty else { return None };

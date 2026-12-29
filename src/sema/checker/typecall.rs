@@ -81,6 +81,7 @@ pub(super) fn call(sig: &FuncSig, args: Vec<TExpr>, span: Span) -> TExpr {
             callee_key: sig.key.clone(),
             args,
             ret_is_i32: sig.ret_is_i32,
+            by_index: false,
             runtime_requires: Vec::new(),
         },
         ty: sig.return_type.clone(),

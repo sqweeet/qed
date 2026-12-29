@@ -6,9 +6,9 @@ QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems langua
 - `qedc --version` / `qedc -V` — Print the compiler version.
 - `qedc new <name> [--lib]` / `qedc init [--lib]` — Scaffold a new QED application or library with `qed.toml` and `src/main.qed` (or `src/lib.qed`).
 - `qedc verify [file.qed] [--strict] [--json]` — Type-check & formally verify contracts/proofs/bounds.
-- `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--backend c|asm] [-g] [--json]`
-- `qedc run [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json] [-- <program args...>]`
-- `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--filter <text>] [--json]` — Run all `test "..."` blocks. A failed or crashed test prints `[FAIL] name (file:line)`, the others still run, exit code 1.
+- `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json]`
+- `qedc run [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json] [-- <program args...>]`
+- `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--filter <text>] [--json]` — Run all `test "..."` blocks. A failed or crashed test prints `[FAIL] name (file:line)`, the others still run, exit code 1.
 - `qedc asm [file.qed] [--target <t>] [--strict] [--safe] [--no-opt]` — Print generated native assembly.
 - `qedc runtime` — Print the C file that assembly from `qedc asm` links with.
 - `qedc spec` — Print this specification.
@@ -72,7 +72,7 @@ import std/math { clamp_i, PI };        // selective direct imports (functions, 
 // ints: abs_i min_i max_i clamp_i sign_i floor_div floor_mod sqrt_i gcd lcm pow_i(base, exp) (stops on overflow); PI TAU E SQRT2 MAX_INT MIN_INT MAX_FLOAT
 import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), with_capacity<T>(n), from_slice<T>(T[]) (copies strings), extend_slice<T>(v,T[])
 // m[key] on a Map is m.at(key) (the key must exist), m[key] = v inserts or replaces, m[key] += 1, m[key].field = x (in place)
-// v[i], v[i] = x, v[i].field = x (in place, also for value structs) are bounds-checked get/set
+// v[i], v[i] = x, v[i].field = x (in place, also for value structs) are bounds-checked get/set; like slices, v[i] and text[i] get a runtime check if the index is not proven, while v.get(i) has a `requires`
 // v.push(own x), v.get(i)/set(i, own x)/remove(i)/swap_remove(i)/swap(i,j) [require 0<=i<len], v.insert(i, own x) [requires 0<=i<=len], v.pop()/first()/last() [require len>0]
 // v.extend(own *Vec<T>), v.reverse(), v.reserve(extra), v.truncate(n), v.is_empty(), v.clear(); vec.index_of<T>(v,x)->int (-1 if absent), vec.contains<T>(v,x)->bool
 import url;                             // encode(s)->str (%HH UTF-8 component), decode(s)->Result<str,DecodeError>, param(base,name,value)->str
@@ -155,6 +155,7 @@ let node = move list.head;     // takes the value of an `own` field and leaves n
 ### Loops, Strings, Methods & Generics
 - **Range, slice, Vec, Map and string loops (auto-proven bounds!):** `for i in 0..arr.len { ... }`, `for i in 1..=n` (inclusive), `for i in 0..n step 2`, `for i in n - 1..=0 step -1` (down), `for i, x in arr` (index and element), `for k, v in map` / `for k in map`, `for x in arr { ... }`, `for x in vec { ... }` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8" { ... }` (bytes `u8` up to the first NUL) automatically synthesize `invariant` facts. Sources are evaluated once, lengths once, and mutating/moving/freeing a live `Vec` source (including aliases or mutating calls) is rejected (`E0410`).
 - **Loops and patterns:** `loop { ... }` runs until `break`/`return`; `outer: for ...` with `break outer;` / `continue outer;`; `if let Some(v) = x { ... } else { ... }` (also as a value) and `while let Some(v) = next() { ... }`; `let Some(v) = x else { return; };` (the `else` block must leave).
+- **Tuples:** type `(int, str)`, value `(1, "a")`, members `t.0`, two to eight of them (`E0232`); `(x)` is just `x`. `fn f() -> (int, str)`, `let (n, (s, _)) = f();`, `(a, b) = (b, a);`, `for (k, v) in pairs`, nested patterns in `match`: `(0, _) => ...`, `Some((s, 1)) => ...`, `match (a, b) { ... }`. Equality, printing, `clone()`, generic arguments and `Map` keys work, `<` does not. A tuple owns its members like `own` fields: `(node, 1)` moves `node`; `let (a, b) = t;` borrows from `t`, `let (a, b) = move t;` takes them. Contracts: `ensures result.0 >= result.1`.
 - **Equality:** `==` compares `str`, structs, enums and slices by content (`found == None`, `None == found`, `list == [1, 2]`), pointers by address; a method `fn equals(self, other: T) -> bool` replaces it.
 - **Copies:** `x.clone()` copies a value with everything it owns (str, slices, `own` pointers, lists, trees, Vec, Map, enum payloads); plain pointers and plain `str` fields stay shared; a method `fn clone(self) -> T` replaces it; `own p: *int` to a raw buffer cannot be cloned (`E0317`).
 - **Text blocks:** `"""` ... `"""` and `f"""` ... `"""` hold several lines; the line breaks next to the quotes and the common indentation are dropped, a single `"` needs no backslash.
@@ -192,7 +193,7 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 - `s.len` of a string is a stable value `>= 0` until bytes may be written through a `*u8`. `place = value` checks the bounds of the slice that `place` names after `value` has run. A slice or string whose field may be replaced by its own index or by a later argument (`p.buf[p.grow()]`) has no known length: call first, index after.
 - Struct field facts are tracked per object identity across aliases, value copies and `defer`: constructors establish field values (`new_vec` gives `len == 0`), verified body summaries propagate `Vec` `push` (`old_len+1`), `pop` (`old_len-1`), `clear` (`0`), and `set`/`get` (unchanged), while unknown calls, loop exits, and conflicting branch joins invalidate facts. Call arguments with runtime preconditions are evaluated once and checked against saved values.
 - `Vec<T>` owns exactly its live `0..len` elements: `get` borrows (mutating/clearing/moving while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, `clear`/drop destroy only live elements, and borrowed string literals inserted into owning positions are copied (`own data: *T` by itself only owns the buffer).
-- Hybrid mode (default): disproven obligations fail with a counterexample; unprovable ones get fast runtime checks. `--strict` requires 100% static proofs.
+- Hybrid mode (default): a check that fails for some input is an error with a counterexample. The compiler has run the function on these values, so the failure is real. What it can neither prove nor refute gets a fast runtime check. `--keep-checks` also keeps the checks of proven facts, to test the prover itself. `--strict` requires 100% static proofs.
 
 ## 5. Optimizer & Release Hardening (`--safe`)
 - `build`, `run` and `test` emit C by default and compile it with the system compiler at `-O3` (`clang`, `cc` or MinGW `gcc`). `--no-opt` skips the QED passes and uses `-O0`. `-g` adds debug data with QED lines and variable names.

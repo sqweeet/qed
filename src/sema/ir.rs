@@ -416,6 +416,8 @@ pub enum TExprKind {
         callee_key: String,
         args: Vec<TExpr>,
         ret_is_i32: bool,
+        /// `v[i]` of a `Vec` or a text, not a call that the program spells out.
+        by_index: bool,
         runtime_requires: Vec<(TExpr, String)>,
     },
     BuiltinPrint {

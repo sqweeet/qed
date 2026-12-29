@@ -4,7 +4,7 @@
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::collect::is_memory;
 use crate::sema::ir::{TExpr, TExprKind};
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{Type, TUPLE};
 
 use super::super::value::{Cause, Dead, Gone, Loan, Reach, Root, Val};
 use super::super::walk::direct_local;
@@ -50,7 +50,9 @@ impl Analyzer<'_> {
                 if is_memory(&base.ty) {
                     return Some(field.clone());
                 }
-                Some(format!("{}.{}", self.place_name(base)?, field))
+                // The members of a tuple are the fields `_0`, `_1`...
+                let member = field.strip_prefix('_').filter(|_| layout.display_name.contains(TUPLE));
+                Some(format!("{}.{}", self.place_name(base)?, member.unwrap_or(field)))
             }
             TExprKind::IndexLoad { base, .. } => Some(format!("{}[..]", self.place_name(base)?)),
             _ => None,
