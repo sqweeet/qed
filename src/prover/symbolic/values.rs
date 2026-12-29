@@ -17,6 +17,13 @@ const PARAM_DEPTH: usize = 2;
 /// two steps lead to thousands.
 const PARAM_OBJECTS: usize = 200;
 
+/// How a counterexample calls a field. The parts of a tuple are `_0`, `_1`
+/// inside of the compiler and `t.0`, `t.1` in the language.
+pub(in crate::prover) fn part_name(owner: &str, field: &str) -> String {
+    let part = field.strip_prefix('_').filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
+    format!("{owner}.{}", part.unwrap_or(field))
+}
+
 impl FnVerifier<'_> {
     pub(super) fn symbol(&mut self, name: String, range: (i128, i128), origin: Origin) -> LinExpr {
         LinExpr::var(self.solver.add_symbol(Symbol { name, range, origin }))
@@ -96,7 +103,7 @@ impl FnVerifier<'_> {
     fn parameter_fields(&mut self, state: &mut SymState, name: &str, obj: usize, depth: usize) {
         let ty = self.objects[obj].ty;
         for (field, ty, offset) in self.world.structs[ty].fields.clone() {
-            let name = format!("{name}.{field}");
+            let name = part_name(name, &field);
             if let Some(inner) = self.world.struct_id(&ty) {
                 let inner = self.inline_object(obj, offset, inner);
                 self.parameter_fields(state, &name, inner, depth);

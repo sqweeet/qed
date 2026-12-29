@@ -314,11 +314,19 @@ impl FnVerifier<'_> {
                 values.entry(var).or_insert(0i128.clamp(lo, hi) as i64);
             }
         }
-        values
-            .into_iter()
-            .map(|(var, value)| (self.solver.symbol(var).name.clone(), value))
-            .filter(|(name, _)| is_visible(name))
-            .collect()
+        // A name may stand for several values: what the caller passed is the one
+        // to show, or else the last.
+        let mut shown: Vec<(bool, String, i64)> = Vec::new();
+        for (var, value) in values {
+            let name = &self.solver.symbol(var).name;
+            match shown.iter_mut().find(|(_, other, _)| other == name) {
+                Some((is_input, _, old)) if !*is_input => *old = value,
+                Some(_) => {}
+                None if is_visible(name) => shown.push((var < self.inputs, name.clone(), value)),
+                None => {}
+            }
+        }
+        shown.into_iter().map(|(_, name, value)| (name, value)).collect()
     }
 }
 

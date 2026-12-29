@@ -34,6 +34,7 @@ use difference::MachineInt;
 use loops::Loop;
 use objects::Object;
 use state::{SymState, SymVal};
+pub(in crate::prover) use values::part_name;
 pub(super) use summary::{compute_summaries, Summaries};
 
 /// Verifies a function and says which of its checks have to stay.
