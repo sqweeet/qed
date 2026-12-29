@@ -212,7 +212,7 @@ impl<'a> FnChecker<'a> {
                     false,
                 )?;
                 validate_value_type(self.module, &expected, span, false)?;
-                self.ensure_value_copyable(&expected, span)?;
+                self.ensure_by_value(&expected, span)?;
                 init_expr = self.check_expr_expected(init, Some(&expected))?;
                 if !self.types_compatible(&expected, &init_expr.ty) {
                     let mut err = self.err(
@@ -246,11 +246,11 @@ impl<'a> FnChecker<'a> {
                             "add an explicit type annotation like `let p: *float = null;`",
                         ));
                 }
-                self.ensure_value_copyable(&init_expr.ty, span)?;
+                self.ensure_by_value(&init_expr.ty, span)?;
                 init_expr.ty.clone()
             }
         };
-        self.ensure_value_copyable(&var_ty, span)?;
+        self.ensure_by_value(&var_ty, span)?;
         let slot = self.declare_var(name, var_ty, span)?;
         Ok(TStmt::StoreLocal {
             slot,

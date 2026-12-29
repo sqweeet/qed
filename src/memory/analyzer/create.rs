@@ -57,7 +57,7 @@ impl Analyzer<'_> {
         let parts = self.sequence(&sources, out)?;
         let arena_slot = self.arena_slot();
         let mut val = self.allocated(arena_slot, &whole.ty);
-        let owning = whole.ty.owned_elements().is_some();
+        let owning = whole.ty.owned_elements(self.ctx.types.layouts).is_some();
         let parts = if owning {
             self.give_each(&sources, parts, out, &mut |this, index, part, setup| match arena_slot {
                 None => this.take(sources[index], part, Taker::Element, setup),

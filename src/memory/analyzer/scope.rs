@@ -165,6 +165,9 @@ impl<'a> Analyzer<'a> {
             return out.extend(code);
         }
         let owner = self.hidden.get(&slot).copied().unwrap_or(slot);
+        if self.state.slot(slot).buffer {
+            return out.push(TStmt::DropPtr { slot: owner, zero_bytes: None });
+        }
         out.extend(self.drop_code(owner));
     }
 

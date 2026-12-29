@@ -159,7 +159,7 @@ impl<'a> Analyzer<'a> {
         let whole = |l: &Loan| l.reach == Reach::Whole;
         let param = direct_local(value)
             .and_then(|slot| self.func.params.iter().position(|p| p.1 == slot))
-            .filter(|_| res.val.single_loan().is_some_and(|l| whole(&l)));
+            .filter(|_| self.source_val(value, &res.val).single_loan().is_some_and(|l| whole(&l)));
         self.returns.push(Returned { val: res.val, param, error, span });
         Ok(res.expr)
     }
@@ -218,7 +218,9 @@ impl<'a> Analyzer<'a> {
             // `return node` next to `return new Node`: the parameter goes to
             // the caller, so it has to be owned.
             // An enum that owns only its text may still hold borrowed pointers.
+            let is_struct = self.ctx.types.is_owner(&self.func.return_type);
             let borrowed = |r: &&Returned| match whole {
+                Some(_) if is_struct => r.val.may_be_foreign(),
                 Some(_) => r.val.tied().next().is_some(),
                 None => r.val.lent,
             };

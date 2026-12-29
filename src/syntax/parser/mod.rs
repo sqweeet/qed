@@ -311,6 +311,7 @@ impl<'a> Parser<'a> {
                 name: f_name,
                 ty: f_ty,
                 is_owned,
+                is_buffer: false,
                 span: f_span,
             });
         }

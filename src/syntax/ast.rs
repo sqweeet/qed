@@ -31,15 +31,6 @@ impl Type {
         matches!(self, Type::Ptr | Type::Pointer(_) | Type::Null)
     }
 
-    /// The elements that die with a slice: a `str[]` owns its strings and a
-    /// `T[][]` its rows. Other slices only refer to their elements.
-    pub fn owned_elements(&self) -> Option<&Type> {
-        match self {
-            Type::Slice(inner) if matches!(**inner, Type::Str | Type::Slice(_)) => Some(inner),
-            _ => None,
-        }
-    }
-
     pub fn is_numeric(&self) -> bool {
         matches!(self, Type::Int | Type::U8 | Type::Float)
     }
@@ -159,6 +150,9 @@ pub struct StructField {
     pub name: String,
     pub ty: Type,
     pub is_owned: bool,
+    /// `*T` of a generic struct: a buffer of elements, which are up to the
+    /// code of the struct, and not an object of type `T`.
+    pub is_buffer: bool,
     pub span: Span,
 }
 

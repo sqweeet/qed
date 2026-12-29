@@ -10,6 +10,7 @@ mod literal;
 mod make;
 mod map;
 mod matching;
+mod moves;
 mod place;
 mod print;
 mod range;
@@ -171,32 +172,16 @@ impl<'a> FnChecker<'a> {
             .find(|e| e.is_data && e.display_name == name)
     }
 
-    pub(super) fn ensure_value_copyable(
-        &self,
-        ty: &Type,
-        span: Span,
-    ) -> Result<(), CompileError> {
-        if let Type::Struct(Some(m), name) = ty {
-            let key = format!("{}::{}", m, name);
-            if let Some(layout) = self.struct_layouts.get(&key) {
-                if !layout.is_copyable {
-                    return Err(self
-                        .err(
-                            "E0301",
-                            span,
-                            format!(
-                                "struct '{}' has owning fields and cannot be used by value yet",
-                                name
-                            ),
-                        )
-                        .with_hint(format!(
-                            "use a pointer '*{}' (owning value structs require explicit move/drop support)",
-                            name
-                        )));
-                }
-            }
+    /// `Vec` and `Map` live on the heap: their elements belong to one object.
+    pub(super) fn ensure_by_value(&self, ty: &Type, span: Span) -> Result<(), CompileError> {
+        let Type::Struct(Some(module), name) = ty else { return Ok(()) };
+        let layout = self.struct_layouts.get(&format!("{module}::{name}"));
+        if layout.is_none_or(|l| l.live_elems.is_none() && l.map_drop.is_none()) {
+            return Ok(());
         }
-        Ok(())
+        Err(self
+            .err("E0301", span, format!("'{ty}' is a container and cannot be stored by value"))
+            .with_hint(format!("use a pointer to it: `*{ty}`")))
     }
 
     pub(super) fn const_val_to_expr(&self, cv: &ConstVal, span: Span) -> TExpr {
@@ -323,10 +308,10 @@ impl<'a> FnChecker<'a> {
         }
     }
 
-    /// Fields marked `own` and slice fields belong to a heap object.
+    /// Fields marked `own` and slice fields belong to their object.
     pub(super) fn is_owned_field(&self, base: &Type, offset: usize) -> bool {
-        let Type::Pointer(object) = base else { return false };
-        let Type::Struct(Some(module), name) = object.as_ref() else { return false };
+        let object = if let Type::Pointer(object) = base { object } else { base };
+        let Type::Struct(Some(module), name) = object else { return false };
         self.struct_layouts
             .get(&format!("{}::{}", module, name))
             .is_some_and(|layout| layout.owned_fields.iter().any(|(at, _)| *at == offset))

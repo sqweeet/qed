@@ -5,14 +5,16 @@ use std::collections::{HashMap, HashSet};
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{EnumDef, StructLayout};
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{StructField, Type};
 use crate::syntax::loader::{LoadedModule, Program};
 
 struct Pending<'a> {
     module: &'a LoadedModule,
     span: Span,
     name: &'a str,
-    fields: Vec<(String, Type, bool, Span)>,
+    fields: Vec<&'a StructField>,
+    /// The resolved types of the fields.
+    types: Vec<Type>,
     data_enum: Option<&'a EnumDef>,
 }
 
@@ -33,7 +35,7 @@ pub(crate) fn build_struct_layouts(
     let mut order = Vec::new();
     for module in &program.modules {
         for sd in &module.ast.structs {
-            let mut fields = Vec::new();
+            let mut types = Vec::new();
             let mut seen = HashSet::new();
             for field in &sd.fields {
                 if !seen.insert(&field.name) {
@@ -47,12 +49,12 @@ pub(crate) fn build_struct_layouts(
                 }
                 let ty = resolve_type(module, &field.ty, field.span, struct_exists, enums, false)?;
                 validate_value_type(module, &ty, field.span, false)?;
-                fields.push((field.name.clone(), ty, field.is_owned, field.span));
+                types.push(ty);
             }
             let key = canonical_struct_key(module.id, &sd.name);
             order.push(key.clone());
             pending.insert(key, Pending {
-                module, span: sd.span, name: &sd.name, fields, data_enum: None,
+                module, span: sd.span, name: &sd.name, fields: sd.fields.iter().collect(), types, data_enum: None,
             });
         }
         for ed in &module.ast.enums {
@@ -60,7 +62,7 @@ pub(crate) fn build_struct_layouts(
             if def.is_data {
                 order.push(def.canonical_key.clone());
                 pending.insert(def.canonical_key.clone(), Pending {
-                    module, span: ed.span, name: &def.display_name, fields: Vec::new(),
+                    module, span: ed.span, name: &def.display_name, fields: Vec::new(), types: Vec::new(),
                     data_enum: Some(def),
                 });
             }
@@ -89,7 +91,7 @@ pub(crate) fn build_struct_layouts(
                     .with_hint("break the cycle with a pointer field (`*T`) instead of an inline value"));
             }
             stack.push((key, true));
-            let fields = node.fields.iter().map(|(_, ty, _, _)| ty);
+            let fields = node.types.iter();
             let payloads = node.data_enum.into_iter().flat_map(|e| e.payloads.iter().flatten());
             for dep in fields.chain(payloads).filter_map(inline_key) {
                 // A plain tag-only enum uses a scalar slot, with no layout.
@@ -113,6 +115,7 @@ impl Pending<'_> {
             display_name: self.name.to_string(),
             fields: Vec::new(),
             owned_fields: Vec::new(),
+            buffers: Vec::new(),
             size_bytes: 0,
             live_elems: None,
             is_copyable: true,
@@ -146,23 +149,28 @@ impl Pending<'_> {
                 .map(|((_, tag), ty)| (*tag, ty.clone())).collect();
             return Ok(result);
         }
-        for (name, ty, owned, span) in &self.fields {
-            if let Some(child) = inline_key(ty).and_then(|k| layouts.get(&k)) {
-                if child.is_data_enum && !child.is_copyable && !*owned {
+        for (StructField { name, is_owned, is_buffer, span, .. }, ty) in self.fields.iter().zip(&self.types) {
+            let child = inline_key(ty).and_then(|k| layouts.get(&k));
+            if let Some(child) = child {
+                if child.is_data_enum && !child.is_copyable && !*is_owned {
                     return Err(CompileError::with_span(
                         "E0301", &self.module.display_name, &self.module.source, *span,
                         format!("field '{}.{name}' of type '{}' holds memory, so the object has to own it",
                             self.name, child.display_name),
                     ).with_hint(format!("write `own {name}: ...;`")));
                 }
-                result.is_copyable &= child.is_copyable;
             }
             let offset = result.size_bytes;
             result.size_bytes = add_size(offset, width(ty))?;
             result.fields.push((name.clone(), ty.clone(), offset));
-            if *owned || matches!(ty, Type::Slice(_)) {
+            // A struct inside of another one goes where that one goes.
+            let is_part = child.is_some_and(|l| !l.is_copyable);
+            if *is_owned || is_part || matches!(ty, Type::Slice(_)) {
                 result.owned_fields.push((offset, ty.clone()));
-                result.is_copyable = false;
+                result.is_copyable &= !is_part && !matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Str);
+            }
+            if *is_buffer {
+                result.buffers.push(offset);
             }
         }
         result.size_bytes = result.size_bytes.max(8);

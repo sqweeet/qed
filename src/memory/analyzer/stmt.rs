@@ -24,6 +24,9 @@ impl<'a> Analyzer<'a> {
                 break;
             }
             self.statement(stmt, out)?;
+            if let Some(error) = self.broken_copy.take() {
+                return Err(error);
+            }
         }
         Ok(())
     }

@@ -143,7 +143,8 @@ impl Analyzer<'_> {
             let Some(index) = param_of(&clash.used).filter(|i| *i < args.vals.len()) else { continue };
             let Some(owner) = args.vals.get(clash.by.param) else { continue };
             let same_pointer = args.vals[index].id != 0 && args.vals[index].id == owner.id;
-            if clash.used.reach == Reach::Whole && same_pointer && !clash.by.via {
+            let is_copy = self.ctx.types.is_owner_id(clash.used.ty);
+            if clash.used.reach == Reach::Whole && same_pointer && !clash.by.via && !is_copy {
                 // An object is never a part of itself, but a plain pointer in
                 // it may lead back to its owner.
                 continue;
@@ -164,6 +165,9 @@ impl Analyzer<'_> {
                 let any_node = types.iter().any(|ty| self.ctx.types.is_link(*ty));
                 let trusted = Trusted { root: at.root, nodes: nodes.clone(), any_node };
                 self.map_loan(&clash.used, args, Some(&trusted), &mut used);
+                if is_copy {
+                    used = self.copied(used, &self.ctx.types.name(clash.used.ty));
+                }
                 let released =
                     Released { at, types: &types, doubt, nodes: Vec::new(), table: self.ctx.types };
                 let fates: Vec<Fate> = used.loans.iter().map(|l| released.loan(l)).collect();
@@ -266,8 +270,11 @@ impl Analyzer<'_> {
                 out.raw = true;
             }
         }
+        out = self.copied(out, ty);
         out.id = match result.loans.as_slice() {
-            [Loan { root: Root::Param(index), reach: Reach::Whole, .. }] if !out.raw && !out.literal => {
+            [Loan { root: Root::Param(index), reach: Reach::Whole, ty: id, .. }]
+                if !out.raw && !out.literal && !types.is_owner_id(*id) =>
+            {
                 args.vals.get(*index).map_or(0, |v| v.id)
             }
             _ => 0,

@@ -77,6 +77,7 @@ pub(crate) fn collect_consts(
                 size_bytes: fields.len() * 8,
                 fields,
                 owned_fields: Vec::new(),
+                buffers: Vec::new(),
                 live_elems: None,
                 is_copyable: true,
                 is_data_enum: false,

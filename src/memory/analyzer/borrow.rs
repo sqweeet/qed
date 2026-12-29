@@ -28,6 +28,10 @@ impl Ending for Released<'_> {
         let hit = |ty: TyId| self.types.binary_search(&ty).is_ok();
         let concerned = match loan.reach {
             Reach::Cells => hit(loan.ty) || self.table.element(loan.ty).is_some_and(hit),
+            // A copy of a struct shares these parts with the original.
+            Reach::Whole | Reach::Inside if self.table.is_owner_id(loan.ty) => {
+                self.table.shared_parts(loan.ty).iter().any(|ty| hit(*ty))
+            }
             Reach::Whole | Reach::Inside => hit(loan.ty),
             // A value struct may hold any of these pointers.
             // An unknown `ptr` is a handle of foreign code.
@@ -173,6 +177,7 @@ impl Analyzer<'_> {
             return;
         }
         self.note_release(&at, types);
+        self.note_copy_change(&at, types, span);
         let mut doubt = 0;
         if let Root::Param(param) = at.root {
             let via = !at.reach.is_tied();

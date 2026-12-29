@@ -58,7 +58,7 @@ impl FnChecker<'_> {
                 .err("E0301", span, "this branch ends with a call that returns nothing")
                 .with_hint("end it with the value, or use a plain `if` or `match` without `let` or `=`"));
         }
-        self.ensure_value_copyable(&value.ty, span)?;
+        self.ensure_by_value(&value.ty, span)?;
         if let Some(want) = &want {
             if !self.types_compatible(want, &value.ty) {
                 let text = if known { "the other branches give" } else { "the context needs" };

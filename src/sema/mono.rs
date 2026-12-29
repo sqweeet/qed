@@ -555,6 +555,8 @@ impl Monomorphizer {
             concrete.name = mangled.clone();
             concrete.type_params.clear();
             for f in &mut concrete.fields {
+                f.is_buffer = matches!(&f.ty, Type::Pointer(elem)
+                    if matches!(&**elem, Type::Struct(None, name) if subst.contains_key(name)));
                 f.ty = subst_type(&f.ty, &subst);
             }
             new_structs.push((target_mod, concrete));

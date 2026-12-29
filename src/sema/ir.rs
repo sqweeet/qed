@@ -10,11 +10,15 @@ pub struct StructLayout {
     pub display_name: String,
     pub fields: Vec<(String, Type, usize)>,
     pub owned_fields: Vec<(usize, Type)>,
+    /// Those of them that are buffers of structs which own memory. Freeing the
+    /// buffer does not free what its elements own.
+    pub buffers: Vec<usize>,
     pub size_bytes: usize,
     /// For the canonical `std/vec.qed` container: `(data_offset, len_offset, elem_type)`.
     /// Its buffer fields own `len` live elements that must be destroyed explicitly.
     pub live_elems: Option<(usize, usize, Type)>,
-    /// True if the struct can be copied/passed by value (no owning fields anywhere).
+    /// True if a value of this type owns no memory, so that a copy is as good as
+    /// the original.
     pub is_copyable: bool,
     /// Synthetic layout entry for a data-carrying enum (tag at 0, payload at 8).
     pub is_data_enum: bool,
@@ -70,6 +74,25 @@ pub enum StaticValue {
 impl Type {
     pub fn is_value_struct(&self) -> bool {
         matches!(self, Type::Struct(Some(_), _))
+    }
+
+    /// A struct that is stored by value and owns memory: it can move, but a copy
+    /// only borrows what it holds.
+    pub fn is_owning_struct(&self, layouts: &HashMap<String, StructLayout>) -> bool {
+        matches!(self, Type::Struct(Some(m), name)
+            if layouts.get(&format!("{m}::{name}")).is_some_and(|l| !l.is_copyable))
+    }
+
+    /// The elements that die with a slice: a `str[]` owns its strings, a `T[][]`
+    /// its rows, and a slice of structs what they own. Other slices only refer
+    /// to their elements.
+    pub fn owned_elements(&self, layouts: &HashMap<String, StructLayout>) -> Option<&Type> {
+        match self {
+            Type::Slice(inner) if matches!(**inner, Type::Str | Type::Slice(_)) || inner.is_owning_struct(layouts) => {
+                Some(inner)
+            }
+            _ => None,
+        }
     }
 
     pub fn is_data_enum_with(&self, layouts: &HashMap<String, StructLayout>) -> bool {
@@ -330,9 +353,9 @@ pub struct TExpr {
 }
 
 impl TExpr {
-    /// `move a.b` or `move a[i]`. It has the shape of an indirect call through null, which no
-    /// source program can write: every pass before the memory pass then treats
-    /// it as code that may change any field. The memory pass replaces it.
+    /// `move a.b` or `move a[i]`, which leaves the place empty. It has the
+    /// shape of an indirect call through null, which no source program can
+    /// write. The memory pass replaces it.
     pub fn take_place(place: TExpr, span: Span) -> TExpr {
         let ty = place.ty.clone();
         let callee = Box::new(TExpr { kind: TExprKind::NullLit, ty: Type::Ptr, span });

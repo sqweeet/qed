@@ -80,7 +80,7 @@ impl Analyzer<'_> {
                 } else if !loan.reach.is_tied() {
                     out.add_loan(Loan { ty: id, ..*loan });
                 } else if types.is_data_enum(base_ty) {
-                    let pointer = matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Ptr);
+                    let pointer = matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Ptr) || types.is_owner(ty);
                     if !(pointer && self.lends_payload(loan.root)) {
                         out.add_loan(Loan { reach: Reach::Inside, ty: id, ..*loan });
                     }
@@ -91,6 +91,7 @@ impl Analyzer<'_> {
             return self.live_value(out, span);
         }
         let owned = types.owns_field(base_ty, offset);
+        out.buffer = types.is_buffer(base_ty, offset);
         let cells = types.is_cell_buffer(base_ty, offset);
         for loan in &base.val.loans {
             if owned && !self.is_arena(loan.root) {

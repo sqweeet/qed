@@ -532,7 +532,7 @@ struct Holder {
 }
 ```
 
-- **`T[]` fields and `own field: *T` fields** are **owning**:
+- **`T[]` fields, `own field: *T` and `own field: str`** are **owning**:
   1. Recursively freed automatically when the parent struct is dropped.
   2. Automatically freed whenever overwritten (`h.raw = new_ptr;`, with an `old != new` self-assignment guard).
 - **Plain `field: *T` (without `own`)** is a **non-owning raw pointer** and is NOT freed when the struct drops.
@@ -547,6 +547,27 @@ struct Holder {
 - **Strings are copied when an owner needs one:** a literal or a borrowed string stored in an `own str` field, an `own` parameter, an enum payload or an element of `str[]` becomes a new owned string, so a literal is never passed to `free`. Use `move` to hand over a string without the copy. Slices and `*T` are never copied silently: storing a borrowed one where ownership is needed is `E0406`.
 - **`str[]` owns its strings and `T[][]` its rows.** Storing a new element frees the old one. A row is never copied behind your back: `rows[0] = r;` moves `r`, `rows[0] = r[..];` stores a copy, and `move rows[0]` takes the row out and leaves an empty one there. To swap two rows write `let t = move g[0]; g[0] = move g[1]; g[1] = t;`. Other slices of pointers (`make *T[n]`, `[a, b]`) only refer to their elements.
 - **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. Mark the field `own`, or keep the owner somewhere else.
+
+### Structs That Own Memory, Stored by Value
+
+A struct with owning fields does not need `new`. It can lie in a variable, in a field of another struct, in a `Vec`, a `Map`, a slice, an `Option` or a `Result`, and that place owns it:
+
+```qed
+struct Row { own city: str; n: int; }
+fn load(i: int) -> Row { return Row { city: f"city {i}", n: i }; }
+
+let rows: *Vec<Row> = new_vec();   // the rows lie in one buffer, without a pointer each
+rows.push(load(1));
+rows[0].city = "Kazan";            // frees the old string
+let first = rows.remove(0);        // `first` owns the row now
+```
+
+- **Every other value is a copy that shares the memory.** After `let r = rows[0];`, in `for r in rows` and in a parameter `r: Row`, plain fields are copied, and strings, slices and pointers still belong to the original. A copy is a borrow: when the original frees or gives away one of these parts, using the copy is `E0406`.
+- **A copy must not replace or give away what it shares** (`E0406`). Write to the original (`rows[i].city = ...`), or take the parameter as `own r: Row` or `r: *Row`. Changing a plain field of a copy only changes the copy.
+- **`move` takes a struct out of its place**: `move r`, `move pair.a`, `move rows[i]` for a slice. An emptied field or element holds `null`, empty slices and zeros. Elements of a `Vec` leave with `remove`, `swap_remove` or `pop`.
+- A field of such a type is always owned, with or without `own`.
+- A variable has to own its struct on every path or on none. `let b = a; if c { b = load(2); }` is an error: use `move a`.
+- A `Vec` or a `Map` itself is not stored by value. Keep it behind a pointer: `own items: *Vec<T>`.
 
 ### Linked Structures
 

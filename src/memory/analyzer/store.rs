@@ -44,7 +44,9 @@ impl Analyzer<'_> {
             };
         }
         let (source, at) = self.inner_field(base, offset).unwrap_or((base, offset));
-        let parts = self.sequence(&[source, value], out);
+        // A struct stored by value is changed where it is.
+        let inline = types.is_owner(&source.ty);
+        let parts = self.sequence_by(&[source, value], &|index| index == 0 && inline, out);
         self.replaced_field = None;
         let [object, val] = <[Res; 2]>::try_from(parts?).expect("two operands");
         let object = self.keep_temp(object, out);
@@ -52,6 +54,7 @@ impl Analyzer<'_> {
         let changed = types.cell_buffers(&object.expr.ty);
         self.end_iterations(&object.val, &changed, span);
         if owned {
+            self.check_place(&object.expr, "a part of it cannot be replaced", span)?;
             self.only_in_arena(&object.val, base)?;
         }
         let arena = self.arena_of(&object.val);
@@ -70,7 +73,7 @@ impl Analyzer<'_> {
         }
 
         // Evaluate first, then free the old value, then store.
-        let target = self.reusable(object.expr, out);
+        let target = if inline { object.expr } else { self.reusable(object.expr, out) };
         self.pending.push(object.val.into());
         let given = self.take(value, val, Taker::Field, out);
         let object = self.pending.pop().expect("the object");
@@ -79,8 +82,11 @@ impl Analyzer<'_> {
         let new = if super::stmt::is_constant(&given.expr) { given.expr } else { self.spill(given.expr, out) };
         let old = self.spill(field(target.clone(), offset, ty.clone()), out);
         let old_slot = direct_local(&old).expect("a temporary");
-        let drop = self.drop_code(old_slot);
-        if matches!(new.kind, TExprKind::NullLit) || types.is_data_enum(ty) {
+        let drop = match types.is_buffer(&target.ty, offset) {
+            true => vec![TStmt::DropPtr { slot: old_slot, zero_bytes: None }],
+            false => self.drop_code(old_slot),
+        };
+        if matches!(new.kind, TExprKind::NullLit) || types.is_data_enum(ty) || types.is_owner(ty) {
             out.extend(drop);
         } else {
             // Raw pointers may be stored back where they came from.
@@ -88,7 +94,7 @@ impl Analyzer<'_> {
         }
         out.push(store_field(target.clone(), offset, new));
 
-        let released = types.released_with(ty);
+        let released = types.released_from(&target.ty, offset, ty);
         if self.overwrite(&object, offset, given.val.is_nothing(), span) {
             let except = Except { slot: direct_local(&target), id: object.id };
             self.release(&object, Some(offset), &released, Cause::Changed, span, except);
@@ -192,7 +198,7 @@ impl Analyzer<'_> {
         let mut args = [buffer.expr, at.expr];
         let object = buffer.val;
         self.note_write(&object, &base.ty, base.span)?;
-        let owning = matches!(elem_ty, Type::Str | Type::Slice(_))
+        let owning = (matches!(elem_ty, Type::Str | Type::Slice(_)) || self.ctx.types.is_owner(elem_ty))
             && (is_slice || object.loans.iter().any(|l| self.ctx.types.is_owning_slice(l.ty)));
         if owning && !self.only_in_arena(&object, base)? {
             self.save_all(&mut args, out);

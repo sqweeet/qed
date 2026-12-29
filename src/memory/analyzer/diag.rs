@@ -278,12 +278,7 @@ impl Analyzer<'_> {
         let place = self.quoted_place(source);
         let loan = val.tied().next().expect("a borrowed value");
         let owner = self.root_name(loan.root);
-        let target = match taker {
-            Taker::Field => "an owned field".to_string(),
-            Taker::Element => "an owned buffer".to_string(),
-            Taker::Payload => "an owned value".to_string(),
-            Taker::Argument(callee) => format!("'{callee}', which takes ownership"),
-        };
+        let target = taker.name();
         let name = self.place_name(source);
         let hint = match (name, loan.root) {
             (Some(name), _) if self.is_owned_field(source) => {

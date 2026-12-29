@@ -193,6 +193,8 @@ pub(super) struct Val {
     /// An element read from an owned raw buffer (`own data: *T`). Containers
     /// move such elements around by hand.
     pub cell: bool,
+    /// A buffer of structs that own memory: freeing it leaves them alone.
+    pub buffer: bool,
     pub loans: Vec<Loan>,
     /// Borrows stored inside an owned value.
     pub held: Vec<Held>,
@@ -217,6 +219,7 @@ impl Val {
             raw: false,
             literal: false,
             cell: false,
+            buffer: false,
             loans: Vec::new(),
             held: Vec::new(),
             known: true,
@@ -321,6 +324,7 @@ impl Val {
             raw: self.raw || other.raw,
             literal: self.literal || other.literal,
             cell: self.cell || other.cell,
+            buffer: self.buffer || other.buffer,
             loans: self.loans.clone(),
             held: self.held.clone(),
             known: self.known && other.known,

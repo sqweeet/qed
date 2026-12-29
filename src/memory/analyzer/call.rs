@@ -33,14 +33,17 @@ impl Analyzer<'_> {
             return Err(self.value_take_error(&args[index], &name));
         }
         let parts = self.sequence_by(&sources, &by_address, out)?;
-        let parts = self.pass(&sources, parts, summary.as_ref(), &name, out)?;
+        for (index, part) in parts.iter().enumerate().filter(|(index, _)| by_address(*index)) {
+            self.check_method(&part.expr, index, summary.as_ref(), &name)?;
+        }
+        let parts = self.pass(&sources, parts, (summary.as_ref(), &by_address), &name, out)?;
         let (mut args, vals): (Vec<_>, Vec<_>) = parts.into_iter().map(|r| (r.expr, r.val)).unzip();
 
         let mut checks = Vec::with_capacity(runtime_requires.len());
         if !runtime_requires.is_empty() {
             // The checks read the arguments again.
-            for arg in &mut args {
-                *arg = self.spill(arg.clone(), out);
+            for (index, arg) in args.iter_mut().enumerate() {
+                *arg = if by_address(index) { self.settled(arg.clone(), out) } else { self.spill(arg.clone(), out) };
             }
             for (check, message) in runtime_requires {
                 let mut check = check.clone();
@@ -88,7 +91,7 @@ impl Analyzer<'_> {
         let callee_value = parts.remove(0).expr;
         let mut callee_value = [callee_value];
         let mut setup = Vec::new();
-        let parts = self.pass(&sources[1..], parts, summary.as_ref(), name, &mut setup)?;
+        let parts = self.pass(&sources[1..], parts, (summary.as_ref(), &|_| false), name, &mut setup)?;
         if !setup.is_empty() {
             self.save_all(&mut callee_value, out);
         }
@@ -105,11 +108,11 @@ impl Analyzer<'_> {
         &mut self,
         sources: &[&TExpr],
         parts: Vec<Res>,
-        summary: Option<&Summary>,
+        (summary, by_address): (Option<&Summary>, &dyn Fn(usize) -> bool),
         callee: &str,
         out: &mut Vec<TStmt>,
     ) -> Result<Vec<Res>, CompileError> {
-        self.give_each(sources, parts, out, &mut |this, index, part, setup| {
+        let mut parts = self.give_each_by(sources, parts, by_address, out, &mut |this, index, part, setup| {
             let source = sources[index];
             let effect = summary.and_then(|s| s.params.get(index));
             if effect.is_none_or(|e| e.consumes || e.leaks || e.escapes) {
@@ -125,7 +128,11 @@ impl Analyzer<'_> {
             } else {
                 Ok(this.keep_temp(part, setup))
             }
-        })
+        })?;
+        for (index, part) in parts.iter_mut().enumerate().filter(|(index, _)| !by_address(*index)) {
+            self.exact_arg(sources[index], &mut part.val)?;
+        }
+        Ok(parts)
     }
 }
 

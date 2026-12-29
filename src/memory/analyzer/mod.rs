@@ -18,6 +18,7 @@ mod expr;
 mod fields;
 mod free;
 mod hold;
+mod inline;
 mod known;
 mod loops;
 mod losses;
@@ -123,6 +124,8 @@ struct Analyzer<'a> {
     returns: Vec<ret::Returned>,
     /// Where locals were moved into plain fields.
     plain_moves: Vec<Span>,
+    /// A part of a copied struct was replaced through a pointer to the copy.
+    broken_copy: Option<CompileError>,
     last_id: u32,
     /// The function belongs to `Vec` or `Map` and moves their elements by hand.
     manages_cells: bool,
@@ -186,6 +189,7 @@ impl<'a> Analyzer<'a> {
             doubts: Vec::new(),
             returns: Vec::new(),
             plain_moves: Vec::new(),
+            broken_copy: None,
             last_id: 0,
             manages_cells: ctx.types.manages_cells(&func.key),
         }
@@ -193,6 +197,7 @@ impl<'a> Analyzer<'a> {
 
     fn run(&mut self) -> Result<Vec<TStmt>, CompileError> {
         let mut out = Vec::new();
+        self.check_owners()?;
         self.open_scope(false);
         for (index, (_, slot, ty)) in self.func.params.iter().enumerate() {
             self.enter_param(index, *slot, ty);
@@ -273,9 +278,13 @@ impl<'a> Analyzer<'a> {
         result
     }
 
-    /// Empties a slot: null, or tag -1 for an enum.
+    /// Empties a slot: null, or tag -1 for an enum, or that in every field of a
+    /// struct.
     fn clear_slot(&self, slot: usize, span: Span) -> TStmt {
         let ty = self.slots.types[slot].clone();
+        if self.ctx.types.is_owner(&ty) {
+            return TStmt::Block(self.clear_parts(&self.slots.load(slot, span)));
+        }
         if self.ctx.types.is_aggregate(&ty) {
             return super::build::store_field(
                 self.slots.load(slot, span),

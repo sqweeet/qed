@@ -12,6 +12,7 @@ mod analyzer;
 mod build;
 mod callgraph;
 mod drops;
+mod freed;
 mod links;
 mod part;
 mod release;

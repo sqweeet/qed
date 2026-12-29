@@ -169,7 +169,14 @@ impl<'a> FnChecker<'a> {
                     false,
                 )?;
                 validate_value_type(self.module, &resolved_elem, span, false)?;
-                self.ensure_value_copyable(&resolved_elem, span)?;
+                self.ensure_by_value(&resolved_elem, span)?;
+                if resolved_elem.is_owning_struct(self.struct_layouts)
+                    && !self.generics.is_instance(self.module.id, &self.function)
+                {
+                    return Err(self
+                        .err("E0301", span, format!("nobody would free what the elements of this buffer own: '{resolved_elem}'"))
+                        .with_hint(format!("write `make {resolved_elem}[n]`, or use a `*Vec<{resolved_elem}>`")));
+                }
                 let tlen = self.check_expr(len)?;
                 if tlen.ty != Type::Int {
                     return Err(self.err(
@@ -213,39 +220,7 @@ impl<'a> FnChecker<'a> {
                     .with_hint("only function values `fn(...) -> ...` can be called indirectly")),
                 }
             }
-            ExprKind::Move(inner) => {
-                let tinner = self.check_expr(inner)?;
-                if self.in_contract {
-                    return Err(self
-                        .err("E0321", span, "'move' cannot be used in a contract")
-                        .with_hint("a contract only reads its values: remove 'move'"));
-                }
-                match tinner.kind {
-                    TExprKind::LoadLocal(slot) => Ok(TExpr {
-                        kind: TExprKind::Move { slot },
-                        ty: tinner.ty,
-                        span,
-                    }),
-                    // `own v: T` is a plain number if `T` is.
-                    TExprKind::FieldLoad { ref base, offset, .. }
-                        if self.is_owned_field(&base.ty, offset) && !tinner.ty.is_numeric() && tinner.ty != Type::Bool =>
-                    {
-                        Ok(TExpr::take_place(tinner, span))
-                    }
-                    TExprKind::IndexLoad { ref base, .. } if base.ty.owned_elements().is_some() => {
-                        Ok(TExpr::take_place(tinner, span))
-                    }
-                    // In a generic function the same place may own its value for another type.
-                    TExprKind::IndexLoad { .. } | TExprKind::FieldLoad { .. }
-                        if self.generics.is_instance(self.module.id, &self.function) =>
-                    {
-                        Ok(tinner)
-                    }
-                    _ => Err(self
-                        .err("E0321", inner.span, "'move' takes a local variable, an owned field, or an element of a 'str[]' or 'T[][]'")
-                        .with_hint("remove `move`: this value is copied, or refers to something that has another owner")),
-                }
-            }
+            ExprKind::Move(inner) => self.check_move(inner, span),
             ExprKind::FormatStr { parts } => self.check_format_str(parts, span),
             ExprKind::Value(stmt) => self.check_value(stmt, None, span),
             ExprKind::Function(_) => Err(self.err("E0301", span, "a function cannot be written here")),
@@ -354,7 +329,7 @@ impl<'a> FnChecker<'a> {
             telems.push(te);
         }
         let elem_ty = elem_ty.expect("an element or the context gave it");
-        self.ensure_value_copyable(&elem_ty, span)?;
+        self.ensure_by_value(&elem_ty, span)?;
         Ok(TExpr {
             kind: TExprKind::ArrayLit { elem_ty: elem_ty.clone(), elems: telems, arena_slot: None },
             ty: Type::Slice(Box::new(elem_ty)),
@@ -551,11 +526,11 @@ impl<'a> FnChecker<'a> {
     }
 
     /// Whether a plain copy of the value would be freed a second time.
-    fn has_one_owner(&self, ty: &Type) -> bool {
+    pub(super) fn has_one_owner(&self, ty: &Type) -> bool {
         match ty {
             Type::Pointer(_) | Type::Slice(_) => true,
             Type::Enum(key, _) => self.struct_layouts.get(key).is_some_and(|l| l.is_data_enum && !l.is_copyable),
-            _ => false,
+            _ => ty.is_owning_struct(self.struct_layouts),
         }
     }
 
@@ -1178,7 +1153,7 @@ impl<'a> FnChecker<'a> {
         let (target_mod, key, layout, field_inits) =
             self.resolve_struct_init(mod_alias, name, fields, span)?;
         let value_ty = Type::Struct(Some(format!("m{}", target_mod)), name.to_string());
-        self.ensure_value_copyable(&value_ty, span)?;
+        self.ensure_by_value(&value_ty, span)?;
         Ok(TExpr {
             kind: TExprKind::NewStruct {
                 struct_key: key,

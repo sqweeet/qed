@@ -30,6 +30,8 @@ pub(super) enum DropKind {
     Slice { elem_size: usize },
     Struct { key: String, size_bytes: usize },
     DataEnum { key: String },
+    /// A struct stored by value: its fields die, there is no object to free.
+    Inline { key: String },
 }
 
 /// Type queries with memoized answers. Types get small ids so that loans and
@@ -42,10 +44,12 @@ pub(super) struct Types<'a> {
     /// Element types of raw buffers, by the buffer's type.
     elements: RefCell<HashMap<TyId, TyId>>,
     opaque: RefCell<HashSet<TyId>>,
-    released: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
+    owners: RefCell<HashSet<TyId>>,
+    pub(super) released: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
     tracked: RefCell<HashMap<TyId, bool>>,
     links: RefCell<HashMap<TyId, bool>>,
     inline: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
+    pub(super) shared: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
 }
 
 /// The layout key of a struct type.
@@ -64,10 +68,12 @@ impl<'a> Types<'a> {
             names: RefCell::default(),
             elements: RefCell::default(),
             opaque: RefCell::default(),
+            owners: RefCell::default(),
             released: RefCell::default(),
             tracked: RefCell::default(),
             links: RefCell::default(),
             inline: RefCell::default(),
+            shared: RefCell::default(),
         };
         types.id(&Type::Ptr);
         types
@@ -87,7 +93,9 @@ impl<'a> Types<'a> {
         if let Some(element) = element {
             self.elements.borrow_mut().insert(id, element);
         }
-        if *ty == Type::Ptr || self.is_aggregate(ty) {
+        if ty.is_owning_struct(self.layouts) {
+            self.owners.borrow_mut().insert(id);
+        } else if *ty == Type::Ptr || ty.is_value_aggregate(self.layouts) {
             self.opaque.borrow_mut().insert(id);
         }
         id
@@ -160,19 +168,30 @@ impl<'a> Types<'a> {
         })
     }
 
+    /// A value whose parts belong to somebody else, or an enum. A struct that
+    /// owns something is an object of its own instead.
     pub fn is_aggregate(&self, ty: &Type) -> bool {
-        ty.is_value_aggregate(self.layouts)
+        ty.is_value_aggregate(self.layouts) && !self.is_owner(ty)
+    }
+
+    /// A struct that is stored by value and owns memory, see `inline.rs`.
+    pub fn is_owner(&self, ty: &Type) -> bool {
+        ty.is_value_struct() && self.is_owner_id(self.id(ty))
+    }
+
+    pub fn is_owner_id(&self, ty: TyId) -> bool {
+        self.owners.borrow().contains(&ty)
     }
 
     pub fn is_data_enum(&self, ty: &Type) -> bool {
         ty.is_data_enum_with(self.layouts)
     }
 
-    /// The struct a pointer refers to.
+    /// The object behind a pointer, or an owning struct itself.
     pub fn pointee(&self, ty: &Type) -> Option<&'a StructLayout> {
         match ty {
             Type::Pointer(inner) => self.layouts.get(&struct_key(inner)?),
-            _ => None,
+            _ => self.layouts.get(&struct_key(ty)?).filter(|l| !l.is_copyable),
         }
     }
 
@@ -207,7 +226,7 @@ impl<'a> Types<'a> {
                 .payloads(ty)
                 .any(|p| self.drop_kind(p).is_some())
                 .then(|| DropKind::DataEnum { key: key.clone() }),
-            _ => None,
+            _ => struct_key(ty).filter(|_| self.is_owner(ty)).map(|key| DropKind::Inline { key }),
         }
     }
 
@@ -217,7 +236,7 @@ impl<'a> Types<'a> {
 
     /// True for a loan of a slice that owns its elements.
     pub fn is_owning_slice(&self, ty: TyId) -> bool {
-        self.names.borrow()[ty as usize].owned_elements().is_some()
+        self.names.borrow()[ty as usize].owned_elements(self.layouts).is_some()
     }
 
     /// Element buffers of `Vec` and `Map`, whose loops remember their length.
@@ -272,21 +291,6 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// Types of everything that dies with an owned value of type `ty`,
-    /// the value itself included.
-    pub fn released_with(&self, ty: &Type) -> Rc<Vec<TyId>> {
-        let id = self.id(ty);
-        if let Some(known) = self.released.borrow().get(&id) {
-            return known.clone();
-        }
-        let mut out = Vec::new();
-        self.collect_released(ty, &mut out);
-        out.sort_unstable();
-        let out = Rc::new(out);
-        self.released.borrow_mut().insert(id, out.clone());
-        out
-    }
-
     /// True if an object of type `outer` can own memory of type `inner`.
     pub fn contains(&self, outer: TyId, inner: TyId) -> bool {
         if outer == inner {
@@ -319,30 +323,5 @@ impl<'a> Types<'a> {
         cells.chain(map).filter(|t| self.has_drop(t)).chain(owned).any(|part| {
             self.released_with(part).binary_search(&ty).is_ok()
         })
-    }
-
-    fn collect_released(&self, ty: &Type, out: &mut Vec<TyId>) {
-        let id = self.id(ty);
-        if out.contains(&id) {
-            return;
-        }
-        out.push(id);
-        for payload in self.payloads(ty) {
-            if self.has_drop(payload) {
-                self.collect_released(payload, out);
-            }
-        }
-        if let Some(elem) = ty.owned_elements() {
-            self.collect_released(elem, out);
-        }
-        let Some(layout) = self.pointee(ty) else { return };
-        let cells = layout.live_elems.iter().map(|(_, _, elem)| elem);
-        let map = layout.map_drop.iter().flat_map(|m| [&m.4, &m.5]);
-        for elem in cells.chain(map).filter(|t| self.has_drop(t)) {
-            self.collect_released(elem, out);
-        }
-        for (_, field) in &layout.owned_fields {
-            self.collect_released(field, out);
-        }
     }
 }

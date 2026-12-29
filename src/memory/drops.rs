@@ -30,7 +30,7 @@ impl DropGlue {
         match types.drop_kind(&ty) {
             None => Vec::new(),
             Some(DropKind::Ptr { zero_bytes }) => vec![self.free(slot, zero_bytes)],
-            Some(DropKind::Slice { .. }) if ty.owned_elements().is_some() => {
+            Some(DropKind::Slice { .. }) if ty.owned_elements(types.layouts).is_some() => {
                 let name = self.elements_function(types, &ty);
                 let value = slots.load(slot, Span::dummy());
                 vec![TStmt::Expr(call(&name, vec![value], Type::Void, Span::dummy()))]
@@ -39,6 +39,11 @@ impl DropGlue {
                 vec![TStmt::DropSlice { slot, elem_size, zeroize: self.zeroize }]
             }
             Some(DropKind::DataEnum { key }) => self.drop_payload(types, slots, slot, &key, false),
+            Some(DropKind::Inline { key }) => {
+                let name = self.parts_function(types, &key, &ty);
+                let value = slots.load(slot, Span::dummy());
+                vec![TStmt::Expr(call(&name, vec![value], Type::Void, Span::dummy()))]
+            }
             Some(DropKind::Struct { key, size_bytes }) => {
                 if !Self::owns_contents(types, &key) {
                     return vec![self.free(slot, Some(size_bytes))];
@@ -84,7 +89,7 @@ impl DropGlue {
     /// Frees the strings of a `str[]` or the rows of a `T[][]`, and the slice
     /// itself.
     fn elements_function(&mut self, types: &Types, ty: &Type) -> String {
-        let elem = ty.owned_elements().expect("a slice that owns its elements");
+        let elem = ty.owned_elements(types.layouts).expect("a slice that owns its elements");
         let key = ty.to_string();
         if let Some(known) = self.names.get(&key) {
             return known.clone();
@@ -108,7 +113,7 @@ impl DropGlue {
             vec![
                 store(index, int(0, span)),
                 repeat(compare(BinOp::Lt, at, slice_len(all)), body),
-                TStmt::DropSlice { slot: slice, elem_size: 8, zeroize: self.zeroize },
+                TStmt::DropSlice { slot: slice, elem_size: elem.size_bytes_with(types.layouts), zeroize: self.zeroize },
             ],
             None,
         )];
@@ -173,6 +178,36 @@ impl DropGlue {
         name
     }
 
+    /// Frees what a struct stored by value owns.
+    fn parts_function(&mut self, types: &Types, key: &str, ty: &Type) -> String {
+        let known = format!("parts of {key}");
+        if let Some(name) = self.names.get(&known) {
+            return name.clone();
+        }
+        let name = format!("_qed_drop_parts{}", self.names.len());
+        self.names.insert(known, name.clone());
+        let mut slots = Slots::default();
+        let object = slots.add("object", ty.clone());
+        let load = slots.load(object, Span::dummy());
+        let owned: Vec<_> = types.layouts[key].owned_fields.iter().collect();
+        let body = self.drop_fields(types, &mut slots, &load, &owned);
+        self.functions.push(function(&name, 1, Type::Void, slots, body));
+        name
+    }
+
+    fn drop_fields(&mut self, types: &Types, slots: &mut Slots, object: &TExpr, fields: &[&(usize, Type)]) -> Vec<TStmt> {
+        let mut out = Vec::new();
+        for (offset, ty) in fields {
+            let part = slots.add("__field", ty.clone());
+            out.push(store(part, field(object.clone(), *offset, ty.clone())));
+            out.extend(match types.is_buffer(&object.ty, *offset) {
+                true => vec![self.free(part, None)],
+                false => self.drop_slot(types, slots, part),
+            });
+        }
+        out
+    }
+
     fn struct_body(&mut self, types: &Types, slots: &mut Slots, object: usize, key: &str) -> Vec<TStmt> {
         let layout = &types.layouts[key];
         let ty = slots.types[object].clone();
@@ -181,11 +216,8 @@ impl DropGlue {
         let is_link = |at: &usize| last == Some(*at) || children.contains(at);
 
         let mut release = self.drop_elements(types, slots, object, key);
-        for (offset, field_ty) in layout.owned_fields.iter().filter(|(at, _)| !is_link(at)) {
-            let part = slots.add("__field", field_ty.clone());
-            release.push(store(part, field(load.clone(), *offset, field_ty.clone())));
-            release.extend(self.drop_slot(types, slots, part));
-        }
+        let owned: Vec<_> = layout.owned_fields.iter().filter(|(at, _)| !is_link(at)).collect();
+        release.extend(self.drop_fields(types, slots, &load, &owned));
         let (Some(link), Some(last)) = (link, last) else {
             release.push(self.free(object, Some(layout.size_bytes)));
             return vec![when(not_null(load), release, None)];

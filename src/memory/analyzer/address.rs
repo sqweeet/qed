@@ -20,7 +20,15 @@ impl Analyzer<'_> {
     fn located(&mut self, expr: &TExpr, out: &mut Vec<TStmt>) -> Result<(Res, Vec<Loan>), CompileError> {
         match &expr.kind {
             TExprKind::LoadLocal(slot) => {
-                let res = self.expr(expr, out)?;
+                let res = self.object(expr, out)?;
+                if self.ctx.types.is_owner(&expr.ty) {
+                    if self.state.slot(*slot).is_owned() {
+                        let place = res.val.loans.clone();
+                        return Ok((res, place));
+                    }
+                    let val = self.copied(res.val, &expr.ty);
+                    return Ok((Res { val, ..res }, vec![self.frame_loan(*slot, &expr.ty)]));
+                }
                 Ok((res, vec![self.frame_loan(*slot, &expr.ty)]))
             }
             TExprKind::FieldLoad { base, offset, .. } => {
@@ -29,14 +37,17 @@ impl Analyzer<'_> {
                 let res = self.field_from(expr, out, &mut |this, out| {
                     if source.ty.is_value_struct() {
                         let (object, found) = this.located(source, out)?;
-                        loans = found;
+                        let is_owner = this.ctx.types.is_owner(&source.ty);
+                        loans = if is_owner { found.iter().map(inside).collect() } else { found };
                         return Ok(object);
                     }
                     let object = this.operand(source, out)?;
                     loans = object.val.loans.iter().map(inside).collect();
                     Ok(object)
                 })?;
-                Ok((res, loans))
+                // What the object owns says already where it is.
+                let is_known = self.ctx.types.is_owner(&expr.ty) && self.is_place(expr);
+                Ok((res, if is_known { Vec::new() } else { loans }))
             }
             TExprKind::IndexLoad { .. } => {
                 let (res, buffer) = self.element_of(expr, out)?;
@@ -45,6 +56,11 @@ impl Analyzer<'_> {
             _ => {
                 // The result of a call or a literal gets a place of its own.
                 let res = self.expr(expr, out)?;
+                if res.val.is_owned() && self.ctx.types.is_owner(&expr.ty) {
+                    let res = self.keep_temp(res, out);
+                    let place = res.val.loans.clone();
+                    return Ok((res, place));
+                }
                 let place = self.spill(res.expr, out);
                 let slot = self.slots.types.len() - 1;
                 self.declare(slot);

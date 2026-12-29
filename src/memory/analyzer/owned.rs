@@ -1,11 +1,10 @@
-//! Elements of slices that own them: the strings of a `str[]` and the rows of a
-//! `T[][]`.
+//! Elements of slices that own them: the strings of a `str[]`, the rows of a
+//! `T[][]` and structs that own something.
 
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
-use super::super::build::{empty_slice, null};
 use super::super::state::Except;
 use super::super::value::{Cause, Val};
 use super::super::walk::direct_local;
@@ -86,10 +85,7 @@ impl Analyzer<'_> {
             // The arena frees the element, whoever refers to it.
             return Ok(Res { expr, val });
         }
-        let value = match elem_ty {
-            Type::Slice(inner) => empty_slice(inner, span),
-            _ => null(elem_ty.clone(), span),
-        };
+        let value = self.nothing(source, elem_ty, span)?;
         let (elem_ty, is_slice) = (elem_ty.clone(), *is_slice);
         let ty = elem_ty.clone();
         out.push(TStmt::StoreIndex { base, index, elem_ty, is_slice, check_bounds: false, value, span });

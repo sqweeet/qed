@@ -36,7 +36,10 @@ impl<'a> Analyzer<'a> {
             | TExprKind::BoolLit(_)
             | TExprKind::NullLit
             | TExprKind::FuncRef { .. } => Res { expr: expr.clone(), val: Val::none() },
-            TExprKind::LoadLocal(slot) => self.load_local(*slot, expr)?,
+            TExprKind::LoadLocal(slot) => {
+                let res = self.load_local(*slot, expr)?;
+                Res { val: self.copied(res.val, &ty), ..res }
+            }
             // The branches of an `if` or `match` with a value disagree on who
             // owns it. The slot keeps its share, like any other local.
             TExprKind::Move { slot }
@@ -75,7 +78,7 @@ impl<'a> Analyzer<'a> {
             TExprKind::IndexLoad { .. } => self.element_of(expr, out)?.0,
             TExprKind::FieldLoad { base, offset, .. } => {
                 let source = self.inner_field(base, *offset).map_or(&**base, |(source, _)| source);
-                self.field_from(expr, out, &mut |this, out| this.operand(source, out))?
+                self.field_from(expr, out, &mut |this, out| this.object(source, out))?
             }
             TExprKind::SliceLen { slice } => {
                 let slice = Box::new(self.operand(slice, out)?.expr);
@@ -101,8 +104,9 @@ impl<'a> Analyzer<'a> {
             TExprKind::NewArray { elem_ty, len, check_non_neg, .. } => {
                 let len = Box::new(self.operand(len, out)?.expr);
                 let (elem_ty, arena_slot) = (elem_ty.clone(), self.arena_slot());
+                let buffer = self.ctx.types.is_owner(&elem_ty);
                 let kind = TExprKind::NewArray { elem_ty, len, check_non_neg: *check_non_neg, arena_slot };
-                Res { val: self.allocated(arena_slot, &ty), expr: TExpr { kind, ty, span } }
+                Res { val: Val { buffer, ..self.allocated(arena_slot, &ty) }, expr: TExpr { kind, ty, span } }
             }
             TExprKind::MakeSlice { elem_ty, len, check_non_neg, .. } => {
                 let len = Box::new(self.operand(len, out)?.expr);
@@ -156,7 +160,8 @@ impl<'a> Analyzer<'a> {
         if self.state.slot(slot).is_owned() {
             return self.move_local(slot, &load, expr.span, out);
         }
-        self.load_local(slot, &load)
+        let res = self.load_local(slot, &load)?;
+        Ok(Res { val: self.copied(res.val, &expr.ty), ..res })
     }
 
     fn cast(

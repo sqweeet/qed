@@ -21,7 +21,7 @@ impl FnChecker<'_> {
     pub(super) fn check_make(&mut self, elem_ty: &Type, lens: &[Expr], span: Span) -> Result<TExpr, CompileError> {
         let elem = resolve_type(self.module, elem_ty, span, self.struct_exists, self.enums, false)?;
         validate_value_type(self.module, &elem, span, false)?;
-        self.ensure_value_copyable(&elem, span)?;
+        self.ensure_by_value(&elem, span)?;
         match (lens, &elem) {
             ([len], Type::Slice(_)) if sets_rows(len) => self.make_slice(elem, len, span),
             ([len], Type::Slice(inner)) => {

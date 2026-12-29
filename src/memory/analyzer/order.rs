@@ -59,10 +59,11 @@ impl Analyzer<'_> {
             let res = if by_address(index) { self.address(expr, &mut setup)? } else { self.expr(expr, &mut setup)? };
             self.check_alive(&res.val, expr.span)?;
             if self.disturbs(&setup, &done) {
-                self.save_all(&mut done, out);
+                self.save_args(&mut done, by_address, out);
             }
             out.append(&mut setup);
-            done.push(res.expr);
+            // The callee changes the struct where it is, not a saved copy.
+            done.push(if by_address(index) { self.settled(res.expr, out) } else { res.expr });
             self.pending.push(res.val.into());
         }
         Ok(done)
@@ -74,6 +75,12 @@ impl Analyzer<'_> {
             if !is_constant(expr) && !matches!(expr.kind, TExprKind::LoadLocal(_)) {
                 *expr = self.spill(expr.clone(), out);
             }
+        }
+    }
+
+    fn save_args(&mut self, exprs: &mut [TExpr], by_address: &dyn Fn(usize) -> bool, out: &mut Vec<TStmt>) {
+        for (_, expr) in exprs.iter_mut().enumerate().filter(|(index, _)| !by_address(*index)) {
+            self.save_all(std::slice::from_mut(expr), out);
         }
     }
 
@@ -95,7 +102,19 @@ impl Analyzer<'_> {
     pub(super) fn give_each(
         &mut self,
         sources: &[&TExpr],
+        items: Vec<Res>,
+        out: &mut Vec<TStmt>,
+        give: &mut dyn FnMut(&mut Self, usize, Res, &mut Vec<TStmt>) -> Result<Res, CompileError>,
+    ) -> Result<Vec<Res>, CompileError> {
+        self.give_each_by(sources, items, &|_| false, out, give)
+    }
+
+    /// The same if some operands are structs passed by address.
+    pub(super) fn give_each_by(
+        &mut self,
+        sources: &[&TExpr],
         mut items: Vec<Res>,
+        by_address: &dyn Fn(usize) -> bool,
         out: &mut Vec<TStmt>,
         give: &mut dyn FnMut(&mut Self, usize, Res, &mut Vec<TStmt>) -> Result<Res, CompileError>,
     ) -> Result<Vec<Res>, CompileError> {
@@ -120,7 +139,7 @@ impl Analyzer<'_> {
             let save_earlier = self.disturbs(&setup, &earlier);
             let save_later = self.changes_places(&setup);
             for (at, item) in items.iter_mut().enumerate() {
-                if at != index && if at < index { save_earlier } else { save_later } {
+                if at != index && !by_address(at) && if at < index { save_earlier } else { save_later } {
                     self.save_all(std::slice::from_mut(&mut item.expr), out);
                 }
             }

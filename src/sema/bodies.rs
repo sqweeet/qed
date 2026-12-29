@@ -49,12 +49,12 @@ fn check_function(
     let mut checker = FnChecker::new(module, tables, &func.name, sig.return_type.clone());
     let mut params = Vec::new();
     for (name, ty) in &sig.params {
-        checker.ensure_value_copyable(ty, func.span)?;
+        checker.ensure_by_value(ty, func.span)?;
         let slot = checker.declare_var(name, ty.clone(), func.span)?;
         params.push((name.clone(), slot, ty.clone()));
     }
     if returns {
-        checker.ensure_value_copyable(&sig.return_type, func.span)?;
+        checker.ensure_by_value(&sig.return_type, func.span)?;
     }
     let result_slot = (returns && !fref.ensures.is_empty())
         .then(|| checker.alloc_anon_slot("result", sig.return_type.clone()));

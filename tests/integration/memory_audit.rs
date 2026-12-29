@@ -25,6 +25,8 @@ mod control_flow;
 mod elements;
 #[path = "memory_audit/evaluation.rs"]
 mod evaluation;
+#[path = "memory_audit/inline.rs"]
+mod inline;
 #[path = "memory_audit/moves.rs"]
 mod moves;
 #[path = "memory_audit/parts.rs"]
