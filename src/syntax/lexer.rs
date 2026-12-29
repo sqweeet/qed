@@ -2,10 +2,10 @@ use crate::diagnostics::{CompileError, Span};
 use crate::syntax::token::{Token, TokenKind};
 
 pub struct Lexer<'a> {
-    file: &'a str,
-    src: &'a str,
+    pub(super) file: &'a str,
+    pub(super) src: &'a str,
     bytes: &'a [u8],
-    pos: usize,
+    pub(super) pos: usize,
     line: usize,
     col: usize,
 }
@@ -175,7 +175,7 @@ impl<'a> Lexer<'a> {
         Some(b)
     }
 
-    fn advance_char(&mut self) -> Option<char> {
+    pub(super) fn advance_char(&mut self) -> Option<char> {
         let ch = self.src[self.pos..].chars().next()?;
         self.pos += ch.len_utf8();
         if ch == '\n' {
@@ -283,6 +283,9 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_string(&mut self, start: usize, line: usize, col: usize) -> Result<TokenKind, CompileError> {
+        if self.at_text_block() {
+            return self.lex_text_block(start, line, col).map(TokenKind::Str);
+        }
         self.advance();
         let mut out = String::new();
         while let Some(ch) = self.advance_char() {
@@ -295,26 +298,20 @@ impl<'a> Lexer<'a> {
                             "unterminated string literal",
                         ));
                     };
-                    match esc {
-                        'n' => out.push('\n'),
-                        't' => out.push('\t'),
-                        'r' => out.push('\r'),
-                        '\\' => out.push('\\'),
-                        '"' => out.push('"'),
-                        '0' => out.push('\0'),
-                        other => {
-                            return Err(CompileError::with_span(
-                                "E0105", self.file, self.src, Span::new(start, self.pos, line, col),
-                                format!("unknown escape sequence '\\{}'", other),
-                            ));
-                        }
-                    }
+                    let Some(ch) = unescape(esc) else {
+                        return Err(CompileError::with_span(
+                            "E0105", self.file, self.src, Span::new(start, self.pos, line, col),
+                            format!("unknown escape sequence '\\{}'", esc),
+                        ));
+                    };
+                    out.push(ch);
                 }
                 '\n' => {
                     return Err(CompileError::with_span(
                         "E0104", self.file, self.src, Span::new(start, self.pos, line, col),
                         "unterminated string literal",
-                    ));
+                    )
+                    .with_hint("a text of several lines stands between \"\"\" and \"\"\""));
                 }
                 c => out.push(c),
             }
@@ -444,4 +441,15 @@ impl<'a> Lexer<'a> {
             text => TokenKind::Ident(text.to_string()),
         }
     }
+}
+
+pub(super) fn unescape(ch: char) -> Option<char> {
+    Some(match ch {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        '0' => '\0',
+        '\\' | '"' => ch,
+        _ => return None,
+    })
 }

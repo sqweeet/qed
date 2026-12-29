@@ -1,6 +1,7 @@
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::{Expr, ExprKind, FmtPart, FmtSpec, FmtStyle};
 use crate::syntax::lexer::Lexer;
+use crate::syntax::text_block::Place;
 
 use super::Parser;
 
@@ -10,14 +11,13 @@ impl Parser<'_> {
         let mut lit = String::new();
         let mut chars = raw.char_indices().peekable();
         // The token value has already been unescaped. Track its position in
-        // the original, single-line literal, including the opening f".
-        let mut source = span.start + 2;
-        let mut column = span.col + 2;
-        let mut next = |ch: char| {
-            let point = (source, column);
-            let escape = usize::from(self.src.as_bytes().get(source) == Some(&b'\\'));
-            source += ch.len_utf8() + escape;
-            column += 1 + escape;
+        // the original literal.
+        let mut place = Place::first(self.src, span);
+        let mut next = |_: char| {
+            let point = place;
+            if place.step(self.src) == '\\' {
+                place.step(self.src);
+            }
             point
         };
         while let Some((at, ch)) = chars.next() {
@@ -100,12 +100,13 @@ impl Parser<'_> {
                 ));
             }
             let locate = |s: Span| {
-                let (start, col) = positions[s.start];
-                Span::new(start, positions[s.end].0, span.line, col)
+                let from = positions[s.start];
+                Span::new(from.at, positions[s.end].at, from.line, from.col)
             };
             let original_error = |mut err: CompileError| {
                 err.span = err.span.map(locate);
-                err.source_line = self.src.lines().nth(span.line.saturating_sub(1)).map(str::to_owned);
+                let line = err.span.map_or(span.line, |s| s.line);
+                err.source_line = self.src.lines().nth(line.saturating_sub(1)).map(str::to_owned);
                 err
             };
             let tokens = Lexer::new(self.file, inner).tokenize().map_err(original_error)?;

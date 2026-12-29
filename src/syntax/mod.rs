@@ -3,4 +3,5 @@ pub mod lexer;
 pub mod loader;
 pub mod parser;
 mod prelude;
+mod text_block;
 pub mod token;

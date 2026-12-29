@@ -49,6 +49,7 @@ src/
 │   ├── mod.rs
 │   ├── token.rs               # Token и TokenKind
 │   ├── lexer.rs               # Лексер
+│   ├── text_block.rs          # Строки `"""`: общий отступ и место каждого символа в исходнике
 │   ├── ast.rs                 # Нетипизированный AST и Type
 │   ├── loader.rs              # Резолвинг import и загрузка графа модулей
 │   └── parser/

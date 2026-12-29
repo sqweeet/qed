@@ -5280,6 +5280,8 @@ mod path;
 
 #[path = "integration/fs.rs"]
 mod fs_tests;
+#[path = "integration/text_blocks.rs"]
+mod text_blocks;
 #[path = "integration/time.rs"]
 mod time;
 #[path = "integration/random.rs"]

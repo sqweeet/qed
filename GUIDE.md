@@ -33,6 +33,15 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 - **Boolean literals (`bool`):** `true`, `false`.
 - **Null literal (`null`):** compatible with `ptr`, `*T`, and `str`.
 - **String literals (`str`):** `"hello\n"` (supports `\n`, `\r`, `\t`, `\\`, `\"`, `\0`). `str == str` compares string contents; `str == null` and `str != null` compare the pointer.
+- **Text blocks:** `"""` starts and ends a string with several lines, `f"""` one with values inside. The line breaks next to the quotes and the indentation that all lines share are not part of the text. A single `"` needs no backslash:
+
+  ```qed
+  let page = f"""
+      <a href="{link}">
+        {title}
+      </a>
+      """;     // `<a href=...>\n  Home\n</a>`
+  ```
 - **Structs, enums and slices are equal by content:** `pen == Pen { width: 1 }`, `find(1) == Ok(1)`, `found != None`, `list == [1, 2]`. A method `fn equals(self, other: T) -> bool` of the type replaces the comparison. Two pointers, also `*Vec` and `*Map`, are equal if they lead to the same object; compare the elements of vectors with `v[..] == w[..]`.
 - **A null string is an empty text:** its `len` is 0, `null == ""` holds for two `str` values, it prints and joins as nothing, and the functions of `std/str` accept it. `make str[n]` starts with null strings, and C functions may return them. `s == null`, `str.equals(a, b)` and `f"{s:?}"`, which shows `null`, tell it from `""`.
 - **Format strings (`str`):** `f"x={x}, sum={a + b}"` (use `{{` and `}}` for literal braces). A layout may follow the value: `f"{price:.2}"`, see [Format Strings](#7-strings--format-strings).
