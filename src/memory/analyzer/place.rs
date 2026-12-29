@@ -71,7 +71,9 @@ impl Analyzer<'_> {
         if types.is_aggregate(base_ty) {
             out.literal = base.val.literal;
             let whole = types.id(base_ty);
-            for loan in &base.val.loans {
+            // What another payload borrows does not matter here.
+            let other = types.is_data_enum(base_ty) && base.val.is_other_payload(id);
+            for loan in base.val.loans.iter().filter(|l| !other || l.ty == whole) {
                 if loan.ty != whole {
                     let fits = loan.reach.is_tied() || types.is_data_enum(base_ty) || self.related(loan.ty, id);
                     if fits {
