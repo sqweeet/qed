@@ -131,6 +131,26 @@ fn compare(a: str, b: str) -> int {
     return 0;
 }
 
+// `s[i]`.
+fn at(s: str, i: int) -> u8
+    requires i >= 0 && i < s.len
+{
+    let p = s as *u8;
+    return p[i];
+}
+
+// A copy of the bytes. `s.len` counts them each time, the length of a slice is
+// known, so this is the way to walk through a large text by index.
+fn bytes(s: str) -> u8[] {
+    let n = s.len;
+    let buf = make u8[n];
+    if n > 0 {
+        memcpy(buf.ptr, s as ptr, n);
+    }
+    return buf;
+}
+
+// The same as `at` without the check: `i` has to be inside of the text.
 fn byte_at(s: str, i: int) -> u8 {
     let p = s as *u8;
     return p[i];

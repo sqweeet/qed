@@ -102,3 +102,52 @@ fn cut(s: str, start: int, end: int) -> str {
 fn main() { println(cut("abcde", 1, 3) + "|" + cut("abcde", 3, 5) + "|" + cut("abcde", -1, 5)); }
 "#, "98 99 |100 101 |97 98 99 \n");
 }
+
+#[test]
+fn text_gives_single_bytes() {
+    backend_audit::check_all("text_index", r#"
+import std.bytes as bytes;
+struct Cursor { text: str; at: int; }
+impl Cursor {
+    fn peek(self) -> u8 { return if self.at < self.text.len { self.text[self.at] } else { 0 }; }
+    fn word(self) -> str {
+        while self.peek() == ' ' { self.at += 1; }
+        let from = self.at;
+        while self.peek() != ' ' && self.peek() != 0 { self.at += 1; }
+        return self.text[from..self.at];
+    }
+}
+fn name() -> str { return "x" + "yz"; }
+fn main() {
+    let s = "a,b";
+    println(s[1] == ',', s[0] as int, name()[2], (name() + "q")[3] == 'q');
+    let i = 0;
+    while i < s.len && s[i] != ',' { i += 1; }
+    println(i);
+    let cursor = new Cursor { text: "  one two", at: 0 };
+    println(cursor.word(), cursor.word(), cursor.word() == "");
+    let copy = s.bytes();
+    copy[0] = 'X';
+    println(bytes.to_str(copy), s, "".bytes().len);
+}
+"#, "true 97 122 true\n1\none two true\nOk(\"X,b\") a,b 0\n");
+
+    let dir = TestDir(temp_test_dir("text_index_errors"));
+    let path = dir.0.join("main.qed");
+    for (body, code, text) in [
+        ("println(\"abc\"[3]);", "E0402", "i < s.len"),
+        ("let s = \"abc\"; s[0] = 'x';", "E0315", "the bytes of a 'str' cannot change"),
+        ("let s = \"abc\"; s[0] += 1;", "E0315", "the bytes of a 'str' cannot change"),
+        ("println(\"abc\"[true]);", "E0301", "array index must be 'int'"),
+    ] {
+        fs::write(&path, format!("fn main() {{ {body} }}")).unwrap();
+        let err = qed::verify_file(&path, VerifyMode::Hybrid, true).expect_err(body);
+        assert_eq!(err.code, code, "{body}: {err}");
+        assert!(err.message.contains(text), "{body}: {err}");
+    }
+    fs::write(&path, "struct T { s: str; i: int; }\nfn main() { let t = new T { s: \"abc\", i: 1 }; \
+        for k in 0..3 { t.i += 1; println(t.s[t.i]); } }").unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_qedc")).arg("run").arg(&path).output().unwrap();
+    assert!(!run.status.success(), "{run:?}");
+    assert!(String::from_utf8_lossy(&run.stdout).contains("precondition 'i >= 0 && i < s.len'"), "{run:?}");
+}

@@ -38,6 +38,9 @@ impl FnChecker<'_> {
         if self.vec_layout(&place.ty).is_some() {
             return self.container_call("get", vec![place, index], span);
         }
+        if place.ty == Type::Str {
+            return self.check_text_index(place, index, span);
+        }
         let (elem_ty, is_slice) = self.element_type(&place.ty, base.span)?;
         Ok(load(place, index, elem_ty, is_slice, span))
     }
@@ -93,11 +96,11 @@ impl FnChecker<'_> {
             Type::Pointer(inner) => Ok((inner.as_ref().clone(), false)),
             Type::Slice(inner) => Ok((inner.as_ref().clone(), true)),
             other => {
-                let error = self.err("E0315", span, format!("cannot index value of type '{other}'"));
                 Err(if *other == Type::Str {
-                    error.with_hint("loop over the bytes with `for b in s`, or read one with `byte_at(s, i)` from std.str")
+                    self.err("E0315", span, "the bytes of a 'str' cannot change")
+                        .with_hint("change a copy: `let copy = s.bytes();`, and make a text of it with `to_str` from std.bytes")
                 } else {
-                    error
+                    self.err("E0315", span, format!("cannot index value of type '{other}'"))
                 })
             }
         }
