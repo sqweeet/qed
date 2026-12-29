@@ -1,0 +1,77 @@
+//! Arguments of direct calls: their number, their types and default values.
+use crate::diagnostics::{CompileError, Span};
+use crate::sema::defaults::at_call;
+use crate::sema::externs::as_value;
+use crate::sema::ir::*;
+use crate::sema::FuncSig;
+use crate::syntax::ast::{Expr, Type};
+
+use super::FnChecker;
+
+impl FnChecker<'_> {
+    /// Checks the arguments of `name`. A method has its object in `object`.
+    pub(super) fn check_args(
+        &mut self,
+        name: &str,
+        sig: &FuncSig,
+        object: Option<TExpr>,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Vec<TExpr>, CompileError> {
+        let params = &sig.params[object.is_some() as usize..];
+        let what = if object.is_some() { "method" } else { "function" };
+        let defaults = sig.defaults.get().map_or(&[][..], Vec::as_slice);
+        self.check_arg_count(&format!("{what} '{name}'"), args.len(), params.len(), defaults.len(), sig.variadic, span)?;
+        let mut values: Vec<TExpr> = object.into_iter().collect();
+        for (i, (arg, (_, declared))) in args.iter().zip(params).enumerate() {
+            let expected = as_value(declared);
+            let mut value = self.check_expr_expected(arg, Some(&expected))?;
+            let no_callback = sig.is_extern && value.ty == Type::Null && matches!(expected, Type::Fn { .. });
+            if !no_callback && !self.types_compatible(&expected, &value.ty) {
+                let message = format!("argument {} of '{name}' expects '{expected}', found '{}'", i + 1, value.ty);
+                let error = self.err("E0301", arg.span, message);
+                return Err(match self.mismatch_hint(&expected, &value.ty) {
+                    Some(hint) => error.with_hint(hint),
+                    None => error,
+                });
+            }
+            if sig.is_extern {
+                self.check_callback(declared, &value)?;
+            }
+            if value.ty == Type::Null {
+                value.ty = expected;
+            }
+            values.push(value);
+        }
+        let left_out = params.len().saturating_sub(args.len());
+        values.extend(defaults[defaults.len() - left_out..].iter().map(|value| at_call(value, span)));
+        if args.len() > 100 {
+            return Err(self.err("E0306", span, format!("'{name}' cannot take more than 100 arguments")));
+        }
+        for arg in args.iter().skip(params.len()) {
+            values.push(self.check_variadic_arg(arg)?);
+        }
+        Ok(values)
+    }
+
+    pub(super) fn check_arg_count(
+        &self,
+        what: &str,
+        got: usize,
+        params: usize,
+        defaults: usize,
+        variadic: bool,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        let least = params - defaults;
+        if got >= least && (got <= params || variadic) {
+            return Ok(());
+        }
+        let wanted = match (variadic, defaults) {
+            (true, _) => format!("at least {params}"),
+            (_, 0) => params.to_string(),
+            _ => format!("{least} to {params}"),
+        };
+        Err(self.err("E0318", span, format!("{what} expects {wanted} argument(s), got {got}")))
+    }
+}

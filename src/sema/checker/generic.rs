@@ -51,13 +51,8 @@ impl<'a> FnChecker<'a> {
         let Some((module, function)) = self.generic_callee(expr) else { return Ok(None) };
         let (ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. }) = &expr.kind else { return Ok(None) };
         let (name, span) = (&function.name, expr.span);
-        if args.len() != function.params.len() {
-            return Err(self.err(
-                "E0318",
-                span,
-                format!("function '{name}' expects {} argument(s), got {}", function.params.len(), args.len()),
-            ));
-        }
+        let defaults = function.params.iter().filter(|p| p.default.is_some()).count();
+        self.check_arg_count(&format!("function '{name}'"), args.len(), function.params.len(), defaults, false, span)?;
         let mut known = Bindings::new(self.generics, &function.type_params);
         // Numbers and `null` go last, because they fit more than one type.
         let mut open = Vec::new();

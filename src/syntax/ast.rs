@@ -173,6 +173,8 @@ pub struct Param {
     pub name: String,
     pub ty: Type,
     pub is_owned: bool,
+    /// The value of an argument that a call leaves out.
+    pub default: Option<Expr>,
     pub span: Span,
 }
 

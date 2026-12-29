@@ -470,6 +470,17 @@ impl<'a> Parser<'a> {
         Ok(self.parse_param_list(self_ty, false)?.0)
     }
 
+    /// `= value` after a parameter.
+    fn parse_default(&mut self, is_extern: bool) -> Result<Option<Expr>, CompileError> {
+        if is_extern && self.check(&TokenKind::Eq) {
+            return Err(self.error_here("E0205", "an 'extern fn' has no default arguments"));
+        }
+        if !self.eat(&TokenKind::Eq) {
+            return Ok(None);
+        }
+        self.parse_expr().map(Some)
+    }
+
     /// A trailing `...` marks a C variadic function.
     fn parse_param_list(&mut self, self_ty: Option<&Type>, is_extern: bool) -> Result<(Vec<Param>, bool), CompileError> {
         self.expect_kind(&TokenKind::LParen, "E0205", "expected '(' after function name")?;
@@ -504,10 +515,16 @@ impl<'a> Parser<'a> {
                     self.expect_kind(&TokenKind::Colon, "E0205", "expected ':' after parameter name")?;
                     self.parse_type()?
                 };
+                let default = self.parse_default(is_extern)?;
+                if default.is_none() && params.last().is_some_and(|p: &Param| p.default.is_some()) {
+                    let message = format!("'{p_name}' needs a default value too, because the parameter before it has one");
+                    return Err(CompileError::with_span("E0205", self.file, self.src, p_span, message));
+                }
                 params.push(Param {
                     name: p_name,
                     ty: p_ty,
                     is_owned,
+                    default,
                     span: p_span,
                 });
                 if !self.eat(&TokenKind::Comma) || self.check(&TokenKind::RParen) {

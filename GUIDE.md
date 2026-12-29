@@ -225,6 +225,20 @@ fn log_msg(msg: str) { // omitting `-> Type` means `-> void`
 - **Parameter limit:** up to 8 integer/pointer arguments and 8 float arguments per function.
 - **Return checking:** every control-flow path of a non-`void` function must return a value (`E0305`).
 
+### Default Arguments
+
+```qed
+fn serve(host: str = "localhost", port: int = 8080) { ... }
+
+serve();
+serve("0.0.0.0");
+serve("0.0.0.0", 80);
+```
+
+- The last parameters may have default values. A call leaves arguments out from the end. Methods and generic functions have them too, an `extern fn` does not.
+- A default is a constant: a number, a string, a named constant of the module that declares the function, an enum variant, `null`, `Option.None`, a function (`E0320` otherwise). For anything else take an `Option` and compute the value inside.
+- The contracts of the function hold for default values as well. A function value (`let f = serve;`) takes all arguments.
+
 ### Entry Point (`main`)
 
 Valid signatures for the entry module's `main`:

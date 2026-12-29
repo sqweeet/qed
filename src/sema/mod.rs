@@ -3,6 +3,7 @@ pub(crate) mod checker;
 pub(crate) mod collect;
 pub mod effects;
 pub(crate) mod externs;
+mod defaults;
 mod infer;
 pub mod ir;
 pub(crate) mod mono;
@@ -10,6 +11,8 @@ pub mod names;
 pub(crate) mod types;
 pub mod visit;
 
+
+use std::cell::OnceCell;
 
 use crate::diagnostics::CompileError;
 use crate::syntax::ast::Type;
@@ -21,6 +24,7 @@ use self::collect::{
     build_func_registry, build_struct_layouts, collect_consts, collect_enums,
     collect_function_sigs, collect_struct_names,
 };
+use self::defaults::check_defaults;
 use self::ir::*;
 use self::mono::Monomorphizer;
 
@@ -37,6 +41,8 @@ pub(crate) struct FuncSig {
     pub variadic: bool,
     pub has_contracts: bool,
     pub param_inferred_consumed: Vec<bool>,
+    /// The values of the last parameters, which a call may leave out.
+    pub defaults: OnceCell<Vec<TExpr>>,
 }
 
 pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedProgram, CompileError> {
@@ -86,6 +92,7 @@ fn check_expanded(
         consts: &consts,
         generics: &mono.generics,
     };
+    check_defaults(program, &tables)?;
     let func_registry = build_func_registry(program, &tables)?;
     let (functions, tests) = check_all_bodies(program, &tables, &func_registry)?;
 

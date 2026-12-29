@@ -510,6 +510,7 @@ pub(crate) fn collect_function_sigs(
                     variadic: false,
                     has_contracts: !func.requires.is_empty() || !func.ensures.is_empty(),
                     param_inferred_consumed: inferred_consumed,
+                    defaults: Default::default(),
                 },
             );
         }

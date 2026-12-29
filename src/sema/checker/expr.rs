@@ -265,7 +265,7 @@ impl<'a> FnChecker<'a> {
         }
     }
 
-    pub(super) fn check_expr_expected(
+    pub(crate) fn check_expr_expected(
         &mut self,
         expr: &Expr,
         expected: Option<&Type>,
@@ -1287,57 +1287,7 @@ impl<'a> FnChecker<'a> {
             return Err(self.err("E0317", span, format!("undefined function '{}'", label)));
         };
 
-        if args.len() < sig.params.len() || args.len() > sig.params.len() && !sig.variadic {
-            return Err(self.err(
-                "E0318",
-                span,
-                format!(
-                    "function '{}' expects {}{} argument(s), got {}",
-                    name,
-                    if sig.variadic { "at least " } else { "" },
-                    sig.params.len(),
-                    args.len()
-                ),
-            ));
-        }
-
-        let mut targs = Vec::with_capacity(args.len());
-        for (i, (a, (_, expected_raw))) in args.iter().zip(sig.params.iter()).enumerate() {
-            let expected = as_value(expected_raw);
-            let mut ta = self.check_expr_expected(a, Some(&expected))?;
-            let no_callback = sig.is_extern && ta.ty == Type::Null && matches!(expected, Type::Fn { .. });
-            if !no_callback && !self.types_compatible(&expected, &ta.ty) {
-                let mut err = self.err(
-                    "E0301",
-                    a.span,
-                    format!(
-                        "argument {} of '{}' expects '{}', found '{}'",
-                        i + 1,
-                        name,
-                        expected,
-                        ta.ty
-                    ),
-                );
-                if let Some(h) = self.mismatch_hint(&expected, &ta.ty) {
-                    err = err.with_hint(h);
-                }
-                return Err(err);
-            }
-            if sig.is_extern {
-                self.check_callback(expected_raw, &ta)?;
-            }
-            if ta.ty == Type::Null {
-                ta.ty = expected;
-            }
-            targs.push(ta);
-        }
-        if args.len() > 100 {
-            return Err(self.err("E0306", span, format!("'{name}' cannot take more than 100 arguments")));
-        }
-        for a in &args[sig.params.len()..] {
-            targs.push(self.check_variadic_arg(a)?);
-        }
-
+        let targs = self.check_args(name, sig, None, args, span)?;
         Ok(TExpr {
             kind: TExprKind::Call {
                 target_sym: sig.sym_name.clone(),
@@ -1448,54 +1398,7 @@ impl<'a> FnChecker<'a> {
             ));
         };
 
-        let expected_user_args = sig.params.len().saturating_sub(1);
-        if args.len() != expected_user_args {
-            return Err(self.err(
-                "E0318",
-                span,
-                format!(
-                    "method '{}.{}' expects {} argument(s), got {}",
-                    struct_name,
-                    name,
-                    expected_user_args,
-                    args.len()
-                ),
-            ));
-        }
-
-        let mut targs = Vec::with_capacity(args.len() + 1);
-        targs.push(tbase);
-        for (i, (a, (_, expected_raw))) in args.iter().zip(sig.params.iter().skip(1)).enumerate() {
-            let expected = if *expected_raw == Type::CInt32 {
-                Type::Int
-            } else {
-                expected_raw.clone()
-            };
-            let mut ta = self.check_expr_expected(a, Some(&expected))?;
-            if !self.types_compatible(&expected, &ta.ty) {
-                let mut err = self.err(
-                    "E0301",
-                    a.span,
-                    format!(
-                        "argument {} of '{}.{}' expects '{}', found '{}'",
-                        i + 1,
-                        struct_name,
-                        name,
-                        expected,
-                        ta.ty
-                    ),
-                );
-                if let Some(h) = self.mismatch_hint(&expected, &ta.ty) {
-                    err = err.with_hint(h);
-                }
-                return Err(err);
-            }
-            if ta.ty == Type::Null {
-                ta.ty = expected;
-            }
-            targs.push(ta);
-        }
-
+        let targs = self.check_args(&format!("{struct_name}.{name}"), sig, Some(tbase), args, span)?;
         Ok(TExpr {
             kind: TExprKind::Call {
                 target_sym: sig.sym_name.clone(),

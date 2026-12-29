@@ -78,6 +78,7 @@ pub(super) fn extern_sig(
         is_extern: true,
         variadic: ext.variadic,
         has_contracts: !ext.requires.is_empty() || !ext.ensures.is_empty(),
+        defaults: Default::default(),
     })
 }
 
