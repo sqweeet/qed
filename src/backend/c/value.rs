@@ -94,21 +94,36 @@ impl CGen<'_> {
         self.trap_unless(cond, &format!("RUNTIME CONTRACT VIOLATION: {message}"));
     }
 
-    /// Element type in memory. Only bytes are packed; a bool takes eight.
-    pub(super) fn element(&mut self, data: &str, index: &str, elem: &Type) -> String {
+    /// Element of a slice. Only bytes are packed; a bool takes eight.
+    pub(super) fn slice_element(&mut self, data: &str, index: &str, elem: &Type) -> String {
         let c = match elem {
+            _ if self.is_agg(elem) => self.ctype(elem),
             Type::U8 => "u8".into(),
-            other => self.field_type(other),
+            Type::Int | Type::Bool | Type::Enum(_, _) => "eint".into(),
+            Type::Float => "edouble".into(),
+            Type::Slice(_) => "erow".into(),
+            _ => "eptr".into(),
         };
+        format!("(({c} *)({data}))[{index}]")
+    }
+
+    /// Element behind a raw pointer, which other types may view as well.
+    fn raw_element(&mut self, data: &str, index: &str, elem: &Type) -> String {
+        let c = if *elem == Type::U8 { "u8".into() } else { self.field_type(elem) };
         format!("(({c} *)({data}))[{index}]")
     }
 
     /// Every scalar field occupies eight bytes.
     fn field_type(&mut self, ty: &Type) -> String {
-        match ty {
-            Type::Bool | Type::U8 => "i64".into(),
-            _ => self.ctype(ty),
+        if self.is_agg(ty) {
+            return self.ctype(ty);
         }
+        match ty {
+            Type::Float => "mdouble",
+            Type::Int | Type::U8 | Type::Bool | Type::Enum(_, _) => "many",
+            _ => "mptr",
+        }
+        .into()
     }
 
     pub(super) fn field(&mut self, base: &str, offset: usize, ty: &Type) -> String {
@@ -133,14 +148,14 @@ impl CGen<'_> {
         &mut self, base: Val, base_ty: &Type, index: Val, elem: &Type, is_slice: bool, check: bool,
     ) -> String {
         if !is_slice {
-            return self.element(&base.s, &index.s, elem);
+            return self.raw_element(&base.s, &index.s, elem);
         }
         let (data, len) = self.slice_parts(base, base_ty);
         let index = if check { self.to_atom(index, &Type::Int) } else { index };
         if check {
             self.violation_unless(&format!("(u64){} < (u64){len}", index.s), "array index out of bounds");
         }
-        self.element(&data, &index.s, elem)
+        self.slice_element(&data, &index.s, elem)
     }
 
     /// Address of the object a field belongs to: a pointer value, or the

@@ -47,7 +47,7 @@ impl CGen<'_> {
         let data = self.array(&int_lit(elems.len().max(1) as i64), stride, arena);
         for (i, elem) in elems.iter().enumerate() {
             let v = self.expr(elem);
-            let place = self.element(&data, &i.to_string(), elem_ty);
+            let place = self.slice_element(&data, &i.to_string(), elem_ty);
             self.line(&format!("{place} = {};", v.s));
         }
         self.slice(data, int_lit(elems.len() as i64), arena)

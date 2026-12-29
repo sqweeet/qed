@@ -7,6 +7,7 @@
 //! shows. Where ISO C leaves a QED operation undefined, the text or the flags
 //! in `backend::toolchain` define it. `--safe` IR (state machines, encoded
 //! constants) stays on the assembly backends.
+mod alias;
 mod alloc;
 mod call;
 mod expr;
@@ -92,8 +93,9 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
         c.push_str(print::RUNTIME_DECLS);
     }
     for size in &g.agg_sizes {
-        writeln!(c, "typedef struct {{ i64 w[{}]; }} ag{size};", size / 8).unwrap();
+        writeln!(c, "typedef struct QANY {{ i64 w[{}]; }} ag{size};", size / 8).unwrap();
     }
+    c.push_str(alias::element_types(program, tests));
     statics::emit(&program.statics, &mut c);
     c.push_str(&g.extern_decls);
     c.push_str(&protos);
