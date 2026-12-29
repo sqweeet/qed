@@ -87,14 +87,25 @@ impl Type {
     }
 
     /// The elements that die with a slice: a `str[]` owns its strings, a `T[][]`
-    /// its rows, and a slice of structs what they own. Other slices only refer
-    /// to their elements.
+    /// its rows, and a slice of structs or enums what they own. Other slices only
+    /// refer to their elements.
     pub fn owned_elements(&self, layouts: &HashMap<String, StructLayout>) -> Option<&Type> {
         match self {
-            Type::Slice(inner) if matches!(**inner, Type::Str | Type::Slice(_)) || inner.is_owning_struct(layouts) => {
-                Some(inner)
-            }
+            Type::Slice(inner) if inner.belongs_to_slice(layouts) => Some(inner),
             _ => None,
+        }
+    }
+
+    /// True if a slice owns its elements of this type. An enum belongs to it as
+    /// a whole if a payload has memory of its own. If it only leads to plain
+    /// pointers, a slice of it refers to them, as a slice of pointers does.
+    fn belongs_to_slice(&self, layouts: &HashMap<String, StructLayout>) -> bool {
+        match self {
+            Type::Str | Type::Slice(_) => true,
+            Type::Enum(key, _) => layouts.get(key).is_some_and(|l| {
+                l.enum_variants.iter().any(|(_, payload)| payload.as_ref().is_some_and(|ty| ty.belongs_to_slice(layouts)))
+            }),
+            _ => self.is_owning_struct(layouts),
         }
     }
 

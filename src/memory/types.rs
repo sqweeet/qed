@@ -239,6 +239,19 @@ impl<'a> Types<'a> {
         self.names.borrow()[ty as usize].owned_elements(self.layouts).is_some()
     }
 
+    /// True if a slice of this type owns its elements.
+    pub fn is_owned_element(&self, elem: &Type) -> bool {
+        self.is_owning_slice(self.id(&Type::Slice(Box::new(elem.clone()))))
+    }
+
+    /// True for an enum whose only memory are strings, directly or in an inner
+    /// enum: a copy of it is cheap to make, as it is for a string.
+    pub fn is_text_enum(&self, ty: &Type) -> bool {
+        self.is_data_enum(ty)
+            && self.has_drop(ty)
+            && self.payloads(ty).filter(|p| self.has_drop(p)).all(|p| *p == Type::Str || self.is_text_enum(p))
+    }
+
     /// Element buffers of `Vec` and `Map`, whose loops remember their length.
     pub fn cell_buffers(&self, container: &Type) -> Vec<TyId> {
         let Some(layout) = self.pointee(container) else { return Vec::new() };

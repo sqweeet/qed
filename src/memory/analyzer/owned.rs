@@ -1,5 +1,5 @@
 //! Elements of slices that own them: the strings of a `str[]`, the rows of a
-//! `T[][]` and structs that own something.
+//! `T[][]`, and structs and enums that own something.
 
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
@@ -24,7 +24,7 @@ impl Analyzer<'_> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         self.pending.push(object.clone().into());
-        let given = self.take(value, val, Taker::Element, out);
+        let given = self.take(value, val, Taker::Slice, out);
         let object = self.pending.pop().expect("the slice");
         let given = given?;
         self.check_alive(&object, span)?;
