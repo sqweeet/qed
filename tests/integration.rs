@@ -5374,6 +5374,8 @@ mod test_runner;
 mod vec_index;
 #[path = "integration/programs.rs"]
 mod programs;
+#[path = "integration/projects.rs"]
+mod projects;
 #[path = "integration/inference.rs"]
 mod inference;
 #[path = "integration/sema_stability.rs"]
