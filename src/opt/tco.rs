@@ -229,28 +229,54 @@ fn try_pure_tco(func: &mut TFunction) -> bool {
 }
 
 fn expr_reads_slot(expr: &TExpr, target: usize) -> bool {
+    any_expr(expr, &mut |e| {
+        matches!(&e.kind, TExprKind::LoadLocal(s) | TExprKind::Move { slot: s } if *s == target)
+    })
+}
+
+/// True if `test` holds for the expression or any part of it. Every kind is
+/// listed: a kind this walk does not know would let parameter rebinding
+/// overwrite a slot that is still read.
+fn any_expr(expr: &TExpr, test: &mut dyn FnMut(&TExpr) -> bool) -> bool {
+    if test(expr) {
+        return true;
+    }
     match &expr.kind {
-        TExprKind::LoadLocal(s) | TExprKind::Move { slot: s } => *s == target,
+        TExprKind::IntLit(_)
+        | TExprKind::EncodedInt(_)
+        | TExprKind::FloatLit(_)
+        | TExprKind::BoolLit(_)
+        | TExprKind::StrLit(_)
+        | TExprKind::EncryptedStr { .. }
+        | TExprKind::NullLit
+        | TExprKind::FuncRef { .. }
+        | TExprKind::LoadLocal(_)
+        | TExprKind::Move { .. } => false,
         TExprKind::Unary { expr: i, .. }
         | TExprKind::Cast { expr: i, .. }
         | TExprKind::FieldLoad { base: i, .. }
         | TExprKind::SliceLen { slice: i }
         | TExprKind::SlicePtr { slice: i }
+        | TExprKind::StrLen { expr: i }
         | TExprKind::NewArray { len: i, .. }
         | TExprKind::MakeSlice { len: i, .. }
-        | TExprKind::BuiltinFree { ptr_expr: i, .. } => expr_reads_slot(i, target),
+        | TExprKind::BuiltinFree { ptr_expr: i, .. } => any_expr(i, test),
         TExprKind::Binary { lhs, rhs, .. } | TExprKind::IndexLoad { base: lhs, index: rhs, .. } => {
-            expr_reads_slot(lhs, target) || expr_reads_slot(rhs, target)
+            any_expr(lhs, test) || any_expr(rhs, test)
         }
-        TExprKind::Call { args, .. }
-        | TExprKind::BuiltinPrint { args, .. }
-        | TExprKind::ArrayLit { elems: args, .. } => {
-            args.iter().any(|a| expr_reads_slot(a, target))
+        TExprKind::BuiltinPrint { args, .. }
+        | TExprKind::ArrayLit { elems: args, .. }
+        | TExprKind::StrBuild { parts: args, .. } => args.iter().any(|a| any_expr(a, test)),
+        TExprKind::Call { args, runtime_requires, .. } => {
+            args.iter().any(|a| any_expr(a, test))
+                || runtime_requires.iter().any(|(cond, _)| any_expr(cond, test))
+        }
+        TExprKind::CallIndirect { callee, args } => {
+            any_expr(callee, test) || args.iter().any(|a| any_expr(a, test))
         }
         TExprKind::NewStruct { field_inits, .. } => {
-            field_inits.iter().any(|(_, _, e)| expr_reads_slot(e, target))
+            field_inits.iter().any(|(_, _, e)| any_expr(e, test))
         }
-        _ => false,
     }
 }
 
@@ -467,22 +493,7 @@ fn find_acc_op(stmts: &[TStmt], sym: &str, param_count: usize) -> Option<BinOp> 
 }
 
 fn contains_call_to(expr: &TExpr, sym: &str) -> bool {
-    match &expr.kind {
-        TExprKind::Call {
-            target_sym, args, ..
-        } => target_sym == sym || args.iter().any(|a| contains_call_to(a, sym)),
-        TExprKind::Unary { expr: i, .. } | TExprKind::Cast { expr: i, .. } => {
-            contains_call_to(i, sym)
-        }
-        TExprKind::Binary { lhs, rhs, .. } => {
-            contains_call_to(lhs, sym) || contains_call_to(rhs, sym)
-        }
-        TExprKind::IndexLoad { base, index, .. } => {
-            contains_call_to(base, sym) || contains_call_to(index, sym)
-        }
-        TExprKind::FieldLoad { base, .. } => contains_call_to(base, sym),
-        _ => false,
-    }
+    any_expr(expr, &mut |e| matches!(&e.kind, TExprKind::Call { target_sym, .. } if target_sym == sym))
 }
 
 fn try_accumulator_tco(func: &mut TFunction) -> bool {

@@ -1,55 +1,40 @@
 //! Infer a nonnegative index at the head of a counted while loop.
 //! Failure to prove any premise leaves the usual bounds obligation intact.
-use std::collections::HashSet;
-
-use crate::prover::linear::{Form, LinExpr, LinIneq};
-use crate::prover::solver::{prove_implication, ProveOutcome};
+use crate::prover::hash::HashSet;
+use crate::prover::linear::{Form, LinExpr};
+use crate::prover::walk::each_stmt;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
-use super::{SymState, SymVal};
-
-fn le(state: &SymState, lhs: &LinExpr, rhs: &LinExpr) -> bool {
-    let Some(expr) = lhs.sub(rhs) else { return false };
-    let goal = Form::Le(LinIneq { expr });
-    matches!(
-        prove_implication(&state.path_conds, state.has_opaque_assumption, &goal),
-        ProveOutcome::Proven
-    )
-}
-
-fn nonnegative_entry(slot: usize, previous: Option<&TStmt>, state: &SymState) -> bool {
-    if let Some(SymVal::Lin(index)) = state.env.get(&slot) {
-        return le(state, &LinExpr::constant(0), index);
-    }
-
-    // Nonlinear terms have no linear value. For an immediately preceding
-    // i = p*p, the input p is still available if it is a different local.
-    let Some(TStmt::StoreLocal { slot: dst, value, .. }) = previous else { return false };
-    let TExprKind::Binary { op: BinOp::Mul, lhs, rhs, .. } = &value.kind else { return false };
-    let (TExprKind::LoadLocal(a), TExprKind::LoadLocal(b)) = (&lhs.kind, &rhs.kind)
-    else { return false };
-    if *dst != slot || *a == slot || a != b || lhs.ty != Type::Int {
-        return false;
-    }
-    let Some(SymVal::Lin(input)) = state.env.get(a) else { return false };
-    let max = i64::MAX.isqrt() as i128;
-    le(state, &LinExpr::constant(-max), input) && le(state, input, &LinExpr::constant(max))
-}
+use super::values::MAX_BYTES;
+use super::{FnVerifier, SymState, SymVal};
 
 /// The only write to the counter must be the last statement, i = i + stride.
-/// A continue before that statement leaves i unchanged. The bound and stride
-/// must be stable scalars, and even the largest permitted update must fit i64.
+/// A continue before that statement leaves i unchanged. The stride must be a
+/// stable scalar, and even the largest permitted update must fit i64.
 pub(super) fn nonnegative_counter(
+    verifier: &mut FnVerifier,
     cond: &TExpr,
-    step: &TStmt,
-    earlier_writes: &HashSet<usize>,
-    previous: Option<&TStmt>,
+    body: &[TStmt],
+    step: Option<&TStmt>,
     state: &SymState,
 ) -> Option<usize> {
-    let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind else { return None };
-    let TExprKind::LoadLocal(index) = lhs.kind else { return None };
-    if lhs.ty != Type::Int || earlier_writes.contains(&index) {
+    let (step, earlier) = match step {
+        Some(step) => (step, body),
+        None => body.split_last()?,
+    };
+    let mut written = HashSet::default();
+    each_stmt(earlier, &mut |stmt| {
+        if let TStmt::StoreLocal { slot, .. } = stmt {
+            written.insert(*slot);
+        }
+    });
+
+    // Every operand of `&&` holds when the body runs.
+    let TStmt::StoreLocal { slot: index, value, .. } = step else { return None };
+    let index = *index;
+    let (op, rhs) = limit_of(cond, index)?;
+    if written.contains(&index) {
         return None;
     }
     let max_sum = match op {
@@ -57,14 +42,13 @@ pub(super) fn nonnegative_counter(
         BinOp::Lte => i64::MAX as i128,
         _ => return None,
     };
-    let TStmt::StoreLocal { slot, value, .. } = step else { return None };
     let TExprKind::Binary { op: BinOp::Add, lhs: base, rhs: delta, .. } = &value.kind
     else { return None };
-    if *slot != index || !matches!(base.kind, TExprKind::LoadLocal(i) if i == index) {
+    if value.ty != Type::Int || !matches!(base.kind, TExprKind::LoadLocal(i) if i == index) {
         return None;
     }
 
-    let stable = |s: usize| s != index && !earlier_writes.contains(&s);
+    let stable = |s: usize| s != index && !written.contains(&s);
     let scalar = |expr: &TExpr| match expr.kind {
         TExprKind::IntLit(n) => Some(LinExpr::constant(n as i128)),
         TExprKind::LoadLocal(s) if stable(s) => match state.env.get(&s) {
@@ -73,32 +57,36 @@ pub(super) fn nonnegative_counter(
         },
         _ => None,
     };
+    // The limit may be any expression and may change in the loop: what counts is
+    // the largest value it can have.
     let limit = match &rhs.kind {
-        TExprKind::SliceLen { slice } => {
-            let TExprKind::LoadLocal(s) = slice.kind else { return None };
-            let SymVal::Slice(len) = state.env.get(&s)? else { return None };
-            if !stable(s) {
-                return None;
-            }
-            len.clone()
-        }
-        _ => scalar(rhs)?,
+        TExprKind::SliceLen { .. } | TExprKind::StrLen { .. } => LinExpr::constant(MAX_BYTES),
+        _ => scalar(rhs).unwrap_or(LinExpr::constant(i64::MAX as i128)),
     };
     let stride = scalar(delta)?;
-    if nonnegative_entry(index, previous, state)
-        && le(state, &LinExpr::constant(0), &stride)
-        && le(state, &limit.add(&stride)?, &LinExpr::constant(max_sum))
-    {
-        Some(index)
-    } else {
-        None
+    let Some(SymVal::Lin(first)) = state.env.get(&index) else { return None };
+    let largest = limit.add(&stride)?;
+    let premises = [
+        Form::non_negative(first),
+        Form::non_negative(&stride),
+        Form::le(&largest, &LinExpr::constant(max_sum)),
+    ];
+    premises.iter().all(|premise| verifier.proven(state, premise)).then_some(index)
+}
+
+/// The comparison `index < limit` or `index <= limit` in a loop condition.
+fn limit_of(cond: &TExpr, index: usize) -> Option<(BinOp, &TExpr)> {
+    let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind else { return None };
+    match (op, &lhs.kind) {
+        (BinOp::And, _) => limit_of(lhs, index).or_else(|| limit_of(rhs, index)),
+        (BinOp::Lt | BinOp::Lte, TExprKind::LoadLocal(slot)) if *slot == index => Some((*op, &**rhs)),
+        _ => None,
     }
 }
 
 pub(super) fn assume_nonnegative(slot: usize, state: &mut SymState) {
     if let Some(SymVal::Lin(index)) = state.env.get(&slot) {
-        if let Some(expr) = index.scale(-1) {
-            state.assume(Form::Le(LinIneq { expr }));
-        }
+        let form = Form::non_negative(index);
+        state.assume(form);
     }
 }

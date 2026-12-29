@@ -1,10 +1,20 @@
+mod checks;
+mod effects;
+mod enums;
+mod hash;
 pub mod linear;
+mod prepare;
+mod puns;
 pub mod report;
 pub mod solver;
-pub mod symbolic;
+mod symbolic;
+mod walk;
 
 use crate::diagnostics::CompileError;
 use crate::sema::ir::CheckedProgram;
+
+use effects::World;
+use solver::Solver;
 
 pub use report::{ObligationStatus, ProofObligation, VerificationReport};
 
@@ -18,17 +28,24 @@ pub fn verify_program(
     program: &mut CheckedProgram,
     mode: VerifyMode,
 ) -> Result<VerificationReport, CompileError> {
-    let registry = program.func_registry.clone();
-    let layouts = program.struct_layouts.clone();
-    let summaries = symbolic::compute_summaries(program, &registry, &layouts);
+    let CheckedProgram { functions, tests, struct_layouts, func_registry, enum_tags, .. } = program;
+    functions.iter_mut().for_each(|func| prepare::keep_entry_values(func, struct_layouts));
+    let mut world = World::new(func_registry, struct_layouts, enum_tags, functions, tests);
+    world.enums.find_sources(func_registry, functions, tests, mode == VerifyMode::Hybrid);
+    for func in functions.iter_mut().chain(tests.iter_mut()) {
+        prepare::order_stores(func, &world);
+    }
+
+    let mut solver = Solver::default();
+    let summaries = symbolic::compute_summaries(functions, &world, &mut solver);
     let mut report = VerificationReport::new();
-
-    for func in &mut program.functions {
-        symbolic::verify_function(func, &registry, &layouts, &summaries, mode, &mut report)?;
-    }
-    for test_fn in &mut program.tests {
-        symbolic::verify_function(test_fn, &registry, &layouts, &summaries, mode, &mut report)?;
+    let mut checks = Vec::with_capacity(functions.len() + tests.len());
+    for func in functions.iter().chain(tests.iter()) {
+        checks.push(symbolic::verify_function(func, &world, &summaries, mode, &mut solver, &mut report)?);
     }
 
+    for (func, checks) in functions.iter_mut().chain(tests).zip(checks) {
+        checks.apply(&mut func.body, &func.ensures, func_registry, &func.file);
+    }
     Ok(report)
 }

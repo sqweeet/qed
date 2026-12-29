@@ -54,7 +54,7 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 
 ### Compound Types
 
-- **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` uses 1-byte stride for `*u8` and 8-byte stride for all other types. No bounds checking on raw pointers.
+- **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` uses 1-byte stride for `*u8` and 8-byte stride for all other types. There are no runtime bounds checks on raw pointers. Where the allocation is visible in the same function (`let p = new T[n]`), the prover checks accesses like those of a slice and rejects a definite violation (`E0405`); all others are counted as `unchecked raw accesses` in reports.
 - **Safe slices (`T[]`):** e.g. `int[]`, `float[]`, `u8[]`. Length-tracked heap buffers created with `[a, b, c]` or `make T[n]`.
   - `arr.len` → `int` (always `>= 0`)
   - `arr.ptr` → `*T` (direct pointer for C FFI)
@@ -69,7 +69,7 @@ QED never implicitly widens or converts between numeric types (`int`, `u8`, `flo
 
 - Numeric ↔ numeric: `x as float`, `f as int`, `n as u8`, `b as int`
 - `bool` → integer: `flag as int`, `flag as u8`
-- `enum` ↔ `int`: `mode as int`, `1 as Mode`
+- `enum` ↔ `int`: `mode as int`, `1 as Mode`. The number has to be one of the variants: a constant that is not is an error (`E0314`), other numbers are an obligation like slice bounds
 - Pointer ↔ pointer / `ptr` / `str`: `s as *u8`, `buf as str`, `p as ptr`, `raw as *float`
 
 ---
@@ -393,7 +393,7 @@ fn clamp(x: int, lo: int, hi: int) -> int
 ```
 
 - `requires <bool>` — preconditions verified at every call site (`E0402`).
-- `ensures <bool>` — postconditions verified on every `return` (`result` binds the return value, `E0401`).
+- `ensures <bool>` — postconditions verified on every exit, after the deferred statements (`result` binds the return value, `E0401`). Functions without a result are checked at their end too. A parameter in `ensures` means the value the caller passed, even if the body assigns the parameter.
 - `invariant <bool>` — loop invariants checked on entry (base case) and preserved across loop body (inductive step, `E0403`).
 - `prove(<bool>);` — inline compile-time assertion (`E0400`).
 
@@ -404,7 +404,20 @@ Even without writing contracts, the prover automatically checks:
 - **Machine integer bounds:** fresh `int`s, call results, and slice lengths carry i64 range facts; linear arithmetic is only retained when the operation's result range is proven on the current path, otherwise contracts become `Unknown`/strict errors rather than false proofs. Use `requires x < 9223372036854775807` before `x + 1` when no path bound is available.
 - **Slice bounds (`E0405`):** `0 <= i && i < arr.len` on `arr[i]`.
 - **Non-negative allocation size (`E0405`):** `n >= 0` on `make T[n]` and `new T[n]`.
+- **Raw pointer bounds (`E0405`):** `0 <= i && i < n` on `p[i]` after `let p = new T[n]` in the same function (also through a cast, `arr.ptr` or `s as *u8`). The rest is not an obligation: a raw pointer carries no length, so there is nothing to prove or to check at run time. Reports count these places (`22 proven, 0 runtime-checked, 0 disproven, 3 unchecked raw accesses — Q.E.D.`, JSON `unchecked_raw_accesses`), once per instantiation of a generic function. `Q.E.D.` never covers them; use slices where you can.
+- **Enum values (`E0314`, `E0319`):** `n as Mode` has to be a variant of `Mode`, so that a `match` without `_` can rely on it. In hybrid mode an unproven cast is checked by the `match`es on that enum. The same check stays, and is an error under `--strict`, for an enum whose storage can be filled without a cast: by `make Mode[n]` if no variant is `0`, by an `extern fn`, or through a pointer cast. A `_` arm needs no proof.
 - **Null pointer dereference (`E0409`):** indexing or accessing fields on a statically known `null` pointer.
+
+### What the Prover Knows About Memory
+
+- Facts about struct fields survive until some code may write the field: through any pointer that can refer to the same object, in a callee, in a loop, or in a `defer`. Copies of value structs are independent.
+- `s.len` of a string is a stable, non-negative value until bytes may be written through a `*u8`.
+- A pointer that is also used with another type (`s as *int`, or `*T` passed as `ptr`) may change every field of the types involved.
+- An `extern fn` may write whatever its pointer parameters lead to. One without pointer parameters is assumed to leave the memory of the program alone, unless some `extern fn` takes a callback.
+- `place = value` runs the calls and the index inside of `place` first, left to right, then `value`. If one of them replaces a pointer or slice that leads to the place, the store and its bounds check use the new one.
+- `slice[index]` and call arguments are read left to right. If the index or a later argument may replace a slice or string that was read before it (`p.buf[p.grow()]`, `sum(p.buf, p.grow())`), its length is unknown and `--strict` rejects the proof. Put the result of the call in a local variable first.
+- A method works on the struct itself, not on a copy, also when the receiver is a value struct in a local variable, a field or an element (`v.set(1)`, `h.p.set(1)`, `a[i].set(1)`).
+- When a later argument of a call changes a struct that an earlier argument passes by value, the callee may get the old or the new fields. The prover assumes neither.
 
 ### `Hybrid` vs `--strict` Mode
 
@@ -417,7 +430,9 @@ Even without writing contracts, the prover automatically checks:
 ### Tips for `--strict` Proofs
 
 - Prefer `for i in 0..arr.len`, `for x in arr`, `for x in vec` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8"` (bytes as `u8` up to the first NUL) — QED evaluates the source and length once, injects loop bounds invariants (preserving `arr.len` across element writes), and rejects mutating/moving/freeing a live Vec source via alias or mutating call with `E0410`.
-- Constant-divisor integer division (`x / 2`), modulo (`x % 4`), and right-shifts (`x >> 1`) on non-negative expressions (`x >= 0`) are modeled as exact linear bounds — textbook binary search (`lo + (hi - lo) / 2`) proves directly in `--strict`.
+- The counter of `for i in start..end` stays in its range for any `start` and `end`, unless the body assigns the counter.
+- A counter that starts at `>= 0` and is only increased by the last statement of a `while i < limit` body stays `>= 0` without an `invariant`, also with more conditions (`while i < a.len && a[i] == 0`), if the increase cannot overflow.
+- Constant-divisor integer division (`x / 2`), modulo (`x % 4`), and right-shifts (`x >> 1`) on non-negative expressions (`x >= 0`) are modeled as exact linear bounds, and a left shift by a constant (`1 << 16`, `x << 3`) as a multiplication — textbook binary search (`lo + (hi - lo) / 2`) proves directly in `--strict`.
 - `ensures result.len == arr.len + 1` works on slice-returning functions and propagates to callers (`let ps = prefix_sums(data);`).
 - `assert(cond, "msg");` injects `cond` into subsequent path facts for the prover.
 - Struct fields (`self.cap`) are unconstrained across method boundaries (no struct invariants yet); read into a local (`let cap = self.cap; if cap > 0 { ... }`) to refine with branch guards.

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::Span;
-use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFunction, TStmt};
+use crate::sema::ir::{CheckedProgram, StructLayout, TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::fold::{is_local_only_expr, remap_stmts};
@@ -87,6 +87,7 @@ fn inline_round(program: &mut CheckedProgram) -> bool {
             slot_types: &mut f.slot_types,
             candidates: &candidates,
             budget: &mut budget,
+            layouts: &program.struct_layouts,
             changed: false,
         };
         ctx.inline_stmts(&mut body);
@@ -103,6 +104,7 @@ struct InlineCtx<'a> {
     slot_types: &'a mut Vec<Type>,
     candidates: &'a HashMap<String, TFunction>,
     budget: &'a mut usize,
+    layouts: &'a HashMap<String, StructLayout>,
     changed: bool,
 }
 
@@ -209,7 +211,7 @@ impl<'a> InlineCtx<'a> {
                 } = expr.kind
                 {
                     let mut prefix = Vec::new();
-                    self.inline_in_expr_list(&mut args, &mut prefix);
+                    self.inline_in_args(&mut args, &mut prefix);
                     out.extend(prefix);
                     if let Some(callee) = self.candidates.get(&target_sym) {
                         let cost = stmts_cost(&callee.body);
@@ -283,7 +285,7 @@ impl<'a> InlineCtx<'a> {
                 let mut val_pre = Vec::new();
                 self.inline_in_expr(value, &mut val_pre);
                 if !val_pre.is_empty() && !is_local_only_expr(base) {
-                    self.hoist_expr_to_temp(base, &mut prefix);
+                    self.hoist_place_to_temp(base, &mut prefix);
                 }
                 prefix.extend(val_pre);
                 out.extend(prefix);
@@ -362,6 +364,23 @@ impl<'a> InlineCtx<'a> {
         }
     }
 
+    /// An inline struct inside an object or slice is a place. A copy of it would
+    /// lose the write of a store, or miss a change that a callee must see.
+    fn hoist_place_to_temp(&mut self, expr: &mut TExpr, prefix: &mut Vec<TStmt>) {
+        let is_place = matches!(expr.kind, TExprKind::FieldLoad { .. } | TExprKind::IndexLoad { .. });
+        if is_place && expr.ty.is_value_aggregate(self.layouts) {
+            let to_ty = Type::Pointer(Box::new(expr.ty.clone()));
+            let place = expr.clone();
+            expr.kind = TExprKind::Cast {
+                from_ty: place.ty.clone(),
+                to_ty: to_ty.clone(),
+                expr: Box::new(place),
+            };
+            expr.ty = to_ty;
+        }
+        self.hoist_expr_to_temp(expr, prefix);
+    }
+
     fn hoist_expr_to_temp(&mut self, expr: &mut TExpr, prefix: &mut Vec<TStmt>) {
         let ty = expr.ty.clone();
         let span = expr.span;
@@ -381,7 +400,20 @@ impl<'a> InlineCtx<'a> {
         });
     }
 
+    fn inline_in_args(&mut self, args: &mut [TExpr], prefix: &mut Vec<TStmt>) {
+        self.inline_in_list(args, prefix, Self::hoist_place_to_temp);
+    }
+
     fn inline_in_expr_list(&mut self, exprs: &mut [TExpr], prefix: &mut Vec<TStmt>) {
+        self.inline_in_list(exprs, prefix, Self::hoist_expr_to_temp);
+    }
+
+    fn inline_in_list(
+        &mut self,
+        exprs: &mut [TExpr],
+        prefix: &mut Vec<TStmt>,
+        hoist: fn(&mut Self, &mut TExpr, &mut Vec<TStmt>),
+    ) {
         for i in 0..exprs.len() {
             let mut sub_pre = Vec::new();
             self.inline_in_expr(&mut exprs[i], &mut sub_pre);
@@ -389,7 +421,7 @@ impl<'a> InlineCtx<'a> {
                 // Preserve strict left-to-right evaluation order for earlier non-local expressions
                 for earlier in &mut exprs[..i] {
                     if !is_local_only_expr(earlier) {
-                        self.hoist_expr_to_temp(earlier, prefix);
+                        hoist(self, earlier, prefix);
                     }
                 }
                 prefix.extend(sub_pre);
@@ -482,7 +514,7 @@ impl<'a> InlineCtx<'a> {
                 ..
             } => {
                 // First inline nested calls inside arguments (bottom-up!)
-                self.inline_in_expr_list(args, prefix);
+                self.inline_in_args(args, prefix);
 
                 if !runtime_requires.is_empty() || target_sym == self.caller_sym {
                     return;
@@ -508,7 +540,7 @@ impl<'a> InlineCtx<'a> {
             TExprKind::CallIndirect { callee, args } => {
                 self.inline_in_expr(callee, prefix);
                 let mut arg_pre = Vec::new();
-                self.inline_in_expr_list(args, &mut arg_pre);
+                self.inline_in_args(args, &mut arg_pre);
                 if !arg_pre.is_empty() && !is_local_only_expr(callee) {
                     self.hoist_expr_to_temp(callee, prefix);
                 }

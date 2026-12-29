@@ -1,0 +1,203 @@
+//! Loops: the invariants hold before the first iteration and after every
+//! other one, so they are all that is known about the state in between.
+use crate::diagnostics::{CompileError, Span};
+use crate::prover::checks::Check;
+use crate::prover::effects::Effects;
+use crate::prover::hash::HashSet;
+use crate::prover::linear::Form;
+use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
+
+use crate::prover::walk::{each_expr, each_stmt, own_exprs};
+
+use super::obligation::Claim;
+use super::{induction, FnVerifier, SymState, SymVal};
+
+/// A loop whose body is being verified.
+#[derive(Clone, Copy)]
+pub(super) struct Loop<'a> {
+    span: Span,
+    invariants: &'a [TContract],
+    step: Option<&'a TStmt>,
+    body: &'a [TStmt],
+    has_break: bool,
+    /// Blocks deeper than this belong to the body.
+    depth: usize,
+}
+
+impl<'a> FnVerifier<'a> {
+    pub(super) fn verify_loop(&mut self, stmt: &'a TStmt, state: &mut SymState) -> Result<(), CompileError> {
+        let (cond, step, invariants, body, span) = match stmt {
+            TStmt::While { cond, invariants, body, span } => (Some(cond), None, invariants, body, *span),
+            TStmt::For { init, cond, step, invariants, body, span, .. } => {
+                if let Some(init) = init {
+                    self.verify_stmt(init, state)?;
+                }
+                (cond.as_ref(), step.as_deref(), invariants, body, *span)
+            }
+            _ => return Ok(()),
+        };
+        let this = Loop { span, invariants, step, body, has_break: false, depth: self.defers.len() };
+        self.check_invariants(&this, "invariant (entry)", state)?;
+
+        let counter = cond.and_then(|cond| induction::nonnegative_counter(self, cond, body, step, state));
+        self.forget_iterations(cond, body, step, state);
+        let mut exit = state.clone();
+        if let Some(slot) = counter {
+            induction::assume_nonnegative(slot, &mut exit);
+        }
+        self.assume_contracts(&mut exit, invariants);
+        // Evaluate the condition once, then split its post-state: it may write.
+        let guard = match cond {
+            Some(cond) => self.eval(cond, &mut exit)?.form(),
+            None => Form::True,
+        };
+        let mut iteration = exit.clone();
+        iteration.assume(guard.clone());
+        iteration.terminated = self.unreachable(&iteration);
+        exit.assume(guard.negate());
+        exit.terminated = self.unreachable(&exit);
+
+        self.loops.push(this);
+        let verified = self.verify_block(body, &mut iteration);
+        let has_break = self.loops.pop().is_some_and(|l| l.has_break);
+        verified?;
+        if !iteration.terminated {
+            self.next_iteration(&this, &mut iteration)?;
+        }
+
+        if has_break {
+            // A break bypasses both the back-edge and the false guard. Only
+            // facts that survived every iteration hold on every exit.
+            state.opaque = true;
+        } else {
+            *state = exit;
+        }
+        Ok(())
+    }
+
+    fn check_invariants(
+        &mut self,
+        this: &Loop<'a>,
+        kind: &str,
+        state: &mut SymState,
+    ) -> Result<(), CompileError> {
+        for (i, inv) in this.invariants.iter().enumerate() {
+            let goal = self.contract(inv, state);
+            let claim = Claim::Contract { code: "E0403", kind, text: &inv.raw_text };
+            if inv.counter.is_some_and(|slot| !assigns(this.body, slot)) {
+                // `for` runs only if start < end, starts there, and adds one
+                // while the counter is below the end.
+                self.given(state, goal, claim, inv.span, (this.span, Check::Invariant(i)));
+                continue;
+            }
+            self.oblige(state, goal, claim, inv.span, (this.span, Check::Invariant(i)))?;
+        }
+        Ok(())
+    }
+
+    fn next_iteration(&mut self, this: &Loop<'a>, state: &mut SymState) -> Result<(), CompileError> {
+        if let Some(step) = this.step {
+            self.verify_stmt(step, state)?;
+        }
+        self.check_invariants(this, "invariant (preserved)", state)
+    }
+
+    pub(super) fn verify_continue(&mut self, state: &mut SymState) -> Result<(), CompileError> {
+        if let Some(this) = self.loops.last().copied() {
+            self.run_defers(this.depth, state)?;
+            self.next_iteration(&this, state)?;
+        }
+        state.terminated = true;
+        Ok(())
+    }
+
+    pub(super) fn verify_break(&mut self, state: &mut SymState) -> Result<(), CompileError> {
+        if let Some(this) = self.loops.last_mut() {
+            this.has_break = true;
+            let depth = this.depth;
+            self.run_defers(depth, state)?;
+        }
+        state.terminated = true;
+        Ok(())
+    }
+
+    /// Turns the state before the loop into the state before any iteration.
+    fn forget_iterations(
+        &mut self,
+        cond: Option<&TExpr>,
+        body: &[TStmt],
+        step: Option<&TStmt>,
+        state: &mut SymState,
+    ) {
+        let mut effects = Effects::default();
+        let mut assigned = HashSet::default();
+        let mut used = HashSet::default();
+        // Stores to an object that a local names.
+        let mut direct = Vec::new();
+        let mut uses = |e: &TExpr| {
+            each_expr(e, &mut |e| {
+                if let TExprKind::LoadLocal(slot) | TExprKind::Move { slot } = e.kind {
+                    used.insert(slot);
+                }
+            });
+        };
+        if let Some(cond) = cond {
+            self.world.expr_effects(cond, &mut effects);
+            uses(cond);
+        }
+        for part in [body, step.map_or(&[], std::slice::from_ref)] {
+            each_stmt(part, &mut |stmt| {
+                own_exprs(stmt, &mut uses);
+                match stmt {
+                    TStmt::StoreLocal { slot, .. } => drop(assigned.insert(*slot)),
+                    TStmt::StoreField { base, offset, field_ty, .. } => {
+                        if let TExprKind::LoadLocal(slot) = base.kind {
+                            direct.push((slot, &base.ty, *offset, field_ty));
+                            own_exprs(stmt, &mut |e| self.world.expr_effects(e, &mut effects));
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                self.world.stmt_effects(stmt, &mut effects);
+            });
+        }
+        // An earlier iteration may have stored the address of anything it uses.
+        for slot in used {
+            if let Some(val) = state.env.get(&slot).cloned() {
+                self.expose(state, &val);
+            }
+        }
+        for (slot, base, offset, ty) in direct {
+            match state.env.get(&slot) {
+                Some(&SymVal::Obj(obj)) if !assigned.contains(&slot) => {
+                    self.store_field(state, obj, offset, ty, SymVal::Opaque);
+                }
+                _ => self.world.store_field(base, offset, ty, &mut effects),
+            }
+        }
+
+        self.forget(state, &effects, None);
+        let mut assigned: Vec<usize> = assigned.into_iter().collect();
+        assigned.sort_unstable();
+        let func = self.func;
+        for slot in assigned {
+            if state.env.contains_key(&slot) {
+                let (name, ty) = (&func.slot_names[slot], &func.slot_types[slot]);
+                let any = self.havoc_value(name, ty);
+                match (state.env.get(&slot), self.world.struct_id(ty)) {
+                    (Some(&SymVal::Obj(storage)), Some(_)) => self.overwrite(state, storage, &any),
+                    _ => drop(state.env.insert(slot, any)),
+                }
+            }
+        }
+    }
+}
+
+fn assigns(body: &[TStmt], target: usize) -> bool {
+    let mut found = false;
+    each_stmt(body, &mut |stmt| {
+        found |= matches!(stmt, TStmt::StoreLocal { slot, .. } if *slot == target);
+    });
+    found
+}
