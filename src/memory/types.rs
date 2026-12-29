@@ -164,8 +164,16 @@ impl<'a> Types<'a> {
         let module = |key: &str| key.split("::").next().unwrap_or("").to_string();
         let home = module(func_key);
         self.layouts.iter().any(|(key, l)| {
-            (l.live_elems.is_some() || l.map_drop.is_some()) && module(key) == home
+            (l.live_elems.is_some() || l.map_drop.is_some() || l.release.is_some()) && module(key) == home
         })
+    }
+
+    /// The module of the handles that other threads share. It takes values out
+    /// of memory that only C code knows.
+    pub fn is_handle_module(&self, func_key: &str) -> bool {
+        let module = |key: &str| key.split("::").next().unwrap_or("").to_string();
+        let home = module(func_key);
+        self.layouts.iter().any(|(key, l)| l.release.is_some() && module(key) == home)
     }
 
     /// A value whose parts belong to somebody else, or an enum. A struct that
@@ -185,6 +193,10 @@ impl<'a> Types<'a> {
 
     pub fn is_data_enum(&self, ty: &Type) -> bool {
         ty.is_data_enum_with(self.layouts)
+    }
+
+    pub fn is_interface(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Enum(key, _) if self.layouts.get(key).is_some_and(|l| l.is_interface))
     }
 
     /// The object behind a pointer, or an owning struct itself.

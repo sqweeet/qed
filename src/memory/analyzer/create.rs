@@ -231,15 +231,22 @@ impl Analyzer<'_> {
     fn take_payload(
         &mut self,
         source: &TExpr,
-        part: Res,
+        mut part: Res,
         whole: &mut Val,
         out: &mut Vec<TStmt>,
     ) -> Result<Res, CompileError> {
+        let is_loan = matches!(&source.kind, TExprKind::Cast { from_ty, to_ty, .. } if from_ty == to_ty);
+        if is_loan {
+            if let TExprKind::Cast { expr, .. } = part.expr.kind {
+                part.expr = *expr;
+            }
+        }
         if !self.ctx.types.tracks(&part.expr.ty) {
             return Ok(part);
         }
         self.check_alive(&part.val, source.span)?;
         let owner = direct_local(source)
+            .filter(|_| !is_loan)
             .filter(|slot| self.state.slot(*slot).is_owned());
         let taken = if part.expr.ty == Type::Str {
             self.take(source, part, Taker::Payload, out)?

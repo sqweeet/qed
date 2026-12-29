@@ -81,6 +81,7 @@ pub(crate) fn collect_enums(
                     variants,
                     payloads: Vec::new(),
                     is_data,
+                    is_interface: ed.is_interface,
                 },
             );
         }
@@ -234,7 +235,10 @@ pub(crate) fn collect_function_sigs(
                     &module.display_name,
                     &module.source,
                     func.span,
-                    format!("duplicate function '{}'", func.name),
+                    match func.name.strip_prefix("__impl_").and_then(|rest| rest.rsplit_once("__")) {
+                        Some((owner, method)) => format!("duplicate method '{owner}.{method}'"),
+                        None => format!("duplicate function '{}'", func.name),
+                    },
                 ));
             }
             check_param_count(module, &func.name, &func.params, func.span)?;

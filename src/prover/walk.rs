@@ -43,7 +43,7 @@ pub(crate) fn parts<'a>(expr: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
     }
 }
 
-pub(super) fn parts_mut(expr: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
+pub(crate) fn parts_mut(expr: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
     match &mut expr.kind {
         TExprKind::IntLit(_)
         | TExprKind::EncodedInt(_)
@@ -91,13 +91,13 @@ pub(crate) fn each_expr<'a>(expr: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
     parts(expr, &mut |e| each_expr(e, f));
 }
 
-pub(super) fn each_expr_mut(expr: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
+pub(crate) fn each_expr_mut(expr: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
     parts_mut(expr, &mut |e| each_expr_mut(e, f));
     f(expr);
 }
 
 /// Calls `f` for the statements directly inside a statement.
-pub(super) fn nested<'a>(stmt: &'a TStmt, f: &mut dyn FnMut(&'a TStmt)) {
+pub(crate) fn nested<'a>(stmt: &'a TStmt, f: &mut dyn FnMut(&'a TStmt)) {
     match stmt {
         TStmt::If { then_body, else_body, .. } => {
             then_body.iter().for_each(&mut *f);
@@ -182,7 +182,7 @@ pub(crate) fn each_stmt<'a>(stmts: &'a [TStmt], f: &mut dyn FnMut(&'a TStmt)) {
 }
 
 /// Calls `f` for every statement, inner ones first.
-pub(super) fn each_stmt_mut(stmts: &mut [TStmt], f: &mut dyn FnMut(&mut TStmt)) {
+pub(crate) fn each_stmt_mut(stmts: &mut [TStmt], f: &mut dyn FnMut(&mut TStmt)) {
     for stmt in stmts {
         match stmt {
             TStmt::If { then_body, else_body, .. } => {
@@ -205,7 +205,7 @@ pub(super) fn each_stmt_mut(stmts: &mut [TStmt], f: &mut dyn FnMut(&mut TStmt)) 
     }
 }
 
-pub(super) fn own_exprs_mut(stmt: &mut TStmt, f: &mut dyn FnMut(&mut TExpr)) {
+pub(crate) fn own_exprs_mut(stmt: &mut TStmt, f: &mut dyn FnMut(&mut TExpr)) {
     match stmt {
         TStmt::StoreLocal { value: e, .. }
         | TStmt::Expr(e)
