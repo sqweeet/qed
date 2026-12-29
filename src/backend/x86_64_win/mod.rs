@@ -149,16 +149,20 @@ impl Codegen {
         self.ins("push rbp");
         self.ins("mov rbp, rsp");
 
-        for tfn in tests {
+        self.emit_shadowed_call("qed_rt_first_test");
+        for index in 1..tests.len() {
+            self.ins(&format!("cmp eax, {index}"));
+            self.ins(&format!("je .Lqed_test_{index}"));
+        }
+        for (index, tfn) in tests.iter().enumerate() {
+            self.line(&format!(".Lqed_test_{index}:"));
             self.emit_shadowed_call(&coff_sym(&tfn.sym_name));
-            let title = tfn.test_title.as_deref().unwrap_or(&tfn.name);
-            self.emit_print_cstr_literal(&format!("[PASS] {}\n", title));
+            let title = self.intern_string(tfn.test_title.as_deref().unwrap_or(&tfn.name));
+            self.ins(&format!("lea rcx, [rip + {title}]"));
+            self.ins(&format!("mov edx, {index}"));
+            self.emit_shadowed_call("qed_rt_test_passed");
         }
 
-        self.emit_print_cstr_literal(&format!(
-            "Q.E.D. Tests: {} passed, 0 failed.\n",
-            tests.len()
-        ));
         self.ins("xor eax, eax");
         self.ins("mov rsp, rbp");
         self.ins("pop rbp");

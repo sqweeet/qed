@@ -135,9 +135,14 @@ fn check_program(
 ) -> Result<(CheckedProgram, VerificationReport), CompileError> {
     let mut checked = sema::check_program(program, require_main)?;
     let memory = MemoryConfig { zeroize: protect_cfg.enabled };
-    let report = prover::verify_program(&mut checked, mode)
+    let mut report = prover::verify_program(&mut checked, mode)
         .and_then(|report| memory::analyze_and_lower(&mut checked, &memory).map(|_| report))
         .map_err(|error| checked.names.fix(error))?;
+    report.tests = checked.tests.iter().map(|test| prover::TestCase {
+        name: test.test_title.as_ref().unwrap_or(&test.name).clone(),
+        file: test.file.clone(),
+        line: test.span.line,
+    }).collect();
     backend::adapters::add_adapters(&mut checked);
     Ok((checked, report))
 }

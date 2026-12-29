@@ -5410,6 +5410,8 @@ mod cli_stability;
 #[path = "integration/codegen_stability.rs"]
 mod codegen_stability;
 
+#[path = "integration/test_runner.rs"]
+mod test_runner;
 #[path = "integration/vec_index.rs"]
 mod vec_index;
 #[path = "integration/inference.rs"]

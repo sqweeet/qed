@@ -8,7 +8,7 @@ QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems langua
 - `qedc verify [file.qed] [--strict] [--json]` — Type-check & formally verify contracts/proofs/bounds.
 - `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--backend c|asm] [-g] [--json]`
 - `qedc run [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json] [-- <program args...>]`
-- `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json]` — Run all `test "..."` blocks.
+- `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--filter <text>] [--json]` — Run all `test "..."` blocks. A failed or crashed test prints `[FAIL] name (file:line)`, the others still run, exit code 1.
 - `qedc asm [file.qed] [--target <t>] [--strict] [--safe] [--no-opt]` — Print generated native assembly.
 - `qedc runtime` — Print the C file that assembly from `qedc asm` links with.
 - `qedc spec` — Print this specification.

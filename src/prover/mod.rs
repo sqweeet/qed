@@ -16,7 +16,7 @@ use crate::sema::ir::CheckedProgram;
 use effects::World;
 use solver::Solver;
 
-pub use report::{ObligationStatus, ProofObligation, VerificationReport};
+pub use report::{ObligationStatus, ProofObligation, TestCase, VerificationReport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyMode {

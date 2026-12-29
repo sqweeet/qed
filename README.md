@@ -220,7 +220,7 @@ qedc new    <name> [--lib]
 qedc init   [--lib]
 qedc run    [file.qed] [extra.c ...] [--strict] [--safe] [--target <t>] [-- <args...>]
 qedc build  [file.qed] [extra.c ...] [-o <out>] [--strict] [--safe] [--target <t>]
-qedc test   [file.qed] [extra.c ...] [--strict] [--safe]
+qedc test   [file.qed] [extra.c ...] [--strict] [--safe] [--filter <text>]
 qedc verify [file.qed] [--strict] [--json]
 qedc asm    [file.qed] [--target <t>] [--strict] [--safe]
 qedc runtime  # C file to link with the output of qedc asm

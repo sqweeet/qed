@@ -206,14 +206,15 @@ impl<'a> CGen<'a> {
     }
 
     fn test_main(&mut self, tests: &[TFunction]) {
+        self.uses_runtime = true;
         self.line("int main(void) {");
-        for t in tests {
-            let title = t.test_title.as_deref().unwrap_or(&t.name);
-            let text = c_string(&format!("[PASS] {title}\n"));
-            self.line(&format!("{}(); printf(\"%s\", {text});", func_name(&t.sym_name)));
+        self.line("int first = qed_rt_first_test();");
+        for (index, test) in tests.iter().enumerate() {
+            let title = c_string(test.test_title.as_deref().unwrap_or(&test.name));
+            let call = func_name(&test.sym_name);
+            self.line(&format!("if (first <= {index}) {{ {call}(); qed_rt_test_passed({title}, {index}); }}"));
         }
-        let total = c_string(&format!("Q.E.D. Tests: {} passed, 0 failed.\n", tests.len()));
-        self.line(&format!("printf(\"%s\", {total}); return 0; }}"));
+        self.line("return 0; }");
     }
 
     /// Maps the C text that follows to a line of the QED source.

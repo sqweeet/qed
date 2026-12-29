@@ -1,5 +1,6 @@
 pub mod args;
 pub mod spec;
+mod test;
 
 use std::env;
 use std::fs;
@@ -34,8 +35,12 @@ struct ResolvedCli {
 // A consumer such as head can legitimately close its input early. Do not
 // let the standard print macros turn that event into a compiler panic.
 fn stdout(text: &str) {
+    stdout_bytes(text.as_bytes());
+}
+
+fn stdout_bytes(text: &[u8]) {
     let mut out = io::stdout().lock();
-    if let Err(err) = out.write_all(text.as_bytes()).and_then(|_| out.flush()) {
+    if let Err(err) = out.write_all(text).and_then(|_| out.flush()) {
         if err.kind() != io::ErrorKind::BrokenPipe {
             let _ = writeln!(io::stderr(), "error: cannot write output: {err}");
             process::exit(1);
@@ -100,7 +105,7 @@ fn print_usage() {
     eprintln!("  qedc verify [file.qed] [--strict] [--json]");
     eprintln!("  qedc build  [file.qed] [extra.c ...] [-o <out>] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-L<dir>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--backend c|asm] [-g] [--json]");
     eprintln!("  qedc run    [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json] [-- <program args...>]");
-    eprintln!("  qedc test   [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--json]");
+    eprintln!("  qedc test   [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--backend c|asm] [-g] [--filter <text>] [--json]");
     eprintln!("  qedc asm    [file.qed] [--target <t>] [--strict] [--safe] [--safe-seed <N>] [--no-opt]");
     eprintln!("  qedc spec   (prints compact LLM reference specification)");
     eprintln!("  qedc runtime  (prints the C file that assembly from `qedc asm` links with)");
@@ -434,22 +439,36 @@ fn cmd_exec(args: &[String], is_test: bool) {
         );
     }
 
-    let status = Command::new(&tmp_bin).args(&parsed.program_args).status();
+    let tests = is_test.then(|| test::run(&tmp_bin, &parsed.program_args, &report.tests, parsed.filter.as_deref()));
+    let status = if is_test { None } else { Some(Command::new(&tmp_bin).args(&parsed.program_args).status()) };
     let _ = fs::remove_file(&tmp_bin);
     if parsed.debug {
         let _ = fs::remove_dir_all(crate::backend::link::debug_bundle(&tmp_bin));
     }
 
-    match status {
-        Ok(s) => {
-            if parsed.json && s.success() {
-                stdout_json(report.to_json());
-            }
-            process::exit(s.code().unwrap_or(1));
-        }
-        Err(e) => {
-            eprintln!("error: failed to execute compiled binary: {}", e);
-            process::exit(1);
-        }
+    let failed = |e: io::Error| -> ! {
+        eprintln!("error: failed to execute compiled binary: {}", e);
+        process::exit(1);
+    };
+    let code = match (status, tests) {
+        (Some(status), _) => status.unwrap_or_else(|e| failed(e)).code().unwrap_or(1),
+        (None, tests) => report_tests(tests.expect("one of them ran").unwrap_or_else(|e| failed(e)), &parsed),
+    };
+    if parsed.json && code == 0 {
+        stdout_json(report.to_json());
     }
+    process::exit(code);
+}
+
+fn report_tests(outcome: test::Outcome, parsed: &ParsedArgs) -> i32 {
+    if let (Some(filter), 0, true) = (&parsed.filter, outcome.passed, outcome.failed.is_empty()) {
+        cli_error(format!("no test has '{filter}' in its name"), parsed.json);
+    }
+    let failed = !outcome.failed.is_empty();
+    if failed && parsed.json {
+        stdout_json(outcome.failures_to_json());
+    } else {
+        stdout(&outcome.text());
+    }
+    failed as i32
 }

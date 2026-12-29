@@ -151,16 +151,22 @@ impl Codegen {
         self.ins("stp x29, x30, [sp, #-16]!");
         self.ins("mov x29, sp");
 
-        for tfn in tests {
+        self.ins("bl _qed_rt_first_test");
+        for index in 1..tests.len() {
+            self.emit_load_imm("x1", index as i64);
+            self.ins("cmp w0, w1");
+            self.ins(&format!("b.eq Lqed_test_{index}"));
+        }
+        for (index, tfn) in tests.iter().enumerate() {
+            self.line(&format!("Lqed_test_{index}:"));
             self.ins(&format!("bl {}", tfn.sym_name));
-            let title = tfn.test_title.as_deref().unwrap_or(&tfn.name);
-            self.emit_print_cstr_literal(&format!("[PASS] {}\n", title));
+            let title = self.intern_string(tfn.test_title.as_deref().unwrap_or(&tfn.name));
+            self.ins(&format!("adrp x0, {title}@PAGE"));
+            self.ins(&format!("add x0, x0, {title}@PAGEOFF"));
+            self.emit_load_imm("x1", index as i64);
+            self.ins("bl _qed_rt_test_passed");
         }
 
-        self.emit_print_cstr_literal(&format!(
-            "Q.E.D. Tests: {} passed, 0 failed.\n",
-            tests.len()
-        ));
         self.ins("mov x0, #0");
         self.ins("mov sp, x29");
         self.ins("ldp x29, x30, [sp], #16");

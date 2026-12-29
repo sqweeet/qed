@@ -35,6 +35,7 @@ src/
 ├── cli/
 │   ├── mod.rs                 # Команды: new, init, verify, build, run, test, asm, spec
 │   ├── args.rs                # Разбор флагов (--strict, --json, -o, -l, -framework, .c, -- args)
+│   ├── test.rs                # `qedc test`: перезапуск после упавшего теста, `--filter`
 │   └── spec.rs                # Краткая полная спецификация языка (`qedc spec`)
 ├── pkg/
 │   ├── mod.rs                 # ProjectManifest (`qed.toml`), find_manifest_from, scaffold_project

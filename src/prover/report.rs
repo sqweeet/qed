@@ -27,6 +27,15 @@ pub struct VerificationReport {
     /// function, position in the source, and whether it writes. Nothing checks
     /// them, so the report has to say how many there are.
     pub raw_accesses: HashSet<(String, usize, usize, bool)>,
+    /// The tests of the program, in the order they run.
+    pub tests: Vec<TestCase>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TestCase {
+    pub name: String,
+    pub file: String,
+    pub line: usize,
 }
 
 impl VerificationReport {
@@ -34,6 +43,7 @@ impl VerificationReport {
         Self {
             obligations: Vec::new(),
             raw_accesses: HashSet::new(),
+            tests: Vec::new(),
         }
     }
 

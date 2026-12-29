@@ -899,7 +899,17 @@ test "clamp bounds" {
 }
 ```
 
-Run with `qedc test [file.qed] [--strict] [--safe]`. Test files do not require a `main` function; `qedc test` generates a native test runner binary that executes every `test` block across all loaded modules and exits non-zero on failure.
+Run with `qedc test [file.qed] [--strict] [--safe] [--filter <text>]`. Test files do not require a `main` function. `qedc test` builds one native binary with the `test` blocks of all loaded modules and runs them in order. `--filter` picks the tests with that text in their names.
+
+A test fails when an assertion or a contract stops it, when it crashes, or when it ends the program. The other tests still run, and the exit code is 1:
+
+```
+[PASS] clamp bounds
+ASSERTION FAILED (main.qed:8): upper clamp
+[FAIL] clamp far away (main.qed:7)
+Tests: 1 passed, 1 failed.
+  clamp far away (main.qed:7)
+```
 
 ---
 
@@ -922,7 +932,8 @@ Run with `qedc test [file.qed] [--strict] [--safe]`. Test files do not require a
 ### Flags
 
 - `--strict` — require 100% static proofs (no runtime fallback checks).
-- `--json` — output structured JSON diagnostics / verification report. The type checker reports the first error of every function, so `errors` may hold several.
+- `--filter <text>` — with `qedc test`: run only the tests whose names contain the text.
+- `--json` — output structured JSON diagnostics / verification report. When tests fail, the last line is `{"ok":false,"tests":{"passed":1,"failed":[{"name":"...","file":"...","line":7}]}}`. The type checker reports the first error of every function, so `errors` may hold several.
 - `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).
 - `--backend c|asm` — code generator. The default is `c`: `qedc` emits C and the system compiler optimizes it with `-O3`. `asm` is qedc's own assembly generator. It is always used for `--safe`, for another `--target` and for `qedc asm`. Both give the same results (see below).
 - `--no-opt` — no QED optimizer passes, and `-O0` with the C backend. The build is the fastest and the code maps directly to the source, which suits a debugger. Tail recursion is not turned into loops.

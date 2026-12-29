@@ -12,6 +12,8 @@ pub(super) const RUNTIME_DECLS: &str = "\
 typedef union { i64 i; double f; const void *p; } QVal;
 void qed_rt_print(const char *, const QVal *, i64);
 char *qed_rt_format(const char *, const QVal *, void **);
+int qed_rt_first_test(void);
+void qed_rt_test_passed(const char *, i64);
 ";
 
 impl CGen<'_> {

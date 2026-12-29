@@ -17,6 +17,7 @@ pub const RUNTIME: &str = concat!(
     include_str!("runtime/float.h"),
     "\n",
     include_str!("runtime/format.c"),
+    include_str!("runtime/tests.c"),
 );
 
 pub(super) fn units(modules: NativeModules, runtime: bool) -> Vec<Unit> {
