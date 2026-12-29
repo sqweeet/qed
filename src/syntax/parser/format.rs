@@ -178,6 +178,8 @@ fn parse_spec(text: &str) -> Option<FmtSpec> {
         spec.width = number(width, 3)?;
     }
     if let Some(p) = precision {
+        // `{x:.2f}`, as in C and Python.
+        let p = p.strip_suffix('f').unwrap_or(p);
         spec.precision = Some(number(p, 2)? as u8);
     }
     // Zeros and an alignment do nothing without a width to fill.

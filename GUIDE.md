@@ -297,7 +297,7 @@ serve("0.0.0.0", 80);
 ```
 
 - The last parameters may have default values. A call leaves arguments out from the end. Methods and generic functions have them too, an `extern fn` does not.
-- A default is a constant: a number, a string, a named constant of the module that declares the function, an enum variant, `null`, `None`, a function (`E0320` otherwise). For anything else take an `Option` and compute the value inside.
+- A default is a constant: a number, a string, a named constant of the module that declares the function, an enum variant, `null`, `None`, a function, an array of these (each call gets a new one) (`E0320` otherwise). For anything else take an `Option` and compute the value inside.
 - The contracts of the function hold for default values as well. A function value (`let f = serve;`) takes all arguments.
 
 ### Entry Point (`main`)
@@ -345,7 +345,7 @@ let d = a.add(b).len_sq(); // method chaining works directly
 
 - All fields must be specified in `new Struct { ... }`.
 - Inside `impl`, `self` without a type annotation automatically has type `*StructName`.
-- A method without `self` belongs to the type itself: `fn origin() -> *Vec2 { ... }` is called as `Vec2.origin()`. Enums can have them too, `Color.parse("red")`; generic types cannot be called this way.
+- A method without `self` belongs to the type itself: `fn origin() -> *Vec2 { ... }` is called as `Vec2.origin()`. Enums can have them too, `Color.parse("red")`; generic types cannot be called this way. A method may have the name `new`: `Queue.new()`.
 - Use `own self` if a method consumes/takes ownership of the receiver. Such a method needs a struct created with `new`; a struct stored by value has no owner to give away (`E0406`).
 - A method called on a struct stored by value gets its address. If the method returns or stores `self`, that is a borrow of the variable, object or buffer that holds the struct.
 - **Memory layout:** every ordinary struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`, slices, enums) occupies an 8-byte slot; an inline value-struct field occupies its full recursively computed size (8-byte aligned). Heap `*Struct` layouts remain C-compatible; by-value aggregates are internal ABI only (`extern fn` rejects them). Value-struct calls use a hidden destination pointer and explicit frame copies — no heap allocation.
@@ -421,7 +421,7 @@ let v = pick_second<int>(10, 99);
 - The functions of [`std/str`](#text) that take the text first are methods, and need no import: `s.trim().lower()`, `line.split(",")`, `"42".to_int()`, `name.starts_with("a")`.
 - `"hello " + name` allocates a concatenated `str` (auto-freed via RAII, or bump-allocated inside an active `arena`).
 - `f"count={v.len}, ok={flag}, braces={{}}"` formats any values into a `str` (auto-freed via RAII or allocated in the active `arena`).
-- A layout after `:` has the form `[<|>][0][width][.precision][x|X|b|?|,]`:
+- A layout after `:` has the form `[<|>][0][width][.precision][f|x|X|b|?|,]`:
 
 | Example | Result | Meaning |
 | :--- | :--- | :--- |

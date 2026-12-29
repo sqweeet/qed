@@ -56,6 +56,8 @@ fn is_constant(value: &TExpr) -> bool {
         | TExprKind::StrLit(_)
         | TExprKind::NullLit
         | TExprKind::FuncRef { .. } => true,
+        // Every call gets a new array.
+        TExprKind::ArrayLit { elems, .. } => elems.iter().all(is_constant),
         TExprKind::Unary { op: UnaryOp::Neg, expr } | TExprKind::Cast { expr, .. } => is_constant(expr),
         TExprKind::NewStruct { field_inits, .. } => {
             !matches!(value.ty, Type::Pointer(_)) && field_inits.iter().all(|(_, _, field)| is_constant(field))

@@ -122,3 +122,24 @@ fn main() {
 }
 "#, "true false true true\nyes\n");
 }
+
+#[test]
+fn small_conveniences() {
+    check_all("conveniences", r#"
+struct Queue { items: int[]; }
+impl Queue {
+    fn new(items: int[] = [1, 2]) -> *Queue { return new Queue { items: items }; }
+}
+fn count(a: int[] = [7], t: str[] = []) -> int { a[0] += 1; return a[0] + t.len; }
+fn main() {
+    println(Queue.new(), Queue.new([]));
+    println(count(), count(), count([1], ["x"]));
+    println(f"{3.14159:.2f} {2.0:6.1f}|");
+}
+"#, "Queue { items: [1, 2] } Queue { items: [] }\n8 8 3\n3.14    2.0|\n");
+    let dir = TestDir(temp_test_dir("impl_parameters"));
+    let path = dir.0.join("main.qed");
+    fs::write(&path, "struct Box<V> { v: V; }\nimpl Box<V> { fn get(self) -> V { return self.v; } }\nfn main() { }\n").unwrap();
+    let err = qed::verify_file(&path, VerifyMode::Hybrid, true).unwrap_err();
+    assert!(err.message.contains("unknown type 'V'") && err.to_string().contains("impl<V> Box<V>"), "{err}");
+}

@@ -144,6 +144,21 @@ impl Monomorphizer {
                 }
             }
             for imp in &m.ast.impls {
+                let is_known = |name: &String| {
+                    local_types_by_mod[local_types_by_mod.len() - 1].contains(name) || m.imported_symbols.contains_key(name)
+                };
+                let unknown = imp.struct_type_args.iter().find_map(|arg| match arg {
+                    Type::Struct(None, name) if !imp.type_params.contains(name) && !is_known(name) => Some(name),
+                    _ => None,
+                });
+                if let Some(name) = unknown {
+                    let list = imp.struct_type_args.iter().map(Type::to_string).collect::<Vec<_>>().join(", ");
+                    return Err(CompileError::with_span(
+                        "E0307", &m.display_name, &m.source, imp.span,
+                        format!("unknown type '{name}'"),
+                    )
+                    .with_hint(format!("declare a type parameter after `impl`: `impl<{list}> {}<{list}>`", imp.struct_name)));
+                }
                 if !imp.type_params.is_empty() {
                     check_params(&imp.type_params, imp.span)?;
                     impl_templates

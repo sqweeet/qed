@@ -437,7 +437,10 @@ impl<'a> Parser<'a> {
 
     fn parse_function(&mut self, self_ty: Option<&Type>) -> Result<FunctionDecl, CompileError> {
         let fn_span = self.expect_kind(&TokenKind::Fn, "E0205", "expected 'fn'")?.span;
-        let name = self.expect_ident("E0205", "expected function name")?;
+        let name = match self_ty {
+            Some(_) => self.expect_member("E0205", "expected method name")?,
+            None => self.expect_ident("E0205", "expected function name")?,
+        };
         let type_params = self.parse_type_params()?;
         let params = self.parse_params(self_ty)?;
         let return_type = if self.eat(&TokenKind::Arrow) {
@@ -686,6 +689,14 @@ impl<'a> Parser<'a> {
         } else {
             Err(self.error_here(code, msg))
         }
+    }
+
+    /// The name of a field or method, which may be `new`: `Queue.new()`.
+    pub(super) fn expect_member(&mut self, code: &'static str, msg: &str) -> Result<String, CompileError> {
+        if self.eat(&TokenKind::New) {
+            return Ok("new".to_string());
+        }
+        self.expect_ident(code, msg)
     }
 
     pub(super) fn expect_ident(

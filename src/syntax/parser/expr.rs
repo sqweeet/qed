@@ -144,7 +144,7 @@ impl<'a> Parser<'a> {
                 };
             } else if self.eat(&TokenKind::Dot) {
                 let member =
-                    self.expect_ident("E0217", "expected field or function name after '.'")?;
+                    self.expect_member("E0217", "expected field or function name after '.'")?;
                 let type_args = self.try_parse_call_type_args();
                 if self.check(&TokenKind::LParen) {
                     let args = self.parse_call_args()?;
