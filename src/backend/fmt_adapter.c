@@ -35,7 +35,7 @@ static int64_t qed_fmt_search(double value, char *out) {
 /* The text of `%.*g` with 15 digits, or with as many as the number needs.
  * Next to a power of two the shortest digits may differ from the rounded ones,
  * and below the normal range fewer digits count. The search handles both. */
-int64_t qed_fmt_number(char *out, double value) {
+int64_t qed_fmt_number(double value, char *out) {
     char digits[20], *w = out;
     int n = 0, exponent;
     u64 bits;
@@ -87,7 +87,7 @@ int64_t qed_fmt_number(char *out, double value) {
 int64_t qed_fmt_fixed(double value, int64_t digits, char *out, int64_t room) {
     int length = snprintf(out, (size_t)room, "%.*f", (int)digits, value);
     if (length < 0) abort();
-    if (isnan(value) || isinf(value)) return qed_fmt_number(out, value);
+    if (isnan(value) || isinf(value)) return qed_fmt_number(value, out);
     return qed_fmt_dot(out, length);
 }
 
