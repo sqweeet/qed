@@ -7,6 +7,7 @@ use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt
 use crate::syntax::ast::Type;
 
 use super::enums::Enums;
+use super::fields::Natural;
 use super::hash::{HashMap, HashSet};
 use super::walk::{each_expr, each_stmt, own_exprs};
 
@@ -17,11 +18,17 @@ pub(super) type StructId = usize;
 pub(super) struct FieldSet(Vec<u64>);
 
 impl FieldSet {
-    fn insert(&mut self, i: usize) {
+    pub(super) fn insert(&mut self, i: usize) {
         if self.0.len() <= i / 64 {
             self.0.resize(i / 64 + 1, 0);
         }
         self.0[i / 64] |= 1 << (i % 64);
+    }
+
+    pub(super) fn remove(&mut self, i: usize) {
+        if let Some(word) = self.0.get_mut(i / 64) {
+            *word &= !(1 << (i % 64));
+        }
     }
 
     pub(super) fn contains(&self, i: usize) -> bool {
@@ -89,6 +96,7 @@ pub(super) struct World<'a> {
     indirect: Effects,
     /// How many elements or variables each piece of static data has.
     pub statics: Table<&'a str, usize>,
+    pub natural: Natural,
 }
 
 pub(super) fn is_struct_ptr(ty: &Type) -> bool {
@@ -134,6 +142,7 @@ impl<'a> World<'a> {
             anything: Effects { fields: FieldSet(vec![u64::MAX; first / 64 + 1]), text: true, links: true, foreign: true },
             indirect: Effects::default(),
             statics: Table::new(),
+            natural: Natural::default(),
         };
         world.find_puns(functions, tests);
         for info in world.structs.iter().filter(|info| info.punned) {

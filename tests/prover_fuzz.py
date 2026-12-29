@@ -24,6 +24,13 @@ from fuzzlang import (CMP, MAX, MIN, OutOfFuel, P, S, Block, Check, Contract, De
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = '.exe' if os.name == 'nt' else ''
+# The prover may know that a field is never negative, from all writes to it in
+# the program. Half of the programs let anyone write anything, the others get
+# structs without negative numbers.
+WRITER = 'fn outside(s: *S, n: int) { s.a = n; s.b = n; s.n.x = n; s.n.y = n; }'
+MAKER = 'let made = new S { a: 0, b: 0, n: P { x: 0, y: 0 }, d: make int[0] };'
+writable = True
+
 STRUCTS = ['struct P { x: int; y: int; }', 'struct S { a: int; b: int; n: P; d: int[]; }']
 
 
@@ -457,15 +464,20 @@ def value(rng, ty, pool, hint=None):
         return rng.choice([0, 1, 2, 3, 5, rng.randint(-4, 25), rng.randint(-4, 25), rng.randint(-4, 25),
                            MAX, MIN, rng.randint(MIN, MAX), 1 << 62])
     if ty == 'P':
-        return P(value(rng, 'int', pool), value(rng, 'int', pool))
+        return P(field(rng), field(rng))
     if pool.get(ty) and rng.random() < 0.4:
         return rng.choice(pool[ty])
     if ty == 'int[]':
         made = Slice(value(rng, 'int', pool) for _ in range(rng.choice([0, 1, 2, 3, 6, 20])))
     else:
-        made = S(value(rng, 'int', pool), value(rng, 'int', pool), value(rng, 'P', pool), value(rng, 'int[]', {}))
+        made = S(field(rng), field(rng), value(rng, 'P', pool), value(rng, 'int[]', {}))
     pool.setdefault(ty, []).append(made)
     return made
+
+
+def field(rng):
+    made = value(rng, 'int', {})
+    return made if writable or made >= 0 else -(made + 1)
 
 
 def arguments(rng, func, tries=30):
@@ -566,7 +578,9 @@ def from_model(rng, func, model):
     pool, loose, rest = {}, rng.random() < 0.5, rng.choice([0, 1, -1, 7])
 
     def number(name):
-        return model[name] if name in model else value(rng, 'int', {}) if loose else 0
+        if name in model:
+            return model[name]
+        return 0 if not loose else field(rng) if '.' in name else value(rng, 'int', {})
 
     def cells(name):
         n = model.get(name + '.len', rng.choice([0, 1, 3]) if loose else 0)
@@ -621,13 +635,16 @@ def case(job):
     rng = random.Random(seed)
     stats = dict(programs=0, rejected=0, proven=0, runtime=0, refuted=0, runs=0, native=0, slow=0)
     found = []
+    global writable
+    writable = rng.random() < 0.5
+    main = [WRITER] * writable + [f'fn main() {{ {MAKER} }}']
     try:
         funcs = program(rng)
     except RecursionError:
         return stats, found
     path = Path(root) / f'{os.getpid()}.qed'
     for _ in range(8):
-        source, checks = render(funcs, ['fn main() { }'])
+        source, checks = render(funcs, main)
         path.write_text(source, encoding='utf-8')
         try:
             data = verify(qedc, path)
@@ -640,15 +657,29 @@ def case(job):
         error = data['errors'][0]
         line, model = error['line'], error.get('counterexample')
         here = [c for (n, _, _), cs in checks.items() if n == line for c in cs]
-        if not here:
+        # One return may have several postconditions.
+        here = [c for c in here if c.cond is not None and f"'{c.cond.text}'" in error['message']] or here
+        if not here or not 'E0400' <= error['code'] <= 'E0405' and error['code'] not in ('E0314', 'E0319'):
             stats['rejected'] += 1
             if error['code'] not in ('E0406', 'E0407', 'E0301'):
                 found.append(('error', seed, json.dumps(error), source))
             return stats, found
-        # It fails for any input.
-        model = model or {}
         stats['refuted'] += 1
         func = here[0].func
+        if model is None:
+            # It fails each time the program gets there, which may be never.
+            for c in here:
+                c.passed = 0
+            for _ in range(200):
+                args = arguments(rng, func)
+                if args:
+                    attempt(func, args)
+            if any(c.passed for c in here):
+                found.append(('error', seed, json.dumps(error), source))
+            if not drop(here[0]):
+                stats['rejected'] += 1
+                return stats, found
+            continue
         ended = False
         for _ in range(60):
             args = from_model(rng, func, model)
@@ -699,7 +730,7 @@ def case(job):
 
 def run_native(qedc, rng, funcs, path, seed):
     lines, expected = ['import std.str as text;', 'fn main(argc: int, argv: *str) -> int {',
-                       '    let which = text.to_int(argv[1]);'], []
+                       '    let which = text.to_int(argv[1]);', '    ' + MAKER], []
     for _ in range(12):
         func = rng.choice(funcs)
         args = arguments(rng, func)
@@ -748,7 +779,7 @@ def run_native(qedc, rng, funcs, path, seed):
         lines.append('    }')
         expected.append((trap, want))
     lines += ['    return 0;', '}']
-    source, _ = render(funcs, lines)
+    source, _ = render(funcs, [WRITER] * writable + lines)
     # Imports come first, and the line numbers of the checks move with them.
     source = 'import std.str as text; ' + source.replace('import std.str as text;\n', '')
     path.write_text(source, encoding='utf-8')

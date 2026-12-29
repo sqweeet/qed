@@ -160,10 +160,7 @@ impl FnVerifier<'_> {
         if let ProveOutcome::Disproven(model) = &outcome {
             if self.refutes(model, &claim, state, &goal) {
                 if let Some(values) = self.replay(model, state, &goal, site) {
-                    self.record(&claim, span, ObligationStatus::Disproven, Some(values.clone()));
-                    let (message, hint) = claim.refuted(&self.func.name);
-                    let error = self.error(claim.code(), span, message);
-                    return Err(error.with_counterexample(values).with_hint(hint));
+                    return Err(self.refuted(&claim, values, span));
                 }
             }
             allowed = self.format_model(model, state);
@@ -181,6 +178,12 @@ impl FnVerifier<'_> {
             state.assume(goal);
         }
         Ok(())
+    }
+
+    fn refuted(&mut self, claim: &Claim, values: Vec<(String, i64)>, span: Span) -> CompileError {
+        self.record(claim, span, ObligationStatus::Disproven, Some(values.clone()));
+        let (message, hint) = claim.refuted(&self.func.name);
+        self.error(claim.code(), span, message).with_counterexample(values).with_hint(hint)
     }
 
     /// The values with which the check really fails. Where the function cannot

@@ -251,6 +251,7 @@ impl<'a> FnVerifier<'a> {
         let mut vals = Vec::with_capacity(inits.len());
         for (offset, ty, init) in inits {
             let val = self.eval(init, state)?;
+            self.watch_write(state, &expr.ty, *offset, &val);
             // An inline struct is copied when it is stored. Do it now, before
             // the next initializer can change the source.
             let val = match self.world.struct_id(ty) {

@@ -53,6 +53,14 @@ impl FnVerifier<'_> {
         }
     }
 
+    /// Any value that the field of a struct can have.
+    pub(super) fn fresh_field(&mut self, name: String, obj: usize, offset: usize, ty: &Type, origin: Origin) -> SymVal {
+        if *ty == Type::Int && self.world.is_natural(self.objects[obj].ty, offset) {
+            return SymVal::Lin(self.symbol(name, (0, MachineInt::I64.bounds().1), origin));
+        }
+        self.fresh(name, ty, origin)
+    }
+
     /// The value of a parameter. A model may choose it freely, so everything
     /// about it is named for the counterexample.
     pub(super) fn parameter(
@@ -98,7 +106,10 @@ impl FnVerifier<'_> {
                 continue;
             }
             let identity = Identity::Unknown { held: true };
-            let val = self.parameter(state, &name, &ty, identity, depth, Origin::Field);
+            let val = match ty {
+                Type::Int => self.fresh_field(name, obj, offset, &ty, Origin::Field),
+                _ => self.parameter(state, &name, &ty, identity, depth, Origin::Field),
+            };
             if !matches!(val, SymVal::Opaque) {
                 state.fields.insert((obj, offset), val);
             }
