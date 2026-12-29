@@ -6,7 +6,7 @@ use crate::syntax::ast::{BinOp, Type};
 
 use super::super::build::{address, compare, field, store_field, when};
 use super::super::state::Except;
-use super::super::value::{Cause, Owns, Reach, Root, Val};
+use super::super::value::{Cause, Loan, Owns, Reach, Root, Val};
 use super::super::walk::direct_local;
 use super::place::same_place;
 use super::take::Taker;
@@ -58,7 +58,7 @@ impl Analyzer<'_> {
             let is_place = types.is_aggregate(&object.expr.ty);
             let val = self.give_plain(value, val, Holder { arena, owning: owned }, out)?;
             if is_place {
-                self.store_into_local(&object, &val, span)?;
+                self.store_into_value(&object, &val, span)?;
             } else if types.tracks(ty) {
                 self.hold_in(&object.val, Some(offset), ty, &val.val, span)?;
             }
@@ -88,20 +88,36 @@ impl Analyzer<'_> {
 
         let except = Except { slot: direct_local(&target), id: object.id };
         self.release(&object, Some(offset), &types.released_with(ty), Cause::Changed, span, except);
-        self.add_loops(&object, &given.val.loops);
-        for entry in given.val.held {
-            self.hold_entry(&object, super::Held { offset: None, ..entry }, span)?;
+        if let Some(root) = self.exact_root(&object) {
+            self.replace_field(root, offset);
         }
-        Ok(())
+        self.hold_part(&object, Some(offset), &given.val.held, span)
     }
 
-    /// A value struct in a local: its pointers become part of the local's value.
-    fn store_into_local(&mut self, object: &Res, val: &Res, span: Span) -> Result<(), CompileError> {
-        let Some(slot) = direct_local(&object.expr) else {
-            let whole = Val::clone(&object.val);
-            return self.hold_in(&whole, None, &val.expr.ty, &val.val, span);
-        };
+    /// The object is a value struct. In a local, its pointers become part of
+    /// the local's value. Inside another object, that one holds the borrow.
+    fn store_into_value(&mut self, object: &Res, val: &Res, span: Span) -> Result<(), CompileError> {
         self.check_alive(&val.val, span)?;
+        let mut whole = &object.expr;
+        while let TExprKind::FieldLoad { base, .. } = &whole.kind {
+            if !self.ctx.types.is_aggregate(&base.ty) {
+                break;
+            }
+            whole = base;
+        }
+        let Some(slot) = direct_local(whole) else {
+            let id = self.ctx.types.id(&object.expr.ty);
+            // The struct was read as a pointer of unknown origin that lies in
+            // some field, which tells where the struct itself is.
+            for place in object.val.loans.iter().filter(|l| l.ty == id && l.reach != Reach::Whole) {
+                let holder = match place.reach {
+                    Reach::Via => Loan::new(self.holder_root(place.root), Reach::Whole, id, None),
+                    _ => *place,
+                };
+                self.hold_value(&Val::borrowed(vec![holder]), place.field, &val.expr.ty, &val.val, span)?;
+            }
+            return Ok(());
+        };
         self.check_arena_escape(slot, &val.val, span)?;
         let into = self.state.slot_mut(slot);
         for loan in &val.val.loans {
@@ -128,9 +144,10 @@ impl Analyzer<'_> {
         if let Some(slot) = direct_local(source) {
             if self.state.slot(slot).is_owned() {
                 let depth = self.declared.get(&slot).copied().unwrap_or(0);
-                if arena_depth.is_some_and(|arena| depth <= arena) {
+                if arena_depth.is_some_and(|arena| depth <= arena) || self.plan.lent.contains(&source.span) {
                     return Ok(res);
                 }
+                self.plain_moves.push(source.span);
                 res = self.move_local(slot, &res.expr, source.span, out)?;
             }
         }
@@ -279,7 +296,7 @@ impl Analyzer<'_> {
 
     /// `v.data[i] = v.data[j]` reorders elements of one container.
     fn moves_within(&self, object: &Val, val: &Val) -> bool {
-        let same = |l: &super::Loan| {
+        let same = |l: &Loan| {
             l.reach == Reach::Inside
                 && object.loans.iter().any(|o| {
                     o.root == l.root

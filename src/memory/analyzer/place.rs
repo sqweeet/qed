@@ -4,9 +4,19 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
-use super::super::types::TyId;
-use super::super::value::{Loan, Owns, Reach, Root, Val};
+use super::super::types::{TyId, ANY, UNKNOWN};
+use super::super::value::{may_match, Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::{Analyzer, Res};
+
+/// Pointers between the nodes of one linked structure, which count as right.
+pub(super) struct Trusted {
+    /// The holder of the structure.
+    pub root: Root,
+    pub nodes: Vec<TyId>,
+    /// False if only the holder's own memory was released. A pointer to the
+    /// holder itself is no pointer to some other node.
+    pub any_node: bool,
+}
 
 impl Analyzer<'_> {
     pub(super) fn load_local(&mut self, slot: usize, expr: &TExpr) -> Result<Res, CompileError> {
@@ -42,8 +52,10 @@ impl Analyzer<'_> {
             out.literal = base.val.literal;
             let whole = types.id(base_ty);
             for loan in &base.val.loans {
-                if loan.ty != whole || loan.reach == Reach::Via {
+                if loan.ty != whole {
                     out.add_loan(*loan);
+                } else if !loan.reach.is_tied() {
+                    out.add_loan(Loan { ty: id, ..*loan });
                 } else if types.is_data_enum(base_ty) {
                     let pointer = matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Ptr);
                     if !(pointer && self.lends_payload(loan.root)) {
@@ -58,15 +70,12 @@ impl Analyzer<'_> {
         let owned = types.owns_field(base_ty, offset);
         let cells = types.is_cell_buffer(base_ty, offset);
         for loan in &base.val.loans {
-            if loan.reach == Reach::Via {
-                self.load_plain(loan, None, id, &mut out);
-            } else if owned && !self.is_arena(loan.root) {
-                let reach = if cells { Reach::Cells } else { Reach::Inside };
-                let field = if loan.reach == Reach::Whole { Some(offset) } else { loan.field };
-                out.add_loan(Loan { root: loan.root, reach, ty: id, field });
+            if owned && !self.is_arena(loan.root) {
+                let part = loan.part(Some(offset), id);
+                let buffer = cells && part.reach == Reach::Inside;
+                out.add_loan(if buffer { Loan { reach: Reach::Cells, ..part } } else { part });
             } else {
-                let offset = (loan.reach == Reach::Whole).then_some(offset);
-                self.load_plain(loan, offset, id, &mut out);
+                self.load_plain(loan, Some(offset), id, &mut out);
             }
         }
         self.live_value(out, span)
@@ -87,7 +96,7 @@ impl Analyzer<'_> {
             Val { raw: base.val.raw, lent: types.is_data_enum(ty), id: self.fresh_id(), ..Val::none() };
         for loan in &base.val.loans {
             match loan.reach {
-                Reach::Via => self.load_plain(loan, None, types.id(ty), &mut out),
+                Reach::Via | Reach::Beyond => self.load_plain(loan, None, types.id(ty), &mut out),
                 Reach::Cells if types.has_drop(ty) => {
                     out.cell |= self.manages_cells;
                     out.add_loan(Loan { reach: Reach::Inside, ty: types.id(ty), ..*loan });
@@ -112,32 +121,107 @@ impl Analyzer<'_> {
     }
 
     /// A pointer stored without ownership: whatever the analysis saw being
-    /// stored there, or a pointer it knows nothing about. Without an offset it
-    /// may be any plain field of the object.
-    pub(super) fn load_plain(&self, object: &Loan, offset: Option<usize>, id: TyId, out: &mut Val) {
-        let arena = self.is_arena(object.root);
-        if !arena {
-            out.add_loan(Loan { root: object.root, reach: Reach::Via, ty: id, field: None });
+    /// stored there, or a pointer it knows nothing about.
+    pub(super) fn load_plain(&mut self, object: &Loan, offset: Option<usize>, id: TyId, out: &mut Val) {
+        let mut found = Val::none();
+        let known = self.load_held(object, offset, id, None, &mut found);
+        if self.is_arena(object.root) {
+            if !known {
+                found.add_loan(Loan::new(object.root, Reach::Inside, id, None));
+            }
+        } else if let Some(unknown) = self.unknown_pointer(object, offset, id) {
+            found.add_loan(unknown);
         }
-        let known = self.load_held(object.root, offset, id, out);
-        if arena && !known {
-            out.add_loan(Loan { root: object.root, reach: Reach::Inside, ty: id, field: None });
+        for loan in found.loans {
+            self.read_unknown(loan, out);
+        }
+        if out.dead.is_none() {
+            out.dead = found.dead;
         }
     }
 
-    /// The borrows seen being stored in the object, also those that lead back
-    /// into it. False if there are none.
-    pub(super) fn load_held(&self, root: Root, offset: Option<usize>, id: TyId, out: &mut Val) -> bool {
-        let holder = self.state.root(root);
-        let mut known = holder.loops.iter().any(|&ty| self.related(ty, id));
-        if known {
-            out.add_loan(Loan { root, reach: Reach::Inside, ty: id, field: None });
+    /// The part of a plain load that the caller may know more about. None if
+    /// the field got a new value in this function.
+    pub(super) fn unknown_pointer(&self, object: &Loan, offset: Option<usize>, id: TyId) -> Option<Loan> {
+        let field = if object.reach == Reach::Whole { offset } else { object.field };
+        let root = self.origin(object.root);
+        if !object.reach.is_tied() {
+            return Some(Loan::new(root, Reach::Beyond, id, field));
         }
-        for entry in &holder.held {
-            let same_field = offset.is_none() || entry.offset.is_none() || entry.offset == offset;
-            if same_field && self.related(entry.ty, id) {
+        let replaced = match (object.root, field) {
+            (Root::Param(index), Some(at)) => self.state.replaced.contains(&(index, at)),
+            _ => false,
+        };
+        // A store into a value struct needs to know where the struct is.
+        let is_place = id != ANY && self.ctx.types.hides_pointers(id);
+        (is_place || !replaced).then(|| Loan::new(root, Reach::Via, id, field))
+    }
+
+    /// An owned parameter came from the caller, who knows its plain pointers.
+    pub(super) fn origin(&self, root: Root) -> Root {
+        let Root::Slot(slot) = root else { return root };
+        self.func.params.iter().position(|p| p.1 == slot).map_or(root, Root::Param)
+    }
+
+    /// The other way round: what holds the borrows of a parameter's object.
+    pub(super) fn holder_root(&self, root: Root) -> Root {
+        match root {
+            Root::Param(index) if self.state.slot(self.func.params[index].1).is_owned() => {
+                Root::Slot(self.func.params[index].1)
+            }
+            _ => root,
+        }
+    }
+
+    /// The borrows seen being stored in the object. False if there are none.
+    pub(super) fn load_held(
+        &self,
+        object: &Loan,
+        offset: Option<usize>,
+        id: TyId,
+        trusted: Option<&Trusted>,
+        out: &mut Val,
+    ) -> bool {
+        let offset = field_in(object, offset);
+        let holder = self.state.root(object.root);
+        let mut known = self.load_entries(&holder.held, object.root, offset, id, trusted, out);
+        if let Root::Param(index) = object.root {
+            // Two parameters may be the same object.
+            let ty = &self.func.params[index].2;
+            for (other, _) in self.func.params.iter().enumerate().filter(|(i, p)| *i != index && p.2 == *ty) {
+                let other = Root::Param(other);
+                known |= self.load_entries(&self.state.root(other).held, other, offset, id, trusted, out);
+            }
+        }
+        known
+    }
+
+    pub(super) fn load_entries(
+        &self,
+        held: &[Held],
+        root: Root,
+        offset: Option<usize>,
+        id: TyId,
+        trusted: Option<&Trusted>,
+        out: &mut Val,
+    ) -> bool {
+        let mut known = false;
+        let left_out = |h: &&Held| match (trusted, h.loan) {
+            (Some(trusted), Some(loan)) if h.is_own() && trusted.root == root => {
+                trusted.nodes.contains(&loan.ty) && (trusted.any_node || loan.reach != Reach::Whole)
+            }
+            _ => false,
+        };
+        for entry in held.iter().filter(|h| !left_out(h)) {
+            if may_match(entry.offset, offset) && self.related(entry.ty, id) {
                 known = true;
-                if let Some(loan) = entry.loan {
+                if let Some(mut loan) = entry.loan {
+                    if loan.root == Root::Holder {
+                        loan.root = root;
+                    }
+                    if loan.ty == UNKNOWN {
+                        loan.ty = id;
+                    }
                     out.add_loan(loan);
                 }
                 if out.dead.is_none() {
@@ -150,15 +234,30 @@ impl Analyzer<'_> {
 
     /// Can a value stored as one type be read as the other? Structs stored by
     /// value carry pointers of other types.
-    fn related(&self, stored: TyId, read: TyId) -> bool {
-        stored == read || self.ctx.types.hides_pointers(stored) || self.ctx.types.hides_pointers(read)
+    pub(super) fn related(&self, stored: TyId, read: TyId) -> bool {
+        if stored == read || stored == ANY || read == ANY {
+            return true;
+        }
+        let read = self.ctx.types.pointers_in(read);
+        self.ctx.types.pointers_in(stored).iter().any(|ty| *ty == ANY || read.contains(ty) || read.contains(&ANY))
     }
 
-    fn live_value(&self, val: Val, span: Span) -> Result<Val, CompileError> {
-        match &val.dead {
-            Some(dead) => Err(self.dead_error("the value stored here", dead, span)),
-            None => Ok(val),
+    fn live_value(&mut self, val: Val, span: Span) -> Result<Val, CompileError> {
+        if let Some(dead) = &val.dead {
+            self.lend_at(dead.span);
+            return Err(self.dead_error("the value stored here", dead, span));
         }
+        Ok(val)
+    }
+}
+
+/// The field of the root's object that leads to `offset` of the object at
+/// `object`.
+pub(super) fn field_in(object: &Loan, offset: Option<usize>) -> Option<usize> {
+    match object.reach {
+        Reach::Whole => offset,
+        Reach::Inside | Reach::Cells => object.field,
+        Reach::Via | Reach::Beyond => Some(BEYOND),
     }
 }
 

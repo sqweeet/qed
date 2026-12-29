@@ -7,8 +7,9 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TStmt};
 
 use super::super::build::store;
+use super::super::state::{end_loans_of, Ending, Except};
 use super::super::value::{Cause, Dead, Loan, Owns, Reach, Root, Val};
-use super::super::state::Except;
+use super::borrow::RootGone;
 use super::{Analyzer, Res};
 
 /// Something to do when a scope ends, in reverse order of appearance.
@@ -126,7 +127,7 @@ impl<'a> Analyzer<'a> {
     pub(super) fn end_root(&mut self, slot: usize, cause: Cause, span: Span) {
         let root = Root::Slot(slot);
         let dead = Rc::new(Dead { owner: self.root_name(root), cause, span });
-        self.end_loans(&|l| l.root == root && l.reach != Reach::Via, &dead, Except::default());
+        self.end_loans(&RootGone(root), &dead, Except::default());
         self.unroot(root);
     }
 
@@ -135,11 +136,11 @@ impl<'a> Analyzer<'a> {
         self.pending.iter_mut().for_each(|val| super::super::state::unroot(val, root));
     }
 
-    pub(super) fn end_loans(&mut self, ends: &dyn Fn(&Loan) -> bool, dead: &Rc<Dead>, except: Except) {
-        self.state.end_loans(ends, dead, except);
+    pub(super) fn end_loans(&mut self, ending: &dyn Ending, dead: &Rc<Dead>, except: Except) {
+        self.state.end_loans(ending, dead, except);
         for val in &mut self.pending {
             let spare = except.id != 0 && except.id == val.id;
-            super::super::state::end_loans_of(val, ends, dead, spare);
+            end_loans_of(val, Root::Holder, ending, dead, spare);
         }
     }
 
@@ -193,7 +194,7 @@ impl<'a> Analyzer<'a> {
         let mut val =
             Val { owns: Owns::No, text: false, gone: None, held: Vec::new(), ..(*known).clone() };
         val.lent |= self.ctx.types.is_data_enum(&self.slots.types[slot]);
-        val.add_loan(Loan { root: Root::Slot(slot), reach: Reach::Whole, ty, field: None });
+        val.add_loan(Loan::new(Root::Slot(slot), Reach::Whole, ty, None));
         val
     }
 

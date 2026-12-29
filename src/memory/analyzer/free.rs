@@ -13,6 +13,7 @@ impl Analyzer<'_> {
     pub(super) fn free(&mut self, target: &TExpr, span: Span, out: &mut Vec<TStmt>) -> Result<(), CompileError> {
         if let Some(slot) = direct_local(target) {
             if let Some(gone) = self.state.slot(slot).gone {
+                self.lend_at(gone.span);
                 return Err(self.free_gone_error(slot, gone, span));
             }
             if self.state.slot(slot).dead.is_some() {
@@ -84,6 +85,7 @@ impl Analyzer<'_> {
         if borrowed && (old.is_owned() || !self.consume_param(target, &res.val)) {
             return Err(self.free_borrowed_error(target, &old, span));
         }
+        self.note_raw_take(&old);
         let expr = match old.owns {
             Owns::Yes => self.slots.load(slot, span),
             _ => self.spill(res.expr, out),

@@ -1,17 +1,25 @@
 //! The abstract state at one program point.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
-use super::value::{Dead, Loan, Owns, Root, Val};
+use super::value::{Dead, Held, Loan, Owns, Root, Val};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct State {
     /// False after `return`, `break` and `continue`.
     pub live: bool,
+    /// The path calls a function that is not known to return yet. It adds
+    /// nothing to other paths, but its code is still needed.
+    pub vague: bool,
     slots: Vec<Rc<Val>>,
     /// Objects behind borrowed parameters. Only `held` is used.
     params: Vec<Rc<Val>>,
+    /// Plain fields (parameter, offset) that got a new value on every path, so
+    /// what the caller stored there does not matter any more.
+    pub replaced: BTreeSet<(usize, usize)>,
+    /// Releases of parameter memory so far: numbers of `Analyzer::doubts`.
+    pub released: BTreeSet<u16>,
 }
 
 /// Which borrowers survive when contents of an object are released.
@@ -24,7 +32,14 @@ pub(super) struct Except {
 impl State {
     pub fn new(slots: usize, params: usize) -> Self {
         let none = Rc::new(Val::none());
-        Self { live: true, slots: vec![none.clone(); slots], params: vec![none; params] }
+        Self {
+            live: true,
+            vague: false,
+            slots: vec![none.clone(); slots],
+            params: vec![none; params],
+            replaced: BTreeSet::new(),
+            released: BTreeSet::new(),
+        }
     }
 
     pub fn slot(&self, slot: usize) -> Rc<Val> {
@@ -49,6 +64,7 @@ impl State {
         match root {
             Root::Slot(slot) => self.slot(slot),
             Root::Param(index) => self.params[index].clone(),
+            Root::Holder => Rc::new(Val::none()),
         }
     }
 
@@ -56,6 +72,7 @@ impl State {
         match root {
             Root::Slot(slot) => self.slot_mut(slot),
             Root::Param(index) => Rc::make_mut(&mut self.params[index]),
+            Root::Holder => unreachable!("only stored borrows refer to their holder"),
         }
     }
 
@@ -83,7 +100,7 @@ impl State {
         vals.flat_map(|val| val.loans.iter().chain(val.held.iter().filter_map(|h| h.loan.as_ref())))
             .filter_map(|loan| match loan.root {
                 Root::Slot(slot) => Some(slot),
-                Root::Param(_) => None,
+                Root::Param(_) | Root::Holder => None,
             })
             .collect()
     }
@@ -94,13 +111,14 @@ impl State {
         self.slots.iter_mut().for_each(|val| unroot(val, root));
     }
 
-    pub fn end_loans(&mut self, ends: &dyn Fn(&Loan) -> bool, dead: &Rc<Dead>, except: Except) {
+    /// Applies the end of some memory to everything that points into it.
+    pub fn end_loans(&mut self, ending: &dyn Ending, dead: &Rc<Dead>, except: Except) {
         for (slot, val) in self.slots.iter_mut().enumerate() {
             let spare = except.slot == Some(slot) || (except.id != 0 && except.id == val.id);
-            end_loans_of(val, ends, dead, spare);
+            end_loans_of(val, Root::Slot(slot), ending, dead, spare);
         }
-        for val in &mut self.params {
-            end_loans_of(val, ends, dead, true);
+        for (index, val) in self.params.iter_mut().enumerate() {
+            end_loans_of(val, Root::Param(index), ending, dead, true);
         }
     }
 
@@ -110,8 +128,11 @@ impl State {
         if !other.live {
             return;
         }
-        if !self.live {
+        if !self.live || self.vague && !other.vague {
             *self = other.clone();
+            return;
+        }
+        if other.vague && !self.vague {
             return;
         }
         let len = self.slots.len().max(other.slots.len());
@@ -135,6 +156,8 @@ impl State {
                 *mine = Rc::new(mine.join(theirs));
             }
         }
+        self.replaced.retain(|field| other.replaced.contains(field));
+        self.released.extend(&other.released);
     }
 }
 
@@ -146,39 +169,69 @@ pub(super) fn unroot(val: &mut Rc<Val>, root: Root) {
     }
 }
 
-/// Marks `val` dead if one of its loans ends.
+/// What the end of some memory means for one loan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fate {
+    Keep,
+    End,
+    /// It ends if two parameters lead to the same object.
+    Doubt(u16),
+}
+
+/// Decides which borrows a release, a move or the end of a scope ends.
+pub(super) trait Ending {
+    fn loan(&self, loan: &Loan) -> Fate;
+
+    /// The same for a borrow stored in the object at `place`.
+    fn entry(&self, place: Root, loan: &Loan) -> Fate;
+}
+
+/// Applies `ending` to the loans of `val` and to the borrows it holds.
 pub(super) fn end_loans_of(
     val: &mut Rc<Val>,
-    ends: &dyn Fn(&Loan) -> bool,
+    place: Root,
+    ending: &dyn Ending,
     dead: &Rc<Dead>,
     spare: bool,
 ) {
-    let own = !spare && val.loans.iter().any(ends);
-    let held = val.held.iter().any(|h| h.loan.as_ref().is_some_and(ends));
+    let own = !spare && val.loans.iter().any(|l| ending.loan(l) != Fate::Keep);
+    let changes = |h: &Held| h.loan.is_some_and(|l| ending.entry(place, &l) != Fate::Keep);
+    let held = val.held.iter().any(changes);
     if !own && !held {
         return;
     }
     let val = Rc::make_mut(val);
     if own {
-        val.loans.retain(|l| !ends(l));
-        val.dead.get_or_insert_with(|| dead.clone());
+        for loan in std::mem::take(&mut val.loans) {
+            match ending.loan(&loan) {
+                Fate::Keep => val.add_loan(loan),
+                Fate::End => {
+                    val.dead.get_or_insert_with(|| dead.clone());
+                }
+                Fate::Doubt(doubt) => {
+                    // An older doubt stays: either release may be the fatal one.
+                    if loan.doubt != 0 {
+                        val.add_loan(loan);
+                    }
+                    val.add_loan(Loan { doubt, ..loan });
+                }
+            }
+        }
     }
     if held {
-        for entry in &mut val.held {
-            if entry.loan.as_ref().is_some_and(ends) {
-                entry.loan = None;
-                entry.dead = Some(dead.clone());
+        for entry in std::mem::take(&mut val.held) {
+            let fate = entry.loan.map_or(Fate::Keep, |l| ending.entry(place, &l));
+            match fate {
+                Fate::Keep => val.hold(entry),
+                Fate::End => val.hold(Held { loan: None, dead: Some(dead.clone()), ..entry }),
+                Fate::Doubt(doubt) => {
+                    if entry.loan.is_some_and(|l| l.doubt != 0) {
+                        val.hold(entry.clone());
+                    }
+                    let loan = entry.loan.map(|l| Loan { doubt, ..l });
+                    val.hold(Held { loan, ..entry });
+                }
             }
         }
-        // One dead entry per field is enough to report.
-        let mut kept: Vec<super::value::Held> = Vec::new();
-        for entry in val.held.drain(..) {
-            let known = entry.dead.is_some()
-                && kept.iter().any(|k| k.dead.is_some() && k.offset == entry.offset && k.ty == entry.ty);
-            if !known {
-                kept.push(entry);
-            }
-        }
-        val.held = kept;
     }
 }

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::diagnostics::Span;
 
-use super::types::{add_types, TyId};
+use super::types::TyId;
 
 /// Something that owns memory: a local slot, or the object behind a borrowed
 /// parameter (which belongs to the caller and outlives the call).
@@ -13,6 +13,9 @@ use super::types::{add_types, TyId};
 pub(super) enum Root {
     Slot(usize),
     Param(usize),
+    /// The object that holds this borrow. Only used inside `Val::held`: such an
+    /// entry stays true when the object moves to another owner.
+    Holder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -25,9 +28,20 @@ pub(super) enum Reach {
     Inside,
     /// The element buffer of a standard container (`Vec.data`, `Map.vals`).
     Cells,
-    /// Found through a plain pointer stored in the root's object. The language
-    /// does not know who owns it, so the root's death does not end it.
+    /// Read from a plain field of the root's object, or found through one if
+    /// the field is not known. The language does not know who owns it, so the
+    /// root's death does not end it.
     Via,
+    /// Read from an object that such a plain pointer leads to. It dies when
+    /// that object is changed through the same field.
+    Beyond,
+}
+
+impl Reach {
+    /// True for memory that the root owns.
+    pub fn is_tied(self) -> bool {
+        !matches!(self, Reach::Via | Reach::Beyond)
+    }
 }
 
 /// One owner a borrowed value may point into. `ty` is the type of the
@@ -37,13 +51,77 @@ pub(super) struct Loan {
     pub root: Root,
     pub reach: Reach,
     pub ty: TyId,
-    /// Offset of the `own` field of the root's object that leads here, if it is
+    /// Offset of the field of the root's object that leads here, if it is
     /// known. Releasing what another field owns does not end the loan.
+    pub field: Option<usize>,
+    /// Nonzero if this memory may be released already, provided that two
+    /// parameters lead to the same object: a number of `Analyzer::doubts`.
+    /// Only the caller can tell, see `Clash`.
+    pub doubt: u16,
+}
+
+impl Loan {
+    pub fn new(root: Root, reach: Reach, ty: TyId, field: Option<usize>) -> Self {
+        Self { root, reach, ty, field, doubt: 0 }
+    }
+
+    /// What `field` of the object at `self` owns.
+    pub fn part(&self, field: Option<usize>, ty: TyId) -> Loan {
+        match self.reach {
+            Reach::Whole => Loan::new(self.root, Reach::Inside, ty, field),
+            Reach::Inside | Reach::Cells => Loan::new(self.root, Reach::Inside, ty, self.field),
+            Reach::Via | Reach::Beyond => Loan::new(self.root, Reach::Beyond, ty, self.field),
+        }
+    }
+
+    /// A loan of the object at `self`, whose own loans are relative to it.
+    pub fn outside(&self, inner: &Loan) -> Loan {
+        match self.reach {
+            Reach::Whole => Loan { root: self.root, ..*inner },
+            _ if inner.reach == Reach::Cells && self.reach.is_tied() => {
+                Loan { root: self.root, field: self.field, ..*inner }
+            }
+            _ => self.part(None, inner.ty),
+        }
+    }
+}
+
+/// Can two known or unknown fields be the same one?
+pub(super) fn may_match(a: Option<usize>, b: Option<usize>) -> bool {
+    a.is_none() || b.is_none() || a == b
+}
+
+/// A release of memory that belongs to a parameter, or that plain pointers
+/// stored in it lead to (`via`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Release {
+    pub param: usize,
+    pub via: bool,
     pub field: Option<usize>,
 }
 
-/// A borrow kept in a plain field of an object. `offset` is known only for
-/// stores made directly on the object.
+impl Release {
+    /// Where the released memory of type `ty` was.
+    pub fn place(&self, ty: TyId) -> Loan {
+        let reach = if self.via { Reach::Beyond } else { Reach::Inside };
+        Loan::new(Root::Param(self.param), reach, ty, self.field)
+    }
+}
+
+/// The function uses `used` after the release `by`. Both belong to parameters,
+/// so a call where they are the same memory is an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Clash {
+    pub used: Loan,
+    pub by: Release,
+}
+
+/// The offset of a borrow that is not in the holder itself, but in some object
+/// that a plain pointer of the holder leads to.
+pub(super) const BEYOND: usize = usize::MAX;
+
+/// A borrow kept in a plain field of an object or of one of its parts.
+/// `offset` is the field of the holder that is, or leads to, that place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Held {
     pub offset: Option<usize>,
@@ -51,6 +129,13 @@ pub(super) struct Held {
     pub ty: TyId,
     pub loan: Option<Loan>,
     pub dead: Option<Rc<Dead>>,
+}
+
+impl Held {
+    /// True for a borrow of the holder itself.
+    pub fn is_own(&self) -> bool {
+        self.loan.is_some_and(|l| l.root == Root::Holder)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,8 +187,6 @@ pub(super) struct Val {
     pub text: bool,
     /// An enum read from a place that owns its strings.
     pub lent: bool,
-    /// Types of plain fields inside the object that lead back into the object.
-    pub loops: Vec<TyId>,
     /// A pointer of unknown ownership: `extern` results, casts from `ptr`,
     /// plain fields. The programmer may free it or hand it to an owner.
     pub raw: bool,
@@ -128,7 +211,6 @@ impl Val {
             owns: Owns::No,
             text: false,
             lent: false,
-            loops: Vec::new(),
             raw: false,
             literal: false,
             cell: false,
@@ -174,7 +256,13 @@ impl Val {
 
     /// Loans that end with their owner, unlike pointers of unknown ownership.
     pub fn tied(&self) -> impl Iterator<Item = &Loan> {
-        self.loans.iter().filter(|l| l.reach != Reach::Via)
+        self.loans.iter().filter(|l| l.reach.is_tied())
+    }
+
+    /// Loans that a holder of this value has to remember. A caller knows more
+    /// about the plain pointers of its arguments.
+    pub fn lasting(&self) -> impl Iterator<Item = &Loan> {
+        self.loans.iter().filter(|l| l.reach.is_tied() || matches!(l.root, Root::Param(_)))
     }
 
     pub fn add_loan(&mut self, loan: Loan) {
@@ -208,7 +296,6 @@ impl Val {
             owns,
             text: self.text || other.text,
             lent: self.lent || other.lent,
-            loops: self.loops.clone(),
             raw: self.raw || other.raw,
             literal: self.literal || other.literal,
             cell: self.cell || other.cell,
@@ -222,7 +309,6 @@ impl Val {
             dead: self.dead.clone().or_else(|| other.dead.clone()),
             id: if self.id == other.id { self.id } else { 0 },
         };
-        add_types(&mut out.loops, &other.loops);
         for loan in &other.loans {
             out.add_loan(*loan);
         }

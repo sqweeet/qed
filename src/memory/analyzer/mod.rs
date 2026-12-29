@@ -10,9 +10,12 @@ mod call;
 mod create;
 mod diag;
 mod diag_free;
+mod effects;
 mod expr;
 mod free;
+mod hold;
 mod loops;
+mod mapping;
 mod order;
 mod place;
 mod ret;
@@ -34,7 +37,7 @@ use super::drops::DropGlue;
 use super::state::State;
 use super::summary::{IndirectCalls, Summary};
 use super::types::{add_types, TyId, Types};
-use super::value::{Cause, Dead, Held, Loan, Reach, Root, Val};
+use super::value::{Cause, Dead, Loan, Reach, Release, Root, Val};
 use super::walk::each_expr;
 
 /// Facts shared by all functions of the program.
@@ -60,6 +63,9 @@ pub(super) struct Plan {
     /// Strings read from a `str[]` whose place is overwritten while they are in
     /// use, as in a swap. These variables get a copy.
     pub copied: BTreeSet<usize>,
+    /// Places where a local that owns its value is stored in a plain field and
+    /// used later. The field borrows there, otherwise it takes the value.
+    pub lent: Vec<Span>,
 }
 
 pub(super) struct Outcome {
@@ -98,7 +104,12 @@ struct Analyzer<'a> {
     /// `x.f = g(x.f)`: the field is replaced anyway, so passing it moves it.
     replaced_field: Option<(usize, usize)>,
     summary: Summary,
+    /// Releases of memory that belongs to parameters. `Loan::doubt` counts
+    /// from one.
+    doubts: Vec<Release>,
     returns: Vec<ret::Returned>,
+    /// Where locals were moved into plain fields.
+    plain_moves: Vec<Span>,
     last_id: u32,
     /// The function belongs to `Vec` or `Map` and moves their elements by hand.
     manages_cells: bool,
@@ -117,6 +128,7 @@ pub(super) fn analyze_function(
         if analyzer.wanted.consumed != plan.consumed
             || analyzer.wanted.returns_owned_str != plan.returns_owned_str
             || analyzer.wanted.copied != plan.copied
+            || analyzer.wanted.lent != plan.lent
             || (result.is_ok() && analyzer.wanted != *plan)
         {
             *plan = analyzer.wanted;
@@ -157,7 +169,9 @@ impl<'a> Analyzer<'a> {
             pending: Vec::new(),
             replaced_field: None,
             summary: Summary::bottom(func),
+            doubts: Vec::new(),
             returns: Vec::new(),
+            plain_moves: Vec::new(),
             last_id: 0,
             manages_cells: ctx.types.manages_cells(&func.key),
         }
@@ -180,7 +194,11 @@ impl<'a> Analyzer<'a> {
             }
         }
         self.statements(&self.func.body, &mut out)?;
+        let falls_through = self.state.live;
         self.close_scope(&mut out)?;
+        if falls_through {
+            self.note_exit();
+        }
         self.finish_returns()?;
         Ok(out)
     }
@@ -196,12 +214,7 @@ impl<'a> Analyzer<'a> {
             self.summary.params[index].consumes = true;
             self.state.set(slot, Val::owned());
         } else {
-            let loan = Loan {
-                root: Root::Param(index),
-                reach: Reach::Whole,
-                ty: self.ctx.types.id(ty),
-                field: None,
-            };
+            let loan = Loan::new(Root::Param(index), Reach::Whole, self.ctx.types.id(ty), None);
             let lent = self.ctx.types.is_data_enum(ty);
             self.state.set(slot, Val { lent, ..Val::borrowed(vec![loan]) });
         }
@@ -268,7 +281,7 @@ impl<'a> Analyzer<'a> {
             if let Root::Param(index) = loan.root {
                 add_types(&mut self.summary.params[index].changes, buffers);
             }
-            if loan.reach == Reach::Via {
+            if !loan.reach.is_tied() {
                 continue;
             }
             for slot in 0..self.func.slot_types.len() {
@@ -292,9 +305,5 @@ impl<'a> Analyzer<'a> {
     /// True for a slot created by this pass.
     fn is_temp(&self, slot: usize) -> bool {
         slot >= self.func.slot_types.len()
-    }
-
-    fn held(&self, offset: Option<usize>, ty: &Type, loan: Loan) -> Held {
-        Held { offset, ty: self.ctx.types.id(ty), loan: Some(loan), dead: None }
     }
 }

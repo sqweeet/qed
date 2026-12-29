@@ -21,6 +21,7 @@ impl Analyzer<'_> {
             }
             Root::Slot(slot) => format!("'{}'", self.slots.names[slot]),
             Root::Param(index) => format!("'{}'", self.func.params[index].0),
+            Root::Holder => "the object itself".to_string(),
         }
     }
 
@@ -135,6 +136,11 @@ impl Analyzer<'_> {
                 "allocate the value outside the `arena` block".to_string(),
             ),
         };
+        let hint = if what.contains("value stored") && !matches!(dead.cause, Cause::LeftScope | Cause::ArenaEnded) {
+            format!("store `null` or a new value in the field after line {line}, before it is read")
+        } else {
+            hint
+        };
         self.error(code, span, format!("{what} points to freed memory: {reason}"), hint)
     }
 
@@ -151,12 +157,12 @@ impl Analyzer<'_> {
         )
     }
 
-    pub(super) fn argument_conflict_error(&self, source: &TExpr, dead: &Dead, callee: &str) -> CompileError {
+    pub(super) fn argument_conflict_error(&self, source: &TExpr, owner: Root, callee: &str) -> CompileError {
         let place = self.quoted_place(source);
         self.error(
             "E0406",
             source.span,
-            format!("'{callee}' may release {place} while it runs: it belongs to {}", dead.owner),
+            format!("'{callee}' may release {place} and use it after that: it belongs to {}", self.root_name(owner)),
             "pass a copy, or make the call without this argument".to_string(),
         )
     }

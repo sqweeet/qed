@@ -1,11 +1,14 @@
 //! `return`: the value leaves, everything else is cleaned up.
 
+use std::rc::Rc;
+
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TContract, TExpr, TStmt};
 use crate::syntax::ast::Type;
 
 use super::super::build::{not_null, store, when};
 use super::super::summary::join_results;
+use super::super::types::UNKNOWN;
 use super::super::value::{Cause, Gone, Held, Loan, Owns, Reach, Root, Val};
 use super::super::walk::direct_local;
 use super::scope::Exit;
@@ -34,7 +37,18 @@ impl<'a> Analyzer<'a> {
         };
         let params = self.func.params.len();
         let mut cleanup = Vec::new();
+        // Deferred code runs after the value is known and must leave it alone.
+        let returned = self.returns.last().filter(|r| r.span == span).map(|r| Rc::new(r.val.clone()));
+        self.pending.extend(returned.clone());
         self.run_exits(0, params, &mut cleanup)?;
+        if returned.is_some() {
+            let val = self.pending.pop().expect("the returned value");
+            if let Some(dead) = &val.dead {
+                return Err(self.dead_error("the returned value", dead, span));
+            }
+            self.note_use(&val);
+        }
+        self.note_exit();
         let mut params_cleanup = Vec::new();
         self.free_params(&mut params_cleanup);
 
@@ -103,7 +117,7 @@ impl<'a> Analyzer<'a> {
         if !self.ctx.types.tracks(&value.ty) {
             return;
         }
-        let loan = Loan { root: Root::Slot(slot), reach: Reach::Whole, ty: self.ctx.types.id(&value.ty), field: None };
+        let loan = Loan::new(Root::Slot(slot), Reach::Whole, self.ctx.types.id(&value.ty), None);
         self.state.set(slot, Val::borrowed(vec![loan]));
         if let Some(local) = source.and_then(direct_local) {
             if self.state.slot(local).gone.is_some_and(|g| g.span == span) {
@@ -236,7 +250,10 @@ impl<'a> Analyzer<'a> {
         let known = result.loans.len();
         result.loans.retain(|l| matches!(l.root, Root::Param(_)));
         result.raw |= result.loans.len() < known;
-        let held = result.held.into_iter().map(|h| Held { dead: None, ..h }).collect();
+        result.loans = result.loans.iter().map(|l| Loan { doubt: 0, ..*l }).collect();
+        result.loans.dedup();
+        let known = |h: &Held| h.is_own() || h.loan.is_none_or(|l| l.ty != UNKNOWN);
+        let held = result.held.into_iter().filter(known).map(|h| Held { dead: None, ..h }).collect();
         self.summary.result = Val { held, gone: None, dead: None, cell: false, id: 0, ..result };
         Ok(())
     }

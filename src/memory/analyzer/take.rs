@@ -6,9 +6,9 @@ use crate::syntax::ast::Type;
 
 use super::super::build::{empty_slice, field, not_null, null, store, store_field, when};
 use super::super::state::Except;
-use super::super::types::add_types;
-use super::super::value::{Cause, Gone, Owns, Reach, Root, Val};
+use super::super::value::{Cause, Gone, Loan, Owns, Reach, Root, Val};
 use super::super::walk::{direct_field, direct_local};
+use super::hold::from_caller;
 use super::{Analyzer, Res};
 
 /// The place that takes ownership, for messages.
@@ -87,10 +87,8 @@ impl Analyzer<'_> {
 
     /// The caller may know more about a pointer from a plain field.
     pub(super) fn note_raw_take(&mut self, val: &Val) {
-        for loan in val.loans.iter().filter(|l| l.reach == Reach::Via) {
-            if let Root::Param(index) = loan.root {
-                add_types(&mut self.summary.params[index].takes_via, &[loan.ty]);
-            }
+        for loan in val.loans.iter().filter(|l| !l.reach.is_tied() && matches!(l.root, Root::Param(_))) {
+            self.summary.takes.insert(Loan { doubt: 0, ..*loan });
         }
     }
 
@@ -98,7 +96,7 @@ impl Analyzer<'_> {
     pub(super) fn consume_param(&mut self, source: &TExpr, val: &Val) -> bool {
         let Some(slot) = direct_local(source) else { return false };
         let Some(index) = self.func.params.iter().position(|p| p.1 == slot) else { return false };
-        let whole = |l: &super::Loan| l.root == Root::Param(index) && l.reach == Reach::Whole;
+        let whole = |l: &Loan| l.root == Root::Param(index) && l.reach == Reach::Whole;
         if val.loans.len() != 1 || !whole(&val.loans[0]) {
             return false;
         }
@@ -137,6 +135,9 @@ impl Analyzer<'_> {
         let mut expr = expr.clone();
         replace_inside_casts(&mut expr, &taken);
         let mut val = Val { id: self.fresh_id(), gone: None, dead: None, ..Val::clone(&old) };
+        if let Root::Param(index) = self.origin(Root::Slot(slot)) {
+            val.hold(from_caller(index));
+        }
         if old.owns != Owns::No {
             val = Val { owns: Owns::Yes, loans: Vec::new(), raw: false, literal: false, ..val };
         }
@@ -204,7 +205,7 @@ impl Analyzer<'_> {
         }
 
         let types = self.ctx.types.released_with(&field_ty);
-        let held = res.val.tied().flat_map(|l| self.state.root(l.root).held.clone()).collect::<Vec<_>>();
+        let held: Vec<_> = res.val.tied().flat_map(|l| self.held_by_part(l)).collect();
         // The object itself stays: it cannot be a part of its own field.
         let except = match holder {
             Some(slot) => Except { slot: Some(slot), id: self.state.slot(slot).id },
@@ -212,9 +213,7 @@ impl Analyzer<'_> {
         };
         self.release(&res.val, None, &types, Cause::Taken, span, except);
         let mut val = Val { id: self.fresh_id(), ..Val::owned() };
-        for entry in held.into_iter().filter(|h| h.offset.is_none()) {
-            val.hold(entry);
-        }
+        held.into_iter().for_each(|entry| val.hold(entry));
         Ok(Res { expr, val })
     }
 

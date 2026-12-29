@@ -122,7 +122,7 @@ impl Analyzer<'_> {
             Root::Slot(_) if loan.reach == Reach::Whole => {
                 format!("free {owner} itself, or let QED free it at the end of its scope")
             }
-            Root::Slot(_) => format!("let {owner} free its own contents"),
+            _ => format!("let {owner} free its own contents"),
         };
         self.error("E0407", span, format!("cannot free {place}: it is borrowed from {owner}"), hint)
     }

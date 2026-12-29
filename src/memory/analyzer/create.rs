@@ -4,7 +4,7 @@ use crate::diagnostics::CompileError;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
-use super::super::types::add_types;
+use super::super::types::ANY;
 use super::super::value::{Held, Loan, Owns, Reach, Root, Val};
 use super::super::walk::direct_local;
 use super::store::Holder;
@@ -26,7 +26,7 @@ impl Analyzer<'_> {
         match arena {
             Some(slot) => {
                 let ty = self.ctx.types.id(ty);
-                let loan = Loan { root: Root::Slot(slot), reach: Reach::Whole, ty, field: None };
+                let loan = Loan::new(Root::Slot(slot), Reach::Whole, ty, None);
                 Val { id, ..Val::borrowed(vec![loan]) }
             }
             None => Val { id, ..Val::owned() },
@@ -73,15 +73,28 @@ impl Analyzer<'_> {
         (offset, ty): (Option<usize>, &Type),
         part: &Val,
     ) {
-        let ties: Vec<_> = part.tied().map(|loan| self.held(offset, ty, *loan)).collect();
-        let into = match arena {
-            Some(slot) => self.state.root_mut(Root::Slot(slot)),
-            None => into,
+        let ties: Vec<_> = part.lasting().map(|loan| self.held(offset, ty, *loan)).collect();
+        let (into, place) = match arena {
+            Some(slot) => {
+                let root = Root::Slot(slot);
+                (self.state.root_mut(root), root)
+            }
+            None => (into, Root::Holder),
         };
-        ties.into_iter().for_each(|entry| into.hold(entry));
-        add_types(&mut into.loops, &part.loops);
+        for mut entry in ties {
+            if let Some(loan) = entry.loan.as_mut().filter(|l| l.root == place) {
+                loan.root = Root::Holder;
+            }
+            into.hold(entry);
+        }
+        let whole = Loan::new(Root::Holder, Reach::Whole, ANY, None);
         for entry in &part.held {
-            into.hold(Held { offset: None, ..entry.clone() });
+            // A part that nobody owns does not know its own borrows any more.
+            if entry.is_own() && !part.is_owned() {
+                continue;
+            }
+            let outside = |l: Loan| if l.root == Root::Holder { whole.part(offset, l.ty).outside(&l) } else { l };
+            into.hold(Held { offset, loan: entry.loan.map(outside), ..entry.clone() });
         }
     }
 

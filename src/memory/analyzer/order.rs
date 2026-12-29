@@ -28,8 +28,10 @@ impl Analyzer<'_> {
         let mut results = Vec::with_capacity(done.len());
         for ((expr, val), source) in done.into_iter().zip(vals).zip(exprs) {
             if let Some(dead) = &val.dead {
+                self.lend_at(dead.span);
                 return Err(self.operand_released_error(source, dead));
             }
+            self.note_use(&val);
             results.push(Res { expr, val: Rc::unwrap_or_clone(val) });
         }
         Ok(results)
@@ -97,8 +99,10 @@ impl Analyzer<'_> {
             let given = given?;
             for (at, (item, val)) in items.iter_mut().zip(seen).enumerate() {
                 if let Some(dead) = &val.dead {
+                    self.lend_at(dead.span);
                     return Err(self.operand_released_error(sources[at], dead));
                 }
+                self.note_use(&val);
                 item.val = Rc::unwrap_or_clone(val);
             }
             let earlier: Vec<TExpr> = items[..index].iter().map(|r| r.expr.clone()).collect();

@@ -7,8 +7,9 @@ use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::super::build::{compare, field, int, null, store, store_field, when};
-use super::super::value::{Cause, Dead, Gone, Owns, Reach, Root, Val};
-use super::super::state::Except;
+use super::super::state::{end_loans_of, Except};
+use super::super::value::{Cause, Dead, Gone, Owns, Root, Val};
+use super::borrow::RootGone;
 use super::scope::Exit;
 use super::{Analyzer, Res};
 
@@ -176,8 +177,7 @@ impl<'a> Analyzer<'a> {
         if !first && old.is_owned() {
             let root = Root::Slot(slot);
             let dead = Rc::new(Dead { owner: self.root_name(root), cause: Cause::Replaced, span });
-            let ends = |l: &super::Loan| l.root == root && l.reach != Reach::Via;
-            super::super::state::end_loans_of(&mut val, &ends, &dead, false);
+            end_loans_of(&mut val, Root::Holder, &RootGone(root), &dead, false);
             if val.dead.is_some() && ty == Type::Str {
                 // `s = longer(s, t)`: the new string may be the old one.
                 expr = self.copy_string(expr);
@@ -186,7 +186,7 @@ impl<'a> Analyzer<'a> {
             if val.dead.is_some() || val.held.iter().any(|h| h.dead.is_some()) {
                 return Err(self.replaced_owner_error(slot, value, span));
             }
-            self.end_loans(&ends, &dead, Except::default());
+            self.end_loans(&RootGone(root), &dead, Except::default());
             self.unroot(root);
             if !is_constant(&expr) {
                 expr = self.spill(expr, out);

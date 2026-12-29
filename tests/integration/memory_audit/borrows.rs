@@ -135,7 +135,7 @@ fn borrows_kept_in_objects_are_followed() {
         r#"struct Log { last: str; n: int; }
          impl Log { fn note(self, s: str) { self.last = s; self.n += 1; } }
          fn main() { let log = new Log { last: "", n: 0 }; for i in 0..3 { log.note(f"event-{i}"); } println(log.last); }"#,
-        &["a value stored in 'log' points to freed memory"],
+        &["the value stored here points to freed memory", "a temporary value went out of scope"],
     );
     bad(
         "node_linked_by_function",
@@ -161,7 +161,7 @@ fn borrows_kept_in_objects_are_followed() {
          impl G { fn kill(self) { self.parent.clear(); } }
          fn add(v: *Vec<*G>, n: int) { v.push(new G { n: n, parent: v }); }
          fn main() { let v = new_vec<*G>(); add(v, 41); if v.len > 0 { let g = v.get(0); g.kill(); println(g.n); } }",
-        &["'G.kill' may release 'g'", "'v'"],
+        &["'g' points to freed memory", "'v'"],
     );
     good(
         "borrowed_field_in_scope",

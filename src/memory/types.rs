@@ -9,6 +9,12 @@ use crate::syntax::ast::Type;
 
 pub(super) type TyId = u32;
 
+/// The type `ptr`. Its pointers can lead to anything.
+pub(super) const ANY: TyId = 0;
+
+/// The type of pointers that are known only by the object they came with.
+pub(super) const UNKNOWN: TyId = TyId::MAX;
+
 /// Adds types to a sorted set.
 pub(super) fn add_types(set: &mut Vec<TyId>, more: &[TyId]) {
     for ty in more {
@@ -31,11 +37,15 @@ pub(super) enum DropKind {
 pub(super) struct Types<'a> {
     pub layouts: &'a HashMap<String, StructLayout>,
     ids: RefCell<HashMap<Type, TyId>>,
+    /// Types by id.
+    names: RefCell<Vec<Type>>,
     /// Element types of raw buffers, by the buffer's type.
     elements: RefCell<HashMap<TyId, TyId>>,
     opaque: RefCell<HashSet<TyId>>,
     released: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
     tracked: RefCell<HashMap<TyId, bool>>,
+    links: RefCell<HashMap<TyId, bool>>,
+    inline: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
 }
 
 /// The layout key of a struct type.
@@ -48,14 +58,19 @@ pub(super) fn struct_key(ty: &Type) -> Option<String> {
 
 impl<'a> Types<'a> {
     pub fn new(layouts: &'a HashMap<String, StructLayout>) -> Self {
-        Self {
+        let types = Self {
             layouts,
             ids: RefCell::default(),
+            names: RefCell::default(),
             elements: RefCell::default(),
             opaque: RefCell::default(),
             released: RefCell::default(),
             tracked: RefCell::default(),
-        }
+            links: RefCell::default(),
+            inline: RefCell::default(),
+        };
+        types.id(&Type::Ptr);
+        types
     }
 
     pub fn id(&self, ty: &Type) -> TyId {
@@ -68,6 +83,7 @@ impl<'a> Types<'a> {
         };
         let id = self.ids.borrow().len() as TyId;
         self.ids.borrow_mut().insert(ty.clone(), id);
+        self.names.borrow_mut().push(ty.clone());
         if let Some(element) = element {
             self.elements.borrow_mut().insert(id, element);
         }
@@ -84,6 +100,40 @@ impl<'a> Types<'a> {
     /// A `ptr` or a by-value aggregate: its type does not name the pointers in it.
     pub fn hides_pointers(&self, ty: TyId) -> bool {
         self.opaque.borrow().contains(&ty)
+    }
+
+    /// The pointer types a value of this type can carry: the type itself, or
+    /// those of its fields if it is a value struct or an enum.
+    pub fn pointers_in(&self, ty: TyId) -> Rc<Vec<TyId>> {
+        if ty == ANY || !self.hides_pointers(ty) {
+            return Rc::new(vec![ty]);
+        }
+        if let Some(known) = self.inline.borrow().get(&ty) {
+            return known.clone();
+        }
+        let mut out = Vec::new();
+        let name = self.names.borrow()[ty as usize].clone();
+        self.collect_pointers(&name, &mut Vec::new(), &mut out);
+        let out = Rc::new(out);
+        self.inline.borrow_mut().insert(ty, out.clone());
+        out
+    }
+
+    fn collect_pointers(&self, ty: &Type, seen: &mut Vec<Type>, out: &mut Vec<TyId>) {
+        if !self.tracks(ty) || seen.contains(ty) {
+            return;
+        }
+        if !self.is_aggregate(ty) {
+            return add_types(out, &[self.id(ty)]);
+        }
+        seen.push(ty.clone());
+        let layout = struct_key(ty).and_then(|key| self.layouts.get(&key));
+        for (_, field, _) in layout.iter().flat_map(|l| &l.fields) {
+            self.collect_pointers(field, seen, out);
+        }
+        for payload in self.payloads(ty) {
+            self.collect_pointers(payload, seen, out);
+        }
     }
 
     /// True for functions of the modules that define `Vec` and `Map`.
@@ -215,6 +265,51 @@ impl<'a> Types<'a> {
         let out = Rc::new(out);
         self.released.borrow_mut().insert(id, out.clone());
         out
+    }
+
+    /// True if an object of type `outer` can own memory of type `inner`.
+    pub fn contains(&self, outer: TyId, inner: TyId) -> bool {
+        if outer == inner {
+            return self.is_link(outer);
+        }
+        let known = self.released.borrow().get(&outer).cloned();
+        let parts = known.unwrap_or_else(|| {
+            let ty = self.names.borrow()[outer as usize].clone();
+            self.released_with(&ty)
+        });
+        parts.binary_search(&inner).is_ok()
+    }
+
+    /// True for nodes of linked structures: they can own nodes of their type.
+    pub fn is_link(&self, ty: TyId) -> bool {
+        if let Some(known) = self.links.borrow().get(&ty) {
+            return *known;
+        }
+        let name = self.names.borrow()[ty as usize].clone();
+        let found = self.owns_itself(&name, ty);
+        self.links.borrow_mut().insert(ty, found);
+        found
+    }
+
+    /// Node types whose plain pointers are trusted when `field` of an object of
+    /// type `holder` releases something. The nodes of a list or a tree point at
+    /// each other, and its owner may keep a pointer to the last one. Which node
+    /// was released is not known, so the programmer keeps these pointers right.
+    pub fn trusted_nodes(&self, holder: &Type, field: Option<usize>) -> Vec<TyId> {
+        let layout = self.pointee(holder);
+        let fields = layout.iter().flat_map(|l| &l.owned_fields);
+        let led_by = fields.filter(|(at, _)| field.is_none_or(|f| f == *at)).map(|(_, ty)| ty);
+        std::iter::once(holder).chain(led_by).map(|ty| self.id(ty)).filter(|id| self.is_link(*id)).collect()
+    }
+
+    fn owns_itself(&self, name: &Type, ty: TyId) -> bool {
+        let Some(layout) = self.pointee(name) else { return false };
+        let cells = layout.live_elems.iter().map(|(_, _, elem)| elem);
+        let map = layout.map_drop.iter().flat_map(|m| [&m.4, &m.5]);
+        let owned = layout.owned_fields.iter().map(|(_, field)| field);
+        cells.chain(map).filter(|t| self.has_drop(t)).chain(owned).any(|part| {
+            self.released_with(part).binary_search(&ty).is_ok()
+        })
     }
 
     fn collect_released(&self, ty: &Type, out: &mut Vec<TyId>) {

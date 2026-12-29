@@ -12,6 +12,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+#[path = "memory_audit/aliasing.rs"]
+mod aliasing;
 #[path = "memory_audit/borrows.rs"]
 mod borrows;
 #[path = "memory_audit/calls.rs"]
@@ -20,6 +22,8 @@ mod calls;
 mod control_flow;
 #[path = "memory_audit/evaluation.rs"]
 mod evaluation;
+#[path = "memory_audit/plain_fields.rs"]
+mod plain_fields;
 #[path = "memory_audit/structures.rs"]
 mod structures;
 #[path = "memory_audit/values.rs"]

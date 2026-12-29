@@ -1,27 +1,29 @@
 //! What a call does to its arguments, and the analysis order that makes every
 //! callee known before its callers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::sema::ir::{CheckedProgram, TExprKind, TFunction};
 use crate::syntax::ast::Type;
 
 use super::types::{add_types, TyId};
-use super::value::{Held, Loan, Owns, Val};
+use super::value::{Clash, Held, Loan, Owns, Release, Val};
 use super::walk::each_expr_in;
+
+/// Released memory: the field of the object that owned it, if known, and its
+/// type.
+pub(super) type Part = (Option<usize>, TyId);
 
 /// Effects on one parameter.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct ParamEffect {
     /// The callee frees the argument or gives it to a new owner.
     pub consumes: bool,
-    /// Types of owned contents that may be released.
-    pub releases: Vec<TyId>,
-    /// The same for objects reached through plain pointers stored in it.
-    pub releases_via: Vec<TyId>,
-    /// Pointers of these types were read from plain fields and given to an
-    /// owner or freed. That is wrong if the caller knows who owns them.
-    pub takes_via: Vec<TyId>,
+    /// Owned contents that may be released.
+    pub releases: BTreeSet<Part>,
+    /// The same for objects reached through plain pointers stored in it. The
+    /// field is the plain one.
+    pub releases_via: BTreeSet<Part>,
     /// Element buffers of containers that were changed. Loops over them must
     /// not go on, even when nothing was released.
     pub changes: Vec<TyId>,
@@ -35,13 +37,32 @@ pub(super) struct ParamEffect {
     pub fills: bool,
 }
 
+/// What the plain fields of the parameters hold when the function returns.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Exit {
+    /// `(into, entry)`: the object of parameter `into` keeps this borrow.
+    pub kept: Vec<(usize, Held)>,
+    /// Fields (parameter, offset) whose old value is gone on every path.
+    pub replaced: BTreeSet<(usize, usize)>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Summary {
     pub params: Vec<ParamEffect>,
     /// The returned value. Its loans refer to parameters only.
     pub result: Val,
-    /// `(into, loan)`: the object of parameter `into` keeps this borrow.
-    pub stores: Vec<(usize, Held)>,
+    /// None while no path is known to return.
+    pub exit: Option<Exit>,
+    /// Borrows stored in objects that plain pointers of parameters lead to.
+    pub stores: Vec<(Loan, Held)>,
+    /// Plain pointers read from parameters. The caller must not pass objects
+    /// where these are dead.
+    pub reads: BTreeSet<Loan>,
+    /// Plain pointers read from parameters and given to an owner or freed.
+    /// That is wrong if the caller knows who owns them.
+    pub takes: BTreeSet<Loan>,
+    /// Memory that must not be shared between arguments.
+    pub clashes: BTreeSet<Clash>,
 }
 
 impl Summary {
@@ -53,7 +74,15 @@ impl Summary {
                 ..Default::default()
             })
             .collect();
-        Self { params, result: Val::none(), stores: Vec::new() }
+        Self {
+            params,
+            result: Val::none(),
+            exit: None,
+            stores: Vec::new(),
+            reads: BTreeSet::new(),
+            takes: BTreeSet::new(),
+            clashes: BTreeSet::new(),
+        }
     }
 
     pub fn merge(&mut self, other: &Summary) {
@@ -65,17 +94,63 @@ impl Summary {
             mine.escapes |= theirs.escapes;
             mine.leaks |= theirs.leaks;
             mine.fills |= theirs.fills;
-            add_types(&mut mine.releases, &theirs.releases);
-            add_types(&mut mine.releases_via, &theirs.releases_via);
+            mine.releases.extend(&theirs.releases);
+            mine.releases_via.extend(&theirs.releases_via);
             add_types(&mut mine.changes, &theirs.changes);
-            add_types(&mut mine.takes_via, &theirs.takes_via);
         }
         self.result = join_results(&self.result, &other.result);
+        if let Some(exit) = &other.exit {
+            self.leave(exit);
+        }
         for store in &other.stores {
             if !self.stores.contains(store) {
                 self.stores.push(store.clone());
             }
         }
+        self.reads.extend(&other.reads);
+        self.takes.extend(&other.takes);
+        self.clashes.extend(&other.clashes);
+    }
+
+    /// The places where memory of parameter `param` may be released.
+    pub fn releases_of(&self, param: usize) -> Vec<Release> {
+        let Some(effect) = self.params.get(param) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (via, parts) in [(false, &effect.releases), (true, &effect.releases_via)] {
+            for (field, _) in parts {
+                let release = Release { param, via, field: *field };
+                if out.last() != Some(&release) {
+                    out.push(release);
+                }
+            }
+        }
+        out
+    }
+
+    /// Everything that may be released there, sorted.
+    pub fn released_types(&self, release: &Release) -> Vec<TyId> {
+        let effect = &self.params[release.param];
+        let parts = if release.via { &effect.releases_via } else { &effect.releases };
+        parts.iter().filter(|(field, _)| *field == release.field).map(|(_, ty)| *ty).collect()
+    }
+
+    /// Adds one more way to leave the function.
+    pub fn leave(&mut self, exit: &Exit) {
+        let Some(mine) = &mut self.exit else {
+            self.exit = Some(exit.clone());
+            return;
+        };
+        for (into, entry) in &exit.kept {
+            let same = |(at, held): &(usize, Held)| {
+                at == into
+                    && (held.offset, held.ty, held.loan) == (entry.offset, entry.ty, entry.loan)
+                    && held.dead.is_some() == entry.dead.is_some()
+            };
+            if !mine.kept.iter().any(same) {
+                mine.kept.push((*into, entry.clone()));
+            }
+        }
+        mine.replaced.retain(|field| exit.replaced.contains(field));
     }
 }
 
@@ -94,7 +169,7 @@ pub(super) fn join_results(a: &Val, b: &Val) -> Val {
 pub(super) fn param_of(loan: &Loan) -> Option<usize> {
     match loan.root {
         super::value::Root::Param(index) => Some(index),
-        super::value::Root::Slot(_) => None,
+        _ => None,
     }
 }
 
