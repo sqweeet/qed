@@ -85,7 +85,9 @@ impl Cache {
         }
         let dir = directory()?.join("objects");
         fs::create_dir_all(&dir).ok()?;
-        let dir = fs::canonicalize(dir).ok()?;
+        // Not `canonicalize`: on Windows it returns `\\?\C:\...`, and gcc takes
+        // the question mark for a file name pattern.
+        let dir = std::path::absolute(dir).ok()?;
         let mut compiler = Hash::new();
         compiler.add(env!("CARGO_PKG_VERSION").as_bytes());
         // `clang` may be a front that picks a toolchain; the version text
