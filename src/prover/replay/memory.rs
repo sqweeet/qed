@@ -91,8 +91,7 @@ impl Machine<'_> {
             Kind::Unset => return Value::Unset,
         };
         match ty {
-            Type::Int => Value::Int(number),
-            Type::U8 => Value::Int(number & 255),
+            Type::Int | Type::U8 | Type::Narrow(_) => Value::Int(ty.wrap_int(number)),
             Type::Bool => Value::Bool(number & 1 == 1),
             Type::Float => Value::Float(number as f64),
             Type::Pointer(_) | Type::Ptr if matches!(kind, Kind::Zero) => Value::Null,

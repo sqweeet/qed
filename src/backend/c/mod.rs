@@ -22,7 +22,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use crate::sema::ir::{CheckedProgram, Static, StructLayout, TFuncRef, TFunction};
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{Narrow, Type};
 
 use names::{c_string, func_name};
 
@@ -131,9 +131,16 @@ impl<'a> CGen<'a> {
         match ty {
             Type::Int | Type::Enum(_, _) => "i64",
             Type::U8 => "u8",
+            Type::Narrow(n) => match n {
+                Narrow::I8 => "signed char",
+                Narrow::I16 => "short",
+                Narrow::U16 => "unsigned short",
+                Narrow::I32 => "int",
+                Narrow::U32 => "unsigned",
+            },
             Type::Float => "double",
+            Type::F32 => "float",
             Type::Bool => "qbool",
-            Type::CInt32 => "int",
             Type::Slice(_) => "Sl *",
             Type::Void => "void",
             _ => "void *",

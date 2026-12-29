@@ -184,7 +184,7 @@ impl Codegen {
             || self.cur_leaf_no_frame
             || func.zero_stack
             || export_global
-            || func.return_type == Type::Float
+            || func.return_type.is_float()
             || func.return_type == Type::Void
             || func.return_type.is_value_aggregate(&self.layouts)
             || func.slot_types.iter().any(|t| t.is_value_aggregate(&self.layouts))
@@ -223,7 +223,7 @@ impl Codegen {
         const INT_PARAM_REGS: [&str; 8] = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"];
         let mut int_i = 0usize;
         for (_, slot, ty) in &func.params {
-            if *ty != Type::Float {
+            if !ty.is_float() {
                 if int_i < INT_PARAM_REGS.len() {
                     param_reg.insert(*slot, INT_PARAM_REGS[int_i]);
                 }
@@ -457,7 +457,7 @@ impl Codegen {
                 continue;
             }
             let loc = self.cur_plan.loc(*slot);
-            if *ty == Type::Float {
+            if ty.is_float() {
                 if loc != SlotLoc::Unused {
                     self.emit_store_local(*slot, &format!("d{}", flt_idx));
                 }

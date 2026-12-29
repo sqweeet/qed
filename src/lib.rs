@@ -163,6 +163,7 @@ fn emit_asm(
 ) -> Result<(String, VerificationReport), CompileError> {
     let (mut checked, report) = check_program(program, mode, !test_mode, keep_checks, protect_cfg)?;
     opt::optimize_program(&mut checked, opt_cfg);
+    backend::widen::widen_numbers(&mut checked);
     protect::apply_protection(&mut checked, protect_cfg);
     let backend_opt = opt_cfg.enabled && !protect_cfg.enabled;
     let mut asm = backend::emit_asm(&checked, target, test_mode, backend_opt);

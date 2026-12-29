@@ -23,7 +23,12 @@ pub(super) fn emit(statics: &[Static], style: &Style, mut text: impl FnMut(&str)
         if data.elem.is_some() {
             writeln!(out, "    .quad {sym}_data, {}\n{sym}_data:", data.values.len()).unwrap();
         }
-        let size = if data.elem == Some(Type::U8) { ".byte" } else { ".quad" };
+        let size = match data.elem.as_ref().and_then(Type::packed_bytes) {
+            Some(1) => ".byte",
+            Some(2) => ".short",
+            Some(4) => ".long",
+            _ => ".quad",
+        };
         for row in data.values.chunks(16) {
             let values: Vec<String> = row
                 .iter()

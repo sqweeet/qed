@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::sema::ir::{StructLayout, TExpr, TExprKind};
-use crate::syntax::ast::{FmtSpec, FmtStyle, Type};
+use crate::syntax::ast::{FmtSpec, FmtStyle, Narrow, Type};
 
 pub(super) const PRINT: &str = "qed_rt_print";
 pub(super) const FORMAT: &str = "qed_rt_format";
@@ -66,7 +66,7 @@ impl<'a> Template<'a> {
         match &e.ty {
             Type::Slice(elem) if !elem.is_value_aggregate(layouts) => {
                 self.text.push(if spec.style == FmtStyle::Joined { ',' } else { '[' });
-                self.text.push(if **elem == Type::U8 { 'u' } else { kind(elem) });
+                self.text.push(element(elem));
             }
             Type::Str if spec.style == FmtStyle::Quoted => self.text.push('q'),
             ty => self.text.push(match spec.style {
@@ -82,10 +82,24 @@ impl<'a> Template<'a> {
 
 fn kind(ty: &Type) -> char {
     match ty {
-        Type::Int | Type::U8 | Type::Enum(_, _) => 'i',
+        Type::Int | Type::U8 | Type::Narrow(_) | Type::Enum(_, _) => 'i',
         Type::Float => 'f',
+        Type::F32 => 'F',
         Type::Str => 's',
         Type::Bool => 'b',
         _ => 'p',
+    }
+}
+
+/// Numbers that are packed in a slice have kinds of their own there.
+fn element(ty: &Type) -> char {
+    match ty {
+        Type::U8 => 'u',
+        Type::Narrow(Narrow::I8) => 'a',
+        Type::Narrow(Narrow::I16) => 'h',
+        Type::Narrow(Narrow::U16) => 'H',
+        Type::Narrow(Narrow::I32) => 'w',
+        Type::Narrow(Narrow::U32) => 'W',
+        other => kind(other),
     }
 }

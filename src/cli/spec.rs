@@ -22,7 +22,8 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 
 ## 2. Types
 - Primitives: `int` (i64), `u8` / `byte` (0..255), `float` (f64), `bool`, `str` (C `const char*`), `ptr` (C `void*`), `void`.
-- `i32` — valid ONLY in `extern fn` signatures for C `int` (auto-converts to/from `int`).
+- Narrow numbers: `i8`, `i16`, `u16`, `i32`, `u32`, `f32` work everywhere (locals, fields, `f32[]`, `Vec<i32>`, `extern fn`) with their true size in arrays. Overflow wraps at the width. No implicit conversion (`x as int`, `y as f32`), indexes, counts and range bounds are `int`: `a[i as int]`. Only `i32` in an `extern fn` signature also takes and gives an `int`.
+- `f32` rounds after every operation like C `float`. The prover knows integer ranges and wrapping and proves nothing about float values.
 - Raw C pointers: `*int`, `*float`, `*u8` (1-byte stride!), `*str`, `*MyStruct`.
 - Functions without a name: `sort_by(a, fn(x: int, y: int) -> int { return y - x; })` or `fn(x: int) -> int => x + 1`; they do not see the variables around them (`E0309`). Array of functions: `(fn(int) -> int)[]`.
 - Function values: `fn(T1, T2) -> R` first-class pointers to QED functions (`let p = even; p(7)`, parameters/returns/struct fields, `pick(true)(9)`); parameters and results may be structs and enums by value; functions with `own` parameters or `requires`/`ensures` are rejected as plain function values (`E0301`/`E0402`), arity is `E0318`, and `null` is rejected (`E0301`).
@@ -132,7 +133,7 @@ let text = read(path)?; // Err/None returns from this function, which must retur
 ```
 - `if`/`match` values and `?` are not allowed in contracts or in the condition/step of `for (;;)`. A local declared in a branch is given away, an outer one is borrowed (`move x` takes it). `r?` moves the payload out of `r`.
 - Parameterized enums with payloads (`enum E<T> { A(T), B }`) monomorphize to tag + inline payload; constructors infer from the payload (`let o = Option.Some(1)`) or the expected type (`Option.None`, `Result.Ok(1)` need a typed variable, parameter or return); `Result<void, E>` has a plain `Result.Ok`, patterns bind one payload value, casts between integers and data enums are rejected (`E0314`), and exhaustive match/local-borrow/non-exhaustive checks apply (`E0319`).
-- Bitwise operators (on `int` / `u8`): `&`, `|`, `^`, `~`, `<<`, `>>`, plus `&=`, `|=`, `^=`, `<<=`, `>>=`.
+- Bitwise operators (on matching whole numbers): `&`, `|`, `^`, `~`, `<<`, `>>`, plus `&=`, `|=`, `^=`, `<<=`, `>>=`.
 - Assignment order: target indices left to right, then the value, then the path to the object; bounds are checked last. Each part runs once, also in `get(x).n += 1`. `+=` also appends to a `str`. `x.n += f()` reads `x.n` before it calls `f`; in `get(x).n += f()` both `get` and the read come after `f`.
 
 ### Safe Slices (`T[]`), Ownership (RAII), `defer` & `arena`
@@ -185,7 +186,7 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 - Default arguments: `fn serve(host: str = "localhost", port: int = 8080)`; only for the last parameters, constants only (`E0320`), not in `extern fn`.
 - `extern fn sqrt(x: float) -> float;` / `extern "c_sym" fn name(a: ptr) -> i32;`
 - C variadics need `...`: `extern fn snprintf(buf: ptr, n: int, fmt: str, ...) -> i32;` (integers pass as 64 bits, use `%lld`; no slices or structs; a known C variadic without `...` is `E0323`).
-- C callbacks: `extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr) -> i32);`, call `qsort(a.ptr as ptr, a.len, 8, compare)`. The QED function uses `int` for `i32`. Callbacks with `i32`/`u8`/`bool` parameters must be passed by function name; `null` is allowed.
+- C callbacks: `extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr) -> i32);`, call `qsort(a.ptr as ptr, a.len, 8, compare)`. The QED function uses `i32` or `int` for `i32`. Callbacks with `i32`/`u8`/`bool`/other narrow parameters must be passed by function name; `null` is allowed.
 - `print`, `println` and `f""` write a `float` as the shortest text that reads back to the same value (`0.1`, `1`, `0.30000000000000004`), plain from `1e-4` to `1e16` and with an exponent otherwise (`1e+16`, `2.5e-07`). Slices print as `[1, 2, 3]`.
 - Builtins: `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` (stderr), `assert(cond, "msg");`, `free(p);`, `test "name" { ... }`.
 

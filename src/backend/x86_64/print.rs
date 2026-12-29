@@ -48,7 +48,7 @@ impl Codegen {
         }
         for (i, value) in template.values.iter().enumerate() {
             self.emit_expr(value, slot_types);
-            let (mov, reg) = if value.ty == Type::Float { ("movsd", "xmm0") } else { ("mov", "rax") };
+            let (mov, reg) = if value.ty.is_float() { ("movsd", "xmm0") } else { ("mov", "rax") };
             self.ins(&format!("{} qword ptr [rsp + {}], {}", mov, i * 8, reg));
         }
         let text = self.intern_string(&template.text);

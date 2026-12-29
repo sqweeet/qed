@@ -2,7 +2,7 @@
 //! mathematical sign as the sign of its machine result.
 
 use crate::prover::linear::{Form, LinExpr};
-use crate::syntax::ast::BinOp;
+use crate::syntax::ast::{BinOp, Narrow, Type};
 
 use super::arith::linear_comparison;
 
@@ -10,13 +10,24 @@ use super::arith::linear_comparison;
 pub(super) enum MachineInt {
     I64,
     U8,
+    Narrow(Narrow),
 }
 
 impl MachineInt {
+    /// The range of a type; 64 bits for an enum and all that is not a number.
+    pub(super) fn of(ty: &Type) -> Self {
+        match ty {
+            Type::U8 => Self::U8,
+            Type::Narrow(n) => Self::Narrow(*n),
+            _ => Self::I64,
+        }
+    }
+
     pub(super) fn bounds(self) -> (i128, i128) {
         match self {
             Self::I64 => (i64::MIN as i128, i64::MAX as i128),
             Self::U8 => (0, u8::MAX as i128),
+            Self::Narrow(n) => (n.min() as i128, n.max() as i128),
         }
     }
 
@@ -24,6 +35,7 @@ impl MachineInt {
         match self {
             Self::I64 => value as i64 as i128,
             Self::U8 => value as u8 as i128,
+            Self::Narrow(n) => n.wrap(value as i64) as i128,
         }
     }
 }
