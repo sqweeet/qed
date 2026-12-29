@@ -298,6 +298,25 @@ pub struct TExpr {
     pub span: Span,
 }
 
+impl TExpr {
+    /// `move a.b`. It has the shape of an indirect call through null, which no
+    /// source program can write: every pass before the memory pass then treats
+    /// it as code that may change any field. The memory pass replaces it.
+    pub fn take_field(field: TExpr, span: Span) -> TExpr {
+        let ty = field.ty.clone();
+        let callee = Box::new(TExpr { kind: TExprKind::NullLit, ty: Type::Ptr, span });
+        TExpr { kind: TExprKind::CallIndirect { callee, args: vec![field] }, ty, span }
+    }
+
+    /// The field that a `move a.b` empties.
+    pub fn taken_field(&self) -> Option<&TExpr> {
+        match &self.kind {
+            TExprKind::CallIndirect { callee, args } if matches!(callee.kind, TExprKind::NullLit) => args.first(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TExprKind {
     IntLit(i64),

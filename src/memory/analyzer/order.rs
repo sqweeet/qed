@@ -1,0 +1,147 @@
+//! Evaluation order: operands run from left to right, also when some of them
+//! need setup code or give their value away.
+
+use std::rc::Rc;
+
+use crate::diagnostics::{CompileError, Span};
+use crate::sema::ir::{TExpr, TExprKind, TStmt};
+
+use super::super::build::int;
+use super::super::value::Val;
+use super::super::walk::each_expr;
+use super::stmt::is_constant;
+use super::{Analyzer, Res};
+
+impl Analyzer<'_> {
+    /// Evaluates operands in source order. If the setup code of an operand has
+    /// effects, the earlier operands are saved first. An operand released by a
+    /// later one is an error.
+    pub(super) fn sequence(
+        &mut self,
+        exprs: &[&TExpr],
+        out: &mut Vec<TStmt>,
+    ) -> Result<Vec<Res>, CompileError> {
+        let first = self.pending.len();
+        let result = self.sequence_values(exprs, out);
+        let vals = self.pending.split_off(first);
+        let done = result?;
+        let mut results = Vec::with_capacity(done.len());
+        for ((expr, val), source) in done.into_iter().zip(vals).zip(exprs) {
+            if let Some(dead) = &val.dead {
+                self.lend_at(dead.span);
+                return Err(self.operand_released_error(source, dead));
+            }
+            self.note_use(&val);
+            results.push(Res { expr, val: Rc::unwrap_or_clone(val) });
+        }
+        Ok(results)
+    }
+
+    fn sequence_values(
+        &mut self,
+        exprs: &[&TExpr],
+        out: &mut Vec<TStmt>,
+    ) -> Result<Vec<TExpr>, CompileError> {
+        let mut done: Vec<TExpr> = Vec::with_capacity(exprs.len());
+        for expr in exprs {
+            let mut setup = Vec::new();
+            let res = self.expr(expr, &mut setup)?;
+            self.check_alive(&res.val, expr.span)?;
+            if self.disturbs(&setup, &done) {
+                self.save_all(&mut done, out);
+            }
+            out.append(&mut setup);
+            done.push(res.expr);
+            self.pending.push(res.val.into());
+        }
+        Ok(done)
+    }
+
+    /// Saves operands in temporaries so that later code cannot change them.
+    pub(super) fn save_all(&mut self, exprs: &mut [TExpr], out: &mut Vec<TStmt>) {
+        for expr in exprs {
+            if !is_constant(expr) && !matches!(expr.kind, TExprKind::LoadLocal(_)) {
+                *expr = self.spill(expr.clone(), out);
+            }
+        }
+    }
+
+    /// Must `earlier` operands be evaluated before this setup code runs?
+    fn disturbs(&self, setup: &[TStmt], earlier: &[TExpr]) -> bool {
+        !setup.is_empty()
+            && (self.changes_places(setup)
+                || setup.iter().any(|s| matches!(s, TStmt::StoreLocal { value, .. } if has_calls(value)))
+                || earlier.iter().any(has_calls))
+    }
+
+    /// Code that only fills temporaries leaves everything else as it was.
+    fn changes_places(&self, setup: &[TStmt]) -> bool {
+        !setup.iter().all(|s| matches!(s, TStmt::StoreLocal { slot, .. } if self.is_temp(*slot)))
+    }
+
+    /// Hands evaluated operands over one by one. A move may end a borrow that
+    /// another operand still needs, and must not run before the others are read.
+    pub(super) fn give_each(
+        &mut self,
+        sources: &[&TExpr],
+        mut items: Vec<Res>,
+        out: &mut Vec<TStmt>,
+        give: &mut dyn FnMut(&mut Self, usize, Res, &mut Vec<TStmt>) -> Result<Res, CompileError>,
+    ) -> Result<Vec<Res>, CompileError> {
+        for index in 0..items.len() {
+            let empty = Res { expr: int(0, whole_span(sources)), val: Val::none() };
+            let item = std::mem::replace(&mut items[index], empty);
+            let first = self.pending.len();
+            self.pending.extend(items.iter().map(|r| Rc::new(r.val.clone())));
+            let mut setup = Vec::new();
+            let given = give(self, index, item, &mut setup);
+            let seen = self.pending.split_off(first);
+            let given = given?;
+            for (at, (item, val)) in items.iter_mut().zip(seen).enumerate() {
+                if let Some(dead) = &val.dead {
+                    self.lend_at(dead.span);
+                    return Err(self.operand_released_error(sources[at], dead));
+                }
+                self.note_use(&val);
+                item.val = Rc::unwrap_or_clone(val);
+            }
+            let earlier: Vec<TExpr> = items[..index].iter().map(|r| r.expr.clone()).collect();
+            let save_earlier = self.disturbs(&setup, &earlier);
+            let save_later = self.changes_places(&setup);
+            for (at, item) in items.iter_mut().enumerate() {
+                if at != index && if at < index { save_earlier } else { save_later } {
+                    self.save_all(std::slice::from_mut(&mut item.expr), out);
+                }
+            }
+            out.append(&mut setup);
+            items[index] = given;
+        }
+        Ok(items)
+    }
+
+    pub(super) fn reads(&mut self, exprs: [&TExpr; 2], out: &mut Vec<TStmt>) -> Result<[Res; 2], CompileError> {
+        let parts = self.read_all(&exprs, out)?;
+        Ok(<[Res; 2]>::try_from(parts).expect("two operands"))
+    }
+
+    /// Evaluates operands that are only read.
+    pub(super) fn read_all(&mut self, exprs: &[&TExpr], out: &mut Vec<TStmt>) -> Result<Vec<Res>, CompileError> {
+        let parts = self.sequence(exprs, out)?;
+        self.give_each(exprs, parts, out, &mut |this, _, part, setup| Ok(this.keep_temp(part, setup)))
+    }
+}
+
+fn whole_span(sources: &[&TExpr]) -> Span {
+    sources.first().map_or_else(Span::dummy, |e| e.span)
+}
+
+fn has_calls(expr: &TExpr) -> bool {
+    let mut found = false;
+    each_expr(expr, &mut |e| {
+        found |= matches!(
+            e.kind,
+            TExprKind::Call { .. } | TExprKind::CallIndirect { .. } | TExprKind::BuiltinPrint { .. }
+        );
+    });
+    found
+}

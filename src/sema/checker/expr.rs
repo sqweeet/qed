@@ -302,14 +302,22 @@ impl<'a> FnChecker<'a> {
             }
             ExprKind::Move(inner) => {
                 let tinner = self.check_expr(inner)?;
+                if self.in_contract {
+                    return Err(self
+                        .err("E0321", span, "'move' cannot be used in a contract")
+                        .with_hint("a contract only reads its values: remove 'move'"));
+                }
                 match tinner.kind {
                     TExprKind::LoadLocal(slot) => Ok(TExpr {
                         kind: TExprKind::Move { slot },
                         ty: tinner.ty,
                         span,
                     }),
+                    TExprKind::FieldLoad { ref base, offset, .. } if self.is_owned_field(&base.ty, offset) => {
+                        Ok(TExpr::take_field(tinner, span))
+                    }
                     _ => Err(self
-                        .err("E0321", inner.span, "'move' can only be applied to a local variable")
+                        .err("E0321", inner.span, "'move' can only be applied to a local variable or an owned field")
                         .with_hint("bind the value to a variable first or pass it directly")),
                 }
             }
@@ -769,11 +777,11 @@ impl<'a> FnChecker<'a> {
         // 1. Enum variant in local or selectively imported module: `EnumName.Variant`
         if let ExprKind::Var(ident) = &base.kind {
             if self.lookup_var(ident).is_none() {
-                if let Some(edef) = self.enums.get(&(self.module.id, ident.clone())) {
+                if let Some(edef) = self.enums.get(&(self.module.id, ident.clone())).cloned() {
                     return self.resolve_enum_variant(edef, field, span);
                 }
                 if let Some(&(target_mod, _)) = self.module.imported_symbols.get(ident) {
-                    if let Some(edef) = self.enums.get(&(target_mod, ident.clone())) {
+                    if let Some(edef) = self.enums.get(&(target_mod, ident.clone())).cloned() {
                         return self.resolve_enum_variant(edef, field, span);
                     }
                 }
@@ -799,7 +807,7 @@ impl<'a> FnChecker<'a> {
             if let ExprKind::Var(mod_alias) = &mod_base.kind {
                 if self.lookup_var(mod_alias).is_none() {
                     if let Some(&target_mod) = self.module.imports.get(mod_alias) {
-                        if let Some(edef) = self.enums.get(&(target_mod, enum_name.clone())) {
+                        if let Some(edef) = self.enums.get(&(target_mod, enum_name.clone())).cloned() {
                             return self.resolve_enum_variant(edef, field, span);
                         }
                     }
@@ -873,11 +881,15 @@ impl<'a> FnChecker<'a> {
     }
 
     fn resolve_enum_variant(
-        &self,
-        edef: &EnumDef,
+        &mut self,
+        edef: EnumDef,
         variant: &str,
         span: Span,
     ) -> Result<TExpr, CompileError> {
+        if edef.is_data {
+            let ty = Type::Enum(edef.canonical_key.clone(), edef.display_name.clone());
+            return self.build_data_enum_ctor(&edef, ty, variant, None, span);
+        }
         for (vname, val) in &edef.variants {
             if vname == variant {
                 return Ok(TExpr {

@@ -1,175 +1,306 @@
-use std::collections::HashMap;
+//! The abstract state at one program point.
 
-use crate::diagnostics::Span;
-use crate::sema::ir::{StructLayout, TStmt};
-use crate::syntax::ast::Type;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::rc::Rc;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum DropKind {
-    Ptr { zero_bytes: Option<usize> },
-    Slice { elem_size: usize },
-    Struct { key: String, size_bytes: usize },
-    DataEnum { key: String, size_bytes: usize },
+use super::spot::{Fresh, Spot};
+use super::types::TyId;
+use super::value::{Dead, Held, Loan, Owns, Root, Val};
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct State {
+    /// False after `return`, `break` and `continue`.
+    pub live: bool,
+    /// The path calls a function that is not known to return yet. It adds
+    /// nothing to other paths, but its code is still needed.
+    pub vague: bool,
+    slots: Vec<Rc<Val>>,
+    /// Objects behind borrowed parameters. Only `held` is used.
+    params: Vec<Rc<Val>>,
+    /// Plain fields that got a new value on every path, so what the caller
+    /// stored there does not matter any more.
+    pub replaced: BTreeSet<Fresh>,
+    /// Plain fields of loop elements that got a new value on every path of this
+    /// iteration: `Val::id` of the element, its type, the field.
+    pub reset: BTreeSet<(u32, TyId, usize)>,
+    /// Releases of parameter memory so far: numbers of `Analyzer::doubts`.
+    pub released: BTreeSet<u16>,
+    /// `own` fields that hold null.
+    pub empty: BTreeSet<Field>,
+    /// `own` fields that lost some nodes of their chain to another owner.
+    pub split: BTreeSet<Field>,
+    /// Chains of a parameter that some path freed: (parameter, field), with
+    /// the plain fields that got a new value on each of these paths.
+    pub dropped: BTreeMap<(usize, usize), BTreeSet<usize>>,
 }
 
-pub(super) fn type_has_drop(ty: &Type, layouts: &HashMap<String, StructLayout>) -> bool {
-    match ty {
-        Type::Slice(_) | Type::Str | Type::Pointer(_) => true,
-        Type::Enum(key, _) => layouts
-            .get(key)
-            .map(|l| {
-                l.is_data_enum
-                    && l.enum_variants
-                        .iter()
-                        .any(|(_, p)| p.as_ref().map(|t| type_has_drop(t, layouts)).unwrap_or(false))
-            })
-            .unwrap_or(false),
-        _ => false,
-    }
+/// An `own` field of the object that a root surely points to.
+pub(super) type Field = (Root, usize);
+
+/// Which borrowers survive when contents of an object are released.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Except {
+    pub slot: Option<usize>,
+    pub id: u32,
 }
 
-impl DropKind {
-    pub fn from_type(ty: &Type, layouts: &HashMap<String, StructLayout>) -> Option<Self> {
-        match ty {
-            Type::Slice(inner) => Some(DropKind::Slice {
-                elem_size: inner.size_bytes_with(layouts),
-            }),
-            Type::Str => Some(DropKind::Ptr { zero_bytes: None }),
-            Type::Pointer(inner) => match inner.as_ref() {
-                Type::Struct(Some(m), sname) => {
-                    let key = format!("{}::{}", m, sname);
-                    if let Some(layout) = layouts.get(&key) {
-                        Some(DropKind::Struct {
-                            key,
-                            size_bytes: layout.size_bytes,
-                        })
-                    } else {
-                        Some(DropKind::Ptr { zero_bytes: None })
-                    }
-                }
-                _ => Some(DropKind::Ptr { zero_bytes: None }),
-            },
-            Type::Enum(key, _) => layouts.get(key).and_then(|l| {
-                if l.is_data_enum
-                    && l.enum_variants.iter().any(|(_, p)| {
-                        p.as_ref()
-                            .map(|t| type_has_drop(t, layouts))
-                            .unwrap_or(false)
-                    })
-                {
-                    Some(DropKind::DataEnum {
-                        key: key.clone(),
-                        size_bytes: l.size_bytes,
-                    })
-                } else {
-                    None
-                }
-            }),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum SlotState {
-    /// Primitives, strings, borrowed parameters, or unowned raw pointer casts
-    Unowned,
-    /// Unconditionally owns a heap allocation that must be dropped at scope exit
-    Owned { drop: DropKind },
-    /// Conditionally owns a heap allocation (e.g. freed/moved on one branch; nulled there)
-    MaybeOwned { drop: DropKind },
-    /// Points into memory allocated by an active `arena` at `scope_depth` (cannot escape or be freed)
-    Arena { scope_depth: usize },
-    /// Borrowed alias of a local `Owned` variable (cannot be manually freed!)
-    BorrowedFrom { owner: usize },
-    /// Element/handle borrowed from an owning container (invalidated on mutation/move)
-    BorrowedElem { owner: usize },
-    /// Ownership was transferred via `move`, `return`, `own` call, or struct initialization
-    Moved { span: Span },
-    /// Explicitly released via `free(x)`
-    Freed { span: Span },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ExprOrigin {
-    Unowned,
-    Owned(DropKind),
-    BorrowedFrom(usize),
-    BorrowedElem(usize),
-    Arena(usize),
-}
-
-#[derive(Debug, Clone)]
-pub(super) enum ScopeCleanup {
-    DropSlot(usize),
-    DeferStmt(TStmt),
-    DestroyArena(usize),
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct ScopeFrame {
-    pub cleanups: Vec<ScopeCleanup>,
-    pub is_loop_body: bool,
-    pub arena_slot: Option<usize>,
-}
-
-impl ScopeFrame {
-    pub fn new(is_loop_body: bool, arena_slot: Option<usize>) -> Self {
+impl State {
+    pub fn new(slots: usize, params: usize) -> Self {
+        let none = Rc::new(Val::none());
         Self {
-            cleanups: Vec::new(),
-            is_loop_body,
-            arena_slot,
+            live: true,
+            vague: false,
+            slots: vec![none.clone(); slots],
+            params: vec![none; params],
+            replaced: BTreeSet::new(),
+            reset: BTreeSet::new(),
+            released: BTreeSet::new(),
+            empty: BTreeSet::new(),
+            split: BTreeSet::new(),
+            dropped: BTreeMap::new(),
         }
+    }
+
+    pub fn slot(&self, slot: usize) -> Rc<Val> {
+        match self.slots.get(slot) {
+            Some(val) => val.clone(),
+            None => Rc::new(Val::none()),
+        }
+    }
+
+    pub fn set(&mut self, slot: usize, val: Val) {
+        *self.slot_mut(slot) = val;
+    }
+
+    pub fn slot_mut(&mut self, slot: usize) -> &mut Val {
+        if slot >= self.slots.len() {
+            self.slots.resize(slot + 1, Rc::new(Val::none()));
+        }
+        Rc::make_mut(&mut self.slots[slot])
+    }
+
+    pub fn root(&self, root: Root) -> Rc<Val> {
+        match root {
+            Root::Slot(slot) => self.slot(slot),
+            Root::Param(index) => self.params[index].clone(),
+            Root::Holder => Rc::new(Val::none()),
+        }
+    }
+
+    pub fn root_mut(&mut self, root: Root) -> &mut Val {
+        match root {
+            Root::Slot(slot) => self.slot_mut(slot),
+            Root::Param(index) => Rc::make_mut(&mut self.params[index]),
+            Root::Holder => unreachable!("only stored borrows refer to their holder"),
+        }
+    }
+
+    /// Forgets slots created after `len`.
+    pub fn truncate(&mut self, len: usize) {
+        self.slots.truncate(len);
+    }
+
+    /// Every run of a loop body gives objects new ids. Those that are not in
+    /// the state at its start mean nothing in the next run.
+    pub fn forget_objects(&mut self, start: &State) {
+        let slots = self.slots.iter_mut().enumerate().map(|(i, val)| (val, start.slots.get(i)));
+        let params = self.params.iter_mut().zip(start.params.iter().map(Some));
+        for (val, known) in slots.chain(params) {
+            let stale = |h: &Held| h.has_ids() && known.is_none_or(|k| !k.held.contains(h));
+            if val.held.iter().any(stale) {
+                let val = Rc::make_mut(val);
+                for entry in std::mem::take(&mut val.held) {
+                    val.hold(if stale(&entry) { entry.without_ids() } else { entry });
+                }
+            }
+        }
+    }
+
+    /// Drops loans whose root is not one of the first `len` slots.
+    pub fn forget_roots_from(&mut self, len: usize) {
+        let stale = |l: &Loan| matches!(l.root, Root::Slot(s) if s >= len);
+        for val in &mut self.slots {
+            let held = val.held.iter().any(|h| h.loan.as_ref().is_some_and(stale));
+            if held || val.loans.iter().any(stale) {
+                let val = Rc::make_mut(val);
+                val.loans.retain(|l| !stale(l));
+                val.held.retain(|h| !h.loan.as_ref().is_some_and(stale));
+            }
+        }
+    }
+
+    /// The slots that some value points into.
+    pub fn borrowed_slots(&self) -> HashSet<usize> {
+        let vals = self.slots.iter().chain(&self.params);
+        vals.flat_map(|val| val.loans.iter().chain(val.held.iter().filter_map(|h| h.loan.as_ref())))
+            .filter_map(|loan| match loan.root {
+                Root::Slot(slot) => Some(slot),
+                Root::Param(_) | Root::Holder => None,
+            })
+            .collect()
+    }
+
+    /// `root` holds another object now. Pointers found through the old one
+    /// are plain pointers from here on.
+    pub fn unroot(&mut self, root: Root) {
+        self.slots.iter_mut().for_each(|val| unroot(val, root));
+    }
+
+    pub fn roots(&self) -> impl Iterator<Item = (Root, &Rc<Val>)> {
+        let slots = self.slots.iter().enumerate().map(|(i, val)| (Root::Slot(i), val));
+        slots.chain(self.params.iter().enumerate().map(|(i, val)| (Root::Param(i), val)))
+    }
+
+    /// Plain fields of inner objects that hold a borrow which ends.
+    pub fn ended_spots(&self, ending: &dyn Ending) -> Vec<Spot> {
+        let mut out = Vec::new();
+        for (root, val) in self.roots() {
+            let ends = val.held.iter().filter(|h| h.at.is_some() && ending.entry(root, h) != Fate::Keep);
+            out.extend(ends.filter_map(|h| h.at));
+        }
+        out
+    }
+
+    /// Applies the end of some memory to everything that points into it.
+    pub fn end_loans(&mut self, ending: &dyn Ending, dead: &Rc<Dead>, except: Except) {
+        for (slot, val) in self.slots.iter_mut().enumerate() {
+            let spare = except.slot == Some(slot) || (except.id != 0 && except.id == val.id);
+            end_loans_of(val, Root::Slot(slot), ending, dead, spare);
+        }
+        for (index, val) in self.params.iter_mut().enumerate() {
+            end_loans_of(val, Root::Param(index), ending, dead, true);
+        }
+    }
+
+    /// Joins another path into this one. Slots that become owned on only some
+    /// paths are added to `partly_owned`.
+    pub fn join(&mut self, other: &State, partly_owned: &mut Vec<usize>) {
+        if !other.live {
+            return;
+        }
+        if !self.live || self.vague && !other.vague {
+            *self = other.clone();
+            return;
+        }
+        if other.vague && !self.vague {
+            return;
+        }
+        let len = self.slots.len().max(other.slots.len());
+        self.slots.resize(len, Rc::new(Val::none()));
+        for (slot, mine) in self.slots.iter_mut().enumerate() {
+            let theirs = match other.slots.get(slot) {
+                Some(val) => val.clone(),
+                None => Rc::new(Val::none()),
+            };
+            if Rc::ptr_eq(mine, &theirs) || *mine == theirs {
+                continue;
+            }
+            let joined = mine.join(&theirs);
+            if joined.owns == Owns::Maybe && !partly_owned.contains(&slot) {
+                partly_owned.push(slot);
+            }
+            *mine = Rc::new(joined);
+        }
+        for (mine, theirs) in self.params.iter_mut().zip(&other.params) {
+            if mine != theirs {
+                *mine = Rc::new(mine.join(theirs));
+            }
+        }
+        self.replaced.retain(|field| other.replaced.contains(field));
+        self.reset.retain(|field| other.reset.contains(field));
+        self.released.extend(&other.released);
+        self.empty.retain(|field| other.empty.contains(field));
+        self.split.extend(&other.split);
+        other.dropped.iter().for_each(|(field, fresh)| add_drop(&mut self.dropped, *field, fresh));
     }
 }
 
-/// Lattice join after an `if` / `else` branch merge.
-pub(super) fn merge_slot_states(a: &SlotState, b: &SlotState) -> SlotState {
-    if a == b {
-        return a.clone();
+pub(super) fn unroot(val: &mut Rc<Val>, root: Root) {
+    if val.loans.iter().any(|l| l.root == root) {
+        let val = Rc::make_mut(val);
+        val.loans.retain(|l| l.root != root);
+        val.raw = true;
     }
-    match (a, b) {
-        (SlotState::Owned { drop }, SlotState::MaybeOwned { .. })
-        | (SlotState::MaybeOwned { drop }, SlotState::Owned { .. })
-        | (SlotState::Owned { drop }, SlotState::Freed { .. })
-        | (SlotState::Freed { .. }, SlotState::Owned { drop })
-        | (SlotState::Owned { drop }, SlotState::Moved { .. })
-        | (SlotState::Moved { .. }, SlotState::Owned { drop })
-        | (SlotState::Owned { drop }, SlotState::Unowned)
-        | (SlotState::Unowned, SlotState::Owned { drop })
-        | (SlotState::MaybeOwned { drop }, SlotState::Freed { .. })
-        | (SlotState::Freed { .. }, SlotState::MaybeOwned { drop })
-        | (SlotState::MaybeOwned { drop }, SlotState::Moved { .. })
-        | (SlotState::Moved { .. }, SlotState::MaybeOwned { drop })
-        | (SlotState::MaybeOwned { drop }, SlotState::Unowned)
-        | (SlotState::Unowned, SlotState::MaybeOwned { drop }) => {
-            SlotState::MaybeOwned { drop: drop.clone() }
-        }
-        (SlotState::Arena { scope_depth: d1 }, SlotState::Arena { scope_depth: d2 }) => {
-            SlotState::Arena {
-                scope_depth: (*d1).max(*d2),
+}
+
+/// What the end of some memory means for one loan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fate {
+    Keep,
+    End,
+    /// It ends in the object with this id. The root has others like it.
+    EndIn(u32),
+    /// It ends if two parameters lead to the same object.
+    Doubt(u16),
+}
+
+/// Decides which borrows a release, a move or the end of a scope ends.
+pub(super) trait Ending {
+    fn loan(&self, loan: &Loan) -> Fate;
+
+    /// The same for a borrow stored in the object at `place`.
+    fn entry(&self, place: Root, held: &Held) -> Fate;
+}
+
+/// Fields that are fresh on one path only do not count.
+pub(super) fn add_drop<K: Ord>(
+    drops: &mut BTreeMap<K, BTreeSet<usize>>,
+    field: K,
+    fresh: &BTreeSet<usize>,
+) {
+    let known = drops.entry(field).or_insert_with(|| fresh.clone());
+    known.retain(|at| fresh.contains(at));
+}
+
+/// Applies `ending` to the loans of `val` and to the borrows it holds.
+pub(super) fn end_loans_of(
+    val: &mut Rc<Val>,
+    place: Root,
+    ending: &dyn Ending,
+    dead: &Rc<Dead>,
+    spare: bool,
+) {
+    let own = !spare && val.loans.iter().any(|l| ending.loan(l) != Fate::Keep);
+    let changes = |h: &Held| ending.entry(place, h) != Fate::Keep;
+    let held = val.held.iter().any(changes);
+    if !own && !held {
+        return;
+    }
+    let val = Rc::make_mut(val);
+    if own {
+        for loan in std::mem::take(&mut val.loans) {
+            match ending.loan(&loan) {
+                Fate::Keep => val.add_loan(loan),
+                Fate::End | Fate::EndIn(_) => {
+                    val.dead.get_or_insert_with(|| dead.clone());
+                }
+                Fate::Doubt(doubt) => {
+                    // An older doubt stays: either release may be the fatal one.
+                    if loan.doubt != 0 {
+                        val.add_loan(loan);
+                    }
+                    val.add_loan(Loan { doubt, ..loan });
+                }
             }
         }
-        (SlotState::Arena { scope_depth }, _) | (_, SlotState::Arena { scope_depth }) => {
-            SlotState::Arena {
-                scope_depth: *scope_depth,
+    }
+    if held {
+        for entry in std::mem::take(&mut val.held) {
+            match ending.entry(place, &entry) {
+                Fate::Keep => val.hold(entry),
+                Fate::End => val.hold(Held { loan: None, dead: Some(dead.clone()), ..entry }),
+                Fate::EndIn(only) => {
+                    val.hold(entry.clone());
+                    val.hold(Held { loan: None, dead: Some(dead.clone()), only, ..entry });
+                }
+                Fate::Doubt(doubt) => {
+                    if entry.loan.is_some_and(|l| l.doubt != 0) {
+                        val.hold(entry.clone());
+                    }
+                    let loan = entry.loan.map(|l| Loan { doubt, ..l });
+                    val.hold(Held { loan, ..entry });
+                }
             }
         }
-        (SlotState::Freed { span }, _) | (_, SlotState::Freed { span }) => {
-            SlotState::Freed { span: *span }
-        }
-        (SlotState::Moved { span }, _) | (_, SlotState::Moved { span }) => {
-            SlotState::Moved { span: *span }
-        }
-        (SlotState::BorrowedFrom { owner }, _) | (_, SlotState::BorrowedFrom { owner }) => {
-            SlotState::BorrowedFrom { owner: *owner }
-        }
-        (SlotState::BorrowedElem { owner: o1 }, SlotState::BorrowedElem { owner: o2 }) if o1 == o2 => {
-            SlotState::BorrowedElem { owner: *o1 }
-        }
-        (SlotState::BorrowedElem { .. }, _) | (_, SlotState::BorrowedElem { .. }) => {
-            SlotState::Freed { span: Span::dummy() }
-        }
-        _ => SlotState::Unowned,
     }
 }

@@ -1,0 +1,130 @@
+//! Calls: how arguments are passed. `effects` has the rest.
+
+use crate::diagnostics::CompileError;
+use crate::sema::ir::{TExpr, TExprKind, TStmt};
+
+use super::super::summary::Summary;
+use super::super::walk::substitute;
+use super::store::Holder;
+use super::take::Taker;
+use super::{Analyzer, Res};
+
+impl Analyzer<'_> {
+    pub(super) fn call(&mut self, whole: &TExpr, out: &mut Vec<TStmt>) -> Result<Res, CompileError> {
+        let TExprKind::Call { target_sym, callee_key, args, ret_is_i32, runtime_requires } = &whole.kind
+        else {
+            unreachable!("called for a call");
+        };
+        let summary = self.summaries.get(callee_key).cloned();
+        let name = match self.ctx.registry.get(callee_key) {
+            Some(callee) => short_name(&callee.display_name),
+            None => target_sym.trim_start_matches('_').to_string(),
+        };
+        let sources: Vec<&TExpr> = args.iter().collect();
+        let parts = self.sequence(&sources, out)?;
+        let parts = self.pass(&sources, parts, summary.as_ref(), &name, out)?;
+        let (mut args, vals): (Vec<_>, Vec<_>) = parts.into_iter().map(|r| (r.expr, r.val)).unzip();
+
+        let mut checks = Vec::with_capacity(runtime_requires.len());
+        if !runtime_requires.is_empty() {
+            // The checks read the arguments again.
+            for arg in &mut args {
+                *arg = self.spill(arg.clone(), out);
+            }
+            for (check, message) in runtime_requires {
+                let mut check = check.clone();
+                substitute(&mut check, &args);
+                checks.push((self.operand(&check, out)?.expr, message.clone()));
+            }
+        }
+        let val = self.call_effects(summary.as_ref(), &sources, vals, &name, whole)?;
+        let kind = TExprKind::Call {
+            target_sym: target_sym.clone(),
+            callee_key: callee_key.clone(),
+            args,
+            ret_is_i32: *ret_is_i32,
+            runtime_requires: checks,
+        };
+        Ok(Res { expr: TExpr { kind, ..whole.clone() }, val })
+    }
+
+    pub(super) fn call_indirect(
+        &mut self,
+        callee: &TExpr,
+        args: &[TExpr],
+        whole: &TExpr,
+        out: &mut Vec<TStmt>,
+    ) -> Result<Res, CompileError> {
+        if let Some(source) = whole.taken_field() {
+            let field = self.expr(source, out)?;
+            return self.take_field(source, field, out);
+        }
+        let mut summary: Option<Summary> = None;
+        for target in self.ctx.indirect.targets(&callee.ty) {
+            let Some(found) = self.summaries.get(target) else { continue };
+            match &mut summary {
+                Some(all) => all.merge(found),
+                None => summary = Some(found.clone()),
+            }
+        }
+        let mut sources = vec![callee];
+        sources.extend(args);
+        let mut parts = self.sequence(&sources, out)?;
+        let name = "a function value";
+        let callee_value = parts.remove(0).expr;
+        let mut callee_value = [callee_value];
+        let mut setup = Vec::new();
+        let parts = self.pass(&sources[1..], parts, summary.as_ref(), name, &mut setup)?;
+        if !setup.is_empty() {
+            self.save_all(&mut callee_value, out);
+        }
+        out.append(&mut setup);
+        let (args, vals): (Vec<_>, Vec<_>) = parts.into_iter().map(|r| (r.expr, r.val)).unzip();
+        let val = self.call_effects(summary.as_ref(), &sources[1..], vals, name, whole)?;
+        let [callee] = callee_value;
+        let kind = TExprKind::CallIndirect { callee: Box::new(callee), args };
+        Ok(Res { expr: TExpr { kind, ..whole.clone() }, val })
+    }
+
+    /// Moves, copies or lends every argument.
+    fn pass(
+        &mut self,
+        sources: &[&TExpr],
+        parts: Vec<Res>,
+        summary: Option<&Summary>,
+        callee: &str,
+        out: &mut Vec<TStmt>,
+    ) -> Result<Vec<Res>, CompileError> {
+        self.give_each(sources, parts, out, &mut |this, index, part, setup| {
+            let source = sources[index];
+            let effect = summary.and_then(|s| s.params.get(index));
+            if effect.is_none_or(|e| e.consumes || e.leaks || e.escapes) {
+                this.check_contents(&part.val, source.span)?;
+            }
+            if effect.is_some_and(|e| e.consumes) {
+                this.take(source, part, Taker::Argument(callee), setup)
+            } else if effect.is_some_and(|e| e.leaks) {
+                this.give_plain(source, part, Holder::default(), setup)
+            } else {
+                Ok(this.keep_temp(part, setup))
+            }
+        })
+    }
+}
+
+/// `vec.Vec<ptr, _m0_User>.push` as the programmer wrote it: `Vec.push`.
+fn short_name(display: &str) -> String {
+    let mut depth = 0;
+    let plain: String = display
+        .chars()
+        .filter(|c| {
+            depth += i32::from(*c == '<');
+            let keep = depth == 0;
+            depth -= i32::from(*c == '>');
+            keep
+        })
+        .collect();
+    let mut parts: Vec<&str> = plain.rsplit('.').take(2).collect();
+    parts.reverse();
+    parts.join(".")
+}

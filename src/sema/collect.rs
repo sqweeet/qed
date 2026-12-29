@@ -589,6 +589,7 @@ fn check_contracts(
         consts,
         return_type.clone(),
     );
+    checker.in_contract = true;
     for (pname, pty) in params {
         let pty_norm = as_value(pty);
         checker.declare_var(pname, pty_norm, Span::dummy())?;

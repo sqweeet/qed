@@ -330,7 +330,34 @@ fn work() -> int {
       keep = move tmp; // old `keep` freed; `tmp` moved out safely
   }
   ```
+- **`move a.b`:** takes the value out of an `own` field and leaves `null` there (an empty slice for `T[]`). A plain field gives `E0321`: it has no ownership to give away.
 - **Returning an owned local:** `return buf;` automatically moves ownership to the caller (no drop inside the returning function).
+- **Temporaries and unused results** are freed too: the operands of `a + b` and `f"..."`, the result of a call that nobody stores, an argument built inside a call.
+- **Order:** operands, arguments and elements are evaluated from left to right. An argument that a later argument of the same call releases is an error (`E0406`).
+- **Paths may differ:** a variable that holds an owned value on one path and a literal or a borrow on another is freed exactly when it owns the value. This costs one hidden slot, and only for such variables.
+
+### Borrowed Values
+
+A value read from an owner (`b.data`, `v.get(i)`, `for x in v`, a function that returns one of its arguments) borrows from that owner. The compiler follows borrows through calls, fields, enums and loops, so you write no annotations. Using a borrow after its owner freed, replaced or moved that part is `E0406`, and the message names the owner and the line:
+
+```qed
+fn larger(a: *G, b: *G) -> *G { if a.n > b.n { return a; } return b; }
+
+let m = larger(x, y); // borrows from both `x` and `y`
+free(y);
+println(m.n);         // E0406: 'm' points to freed memory
+```
+
+An `Option`, `Result`, enum or struct value whose payload is borrowed is a borrow as well: `fn find(v: *Vec<*User>, id: int) -> Option<*User>` returns a view into `v`, and nothing is freed twice. To move the payload of an `own` enum out, write `match move r { ... }`.
+
+The same object may be passed twice. The call is an error only if the function uses one argument after it releases that memory through the other:
+
+```qed
+fn rename(a: *G, b: *G) { let old = a.name; b.name = "new"; println(old); }
+
+rename(x, y);
+rename(x, x); // E0406: 'rename' may release 'x' and use it after that
+```
 
 ### Struct Field Ownership (`own` vs Raw `*T`)
 
@@ -346,8 +373,54 @@ struct Holder {
   1. Recursively freed automatically when the parent struct is dropped.
   2. Automatically freed whenever overwritten (`h.raw = new_ptr;`, with an `old != new` self-assignment guard).
 - **Plain `field: *T` (without `own`)** is a **non-owning raw pointer** and is NOT freed when the struct drops.
-- Storing an owned local into a struct field (`h.raw = tmp;`) moves ownership out of `tmp`. Storing a borrowed alias into an external struct field or outer variable is rejected at compile time (`E0406`).
-- **Borrowed/static strings** passed to a consuming `own str` position are copied into an owned buffer before insertion (so string literals are never passed to `free`).
+- Storing an owned local into an `own` field (`h.raw = tmp;`) moves ownership out of `tmp`. A plain field that receives a local borrows it if the local is used later (`let v = View { s: name }; println(name);`), otherwise the value moves there. Storing a borrow where it may outlive its owner is `E0406`.
+- **Borrows in plain fields are followed**, also when the object borrows from itself, moves to another owner or passes through a call. Reading such a field after its owner released the value is `E0406`. Give it a new value or `null` first:
+  ```qed
+  lexer.word = lexer.text;  // `word: str` borrows from `own text: str`
+  lexer.text = next;        // frees the old text
+  lexer.word = "";          // without this line, reading `word` is E0406
+  ```
+- **A `ptr` that comes from C code is a handle.** The compiler does not know what it points to and does not check its lifetime. A `ptr` cast from a QED value is followed like that value.
+- **Strings are copied when an owner needs one:** a literal or a borrowed string stored in an `own str` field, an `own` parameter, an enum payload or an element of `str[]` becomes a new owned string, so a literal is never passed to `free`. Use `move` to hand over a string without the copy. Slices and `*T` are never copied silently: storing a borrowed one where ownership is needed is `E0406`.
+- **`str[]` owns its strings.** Other slices of pointers (`make *T[n]`, `[a, b]`) only refer to their elements.
+- **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. Mark the field `own`, or keep the owner somewhere else.
+
+### Linked Structures
+
+Owned links need no manual `free`. Dropping the head frees the whole structure, and a list of millions of nodes does not overflow the stack:
+
+```qed
+struct Node { val: int; own next: *Node; }
+struct Stack { own head: *Node; }
+
+impl Stack {
+    fn push(self, val: int) {
+        self.head = new Node { val: val, next: move self.head };
+    }
+    fn pop(self) -> int requires self.head != null {
+        let node = move self.head;
+        self.head = move node.next;
+        return node.val; // `node` is freed here
+    }
+    fn remove(self, val: int) {
+        let at = self.head;
+        while at != null && at.next != null {
+            if at.next.val == val {
+                let gone = move at.next;
+                at.next = move gone.next;
+            } else {
+                at = at.next;
+            }
+        }
+    }
+}
+```
+
+Nodes may also point at each other through plain fields (`tail`, `prev`, `parent`). Set these pointers to `null` or to another node when you free the chain they lead into: after `list.head = null;`, reading `list.tail` is `E0406`. The compiler does not tell the nodes of one chain apart. To replace a borrow in the plain field of a node, set and reset it through one variable: `let n = list.head; n.tag = name; n.tag = "";`.
+
+The elements of a `Vec` are not told apart either. Before you remove elements that others point at, reset the field in all of them with a loop that has no `break` and skips nothing: `for a in actors { a.target = null; }`.
+
+There is one case the compiler does not check. If you take single nodes out of a chain (`let n = move list.head; list.head = move n.next;`) and free them, it does not know which of these plain pointers led to `n`, and trusts them. Reset them yourself, as in `if list.head == null { list.tail = null; }`.
 
 ### `Vec<T>` Bounds & Ownership
 
@@ -359,21 +432,22 @@ struct Holder {
 
 | Error | Caught Condition |
 | :--- | :--- |
-| `E0406` | Use-after-free, use-after-move, reading a dangling alias after owner freed/moved/overwritten, escaping borrow into outer scope or return (`return a.ptr;`) |
-| `E0407` | Double-free, freeing a borrowed alias, manually calling `free()` on an `arena` allocation |
+| `E0406` | Use after free or move on any path (branches, loop iterations, `break`, `continue`), a borrow whose owner freed, replaced or moved that part, a borrow that would outlive its owner, a borrowed value where ownership is needed, a call that releases one argument and then uses another that depends on it |
+| `E0407` | Double free, freeing a borrowed value or a literal, freeing a value of an `arena` |
 | `E0408` | Returning an arena-allocated value or storing it into a variable declared outside the `arena` |
+| `E0410` | Changing or releasing a container while a `for` loop goes over it, also through a call |
 
 ### `str` Ownership & Returning `str`
 
 - String literals (`"hello"`) live in read-only memory and are never freed.
-- Constructed strings (`f"..."`, `a + b`, `str.concat`, `str.slice`, `str.trim`, and user functions whose every return path returns a heap string / `buf as str`) are **heap-owned** and automatically freed via RAII (or bump-allocated in the active `arena`).
-- Functions that mix static literals and heap buffers (like `std/fs.read_file`, which returns `""` on error) return an unowned `str` so callers never accidentally free static memory.
-- In structs, `own text: str;` is an owning string field (auto-freed on drop and overwrite; storing a static string literal `"lit"` into an `own str` field is rejected with `E0406`). Plain `text: str;` is non-owning (for static literals or externally owned buffers).
+- Constructed strings (`f"..."`, `a + b`, `str.concat`, `str.slice`, `str.trim`, and user functions that return a built string or `buf as str` on some path) are **heap-owned** and automatically freed via RAII (or bump-allocated in the active `arena`).
+- A function that returns a built string on one path and a literal or a borrowed string on another returns a copy on the second one, so the caller always owns the result.
+- In structs, `own text: str;` is an owning string field (auto-freed on drop and overwrite; a literal or a borrowed string is copied into it). Plain `text: str;` is non-owning (for static literals or externally owned buffers).
 - Storing `buf as str` into a struct field (`new Token { text: buf as str }`) or returning `return buf as str;` automatically transfers ownership of `buf` (no premature free on function exit).
 
 ### `defer`
 
-Executes single statements (`defer fclose(f);`) or multi-statement blocks (`defer { cleanup(); log(); }`) in strict **LIFO** order on every exit path of the enclosing block (`return`, `break`, `continue`, or normal fallthrough). Return values of non-`void` calls in `defer` are safely ignored.
+Executes single statements (`defer fclose(f);`) or multi-statement blocks (`defer { cleanup(); log(); }`) in strict **LIFO** order on every exit path of the enclosing block (`return`, `break`, `continue`, or normal fallthrough). Return values of non-`void` calls in `defer` are freed. All `defer` statements run before the variables of the blocks that end are freed, so they may use every value that is still alive there.
 
 ### `arena`
 
@@ -735,6 +809,6 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
 | `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
-| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0322` generic instantiation error; `E0323` C variadic function declared without `...` |
-| `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference |
+| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...` |
+| `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |
