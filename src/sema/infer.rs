@@ -4,7 +4,7 @@
 //! checker finds the arguments, asks for them here, and the program is
 //! expanded and checked once more. A program without such calls takes one round.
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::diagnostics::Span;
 use crate::syntax::ast::{EnumDecl, FunctionDecl, StructDecl, Type};
@@ -18,6 +18,13 @@ pub(crate) struct Place {
     pub module: usize,
     pub function: String,
     pub start: usize,
+}
+
+/// A function that prints values of a type, see `checker/show.rs`.
+pub(crate) struct Show {
+    pub ty: Type,
+    /// Its source. The type of the first parameter is `ty` instead.
+    pub text: String,
 }
 
 pub(crate) struct Request {
@@ -36,6 +43,8 @@ pub(crate) struct Generics {
     /// The template and the arguments of `Vec__int`.
     pub instances: HashMap<(usize, String), (String, Vec<Type>)>,
     pub requests: RefCell<Vec<Request>>,
+    /// By the module and the name of the function.
+    pub shows: RefCell<BTreeMap<(usize, String), Show>>,
     /// `std.str`, if it is one of the modules.
     pub text: Option<usize>,
     pub wants_text: Cell<bool>,
@@ -138,7 +147,7 @@ impl<'a> Bindings<'a> {
     }
 }
 
-fn module_id(module: &str) -> Option<usize> {
+pub(super) fn module_id(module: &str) -> Option<usize> {
     module.strip_prefix("__m").or(module.strip_prefix('m'))?.parse().ok()
 }
 

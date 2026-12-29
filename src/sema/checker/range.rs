@@ -10,6 +10,7 @@ use super::FnChecker;
 const BASE: &str = "base of the range";
 const START: &str = "start of the range";
 const END: &str = "end of the range";
+const LEN: &str = "length behind the range";
 const COPY: &str = "copy of the range";
 const AT: &str = "position in the range";
 
@@ -32,7 +33,7 @@ impl FnChecker<'_> {
         let len = |name: &str| expr(ExprKind::FieldAccess { base: Box::new(var(name)), field: "len".to_string() });
 
         self.push_scope();
-        let first = self.check_stmt(&bind(BASE, None, base.clone()))?;
+        let mut first = vec![self.check_stmt(&bind(BASE, None, base.clone()))?];
         let (_, ty) = self.lookup_var(BASE).expect("the variable of the statement above");
         let elem = match &ty {
             Type::Str => None,
@@ -43,13 +44,25 @@ impl FnChecker<'_> {
             },
         };
 
+        // Nothing keeps a program from writing a negative number to `vec.len`.
+        first.push(self.check_stmt(&bind(LEN, Some(Type::Int), len(BASE)))?);
+        if matches!(ty, Type::Pointer(_)) {
+            let zero = Stmt::Assign { target: AssignTarget::Var(LEN.to_string()), op: AssignOp::Assign, value: int(0), span };
+            first.push(self.check_stmt(&Stmt::If {
+                cond: binary(BinOp::Lt, var(LEN), int(0)),
+                then_block: Block { stmts: vec![zero], span },
+                else_branch: None,
+                span,
+            })?);
+        }
+
         let in_order = binary(BinOp::Lte, int(0), var(START));
         let in_order = binary(BinOp::And, in_order, binary(BinOp::Lte, var(START), var(END)));
-        let fits = binary(BinOp::And, in_order, binary(BinOp::Lte, var(END), len(BASE)));
+        let fits = binary(BinOp::And, in_order, binary(BinOp::Lte, var(END), var(LEN)));
         let failure = "range out of bounds: it needs 0 <= start <= end <= len".to_string();
         let mut stmts = vec![
             bind(START, Some(Type::Int), start.cloned().unwrap_or(int(0))),
-            bind(END, Some(Type::Int), end.cloned().unwrap_or(len(BASE))),
+            bind(END, Some(Type::Int), end.cloned().unwrap_or(var(LEN))),
             Stmt::Prove { cond: fits, raw_text: "0 <= start <= end <= len".to_string(), message: None, failure: Some(failure), span },
         ];
         let value = match elem {
@@ -86,7 +99,8 @@ impl FnChecker<'_> {
         // The base lives as long as the copy is made.
         let setup = self.setups.get_mut(&slot).expect("the statements of the value");
         let block = setup.pop().expect("the block above");
-        setup.push(TStmt::Block(vec![first, block]));
+        first.push(block);
+        setup.push(TStmt::Block(first));
         Ok(value)
     }
 }

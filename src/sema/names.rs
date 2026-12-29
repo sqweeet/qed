@@ -6,6 +6,11 @@ use crate::diagnostics::CompileError;
 use crate::syntax::ast::{Type, FN_VALUE};
 use crate::syntax::loader::Program;
 
+use super::checker::show::SHOW;
+
+/// The functions that print structs and enums, see `checker/show.rs`.
+pub(crate) const SHOWN: &str = "<print>";
+
 #[derive(Debug, Clone, Default)]
 pub struct Names {
     /// `Vec__str` -> `Vec<str>`
@@ -35,6 +40,9 @@ impl Names {
         let shown = |name: &str| self.instances.get(name).map_or(name, String::as_str).to_string();
         if let Some((line, _)) = symbol.strip_prefix(FN_VALUE).and_then(|rest| rest.split_once('_')) {
             return format!("fn at line {line}");
+        }
+        if symbol.starts_with(SHOW) {
+            return SHOWN.to_string();
         }
         match symbol.strip_prefix("__impl_").and_then(|rest| rest.rsplit_once("__")) {
             Some((object, method)) => format!("{}.{method}", shown(object)),

@@ -5410,6 +5410,8 @@ mod cli_stability;
 #[path = "integration/codegen_stability.rs"]
 mod codegen_stability;
 
+#[path = "integration/show.rs"]
+mod show;
 #[path = "integration/ranges.rs"]
 mod ranges;
 #[path = "integration/function_values.rs"]

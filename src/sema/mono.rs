@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
+use crate::syntax::lexer::Lexer;
 use crate::syntax::loader::Program;
+use crate::syntax::parser::Parser;
 
 use super::infer::{Generics, Place};
 use super::names::Names;
@@ -54,8 +56,16 @@ impl Monomorphizer {
     /// Expands it further with what the checker found. False: nothing to do.
     pub fn expand_inferred(&mut self, program: &mut Program) -> Result<bool, CompileError> {
         let requests = self.generics.requests.take();
-        if requests.is_empty() {
+        let shows = self.generics.shows.take();
+        if requests.is_empty() && shows.is_empty() {
             return Ok(false);
+        }
+        for ((module, _), show) in shows {
+            let file = &self.mod_meta[module].0;
+            let tokens = Lexer::new(file, &show.text).tokenize()?;
+            let mut ast = Parser::new(file, &show.text, tokens).parse_module()?;
+            ast.functions[0].params[0].ty = show.ty;
+            program.modules[module].ast.functions.append(&mut ast.functions);
         }
         self.inferred = requests.iter().map(|r| (r.place.clone(), r.args.clone())).collect();
         self.run(program)?;
@@ -1081,7 +1091,7 @@ pub(crate) fn mangle_name(base: &str, args: &[Type]) -> String {
     out
 }
 
-fn mangle_type(ty: &Type) -> String {
+pub(super) fn mangle_type(ty: &Type) -> String {
     match ty {
         Type::Int => "int".to_string(),
         Type::U8 => "u8".to_string(),

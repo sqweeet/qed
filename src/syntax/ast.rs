@@ -493,6 +493,24 @@ pub struct FmtSpec {
     pub zeros: bool,
     pub width: u16,
     pub precision: Option<u8>,
+    pub style: FmtStyle,
+}
+
+/// The last letter of a layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FmtStyle {
+    #[default]
+    Plain,
+    /// `x`
+    Hex,
+    /// `X`
+    UpperHex,
+    /// `b`
+    Binary,
+    /// `?`: the way a value looks inside of another one, text in quotes.
+    Quoted,
+    /// `,`: the elements of a slice without brackets and quotes.
+    Joined,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

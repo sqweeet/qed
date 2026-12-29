@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::sema::ir::{StructLayout, TExpr, TExprKind};
-use crate::syntax::ast::{FmtSpec, Type};
+use crate::syntax::ast::{FmtSpec, FmtStyle, Type};
 
 pub(super) const PRINT: &str = "qed_rt_print";
 pub(super) const FORMAT: &str = "qed_rt_format";
@@ -65,10 +65,16 @@ impl<'a> Template<'a> {
         }
         match &e.ty {
             Type::Slice(elem) if !elem.is_value_aggregate(layouts) => {
-                self.text.push('[');
+                self.text.push(if spec.style == FmtStyle::Joined { ',' } else { '[' });
                 self.text.push(if **elem == Type::U8 { 'u' } else { kind(elem) });
             }
-            ty => self.text.push(kind(ty)),
+            Type::Str if spec.style == FmtStyle::Quoted => self.text.push('q'),
+            ty => self.text.push(match spec.style {
+                FmtStyle::Hex => 'x',
+                FmtStyle::UpperHex => 'X',
+                FmtStyle::Binary => 'B',
+                _ => kind(ty),
+            }),
         }
         self.values.push(e);
     }

@@ -1,5 +1,5 @@
 use crate::diagnostics::{CompileError, Span};
-use crate::syntax::ast::{Expr, ExprKind, FmtPart, FmtSpec};
+use crate::syntax::ast::{Expr, ExprKind, FmtPart, FmtSpec, FmtStyle};
 use crate::syntax::lexer::Lexer;
 
 use super::Parser;
@@ -128,7 +128,7 @@ impl Parser<'_> {
                 Some(colon) => parse_spec(&raw[colon + 1..end]).ok_or_else(|| {
                     let at = locate(Span::new(colon - at - 1, end - at - 1, span.line, 0));
                     CompileError::with_span("E0229", self.file, self.src, at, "invalid layout in format string")
-                        .with_hint("write [<|>][0][width][.precision] after ':', as in {x:.2}, {n:05} or {name:<10}")
+                        .with_hint("write [<|>][0][width][.precision][x|X|b|?|,] after ':', as in {x:.2}, {n:05}, {name:<10} or {n:x}")
                 })?,
             };
             parts.push(FmtPart::Expr(expr, spec));
@@ -140,12 +140,23 @@ impl Parser<'_> {
     }
 }
 
-/// `[<|>][0][width][.precision]`, with a width up to 999 and a precision up to 99.
+/// `[<|>][0][width][.precision][x|X|b|?|,]`, with a width up to 999 and a precision up to 99.
 fn parse_spec(text: &str) -> Option<FmtSpec> {
     let mut rest = text.trim();
     let mut spec = FmtSpec::default();
     if rest.is_empty() {
         return None;
+    }
+    let styles = [
+        ('x', FmtStyle::Hex),
+        ('X', FmtStyle::UpperHex),
+        ('b', FmtStyle::Binary),
+        ('?', FmtStyle::Quoted),
+        (',', FmtStyle::Joined),
+    ];
+    if let Some((letter, style)) = styles.into_iter().find(|(letter, _)| rest.ends_with(*letter)) {
+        spec.style = style;
+        rest = rest.strip_suffix(letter)?;
     }
     if let Some(after) = rest.strip_prefix(['<', '>']) {
         spec.right = Some(rest.starts_with('>'));

@@ -10,6 +10,7 @@ mod matching;
 mod place;
 mod print;
 mod range;
+pub(crate) mod show;
 mod stmt;
 mod text;
 mod typecall;

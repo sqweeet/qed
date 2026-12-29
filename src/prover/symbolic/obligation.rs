@@ -5,6 +5,7 @@ use crate::prover::linear::Form;
 use crate::prover::report::{ObligationStatus, ProofObligation};
 use crate::prover::solver::{Counterexample, ProveOutcome};
 use crate::prover::VerifyMode;
+use crate::sema::names::SHOWN;
 use crate::syntax::ast::Type;
 
 use super::{FnVerifier, SymState, SymVal};
@@ -232,6 +233,10 @@ impl FnVerifier<'_> {
         status: ObligationStatus,
         counterexample: Option<Vec<(String, i64)>>,
     ) {
+        // The program does not contain these functions.
+        if self.func.name.ends_with(SHOWN) && status == ObligationStatus::Proven {
+            return;
+        }
         self.report.obligations.push(ProofObligation {
             function: self.func.name.clone(),
             kind: kind.to_string(),

@@ -2,7 +2,10 @@
  * The compiler turns a call into a template and an array of 8-byte values.
  * A value stands at %[<|>][0][width][.precision]kind, where kind is
  *   i integer   f float   s string   b bool   p pointer
- *   [ and the kind of its elements (u is a byte) for a slice. */
+ *   x, X, B     an integer in hexadecimal or binary digits
+ *   q           a string in quotes
+ *   [ and the kind of its elements (u is a byte) for a slice,
+ *   , instead of [ leaves out the brackets and the quotes. */
 typedef union { i64 i; double f; const void *p; } Value;
 
 typedef struct {
@@ -38,11 +41,13 @@ static void put(Text *t, const char *s, size_t n) {
 
 static void put_char(Text *t, char c) { put(t, &c, 1); }
 
-static void put_unsigned(Text *t, u64 v, unsigned base) {
-    char digits[20], *s = digits + 20;
-    do *--s = "0123456789abcdef"[v % base]; while (v /= base);
-    put(t, s, (size_t)(digits + 20 - s));
+static void put_digits(Text *t, u64 v, unsigned base, const char *names) {
+    char digits[64], *s = digits + 64;
+    do *--s = names[v % base]; while (v /= base);
+    put(t, s, (size_t)(digits + 64 - s));
 }
+
+static void put_unsigned(Text *t, u64 v, unsigned base) { put_digits(t, v, base, "0123456789abcdef"); }
 
 static void put_int(Text *t, i64 v) {
     if (v < 0) put_char(t, '-');
@@ -136,32 +141,36 @@ static void put_value(Text *t, char kind, Value v, int precision) {
     case 'f': put_float(t, v.f, precision); break;
     case 'b': put(t, v.i ? "true" : "false", v.i ? 4 : 5); break;
     case 's': put(t, s, strlen(s)); break;
+    case 'q': put_quoted(t, v.p); break;
+    case 'x': put_unsigned(t, (u64)v.i, 16); break;
+    case 'X': put_digits(t, (u64)v.i, 16, "0123456789ABCDEF"); break;
+    case 'B': put_unsigned(t, (u64)v.i, 2); break;
     default:
         put(t, "0x", 2);
         put_unsigned(t, (u64)v.i, 16);
     }
 }
 
-static void put_slice(Text *t, char kind, const Sl *slice) {
-    put_char(t, '[');
+static void put_slice(Text *t, char kind, const Sl *slice, int joined) {
+    if (!joined) put_char(t, '[');
     for (i64 i = 0; slice && i < slice->n; i++) {
         Value v;
         if (i) put(t, ", ", 2);
         if (kind == 'u') v.i = ((const unsigned char *)slice->p)[i];
         else memcpy(&v, (const char *)slice->p + 8 * i, 8);
-        if (kind == 's') put_quoted(t, v.p);
+        if (kind == 's' && !(joined && v.p)) put_quoted(t, v.p);
         else put_value(t, kind == 'u' ? 'i' : kind, v, -1);
     }
-    put_char(t, ']');
+    if (!joined) put_char(t, ']');
 }
 
+/* `zeros` go after the sign. */
 static void pad(Text *t, size_t start, size_t width, int right, int zeros) {
     size_t shown = 0;
     for (size_t i = start; i < t->n; i++) shown += (t->p[i] & 0xc0) != 0x80; /* UTF-8 */
     if (shown >= width) return;
     size_t missing = width - shown, at = right ? start : t->n;
-    if (zeros && t->p[t->n - 1] <= '9') at += t->p[start] == '-'; /* not inf, nan */
-    else zeros = 0;
+    if (zeros) at += t->p[start] == '-';
     reserve(t, missing);
     memmove(t->p + at + missing, t->p + at, t->n - at);
     memset(t->p + at, zeros ? '0' : ' ', missing);
@@ -189,9 +198,10 @@ static void expand(Text *t, const char *f, const Value *v) {
         size_t start = t->n, width = number(&f);
         int precision = *f == '.' ? (f++, (int)number(&f)) : -1;
         char kind = *f++;
-        if (kind == '[') put_slice(t, *f++, v->p);
+        if (kind == '[' || kind == ',') put_slice(t, *f++, v->p, kind == ',');
         else put_value(t, kind, *v, precision);
-        if (width) pad(t, start, width, align ? align == '>' : kind != 's' && kind != 'b', zeros);
+        if (kind == 'f' && t->p[t->n - 1] > '9') zeros = 0; /* inf, nan */
+        if (width) pad(t, start, width, align ? align == '>' : !strchr("sqb,", kind), zeros);
         v++;
     }
 }

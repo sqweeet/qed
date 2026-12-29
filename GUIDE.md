@@ -271,7 +271,7 @@ Valid signatures for the entry module's `main`:
 
 ### Built-in Functions
 
-- `print(a, b, ...)` / `println(a, b, ...)` — prints any number of values (space-separated; `println` appends `\n`). Supports `int`, `u8`, `float`, `bool`, `str`, `ptr`, `*T`, `enum` and slices of them (`[1, 2, 3]`, strings inside are quoted). All arguments are evaluated first, then the text goes to C `stdout` in one write, so it keeps its order with C `printf`.
+- `print(a, b, ...)` / `println(a, b, ...)` — prints any number of values (space-separated; `println` appends `\n`). Every value can be printed, see [Printing values](#printing-values). All arguments are evaluated first, then the text goes to C `stdout` in one write, so it keeps its order with C `printf`.
 - `eprint(a, b, ...)` / `eprintln(a, b, ...)` — the same for standard error. A function of your own with one of these names takes precedence.
 - `assert(cond, "message");` — aborts with an error message if `cond` is false (used in runtime checks and `test` blocks).
 - `prove(cond);` / `prove(cond, "message");` — compile-time formal proof obligation.
@@ -379,8 +379,8 @@ let v = pick_second<int>(10, 99);
 - `s[start..end]` is a copy of these bytes, with the same rules as for slices: `s[1..3]`, `s[..2]`, `s[2..]`, `s[0..=n]`. Ends outside of the text are an error; `s.slice(start, end)` moves them into the text instead.
 - The functions of [`std/str`](#text) that take the text first are methods, and need no import: `s.trim().lower()`, `line.split(",")`, `"42".to_int()`, `name.starts_with("a")`.
 - `"hello " + name` allocates a concatenated `str` (auto-freed via RAII, or bump-allocated inside an active `arena`).
-- `f"count={v.len}, ok={flag}, braces={{}}"` formats any combination of `int`, `u8`, `float`, `bool`, `str`, `ptr`, and `enum` expressions and slices of them into a `str` (auto-freed via RAII or allocated in the active `arena`).
-- A layout after `:` has the form `[<|>][0][width][.precision]`:
+- `f"count={v.len}, ok={flag}, braces={{}}"` formats any values into a `str` (auto-freed via RAII or allocated in the active `arena`).
+- A layout after `:` has the form `[<|>][0][width][.precision][x|X|b|?|,]`:
 
 | Example | Result | Meaning |
 | :--- | :--- | :--- |
@@ -388,9 +388,35 @@ let v = pick_second<int>(10, 99);
 | `{42:5}` | `   42` | At least 5 characters (1 to 999). Numbers go to the right, `str` and `bool` to the left. |
 | `{name:<10}`, `{name:>10}` | `Ann       `, `       Ann` | Left or right. Width counts UTF-8 characters, not bytes. |
 | `{-42:05}` | `-0042` | Filled with zeros after the sign. Only for numbers. |
+| `{255:x}`, `{255:X}`, `{255:04x}` | `ff`, `FF`, `00ff` | Hexadecimal digits of an `int` or `u8`. A negative `int` shows its 64 bits. |
+| `{5:b}`, `{5:08b}` | `101`, `00000101` | Binary digits. |
+| `{name:?}` | `"Ann"` | Text in quotes, with escapes. Other values do not change. |
+| `{names:,}` | `Ann, Bob` | Elements of a slice or `Vec` without brackets and quotes. |
 
 - `print` and `f""` write a `float` as the shortest decimal that reads back to the same value: `0.1 + 0.2` is `0.30000000000000004`, `1.0` is `1`. Values from `0.0001` up to but not including `1e16` use plain digits, all others an exponent of at least two digits (`1e+16`, `2.5e-07`). The special values are `inf`, `-inf`, `nan` and `-0`.
 - Because `str` is a C `const char*`, it passes directly to C functions (`fopen`, `puts`, `strlen`) and casts to `*u8` for byte-level indexing.
+
+### Printing values
+
+`print`, `println` and `f"{value}"` show a value the way it is written in a program:
+
+| Value | Text |
+| :--- | :--- |
+| `Color.Green` | `Green` (its number is `color as int`) |
+| `P { x: 1, name: "a" }`, also behind a pointer | `P { x: 1, name: "a" }`, or `null` |
+| `Option.Some("a")`, `Result.Ok(1)`, `Option.None` | `Some("a")`, `Ok(1)`, `None` |
+| `[1, 2]`, a `Vec` | `[1, 2]` |
+| a `Map`, a `Set` | `{"a": 1, "b": 2}`, `{"a", "b"}` |
+
+A type can choose its own text with a method `to_str`, which is then used everywhere, also inside of other values:
+
+```qed
+impl Money {
+    fn to_str(self) -> str { return f"${self.cents / 100}.{self.cents % 100:02}"; }
+}
+```
+
+A field that points to another object without `own` shows only the type of the object (`*Node`), because it may lead back. After 100 objects inside of each other the text ends with `...`. A pointer to numbers and a `ptr` print their address; for the address of an object write `p as ptr`.
 
 ---
 
