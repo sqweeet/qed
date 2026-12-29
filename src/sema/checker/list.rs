@@ -91,7 +91,7 @@ impl FnChecker<'_> {
         known.found.insert(declared.type_params[0].clone(), to_source(&elem));
         self.learn_rest(&mut known, declared, args, span)?;
         let method = Method { module, name: function, args: declared.type_params.iter().map(|p| known.found[p].clone()).collect() };
-        if name == "sort_by_key" && !matches!(method.args[1], Type::Int | Type::U8 | Type::Float) {
+        if name == "sort_by_key" && !method.args[1].is_numeric() {
             return Err(self
                 .err("E0317", span, format!("'sort_by_key' needs a number for each element, found '{}'", method.args[1]))
                 .with_hint("compare two elements with `sort_by`"));

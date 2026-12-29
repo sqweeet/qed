@@ -1,6 +1,7 @@
 //! Closures next to tuples, and closures that write while the operands of one
 //! expression are read.
 use super::super::memory_audit::rejected;
+use super::super::prover_audit::traps;
 use super::good;
 
 #[test]
@@ -178,4 +179,217 @@ fn show(e: E, n: int) { println(e, n); }
 fn main() -> int { let e = E.A(f"q{1}"); let f = fn() -> int { e = E.N; return 1; }; show(e, f()); return 0; }"##, "E0406", &["before the same expression uses it"]);
     rejected("closure_operands", r##"struct M { own cb: closure(*M, str) -> void; own name: str; }
 fn main() -> int { let k = 1; let m = new M { cb: fn(x: *M, s: str) { x.name = f"new{k}"; println(s); }, name: f"n{1}" };  m.cb(m, m.name); return 0; }"##, "E0406", &["'the closure' may release 'm.name'"]);
+}
+
+#[test]
+fn closures_change_variables_between_operands_that_need_statements() {
+    good("closures_w1", r##"
+struct P { a: int, b: int }
+fn ok(n: int) -> Result<int, str> { return Result.Ok(n);
+    }
+fn two(a: int, b: int, c: int) { println(a, b, c);
+    }
+fn pp(p: P, n: int) { println(p, n);
+    }
+fn go() -> Result<int, str> { let x = 1;
+    let f = fn() -> int { x += 10;
+    return x;
+    };
+    two(x, ok(f())?, x);
+    let y = x + ok(f())?;
+    println(y);
+ two(x, if x > 0 { f() } else { 0 }, x);
+    let p = P { a: 1, b: 2 };
+    let g = fn() -> Result<int, str> { p.a += 5;
+    return Result.Ok(p.a);
+    };
+    pp(p, g()?);
+    println(p.a, g()?, p.a);
+    let q = p;
+    println(q.a + g()? * 2, q);
+    
+ let b = x > 0 && ok(f())? > 40 && x > 50;
+    println(b, x);
+    return Result.Ok(x);
+    }
+fn main() -> int { println(go());
+    return 0;
+    }
+"##, r##"1 11 11
+32
+21 31 31
+P { a: 1, b: 2 } 6
+6 11 11
+43 P { a: 11, b: 2 }
+false 41
+Ok(41)
+"##);
+}
+
+#[test]
+fn closures_with_small_numbers() {
+    good("closures_w19", r##"
+struct V { x: f32, y: f32, id: i16 }
+fn mk(a: i32, b: f32, c: u16) -> closure(i32) -> f32 { return fn(x: i32) -> f32 => (x + a) as f32 * b + c as f32;
+    }
+fn main() -> int { let a: i32 = 7;
+    let b: f32 = 1.5;
+    let c: i8 = -3;
+    let u: u16 = 65535;
+    let f = mk(a, b, u);
+    println(f(1));
+ let g = fn(x: i32) -> i32 { a += x;
+    c += 1;
+    b *= 2.0;
+    return a;
+    };
+    println(g(3), g(4));
+    println(a, b, c);
+ let v = V { x: 1.5, y: 2.5, id: 9 };
+    let h = fn() -> f32 => v.x * v.y;
+    println(h());
+    let m = move fn(d: f32) -> V { v.x += d;
+    v.id += 1;
+    return v;
+    };
+    println(m(1.0), m(1.0));
+ let t: (i32, f32, u8) = (1, 0.5, 200);
+    let q = fn() { t.0 += 1;
+    t.1 *= 3.0;
+    t.2 -= 100;
+    };
+    q();
+    println(t);
+    let w = move fn() -> i32 => t.0;
+    println(w());
+ let xs: i32[] = [3, 1, 2];
+    println(xs.map(fn(x: i32) -> f32 => x as f32 * b));
+    xs.sort_by_key(fn(x: i32) -> i32 => -x);
+    println(xs, xs.fold(0 as i32, fn(s: i32, x: i32) -> i32 => s + x + a));
+    return 0;
+    }
+"##, r##"65547
+10 14
+14 6 -1
+3.75
+V { x: 2.5, y: 2.5, id: 10 } V { x: 3.5, y: 2.5, id: 11 }
+(2, 1.5, 100)
+2
+[18, 6, 12]
+[3, 2, 1] 48
+"##);
+}
+
+#[test]
+fn module_variables_hold_closures() {
+    good("closures_w16", r##"
+let hooks: *Vec<closure(int) -> int> = new_vec();
+let last: Option<closure() -> str> = Option.None;
+fn on(own f: closure(int) -> int) { hooks.push(f);
+    }
+fn fire(x: int) -> int { let s = 0;
+    for h in hooks { s += h(x);
+    } return s;
+    }
+fn main() -> int { let k = 4;
+    let n = 0;
+    on(fn(x: int) -> int => x * k);
+    let t = f"abcd{1}";
+    on(move fn(x: int) -> int => t.len);
+ println(fire(2), fire(3), n);
+    last = Option.Some(fn() -> str => f"k{k}");
+    if let Some(f) = last { println(f());
+    } hooks.clear();
+    println(fire(1));
+    return 0;
+    }
+"##, r##"13 17 0
+k4
+0
+"##);
+}
+
+#[test]
+fn a_module_variable_can_be_a_closure() {
+    good("closures_w11", r##"
+let cb: closure(int) -> int = fn(x: int) -> int => x;
+fn main() -> int { let s = f"abc{1}";
+    println(cb(1));
+    cb = move fn(x: int) -> int => x + s.len;
+    println(cb(1));
+    return 0;
+    }
+"##, r##"1
+5
+"##);
+}
+
+#[test]
+fn closures_change_the_memory_of_a_module() {
+    good("closures_w7", r##"
+let names: *Vec<str> = new_vec();
+fn add() { names.push(f"n{names.len}");
+    }
+fn run(f: closure() -> void) { f();
+    f();
+    }
+fn main() -> int { let k = 1;
+    let f = fn() { names.push(f"z{k}");
+    };
+    f();
+    run(f);
+    println(names.len, names[0]);
+    run(fn() { names.clear();
+    });
+    println(names.len);
+    let g: closure() -> void = f;
+    g();
+    println(names);
+    return 0;
+    }
+"##, r##"3 z1
+0
+["z1"]
+"##);
+}
+
+#[test]
+fn closures_and_module_variables_keep_borrows_safe() {
+    for (text, source) in [
+        ("may release this part of", r##"fn take(own s: str, n: int) { println(s, n); }
+fn ok(n: int) -> Result<int, str> { return Result.Ok(n); }
+fn go() -> Result<int, str> { let s = f"a{1}"; let f = fn() -> int { s = f"zz{s}"; return s.len; }; take(s, ok(f())?); return Result.Ok(1); }
+fn main() -> int { println(go()); return 0; }"##),
+        ("may release this part of a variable of a module", r##"let names: *Vec<str> = null;
+fn clr() { names.clear(); }
+fn main() -> int { names = new_vec(); names.push(f"a{1}"); let k = 1; let f = fn() { names.clear(); println(k); }; let r = names[0]; f(); println(r); return 0; }"##),
+        ("'show' may release", r##"let names: *Vec<str> = new_vec();
+fn show(s: str, f: closure() -> void) { f(); println(s); }
+fn main() -> int { names.push(f"a{1}"); let k = 1; show(names[0], fn() { names.clear(); println(k); }); return 0; }"##),
+        ("may release 'names'", r##"let names: *Vec<str> = new_vec();
+fn main() -> int { names.push(f"a{1}"); names.push(f"b{1}"); let k = 1; names.each(fn(s: str) { names.clear(); println(s, k); }); return 0; }"##),
+        ("borrowed from 's'", r##"let cb: closure(int) -> int = fn(x: int) -> int => x;
+fn set() { let s = f"abc{1}"; cb = fn(x: int) -> int => x + s.len; }
+fn main() -> int { set(); println(cb(1)); return 0; }"##),
+        ("'the closure' may release 'cb'", r##"let cb: closure() -> void = fn() { println("one"); };
+fn main() -> int { let s = f"abc{1}"; cb = move fn() { println(s); cb = fn() { println("two"); }; println(s); }; cb(); cb(); return 0; }"##),
+        ("cannot be a value", r##"let names: *Vec<str> = new_vec();
+fn main() -> int { let f = move fn() { names.clear(); }; let hs: *Vec<closure() -> void> = new_vec(); hs.push(f); names.push(f"a{1}"); let r = names[0]; hs[0](); println(r); return 0; }"##),
+    ] {
+        rejected("closure_globals", source, "E0406", &[text]);
+    }
+}
+
+#[test]
+fn a_closure_call_counts_as_a_write_to_a_module_variable() {
+    for source in [
+        r##"let total = 0;
+fn run(f: closure() -> void) { f(); }
+fn main() -> int { let k = 2; run(fn() { total += k; }); prove(total == 0); return 0; }"##,
+        r##"let cb: closure() -> void = fn() { };
+let n = 0;
+fn main() -> int { let k = 2; cb = fn() { n += k; }; cb(); prove(n == 0); return 0; }"##,
+    ] {
+        traps("closure_globals", source, "");
+    }
 }

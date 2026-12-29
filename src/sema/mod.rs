@@ -5,6 +5,8 @@ pub(crate) mod collect;
 pub mod effects;
 pub(crate) mod externs;
 mod defaults;
+pub mod global_use;
+mod globals;
 mod infer;
 pub mod ir;
 pub(crate) mod mono;
@@ -69,6 +71,7 @@ fn check_modules(
 ) -> Result<CheckedProgram, CompileError> {
     validate_selective_imports(program)?;
     let mut program = program.clone();
+    globals::add_start(&mut program);
     let mut mono = Monomorphizer::expand(&mut program)?;
     let checked = loop {
         let checked = check_expanded(&program, &mono, require_main);
@@ -93,8 +96,9 @@ fn check_expanded(
 ) -> Result<CheckedProgram, CompileError> {
     let struct_exists = collect_struct_names(program)?;
     let enums = collect_enums(program, &struct_exists)?;
-    let Constants { values: consts, statics, layouts } = collect_consts(program, &struct_exists, &enums)?;
     let mut struct_layouts = build_struct_layouts(program, &struct_exists, &enums)?;
+    let Constants { values: consts, statics, layouts } =
+        collect_consts(program, &struct_exists, &enums, &struct_layouts)?;
     struct_layouts.extend(layouts.into_iter().map(|layout| (layout.canonical_key.clone(), layout)));
     let sigs = collect_function_sigs(program, &struct_exists, &enums, &mono.names)?;
 
@@ -128,7 +132,7 @@ fn check_expanded(
             (def.canonical_key.clone(), tags)
         })
         .collect();
-    Ok(CheckedProgram {
+    let checked = CheckedProgram {
         functions,
         tests,
         struct_layouts,
@@ -137,7 +141,9 @@ fn check_expanded(
         statics,
         uses_std_net: program.uses_std_net,
         names: Default::default(),
-    })
+    };
+    globals::check_order(program, &consts, &checked)?;
+    Ok(checked)
 }
 
 fn validate_selective_imports(program: &Program) -> Result<(), CompileError> {

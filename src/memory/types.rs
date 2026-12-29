@@ -268,7 +268,7 @@ impl<'a> Types<'a> {
     pub fn empty_variant(&self, ty: &Type) -> Option<(i64, Option<Type>)> {
         let Type::Enum(key, _) = ty else { return None };
         let variants = &self.layouts.get(key)?.enum_variants;
-        let is_number = |ty: &Type| matches!(ty, Type::Int | Type::U8 | Type::Bool | Type::Float);
+        let is_number = |ty: &Type| ty.is_numeric() || *ty == Type::Bool;
         let empty = variants.iter().find(|(_, payload)| payload.is_none());
         empty.or_else(|| variants.iter().find(|(_, p)| p.as_ref().is_some_and(is_number))).cloned()
     }

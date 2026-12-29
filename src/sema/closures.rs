@@ -347,7 +347,7 @@ fn place_name(span: Span, holder: &str) -> String {
 
 /// Values that something has to free need an owner.
 pub(super) fn owns(ty: &Type) -> bool {
-    !matches!(ty, Type::Int | Type::U8 | Type::Float | Type::Bool | Type::Ptr | Type::Fn { .. })
+    !ty.is_numeric() && !matches!(ty, Type::Bool | Type::Ptr | Type::Fn { .. })
 }
 
 fn find_function<'a>(program: &'a mut Program, module: usize, name: &str) -> Scope<'a> {

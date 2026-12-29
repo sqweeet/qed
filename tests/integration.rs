@@ -5376,6 +5376,8 @@ mod struct_keys;
 mod test_runner;
 #[path = "integration/vec_index.rs"]
 mod vec_index;
+#[path = "integration/globals.rs"]
+mod globals;
 #[path = "integration/inference.rs"]
 mod inference;
 #[path = "integration/sema_stability.rs"]
@@ -5404,3 +5406,5 @@ mod terminal_images;
 mod backend_audit;
 #[path = "integration/tuples.rs"]
 mod tuples;
+#[path = "integration/narrow.rs"]
+mod narrow;
