@@ -8,7 +8,7 @@ use crate::syntax::ast::Type;
 use super::release::{Clash, Losses, Move, Release};
 use super::spot::{Fresh, Inner, Spot};
 use super::state::add_drop;
-use super::types::{add_types, TyId};
+use super::types::TyId;
 use super::value::{Held, Loan, Owns, Val};
 
 /// Released memory: the field of the object that owned it, if known, and its
@@ -41,7 +41,10 @@ pub(super) struct ParamEffect {
     pub releases_via: BTreeSet<Part>,
     /// Element buffers of containers that were changed. Loops over them must
     /// not go on, even when nothing was released.
-    pub changes: Vec<TyId>,
+    pub changes: BTreeSet<Part>,
+    /// The same for containers that plain pointers stored in it lead to. They
+    /// may belong to any part of the argument's owner.
+    pub changes_via: BTreeSet<TyId>,
     /// The pointer may be kept somewhere the analysis cannot follow.
     pub escapes: bool,
     /// Stored as an element of a plain slice or buffer. As with a direct
@@ -131,7 +134,8 @@ impl Summary {
             mine.splits.extend(&theirs.splits);
             mine.ends |= theirs.ends;
             mine.releases_via.extend(&theirs.releases_via);
-            add_types(&mut mine.changes, &theirs.changes);
+            mine.changes.extend(&theirs.changes);
+            mine.changes_via.extend(&theirs.changes_via);
         }
         self.result = join_results(&self.result, &other.result);
         if let Some(exit) = &other.exit {
