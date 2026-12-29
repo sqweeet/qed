@@ -1,0 +1,406 @@
+// Writes DEFLATE data (RFC 1951): LZ77 with hash chains and lazy matching,
+// then the cheapest of a stored, a fixed and a dynamic block.
+import huffman { Encoder, new_encoder, code_lengths };
+import inflate { LENGTH_BASE, LENGTH_EXTRA, DISTANCE_BASE, DISTANCE_EXTRA, LENGTH_ORDER, END_OF_BLOCK, inflate };
+
+const WINDOW = 32768;
+const MIN_MATCH = 3;
+const MAX_MATCH = 258;
+const HASH_BITS = 15;
+const BLOCK_TOKENS = 32768;
+const MAX_STORED = 65535;
+
+struct Effort {
+    chain: int;          // candidates to look at
+    good: int;           // a match of this length is taken at once
+}
+
+fn effort(level: int) -> Effort {
+    return match level {
+        1 => Effort { chain: 4, good: 16 },
+        2..=5 => Effort { chain: 32, good: 64 },
+        6..=8 => Effort { chain: 128, good: 128 },
+        _ => Effort { chain: 1024, good: MAX_MATCH },
+    };
+}
+
+struct Writer {
+    out: u8[];
+    len: int;
+    bits: int;
+    count: int;
+}
+
+impl Writer {
+    fn reserve(self, extra: int) {
+        if self.out.len - self.len >= extra { return; }
+        let bigger = make u8[(self.len + extra) * 2];
+        for i in 0..self.len { bigger[i] = self.out[i]; }
+        self.out = bigger;
+    }
+
+    // At most 32 bits.
+    fn put(self, value: int, width: int) {
+        self.bits |= value << self.count;
+        self.count += width;
+        if self.count >= 32 {
+            if self.len + 4 > self.out.len { self.reserve(4); }
+            let out = self.out;
+            let n = self.len;
+            out[n] = self.bits as u8;
+            out[n + 1] = (self.bits >> 8) as u8;
+            out[n + 2] = (self.bits >> 16) as u8;
+            out[n + 3] = (self.bits >> 24) as u8;
+            self.len = n + 4;
+            self.bits = (self.bits >> 32) & 0xFFFFFFFF;
+            self.count -= 32;
+        }
+    }
+
+    // Fill the current byte with zeros.
+    fn align(self) {
+        self.reserve(8);
+        while self.count > 0 {
+            self.out[self.len] = self.bits as u8;
+            self.len += 1;
+            self.bits >>= 8;
+            self.count -= 8;
+        }
+        self.bits = 0;
+        self.count = 0;
+    }
+}
+
+struct Lz {
+    heads: int[];        // hash -> latest position + 1
+    links: int[];        // position in the window -> previous position + 1
+    tokens: int[];       // a byte, or distance << 9 | length
+    len: int;
+    length_codes: int[]; // length -> code - 257
+}
+
+struct Match { length: int; distance: int; }
+
+fn hash(data: u8[], at: int) -> int
+    requires at >= 0 && at + 2 < data.len
+    ensures result >= 0 && result < 32768
+{
+    let word = data[at] as int | (data[at + 1] as int << 8) | (data[at + 2] as int << 16);
+    return ((word * 2654435761) >> 17) & 32767;
+}
+
+fn common(data: u8[], a: int, b: int, limit: int) -> int
+    requires 0 <= a && a < b && limit >= 0 && b + limit <= data.len
+    ensures result >= 0 && result <= limit
+{
+    let n = 0;
+    while n < limit && data[a + n] == data[b + n]
+        invariant n >= 0 && n <= limit
+    { n += 1; }
+    return n;
+}
+
+impl Lz {
+    fn insert(self, data: u8[], at: int) {
+        if at + 2 >= data.len { return; }
+        let h = hash(data, at);
+        self.links[at & (WINDOW - 1)] = self.heads[h];
+        self.heads[h] = at + 1;
+    }
+
+    // The longest earlier copy of the bytes at `at`, longer than `best`.
+    fn find(self, data: u8[], at: int, best: int, e: Effort) -> Match {
+        let found = Match { length: best, distance: 0 };
+        let limit = if data.len - at < MAX_MATCH { data.len - at } else { MAX_MATCH };
+        if limit < MIN_MATCH || best >= limit { return found; }
+        let candidate = self.heads[hash(data, at)] - 1;
+        let steps = e.chain;
+        while candidate >= 0 && at - candidate <= WINDOW && steps > 0 {
+            // Most candidates fail on the byte that would make them better.
+            if candidate < at && data[candidate + found.length] == data[at + found.length] {
+                let n = common(data, candidate, at, limit);
+                if n > found.length {
+                    found.length = n;
+                    found.distance = at - candidate;
+                    if n >= e.good || n == limit { break; }
+                }
+            }
+            let next = self.links[candidate & (WINDOW - 1)] - 1;
+            if next >= candidate { break; }    // the slot was used again
+            candidate = next;
+            steps -= 1;
+        }
+        return found;
+    }
+
+    fn push(self, token: int) {
+        self.tokens[self.len] = token;
+        self.len += 1;
+    }
+}
+
+fn distance_code(distance: int) -> int {
+    let low = 0;
+    let high = 29;
+    while low < high {
+        let middle = (low + high + 1) / 2;
+        if DISTANCE_BASE[middle] <= distance { low = middle; } else { high = middle - 1; }
+    }
+    return low;
+}
+
+fn new_lz() -> *Lz {
+    let length_codes = make int[MAX_MATCH + 1];
+    for code, base in LENGTH_BASE {
+        for length in base..=MAX_MATCH { length_codes[length] = code; }
+    }
+    return new Lz {
+        heads: make int[1 << HASH_BITS], links: make int[WINDOW],
+        tokens: make int[BLOCK_TOKENS + MAX_MATCH], len: 0, length_codes: length_codes,
+    };
+}
+
+fn cost(counts: int[], lengths: int[], extra: int[], first: int) -> int {
+    let bits = 0;
+    for symbol, count in counts {
+        bits += count * lengths[symbol];
+        if symbol >= first && symbol - first < extra.len { bits += count * extra[symbol - first]; }
+    }
+    return bits;
+}
+
+// The code lengths of a dynamic block, packed with run lengths:
+// symbol | extra value << 5.
+fn pack_lengths(lengths: int[]) -> *Vec<int> {
+    let packed: *Vec<int> = new_vec();
+    let i = 0;
+    while i < lengths.len {
+        let value = lengths[i];
+        let run = 1;
+        while i + run < lengths.len && lengths[i + run] == value { run += 1; }
+        i += run;
+        if value == 0 {
+            while run >= 11 {
+                let n = if run > 138 { 138 } else { run };
+                packed.push(18 | ((n - 11) << 5));
+                run -= n;
+            }
+            if run >= 3 {
+                packed.push(17 | ((run - 3) << 5));
+                run = 0;
+            }
+        } else {
+            packed.push(value);
+            run -= 1;
+            while run >= 3 {
+                let n = if run > 6 { 6 } else { run };
+                packed.push(16 | ((n - 3) << 5));
+                run -= n;
+            }
+        }
+        for k in 0..run { packed.push(value); }
+    }
+    return packed;
+}
+
+fn trimmed(lengths: int[], least: int) -> int {
+    let n = lengths.len;
+    while n > least && lengths[n - 1] == 0 { n -= 1; }
+    return n;
+}
+
+fn fixed_lengths() -> int[] {
+    let lengths = make int[288];
+    for i in 0..288 {
+        lengths[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 };
+    }
+    return lengths;
+}
+
+fn write_tokens(w: *Writer, lz: *Lz, literals: *Encoder, distances: *Encoder) {
+    for i in 0..lz.len {
+        let token = lz.tokens[i];
+        if token < 256 {
+            w.put(literals.codes[token], literals.lengths[token]);
+            continue;
+        }
+        let length = token & 511;
+        let distance = token >> 9;
+        let code = lz.length_codes[length];
+        w.put(literals.codes[257 + code], literals.lengths[257 + code]);
+        w.put(length - LENGTH_BASE[code], LENGTH_EXTRA[code]);
+        let d = distance_code(distance);
+        w.put(distances.codes[d], distances.lengths[d]);
+        w.put(distance - DISTANCE_BASE[d], DISTANCE_EXTRA[d]);
+    }
+    w.put(literals.codes[END_OF_BLOCK], literals.lengths[END_OF_BLOCK]);
+}
+
+fn write_stored(w: *Writer, data: u8[], start: int, end: int, last: bool) {
+    let at = start;
+    loop {
+        let n = if end - at > MAX_STORED { MAX_STORED } else { end - at };
+        w.put(if last && at + n == end { 1 } else { 0 }, 3);
+        w.align();
+        w.put(n, 16);
+        w.put(n ^ 0xFFFF, 16);
+        w.reserve(n);
+        for i in 0..n { w.out[w.len + i] = data[at + i]; }
+        w.len += n;
+        at += n;
+        if at >= end { break; }
+    }
+}
+
+// Write the tokens, which stand for data[start..end].
+fn write_block(w: *Writer, lz: *Lz, data: u8[], start: int, end: int, last: bool) {
+    let literal_counts = make int[286];
+    let distance_counts = make int[30];
+    literal_counts[END_OF_BLOCK] = 1;
+    for i in 0..lz.len {
+        let token = lz.tokens[i];
+        if token < 256 {
+            literal_counts[token] += 1;
+        } else {
+            literal_counts[257 + lz.length_codes[token & 511]] += 1;
+            distance_counts[distance_code(token >> 9)] += 1;
+        }
+    }
+    let literal_lengths = code_lengths(literal_counts, 15);
+    let distance_lengths = code_lengths(distance_counts, 15);
+    let n_literals = trimmed(literal_lengths, 257);
+    let n_distances = trimmed(distance_lengths, 1);
+    let all = make int[n_literals + n_distances];
+    for i in 0..n_literals { all[i] = literal_lengths[i]; }
+    for i in 0..n_distances { all[n_literals + i] = distance_lengths[i]; }
+    let packed = pack_lengths(all);
+    let short_counts = make int[19];
+    for p in packed { short_counts[p & 31] += 1; }
+    let short_lengths = code_lengths(short_counts, 7);
+    let n_short = 19;
+    while n_short > 4 && short_lengths[LENGTH_ORDER[n_short - 1]] == 0 { n_short -= 1; }
+
+    let five = make int[30];
+    for i in 0..30 { five[i] = 5; }
+    let fixed = fixed_lengths();
+    let fixed_cost = 3 + cost(literal_counts, fixed, LENGTH_EXTRA, 257) + cost(distance_counts, five, DISTANCE_EXTRA, 0);
+    let dynamic_cost = 3 + 14 + 3 * n_short + cost(short_counts, short_lengths, [2, 3, 7], 16)
+        + cost(literal_counts, literal_lengths, LENGTH_EXTRA, 257)
+        + cost(distance_counts, distance_lengths, DISTANCE_EXTRA, 0);
+    let stored_cost = (end - start) * 8 + ((end - start) / MAX_STORED + 1) * 40;
+
+    if stored_cost < fixed_cost && stored_cost < dynamic_cost {
+        write_stored(w, data, start, end, last);
+        return;
+    }
+    w.put(if last { 1 } else { 0 }, 1);
+    if fixed_cost <= dynamic_cost {
+        w.put(1, 2);
+        write_tokens(w, lz, new_encoder(fixed), new_encoder(five));
+        return;
+    }
+    w.put(2, 2);
+    w.put(n_literals - 257, 5);
+    w.put(n_distances - 1, 5);
+    w.put(n_short - 4, 4);
+    for i in 0..n_short { w.put(short_lengths[LENGTH_ORDER[i]], 3); }
+    let short = new_encoder(short_lengths);
+    for p in packed {
+        let symbol = p & 31;
+        w.put(short.codes[symbol], short.lengths[symbol]);
+        match symbol {
+            16 => w.put(p >> 5, 2),
+            17 => w.put(p >> 5, 3),
+            18 => w.put(p >> 5, 7),
+            _ => {}
+        }
+    }
+    write_tokens(w, lz, new_encoder(literal_lengths), new_encoder(distance_lengths));
+}
+
+fn deflate(data: u8[], level: int = 6) -> u8[] {
+    let w = new Writer { out: make u8[data.len / 2 + 64], len: 0, bits: 0, count: 0 };
+    let lz = new_lz();
+    let e = effort(level);
+    let start = 0;       // of the block
+    let at = 0;
+    let held = Match { length: 0, distance: 0 };    // found one byte earlier
+    while at < data.len {
+        let m = lz.find(data, at, if held.length >= MIN_MATCH { held.length } else { MIN_MATCH - 1 }, e);
+        lz.insert(data, at);
+        if held.length >= MIN_MATCH && m.distance == 0 {
+            // Nothing better starts here, so the held match stands.
+            lz.push((held.distance << 9) | held.length);
+            let end = at - 1 + held.length;
+            for i in at + 1..end { lz.insert(data, i); }
+            at = end;
+            held = Match { length: 0, distance: 0 };
+        } else {
+            if held.length >= MIN_MATCH { lz.push(data[at - 1] as int); }
+            if m.distance == 0 {
+                lz.push(data[at] as int);
+                held = Match { length: 0, distance: 0 };
+            } else if m.length >= e.good {
+                lz.push((m.distance << 9) | m.length);
+                for i in at + 1..at + m.length { lz.insert(data, i); }
+                at += m.length - 1;
+                held = Match { length: 0, distance: 0 };
+            } else {
+                held = m;
+            }
+            at += 1;
+        }
+        if lz.len >= BLOCK_TOKENS - 2 && held.length == 0 {
+            write_block(w, lz, data, start, at, at == data.len);
+            lz.len = 0;
+            if at == data.len { w.align(); return w.out[..w.len]; }
+            start = at;
+        }
+    }
+    if held.length >= MIN_MATCH { lz.push((held.distance << 9) | held.length); }
+    write_block(w, lz, data, start, data.len, true);
+    w.align();
+    return w.out[..w.len];
+}
+
+fn survives(data: u8[]) -> bool {
+    for level in [1, 6, 9] {
+        match inflate(deflate(data, level)) {
+            Ok(back) => { if back != data { return false; } }
+            Err(e) => { return false; }
+        }
+    }
+    return true;
+}
+
+test "round trips" {
+    assert(survives(make u8[0]), "nothing");
+    assert(survives("a".bytes()), "one byte");
+    assert(survives("abcabcabcabcabcabcabcabcabc".bytes()), "repeats");
+    assert(survives(make u8[300000]), "zeros");
+    let seed = 1;
+    for kind in 0..4 {
+        let data = make u8[150000];
+        for i in 0..data.len {
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF;
+            data[i] = match kind {
+                0 => (seed >> 16) as u8,                 // noise
+                1 => ('a' + (seed >> 16) % 4) as u8,     // few letters
+                2 => (i / 1000) as u8,                   // long runs
+                _ => if i > 40000 { data[i - 32768] } else { (seed >> 16) as u8 },
+            };
+        }
+        assert(survives(data), "generated data");
+    }
+}
+
+test "sizes" {
+    assert(deflate(make u8[1000000]).len < 1500, "zeros shrink");
+    let noise = make u8[100000];
+    let seed = 5;
+    for i in 0..noise.len {
+        seed = (seed * 6364136223846793005 + 1442695040888963407);
+        noise[i] = ((seed >> 40) & 255) as u8;
+    }
+    assert(deflate(noise).len < 100100, "noise is stored");
+}

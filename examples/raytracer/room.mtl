@@ -1,0 +1,16 @@
+newmtl white
+Kd 0.73 0.73 0.73
+newmtl red
+Kd 0.65 0.05 0.05
+newmtl green
+Kd 0.12 0.45 0.15
+newmtl lamp
+Kd 0 0 0
+Ke 15 13 10
+newmtl mirror
+Kd 0.9 0.9 0.92
+illum 3
+newmtl glass
+Kd 0.98 0.98 0.98
+Ni 1.5
+illum 4

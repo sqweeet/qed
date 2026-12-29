@@ -4,7 +4,7 @@
 //! operands. A copy of `list` would only borrow from it, and could not be given
 //! to an `own` parameter. No copy is needed if these statements leave it alone.
 use crate::sema::ir::*;
-use crate::sema::visit::{expr_mut, exprs_mut};
+use crate::sema::visit::{expr_mut, exprs_mut, stores_into};
 use crate::syntax::ast::Type;
 
 use super::FnChecker;
@@ -17,25 +17,8 @@ impl FnChecker<'_> {
             return false;
         }
         let is_struct = e.ty.is_value_struct();
-        !later.iter_mut().any(|stmts| stores(stmts, slot) || is_struct && changes_struct(stmts, slot))
+        !later.iter_mut().any(|stmts| stores_into(stmts, slot) || is_struct && changes_struct(stmts, slot))
     }
-}
-
-/// Does some statement give the variable a new value?
-fn stores(stmts: &[TStmt], slot: usize) -> bool {
-    let store = |stmt: &TStmt| stores(std::slice::from_ref(stmt), slot);
-    stmts.iter().any(|stmt| match stmt {
-        TStmt::StoreLocal { slot: to, .. } => *to == slot,
-        TStmt::Block(body) | TStmt::Arena { body, .. } | TStmt::While { body, .. } => stores(body, slot),
-        TStmt::For { init, step, body, .. } => {
-            stores(body, slot) || init.iter().chain(step).any(|stmt| store(stmt))
-        }
-        TStmt::If { then_body, else_body, .. } => {
-            stores(then_body, slot) || else_body.as_deref().is_some_and(|body| stores(body, slot))
-        }
-        TStmt::Defer { stmt, .. } => store(stmt),
-        _ => false,
-    })
 }
 
 /// A struct by value also changes through its fields, and through its address
