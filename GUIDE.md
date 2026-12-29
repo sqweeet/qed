@@ -640,7 +640,7 @@ There is one case the compiler does not check. If you take single nodes out of a
 ### `Vec<T>` Bounds & Ownership
 
 - `m[key]` on a `Map` is `m.at(key)`: a missing key stops the program, so ask `m.contains(key)` or use `get` when it may be missing. `m[key] = value` inserts or replaces, `m[key] += 1` needs an existing key. `m[key].x = 5` changes a struct where it lies, and `m.take(key)` removes the entry and returns `Some(value)`, or `None`.
-- `v[i]` is `v.get(i)`, and `v[i] = x` is `v.set(i, x)`. An element that is a struct by value can be changed in place: `v[i].x = 5`, `v[i].move_by(2)`. `let p = v[i]` copies such a struct. This also works in containers of containers: `grid[y][x].on = true`. A write that would only reach a copy nobody sees, like `make_point().x = 5`, is `E0301`.
+- `v[i]` is `v.get(i)`, and `v[i] = x` is `v.set(i, x)`. The prover treats `v[i]` and `s[i]` (a byte of a text) like the index of a slice: an index that is always out of range is an error, and one that may be gets a runtime check (an error with `--strict`). A call that you write out, `v.get(i)`, has a `requires`, so it is an error if some input of the function breaks it. An element that is a struct by value can be changed in place: `v[i].x = 5`, `v[i].move_by(2)`. `let p = v[i]` copies such a struct. This also works in containers of containers: `grid[y][x].on = true`. A write that would only reach a copy nobody sees, like `make_point().x = 5`, is `E0301`.
 - `new_vec<T>()` establishes `len == 0`; `get`/`set` require `0 <= idx < self.len`; `pop` requires `self.len > 0`.
 - Verified effect summaries make `push` prove `len == old_len+1`, `pop` prove `len == old_len-1`, `clear` prove `len == 0`, and `set`/`get` preserve `len` across aliases (facts are invalidated by unknown calls, loop exits, and conflicting joins).
 - `get` borrows an element (mutating/clearing/moving the container while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, and `clear`/drop destroy exactly the live `0..len` range. `own data: *T` by itself only frees the backing buffer; growth moves elements without freeing them.
@@ -729,7 +729,7 @@ Even without writing contracts, the prover automatically checks:
 
 - **Hybrid mode (default):**
   - `Proven` → zero runtime overhead.
-  - `Disproven` (with concrete counterexample) → **compile error**.
+  - `Disproven` (with concrete counterexample) → **compile error**. The compiler runs the function on the values before it reports them, so the check really fails for them. A state that no input leads to is not a counterexample: a value that a loop, a call or a write through another pointer left unknown makes the obligation `Unknown`. If the function cannot be run here (it calls C code), it is an error only if the check fails for every value.
   - `Unknown` (e.g. nonlinear math, floats, unannotated loops) → emits a fast runtime check.
 - **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
 
@@ -1126,6 +1126,7 @@ Tests: 1 passed, 1 failed.
 - `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).
 - `--backend c|asm` — code generator. The default is `c`: `qedc` emits C and the system compiler optimizes it with `-O3`. `asm` is qedc's own assembly generator. It is always used for `--safe`, for another `--target` and for `qedc asm`. Both give the same results (see below).
 - `--no-opt` — no QED optimizer passes, and `-O0` with the C backend. The build is the fastest and the code maps directly to the source, which suits a debugger. Tail recursion is not turned into loops.
+- `--keep-checks` — also leaves the runtime checks of proven facts in the program. It costs speed and is only useful to test the prover: such a check must never fail.
 - `-g` — debug data with QED file names, lines and variable names for `lldb` or `gdb`. Best together with `--no-opt`. On macOS it also writes `<out>.dSYM`. Needs the C backend.
 - `--safe` — enable binary hardening: Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR constant encoding, rolling-XOR runtime string encryption (strings inside constant arrays stay readable), internal symbol hiding + linker strip, stack frame zeroing on return, and heap zeroing before `free`.
 - `--safe-seed <u64>` — deterministic PRNG seed for `--safe` builds (implies `--safe`).

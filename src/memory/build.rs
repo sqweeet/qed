@@ -157,6 +157,7 @@ pub(super) fn call(name: &str, args: Vec<TExpr>, ty: Type, span: Span) -> TExpr 
             callee_key: name.to_string(),
             args,
             ret_is_i32: false,
+            by_index: false,
             runtime_requires: Vec::new(),
         },
         ty,

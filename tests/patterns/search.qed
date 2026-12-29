@@ -1,0 +1,82 @@
+// Ordinary searches, without a hand-written invariant.
+fn binary_search(a: int[], key: int) -> int
+    ensures result >= -1 && result < a.len
+{
+    let lo = 0;
+    let hi = a.len;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if a[mid] == key { return mid; }
+        if a[mid] < key { lo = mid + 1; } else { hi = mid; }
+    }
+    return -1;
+}
+
+fn inclusive_search(a: int[], key: int) -> int {
+    let lo = 0;
+    let hi = a.len - 1;
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        if a[mid] == key { return mid; }
+        if a[mid] < key { lo = mid + 1; } else { hi = mid - 1; }
+    }
+    return -1;
+}
+
+fn lower_bound(a: int[], key: int) -> int
+    ensures result >= 0 && result <= a.len
+{
+    let lo = 0;
+    let hi = a.len;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if a[mid] < key { lo = mid + 1; } else { hi = mid; }
+    }
+    return lo;
+}
+
+fn index_of(a: int[], key: int) -> int
+    ensures result >= -1 && result < a.len
+{
+    let i = 0;
+    while i < a.len {
+        if a[i] == key { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+fn last_index_of(a: int[], key: int) -> int
+    ensures result >= -1 && result < a.len
+{
+    let i = a.len - 1;
+    while i >= 0 {
+        if a[i] == key { return i; }
+        i -= 1;
+    }
+    return -1;
+}
+
+fn index_of_max(a: int[]) -> int
+    requires a.len > 0
+    ensures result >= 0 && result < a.len
+{
+    let best = 0;
+    for i in 1..a.len {
+        if a[i] > a[best] { best = i; }
+    }
+    return best;
+}
+
+fn found_flag(a: int[], key: int) -> int
+    ensures result >= 0 && result <= a.len
+{
+    let i = 0;
+    let found = false;
+    while i < a.len && !found {
+        if a[i] == key { found = true; } else { i += 1; }
+    }
+    return i;
+}
+
+fn main() { }
