@@ -6,10 +6,16 @@ use crate::diagnostics::CompileError;
 use crate::syntax::ast::{Type, FN_VALUE};
 use crate::syntax::loader::Program;
 
+use super::checker::equal::SAME;
 use super::checker::show::SHOW;
 
-/// The functions that print structs and enums, see `checker/show.rs`.
-pub(crate) const SHOWN: &str = "<print>";
+/// The functions that print or compare structs and enums, see `checker/show.rs`.
+const WRITTEN: [(&str, &str); 2] = [(SHOW, "<print>"), (SAME, "<compare>")];
+
+/// Did the compiler write the function with this shown name?
+pub(crate) fn is_written(name: &str) -> bool {
+    WRITTEN.iter().any(|(_, shown)| name.ends_with(shown))
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Names {
@@ -41,8 +47,8 @@ impl Names {
         if let Some((line, _)) = symbol.strip_prefix(FN_VALUE).and_then(|rest| rest.split_once('_')) {
             return format!("fn at line {line}");
         }
-        if symbol.starts_with(SHOW) {
-            return SHOWN.to_string();
+        if let Some((_, shown)) = WRITTEN.iter().find(|(prefix, _)| symbol.starts_with(prefix)) {
+            return shown.to_string();
         }
         match symbol.strip_prefix("__impl_").and_then(|rest| rest.rsplit_once("__")) {
             Some((object, method)) => format!("{}.{method}", shown(object)),

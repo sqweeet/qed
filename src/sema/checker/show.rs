@@ -6,7 +6,7 @@
 use std::fmt::Write;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::sema::infer::{module_id, to_source, Show};
+use crate::sema::infer::{module_id, to_source, Written};
 use crate::sema::ir::*;
 use crate::sema::mono::mangle_type;
 use crate::syntax::ast::*;
@@ -40,7 +40,7 @@ impl FnChecker<'_> {
         let Some(sig) = self.sigs[module].get(&name) else {
             let body = self.show_body(&value.ty);
             let text = format!("fn {name}(value: int, depth: int) -> str {{ {body} }}");
-            self.generics.shows.borrow_mut().insert((module, name), Show { ty: source, text });
+            self.generics.written.borrow_mut().insert((module, name), Written { ty: source, typed: 1, text });
             return Ok(TExpr { kind: TExprKind::StrLit(String::new()), ty: Type::Str, span });
         };
         let expr = |kind| Expr { kind, span };
@@ -143,7 +143,7 @@ impl FnChecker<'_> {
     }
 
     /// The name in the source: `Vec` for `m1::Vec__int`.
-    fn source_name(&self, key: &str) -> String {
+    pub(super) fn source_name(&self, key: &str) -> String {
         let (module, symbol) = key.split_once("::").expect("a type with its module");
         let instance = module_id(module).and_then(|id| self.generics.instances.get(&(id, symbol.to_string())));
         instance.map_or(symbol, |(template, _)| template).to_string()
@@ -179,7 +179,7 @@ fn entries(map: &str, entry: &str) -> String {
 }
 
 /// The module of the struct or enum inside of the type.
-fn home(ty: &Type) -> Option<usize> {
+pub(super) fn home(ty: &Type) -> Option<usize> {
     match ty {
         Type::Pointer(inner) | Type::Slice(inner) => home(inner),
         Type::Struct(Some(module), _) => module_id(module),

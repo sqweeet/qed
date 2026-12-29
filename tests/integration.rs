@@ -5330,6 +5330,8 @@ mod codegen_stability;
 mod leaks;
 #[path = "integration/prelude.rs"]
 mod prelude;
+#[path = "integration/equality.rs"]
+mod equality;
 #[path = "integration/loops.rs"]
 mod loops;
 #[path = "integration/rows.rs"]

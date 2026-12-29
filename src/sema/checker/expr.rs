@@ -932,8 +932,14 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> Result<TExpr, CompileError> {
         let mut tlhs = self.check_expr(lhs)?;
-        let mut trhs = self.check_expr(rhs)?;
+        let compares = matches!(op, BinOp::Eq | BinOp::Neq) && self.compares_content(&tlhs.ty);
+        // `found == None` and `list == []`: the left side has the type.
+        let want = compares.then(|| tlhs.ty.clone());
+        let mut trhs = self.check_expr_expected(rhs, want.as_ref())?;
         self.fit_operands(&mut tlhs, &mut trhs)?;
+        if compares && tlhs.ty == trhs.ty {
+            return Ok(self.same(op, tlhs, trhs, span));
+        }
         if op == BinOp::Add && tlhs.ty == Type::Str && trhs.ty == Type::Str {
             return Ok(TExpr {
                 kind: TExprKind::StrBuild {
@@ -1007,11 +1013,6 @@ impl<'a> FnChecker<'a> {
                     || (tlhs.ty.is_pointer_like() && trhs.ty.is_pointer_like())
                     || (tlhs.ty == Type::Str && trhs.ty == Type::Null)
                     || (tlhs.ty == Type::Null && trhs.ty == Type::Str);
-                if ok && tlhs.ty.is_value_aggregate(self.struct_layouts) {
-                    let err = self.err("E0301", span, format!("cannot compare two values of type '{}'", tlhs.ty));
-                    let is_struct = matches!(tlhs.ty, Type::Struct(..));
-                    return Err(err.with_hint(if is_struct { "compare their fields" } else { "use `match`" }));
-                }
                 if !ok {
                     let err = self.err("E0301", span, format!("cannot compare '{}' and '{}'", tlhs.ty, trhs.ty));
                     return Err(match self.mismatch_hint(&tlhs.ty, &trhs.ty) {

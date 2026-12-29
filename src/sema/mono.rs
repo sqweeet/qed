@@ -56,15 +56,17 @@ impl Monomorphizer {
     /// Expands it further with what the checker found. False: nothing to do.
     pub fn expand_inferred(&mut self, program: &mut Program) -> Result<bool, CompileError> {
         let requests = self.generics.requests.take();
-        let shows = self.generics.shows.take();
-        if requests.is_empty() && shows.is_empty() {
+        let written = self.generics.written.take();
+        if requests.is_empty() && written.is_empty() {
             return Ok(false);
         }
-        for ((module, _), show) in shows {
+        for ((module, _), new) in written {
             let file = &self.mod_meta[module].0;
-            let tokens = Lexer::new(file, &show.text).tokenize()?;
-            let mut ast = Parser::new(file, &show.text, tokens).parse_module()?;
-            ast.functions[0].params[0].ty = show.ty;
+            let tokens = Lexer::new(file, &new.text).tokenize()?;
+            let mut ast = Parser::new(file, &new.text, tokens).parse_module()?;
+            for param in &mut ast.functions[0].params[..new.typed] {
+                param.ty = new.ty.clone();
+            }
             program.modules[module].ast.functions.append(&mut ast.functions);
         }
         self.inferred = requests.iter().map(|r| (r.place.clone(), r.args.clone())).collect();

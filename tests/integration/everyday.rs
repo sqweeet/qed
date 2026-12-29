@@ -95,8 +95,6 @@ fn index_loops_prove_their_bounds() {
 fn silent_mistakes_are_errors() {
     for (body, code, text) in [
         ("save(true);", "E0325", "may hold an error"),
-        ("let a = P { x: 1 }; println(a == a);", "E0301", "cannot compare two values of type 'P'"),
-        ("let a: Option<int> = Option.None; println(a == a);", "E0301", "'Option<int>'"),
         ("let m = mk(); m[1] = 2;", "E0301", "the keys of this map are 'str', found 'int'"),
         ("for i, j in 0..3 { }", "E0214", "only one loop variable"),
         ("let a = 1.5; a %= 2;", "E0301", "integer operands"),

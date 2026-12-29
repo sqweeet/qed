@@ -1,5 +1,6 @@
 mod expr;
 mod args;
+pub(crate) mod equal;
 mod foreign;
 mod generic;
 mod index;

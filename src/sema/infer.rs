@@ -20,10 +20,12 @@ pub(crate) struct Place {
     pub start: usize,
 }
 
-/// A function that prints values of a type, see `checker/show.rs`.
-pub(crate) struct Show {
+/// A function that the compiler writes for a type, see `checker/show.rs` and
+/// `checker/equal.rs`.
+pub(crate) struct Written {
     pub ty: Type,
-    /// Its source. The type of the first parameter is `ty` instead.
+    /// So many of the first parameters have the type `ty` instead.
+    pub typed: usize,
     pub text: String,
 }
 
@@ -44,7 +46,7 @@ pub(crate) struct Generics {
     pub instances: HashMap<(usize, String), (String, Vec<Type>)>,
     pub requests: RefCell<Vec<Request>>,
     /// By the module and the name of the function.
-    pub shows: RefCell<BTreeMap<(usize, String), Show>>,
+    pub written: RefCell<BTreeMap<(usize, String), Written>>,
     /// `std.str`, if it is one of the modules.
     pub text: Option<usize>,
     pub wants_text: Cell<bool>,
