@@ -126,6 +126,7 @@ impl FnChecker<'_> {
             callee_key: sig.key.clone(),
             args,
             ret_is_i32: false,
+            by_index: true,
             runtime_requires: Vec::new(),
         };
         Ok(TExpr { kind, ty: sig.return_type.clone(), span })

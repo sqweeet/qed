@@ -98,3 +98,25 @@ fn main() {
 }
 "#, "1 -0 inf -inf 0.1 5e-324 1.7976931348623157e+308 3 -9223372036854775808 9223372036854775807 -1 true false\n", true);
 }
+
+/// Slices inside tuples, seen through raw pointers and through another tuple.
+#[test]
+fn slices_in_tuples_are_seen_through_casts() {
+    check("alias_tuples", r#"
+struct Raw { a: float[], n: int }
+fn mk(n: int) -> (int[], str) { let a = make int[n]; for i in 0..n { a[i] = i; } return (a, f"n{n}"); }
+fn main() {
+    let ts = make (int, float)[6]; let raw = ts.ptr as *int; let t = 0;
+    for i in 0..6 { ts[i] = (i, 1.0); raw[i * 2 + 1] = 4611686018427387904; raw[i * 2] += 1; let (a, b) = ts[i]; t += a + b as int; }
+    let (xs, name) = mk(9); xs[3] = 40; let bits = xs.ptr as *float; bits[0] = 2.0; t += xs[0] >> 60; t += xs[3] + name.len;
+    let v: *Vec<(str, int[])> = new_vec(); for i in 0..5 { let r = make int[i + 1]; r[i] = i; v.push((f"r{i}", r)); }
+    for (s, r) in v { r[0] += s.len; t = t * 3 + r[0] + r[r.len - 1]; }
+    println(t);
+}
+"#, "19659\n", true);
+    check("alias_tuple_view", r#"
+struct A { t: (int[], int) } struct B { t: (float[], int) }
+fn cast<T>(p: ptr) -> *T { return p as *T; }
+fn main() { let xs = make int[4]; let a = new A { t: (xs, 0) }; let b = cast<B>(a); let s = 0; for i in 0..4 { a.t.0[i] = 0; b.t.0[i] = 2.0; s += a.t.0[i] >> 60; } println(s); }
+"#, "16\n", false);
+}

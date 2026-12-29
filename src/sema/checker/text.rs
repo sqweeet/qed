@@ -1,6 +1,6 @@
 //! Methods of `str`: the functions of `std.str` that take the text first.
 use crate::diagnostics::{CompileError, Span};
-use crate::sema::ir::TExpr;
+use crate::sema::ir::{TExpr, TExprKind};
 use crate::sema::FuncSig;
 use crate::syntax::ast::Expr;
 use crate::syntax::loader::Library;
@@ -34,7 +34,11 @@ impl<'a> FnChecker<'a> {
 
     /// `text[index]`: one byte.
     pub(super) fn check_text_index(&self, text: TExpr, index: TExpr, span: Span) -> Result<TExpr, CompileError> {
-        Ok(call(self.text_function("at", span)?, vec![text, index], span))
+        let mut byte = call(self.text_function("at", span)?, vec![text, index], span);
+        if let TExprKind::Call { by_index, .. } = &mut byte.kind {
+            *by_index = true;
+        }
+        Ok(byte)
     }
 
     fn text_function(&self, name: &str, span: Span) -> Result<&'a FuncSig, CompileError> {

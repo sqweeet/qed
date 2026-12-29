@@ -7,7 +7,7 @@ use crate::diagnostics::Span;
 
 use super::part::Within;
 use super::spot::Spot;
-use super::types::TyId;
+use super::types::{add_types, TyId};
 
 /// Something that owns memory: a local slot, or the object behind a borrowed
 /// parameter (which belongs to the caller and outlives the call).
@@ -198,6 +198,9 @@ pub(super) struct Val {
     pub loans: Vec<Loan>,
     /// Borrows stored inside an owned value.
     pub held: Vec<Held>,
+    /// The payloads of an enum value, by type, that `loans` and `held` came
+    /// with. Other payloads have none of them. `None` if that is not known.
+    pub carriers: Option<Vec<TyId>>,
     /// Every pointer in the plain fields of the object is null or in `held`,
     /// see `known.rs`. A parameter's object is judged by the caller.
     pub known: bool,
@@ -222,6 +225,7 @@ impl Val {
             buffer: false,
             loans: Vec::new(),
             held: Vec::new(),
+            carriers: None,
             known: true,
             gone: None,
             dead: None,
@@ -287,7 +291,10 @@ impl Val {
         }
     }
 
+    /// A later store may go through any payload, so `carriers` is not known
+    /// after it. Code that only copies entries sets it again.
     pub fn hold(&mut self, entry: Held) {
+        self.carriers = None;
         let same = |h: &Held| {
             h.offset == entry.offset
                 && h.ty == entry.ty
@@ -305,6 +312,24 @@ impl Val {
     pub fn hold_behind(&mut self, part: &Val) {
         for entry in part.held.iter().filter(|h| !h.is_own()) {
             self.hold(Held { offset: Some(BEYOND), ..entry.clone() });
+        }
+    }
+
+    /// True if the borrows of this enum value are not those of the payload.
+    pub fn is_other_payload(&self, payload: TyId) -> bool {
+        self.carriers.as_ref().is_some_and(|carriers| !carriers.contains(&payload))
+    }
+
+    fn join_carriers(&self, other: &Val) -> Option<Vec<TyId>> {
+        let borrows = |v: &Val| !v.loans.is_empty() || !v.held.is_empty() || v.dead.is_some();
+        match (borrows(self), borrows(other)) {
+            (_, false) => self.carriers.clone(),
+            (false, true) => other.carriers.clone(),
+            (true, true) => {
+                let mut out = self.carriers.clone()?;
+                add_types(&mut out, other.carriers.as_ref()?);
+                Some(out)
+            }
         }
     }
 
@@ -327,6 +352,7 @@ impl Val {
             buffer: self.buffer || other.buffer,
             loans: self.loans.clone(),
             held: self.held.clone(),
+            carriers: None,
             known: self.known && other.known,
             gone: match (self.gone, other.gone) {
                 (Some(a), Some(b)) => Some(Gone { always: a.always && b.always, ..a }),
@@ -343,6 +369,7 @@ impl Val {
         for entry in &other.held {
             out.hold(entry.clone());
         }
+        out.carriers = self.join_carriers(other);
         out
     }
 }
