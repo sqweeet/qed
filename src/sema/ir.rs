@@ -14,6 +14,8 @@ pub struct StructLayout {
     /// buffer does not free what its elements own.
     pub buffers: Vec<usize>,
     pub size_bytes: usize,
+    /// The alignment of an `extern struct`, whose fields lie in memory as in C.
+    pub c_align: Option<usize>,
     /// For the canonical `std/vec.qed` container: `(data_offset, len_offset, elem_type)`.
     /// Its buffer fields own `len` live elements that must be destroyed explicitly.
     pub live_elems: Option<(usize, usize, Type)>,
@@ -115,6 +117,20 @@ impl Type {
 
     pub fn is_value_aggregate(&self, layouts: &HashMap<String, StructLayout>) -> bool {
         self.is_value_struct() || self.is_data_enum_with(layouts)
+    }
+
+    /// The layout of a struct type or of what a pointer to a struct points to.
+    pub fn struct_layout<'a>(&self, layouts: &'a HashMap<String, StructLayout>) -> Option<&'a StructLayout> {
+        match self {
+            Type::Pointer(inner) if matches!(**inner, Type::Struct(..)) => inner.struct_layout(layouts),
+            Type::Struct(Some(m), name) => layouts.get(&format!("{m}::{name}")),
+            _ => None,
+        }
+    }
+
+    /// The bytes a value struct takes on the stack: whole words.
+    pub fn slot_bytes_with(&self, layouts: &HashMap<String, StructLayout>) -> usize {
+        self.size_bytes_with(layouts).next_multiple_of(8)
     }
 
     pub fn size_bytes_with(&self, layouts: &HashMap<String, StructLayout>) -> usize {

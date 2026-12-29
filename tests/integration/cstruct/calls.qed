@@ -1,0 +1,14 @@
+import shapes { V, flip, twice };
+import shapes as s;
+extern struct Pair<T> { a: T; b: u8; c: T; }
+extern fn pf(p: Pair<f32>) -> Pair<f32>;
+extern "ap" fn af(f: fn(V) -> V) -> int;
+fn half(v: V) -> V { return V { x: v.x / 2, y: v.y / 4 }; }
+fn main() {
+    let f = flip;
+    println(f(V { x: 1, y: 2 }), twice(flip, V { x: 5, y: 6 }), twice(half, V { x: 5, y: 6 }));
+    println(pf(Pair { a: 1.5, b: 255, c: 2.5 }), s.flip(V { x: 3, y: 4 }).x);
+    println(af(flip), af(half));
+    let g = fn(v: V) -> V { return V { x: v.y + 3.5, y: 0 }; };
+    println(twice(g, V { x: 1, y: 1 }));
+}

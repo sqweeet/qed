@@ -5400,3 +5400,5 @@ mod terminal_images;
 mod backend_audit;
 #[path = "integration/narrow.rs"]
 mod narrow;
+#[path = "integration/cstruct.rs"]
+mod cstruct;

@@ -1,5 +1,5 @@
 //! Signatures of `extern fn` and the conversions their arguments need.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::{ExternFnDecl, Narrow, Type};
@@ -24,6 +24,7 @@ pub(super) fn extern_sig(
     ext: &ExternFnDecl,
     struct_exists: &HashMap<(usize, String), Span>,
     enums: &HashMap<(usize, String), EnumDef>,
+    c_structs: &HashSet<String>,
 ) -> Result<FuncSig, CompileError> {
     let err = |code, span, msg: String| CompileError::with_span(code, &module.display_name, &module.source, span, msg);
     let validate = |ty: &Type, span: Span| {
@@ -32,7 +33,10 @@ pub(super) fn extern_sig(
                 return Err(err("E0301", span, format!("extern fn cannot pass or return data enum '{name}' by value")));
             }
         }
-        validate_value_type(module, ty, span, true)
+        match ty {
+            Type::Struct(Some(m), name) if c_structs.contains(&format!("{m}::{name}")) => Ok(()),
+            _ => validate_value_type(module, ty, span, true),
+        }
     };
     let symbol = ext.link_name.as_deref().unwrap_or(&ext.name);
     if let Some(&(_, named)) = C_VARIADICS.iter().find(|(name, _)| *name == symbol) {

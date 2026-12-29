@@ -76,6 +76,7 @@ pub(crate) fn collect_consts(
                 canonical_key: canonical_struct_key(module.id, VARIABLES),
                 display_name: VARIABLES.to_string(),
                 size_bytes: fields.len() * 8,
+                c_align: None,
                 fields,
                 owned_fields: Vec::new(),
                 buffers: Vec::new(),

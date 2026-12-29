@@ -386,7 +386,7 @@ let d = a.add(b).len_sq(); // method chaining works directly
 - A method without `self` belongs to the type itself: `fn origin() -> *Vec2 { ... }` is called as `Vec2.origin()`. Enums can have them too, `Color.parse("red")`; generic types cannot be called this way. A method may have the name `new`: `Queue.new()`.
 - Use `own self` if a method consumes/takes ownership of the receiver. Such a method needs a struct created with `new`; a struct stored by value has no owner to give away (`E0406`).
 - A method called on a struct stored by value gets its address. If the method returns or stores `self`, that is a borrow of the variable, object or buffer that holds the struct.
-- **Memory layout:** every ordinary struct field (`int`, `float`, `i32`, `f32`, `bool`, `u8`, `str`, `ptr`, `*T`, slices, enums) occupies an 8-byte slot; an inline value-struct field occupies its full recursively computed size (8-byte aligned). Heap `*Struct` layouts remain C-compatible; by-value aggregates are internal ABI only (`extern fn` rejects them). Value-struct calls use a hidden destination pointer and explicit frame copies — no heap allocation.
+- **Memory layout:** every ordinary struct field (`int`, `float`, `i32`, `f32`, `bool`, `u8`, `str`, `ptr`, `*T`, slices, enums) occupies an 8-byte slot; an inline value-struct field occupies its full recursively computed size (8-byte aligned). An `extern struct` has [the layout of C](#structs-with-the-layout-of-c) instead. Ordinary structs by value are internal ABI only (`extern fn` rejects them). Value-struct calls use a hidden destination pointer and explicit frame copies — no heap allocation.
 
 ### Enums
 
@@ -848,10 +848,33 @@ extern fn crypto_score(ctx: *CryptoCtx, n: i32) -> i32;
 extern "exit" fn c_exit(code: i32);
 ```
 
-- Every QED struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`) occupies an **8-byte slot** in declaration order (`int64_t`, `double`, pointers in C). Do not mirror QED slices (`T[]`) directly in C structs — pass `slice.ptr` and `slice.len` instead.
+- Every field of an ordinary QED struct (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`) occupies an **8-byte slot** in declaration order (`int64_t`, `double`, pointers in C). Do not mirror QED slices (`T[]`) directly in C structs — pass `slice.ptr` and `slice.len` instead. For a C struct with smaller fields use `extern struct`.
 - An `i32` parameter or result of an `extern fn` also takes and gives an `int`, without a cast: the low 32 bits are passed, a result is sign-extended. The other narrow types need matching values. As a function value, an `extern fn` with `i32` parameters has the type `fn(int) -> ...`. `bool` and `u8` results use the low byte of the C result.
 - The names of C math functions (`sqrt`, `round`, `exp`, ...) belong to the C library. The C backend lets the compiler replace such a call with its own code, so give your own functions other names.
 - Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. They are compiled with `-O2` and [cached](#native-files-and-the-object-cache). Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
+
+#### Structs with the Layout of C
+
+An `extern struct` is laid out as the C compiler does it: every field has its C size, alignment and padding. Use it for vertices, colors and the structs of a C library:
+
+```qed
+extern struct Vec2 { x: f32; y: f32; }                    // 8 bytes
+extern struct Color { r: u8; g: u8; b: u8; a: u8; }       // 4 bytes
+extern struct Vertex { at: Vec2; color: Color; }          // 12 bytes
+
+extern fn upload(data: *Vertex, bytes: int) -> void;      // void upload(const Vertex *data, int64_t bytes)
+extern fn mix(a: Color, b: Color, t: f32) -> Color;       // by value
+
+fn send(vertices: Vertex[]) {
+    upload(vertices.ptr, vertices.len * size_of<Vertex>());
+}
+```
+
+- Fields: `u8`, `i8`, `i16`, `u16`, `i32`, `u32`, `int` (`int64_t`), `f32`, `float` (`double`), `bool` (C `bool`, 1 byte), `str` (`const char *`), `ptr`, `*T` and other `extern struct`s. Write a C enum as `i32` and a C function pointer as `ptr` (only C can fill it: a QED function cannot be cast to `ptr`). `own` fields, slices, QED enums and ordinary structs are an error (`E0301`).
+- There are no inline arrays, bit fields, unions or packed structs. Replace `float m[4]` by four fields, or by a nested struct.
+- In QED it is a struct like any other: `new`, `Vec<Color>`, `Color[]`, generics (`extern struct Pair<T> { a: T; b: T; }`), printing and `==`. `Color[]` is one block of 4-byte elements.
+- An `extern fn` or a C callback takes and returns it by pointer or by value. By value needs the C backend, which is the default; `--safe` and `--backend asm` report `E0326`. Pass a pointer there.
+- `size_of<T>()` is the size of one element of a `T[]`, and C's `sizeof` for an `extern struct`. It is an `int` known at compile time. A `bool` outside of an `extern struct` takes 8 bytes.
 
 **Variadic C functions** end their parameter list with `...`:
 
@@ -1177,6 +1200,6 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
 | `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
-| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at |
+| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at; `E0326` an `extern struct` passed by value in an assembly backend |
 | `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |

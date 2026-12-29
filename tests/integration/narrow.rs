@@ -18,7 +18,7 @@ pub(crate) fn check_c(name: &str, source: &str, c: &str, expected: &str) {
 }
 
 /// Text from `narrow/`. Git may give it the line ends of the system.
-fn lines(text: &str) -> String {
+pub(crate) fn lines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 

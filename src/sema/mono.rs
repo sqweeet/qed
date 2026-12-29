@@ -289,6 +289,12 @@ impl Monomorphizer {
                         )?;
                     }
                 }
+                for ext in &mut m.ast.externs {
+                    let params = ext.params.iter_mut().map(|p| (&mut p.ty, p.span));
+                    for (ty, span) in params.chain([(&mut ext.return_type, ext.span)]) {
+                        self.rewrite_type(mid, ty, span, &mut new_structs, &mut new_impls)?;
+                    }
+                }
                 for f in &mut m.ast.functions {
                     self.rewrite_fn(mid, f, &mut new_structs, &mut new_impls, &mut new_fns)?;
                 }
@@ -603,6 +609,11 @@ impl Monomorphizer {
             concrete.methods.retain(|m| m.params.iter().all(|p| p.ty != Type::Void));
             new_impls.push((module, concrete));
         }
+    }
+
+    fn is_generic_fn(&self, module: usize, name: &str) -> bool {
+        let imported = self.imported_symbols_by_mod[module].get(name).copied();
+        [Some(module), imported].into_iter().flatten().any(|m| self.generics.functions.contains_key(&(m, name.to_string())))
     }
 
     fn instantiate_fn(
@@ -1041,7 +1052,12 @@ impl Monomorphizer {
                     self.rewrite_expr(cur_mod, a, new_structs, new_impls, new_fns)?;
                 }
                 self.take_inferred(cur_mod, span, type_args);
-                if !type_args.is_empty() {
+                if module.is_none() && name == "size_of" && !self.is_generic_fn(cur_mod, name) {
+                    // The checker answers it.
+                    for ty in type_args {
+                        self.rewrite_type(cur_mod, ty, span, new_structs, new_impls)?;
+                    }
+                } else if !type_args.is_empty() {
                     let (target_mod, mangled) = self.instantiate_fn(
                         cur_mod,
                         module,
