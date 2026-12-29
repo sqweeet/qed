@@ -5392,6 +5392,10 @@ mod prover_places;
 #[path = "integration/memory_audit.rs"]
 mod memory_audit;
 
+#[cfg(unix)]
+#[path = "integration/database.rs"]
+mod database;
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "integration/terminal_images.rs"]
 mod terminal_images;
