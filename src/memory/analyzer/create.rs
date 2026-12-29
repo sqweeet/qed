@@ -5,7 +5,7 @@ use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
 use super::super::types::ANY;
-use super::super::value::{Held, Loan, Owns, Reach, Root, Val};
+use super::super::value::{Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::super::walk::direct_local;
 use super::store::Holder;
 use super::take::Taker;
@@ -94,6 +94,8 @@ impl Analyzer<'_> {
                 continue;
             }
             let outside = |l: Loan| if l.root == Root::Holder { whole.part(offset, l.ty).outside(&l) } else { l };
+            // A part without an owner is behind the plain field that got it.
+            let offset = if part.is_owned() { offset } else { Some(BEYOND) };
             into.hold(Held { offset, loan: entry.loan.map(outside), ..entry.clone() });
         }
     }
@@ -128,6 +130,7 @@ impl Analyzer<'_> {
                 given.val.loans.iter().for_each(|l| val.add_loan(*l));
                 val.raw |= given.val.raw;
                 val.literal |= given.val.literal;
+                val.hold_behind(&given.val);
             } else {
                 if arena_slot.is_none() && given.val.loans.iter().any(|l| this.is_arena(l.root)) {
                     return Err(this.arena_store_error(source.span));

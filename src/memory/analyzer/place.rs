@@ -28,7 +28,12 @@ impl Analyzer<'_> {
         let val = if known.is_owned() {
             self.borrow_slot(slot)
         } else {
-            Val { gone: None, ..(*known).clone() }
+            let mut val = Val { gone: None, ..(*known).clone() };
+            if !val.held.is_empty() && self.ctx.types.is_aggregate(&expr.ty) {
+                // The way to borrows of objects that moved into this struct.
+                val.add_loan(Loan::new(Root::Slot(slot), Reach::Via, self.ctx.types.id(&expr.ty), None));
+            }
+            val
         };
         Ok(Res { expr: expr.clone(), val })
     }

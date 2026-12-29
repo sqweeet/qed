@@ -7,7 +7,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::Type;
 
 use super::super::types::{ANY, UNKNOWN};
-use super::super::value::{may_match, Held, Loan, Reach, Root, Val};
+use super::super::value::{may_match, Held, Loan, Reach, Root, Val, BEYOND};
 use super::place::field_in;
 use super::Analyzer;
 
@@ -64,12 +64,18 @@ impl Analyzer<'_> {
         value: &Val,
         span: Span,
     ) -> Result<(), CompileError> {
-        let mut entries: Vec<Held> = self.held(offset, ty, value);
-        // The value may have been moved here without an owner. What it borrowed
-        // from itself is unknown from now on.
-        entries.extend(value.held.iter().filter(|h| !h.is_own()).cloned());
-        for entry in entries {
+        for entry in self.held(offset, ty, value) {
             self.hold_entry(object, entry, span)?;
+        }
+        // The value may have been moved here without an owner. Its own borrows
+        // are behind this field then. What it borrowed from itself is unknown
+        // from now on.
+        for entry in value.held.iter().filter(|h| !h.is_own()) {
+            self.check_hold(object, entry, span)?;
+            for target in &object.loans {
+                let target = if target.reach.is_tied() { *target } else { Loan { reach: Reach::Beyond, ..*target } };
+                self.hold_at(&target, Held { offset: Some(BEYOND), ..entry.clone() });
+            }
         }
         Ok(())
     }
@@ -123,6 +129,15 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn hold_entry(&mut self, object: &Val, entry: Held, span: Span) -> Result<(), CompileError> {
+        self.check_hold(object, &entry, span)?;
+        for target in &object.loans {
+            self.hold_at(target, entry.clone());
+        }
+        Ok(())
+    }
+
+    /// The object must not outlive what it borrows.
+    fn check_hold(&mut self, object: &Val, entry: &Held, span: Span) -> Result<(), CompileError> {
         if let Some(loan) = entry.loan {
             if self.is_arena(loan.root) {
                 self.check_arena_store(object, &loan, span)?;
@@ -138,9 +153,6 @@ impl Analyzer<'_> {
                 return Err(self.outlives_error(&loan, span));
             }
         }
-        for target in &object.loans {
-            self.hold_at(target, entry.clone());
-        }
         Ok(())
     }
 
@@ -153,7 +165,9 @@ impl Analyzer<'_> {
                 self.summary.stores.push(store);
             }
         }
-        entry.offset = field_in(target, entry.offset);
+        if entry.offset != Some(BEYOND) {
+            entry.offset = field_in(target, entry.offset);
+        }
         if let Some(loan) = entry.loan.as_mut().filter(|l| l.root == target.root) {
             loan.root = Root::Holder;
         }

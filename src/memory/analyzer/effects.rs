@@ -291,8 +291,16 @@ impl Analyzer<'_> {
                 if !self.summary.stores.contains(&store) {
                     self.summary.stores.push(store);
                 }
+                return;
             }
-            return;
+            // `hold_at` has recorded a store through a plain pointer already.
+            // This may be a borrow of an object that has moved here.
+            let same = |l: &Loan| Loan { root: if l.root == Root::Holder { Root::Param(index) } else { l.root }, doubt: 0, ..*l };
+            let loan = entry.loan.as_ref().map(same);
+            let known = |(into, held): &(Loan, Held)| into.root == Root::Param(index) && held.loan == loan;
+            if self.summary.stores.iter().any(known) {
+                return;
+            }
         }
         if entry.loan.is_some_and(|l| l.ty == UNKNOWN) {
             return;

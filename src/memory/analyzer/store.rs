@@ -130,6 +130,7 @@ impl Analyzer<'_> {
         }
         into.raw |= val.val.raw;
         into.literal |= val.val.literal;
+        into.hold_behind(&val.val);
         Ok(())
     }
 

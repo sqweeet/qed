@@ -286,6 +286,14 @@ impl Val {
         }
     }
 
+    /// An object moved into a plain field of this value struct. Its borrows
+    /// are behind that field, and nobody follows what it borrowed from itself.
+    pub fn hold_behind(&mut self, part: &Val) {
+        for entry in part.held.iter().filter(|h| !h.is_own()) {
+            self.hold(Held { offset: Some(BEYOND), ..entry.clone() });
+        }
+    }
+
     pub fn join(&self, other: &Val) -> Val {
         let foreign = self.may_be_foreign() || other.may_be_foreign();
         let owns = match (self.owns, other.owns) {

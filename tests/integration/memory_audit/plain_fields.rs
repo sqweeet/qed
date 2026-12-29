@@ -228,6 +228,38 @@ fn fields_of_inner_structs_are_separate() {
 }
 
 #[test]
+fn an_object_moved_into_a_plain_field_keeps_its_borrows() {
+    bad(
+        "the_field_beside_it_is_set",
+        r#"fn main() { let a = mk(1); let x = mk(2); { let b = mk(3); b.tag = x.name; a.peer = b; } a.tag = "z"; x.name = "q"; println(a.peer.tag); }"#,
+        &["points to freed memory", "'x'"],
+    );
+    bad(
+        "in_a_struct_literal",
+        r#"fn main() { let x = mk(2); let b = mk(3); b.tag = x.name; let v = View { s: "", b: b }; x.name = "q"; println(v.b.tag); }"#,
+        &["points to freed memory", "'x'"],
+    );
+    bad(
+        "in_an_inner_struct",
+        r#"struct Hold { v: View; n: int; }
+         fn main() { let x = mk(2); let h = new Hold { v: View { s: "", b: null }, n: 1 }; { let b = mk(3); b.tag = x.name; h.v.b = b; } x.name = "q"; println(h.v.b.tag); }"#,
+        &["points to freed memory", "'x'"],
+    );
+    bad(
+        "moved_there_by_a_function",
+        r#"fn put(a: *Box, x: *Box) { let b = mk(3); b.tag = x.name; a.peer = b; }
+         fn main() { let a = mk(1); let x = mk(2); put(a, x); println(a.peer.tag); x.name = "q"; println(a.peer.tag); }"#,
+        &["points to freed memory", "'x'"],
+    );
+    bad(
+        "returned_in_a_struct",
+        r#"fn made(x: *Box) -> View { let b = mk(3); b.tag = x.name; return View { s: "", b: b }; }
+         fn main() { let x = mk(2); let v = made(x); x.name = "q"; println(v.b.tag); }"#,
+        &["points to freed memory", "'x'"],
+    );
+}
+
+#[test]
 fn nodes_may_be_taken_one_after_another() {
     let list = "struct N { v: int; own next: *N; prev: *N; }
          struct L { own head: *N; tail: *N; }
