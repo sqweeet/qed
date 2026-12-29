@@ -67,3 +67,83 @@ fn errors_name_the_function_by_its_line() {
         assert!(err.message.contains(text), "{body}: {err}");
     }
 }
+
+/// The caller keeps the place for the result, as in a direct call.
+#[test]
+fn functions_return_structs_and_enums() {
+    backend_audit::check_all("function_results", RESULTS, RESULTS_TEXT);
+    memory_audit::runs("function_results_memory", RESULTS, RESULTS_TEXT);
+}
+
+const RESULTS: &str = r##"struct P { x: int; y: float; z: int; }
+struct Row { own city: str; n: int; }
+struct Ops { build: fn(int) -> P; name: str; }
+enum Shape { Dot, Line(int), Text(str) }
+fn mk(i: int) -> P { return P { x: i, y: i as float / 2.0, z: -i }; }
+fn neg(i: int) -> P { return P { x: -i, y: 0.5, z: i }; }
+fn row(i: int) -> Row { return Row { city: f"c{i}", n: i }; }
+fn shape(i: int) -> Shape { if i == 0 { return Shape.Dot; } if i == 1 { return Shape.Line(5); } return Shape.Text(f"t{i}"); }
+fn find(i: int) -> Option<Row> { if i > 1 { return Some(row(i)); } return None; }
+fn pick(b: bool) -> fn(int) -> P { return if b { mk } else { neg }; }
+fn sum(a: P, b: P, k: int) -> int { return a.x * 100 + b.x * 10 + k; }
+fn mix(a: float, p: P, b: float, i: int) -> P { return P { x: p.x + i, y: a + b + p.y, z: p.z }; }
+fn map<T, U>(v: *Vec<T>, f: fn(T) -> U) -> *Vec<U> { let out: *Vec<U> = new_vec(); for x in v { out.push(f(x)); } return out; }
+fn main() {
+    let f = mk; println(f(3).x, f(4).y, f(5)); let p = f(6); p.x = 1; println(p, pick(false)(7), pick(true)(8).z);
+    let g = row; let r = g(1); r.city = r.city + "!"; println(r, g(2).city); g(3);
+    let o = Ops { build: neg, name: "neg" }; println(o.build(4), sum(o.build(1), f(2), f(3).z));
+    let m = mix; println(m(1.5, f(2), 2.5, 7), m(0.5, m(1.0, f(1), 1.0, 1), 0.25, 2));
+    let s = shape; for i in 0..3 { match s(i) { Shape.Dot => { println("dot"); } Shape.Line(n) => { println("line", n); } Shape.Text(t) => { println(t); } } }
+    let h = find; println(h(1).is_none(), h(5)); if let Some(x) = h(6) { x.city = x.city + "?"; println(x.city); }
+    let v: *Vec<int> = new_vec(); for i in 0..3 { v.push(i); }
+    println(map(v, row), map(v, mk).len, map(v, shape), map(map(v, row), fn(r: Row) -> str { return r.city + "."; }));
+    println(map(v, fn(i: int) -> P => P { x: i * i, y: 0.0, z: 0 })[2].x);
+    let k = 0; for i in 0..100000 { let q = pick(i % 2 == 0)(i); k += q.x; } println(k);
+}
+"##;
+const RESULTS_TEXT: &str = r##"3 2 P { x: 5, y: 2.5, z: -5 }
+P { x: 1, y: 3, z: -6 } P { x: -7, y: 0.5, z: 7 } -8
+Row { city: "c1!", n: 1 } c2
+P { x: -4, y: 0.5, z: 4 } -83
+P { x: 9, y: 5, z: -2 } P { x: 4, y: 3.25, z: -1 }
+dot
+line 5
+t2
+true Some(Row { city: "c5", n: 5 })
+c6?
+[Row { city: "c0", n: 0 }, Row { city: "c1", n: 1 }, Row { city: "c2", n: 2 }] 3 [Dot, Line(5), Text("t2")] ["c0.", "c1.", "c2."]
+4
+-50000
+"##;
+
+#[test]
+fn a_returned_copy_ends_with_its_original() {
+    let head = r#"struct Row { own city: str; n: int; }
+fn row(i: int) -> Row { return Row { city: f"c{i}", n: i }; }
+fn same(r: Row) -> Row { return r; }
+fn fresh(r: Row) -> Row { return row(r.n + 1); }
+"#;
+    let after = r#"let c = f(r); r.city = "x"; println(c.city);"#;
+    let source = format!("{head}fn main() {{ let f = same; let r = row(1); {after} }}");
+    memory_audit::rejected("function_result_ends", &source, "E0406", &["may release this part of 'r'"]);
+    let source = format!("{head}fn main() {{ let f = fresh; let r = row(1); {after} }}");
+    memory_audit::runs("function_result_stays", &source, "c2\n");
+    // Either function may be meant, so the result may belong to `r`.
+    let source = format!("{head}fn main() {{ let f = fresh; let g = same; let r = row(1); let c = f(r); c.city = \"k\"; g(r); }}");
+    memory_audit::rejected("function_result_mixed", &source, "E0406", &["is only a copy"]);
+}
+
+/// The struct in the type `fn(int) -> P` lost its module there.
+#[test]
+fn functions_with_structs_are_elements() {
+    backend_audit::check_all("function_elements", r#"
+struct P { x: int; }
+fn mk(i: int) -> P { return P { x: i }; }
+fn get(p: P) -> int { return p.x; }
+fn main() {
+    let v: *Vec<fn(int) -> P> = new_vec(); v.push(mk); v.push(fn(i: int) -> P => P { x: i * 2 });
+    let m: *Map<str, fn(P) -> int> = new_map(); m["get"] = get;
+    for f in v { print(f(5).x, m["get"](f(3)), ""); }
+    println(v[1](4).x);
+}"#, "5 3 10 6 8\n");
+}

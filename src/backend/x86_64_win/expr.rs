@@ -579,7 +579,7 @@ impl Codegen {
     /// copied now; the callee only copies it on entry.
     fn emit_arg(&mut self, arg: &TExpr, slot_types: &[Type]) {
         self.emit_expr(arg, slot_types);
-        let is_result = matches!(arg.kind, TExprKind::NewStruct { .. } | TExprKind::Call { .. });
+        let is_result = matches!(arg.kind, TExprKind::NewStruct { .. } | TExprKind::Call { .. } | TExprKind::CallIndirect { .. });
         let scratch = self.cur_expr_scratch.get(&(arg as *const TExpr as usize)).copied();
         if let Some((_, size)) = scratch.filter(|_| !is_result) {
             self.ins("mov r10, rax");

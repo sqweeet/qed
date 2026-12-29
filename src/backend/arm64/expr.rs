@@ -101,7 +101,12 @@ impl Codegen {
                 self.ins(&format!("add x0, x0, {}@PAGEOFF", target_sym));
             }
             TExprKind::CallIndirect { callee, args } => {
-                self.emit_call_indirect(callee, args, slot_types);
+                let result = self.cur_expr_scratch.get(&(expr as *const TExpr as usize)).map(|(offset, _)| *offset);
+                let result = result.filter(|_| expr.ty.is_value_aggregate(&self.layouts));
+                self.emit_call_indirect(callee, args, slot_types, result);
+                if result.is_some() {
+                    self.emit_expr_scratch_addr(expr, "x0");
+                }
             }
             TExprKind::Call {
                 target_sym,
@@ -598,7 +603,7 @@ impl Codegen {
     /// copied now; the callee only copies it on entry.
     fn emit_arg(&mut self, arg: &TExpr, slot_types: &[Type]) {
         self.emit_expr(arg, slot_types);
-        let is_result = matches!(arg.kind, TExprKind::NewStruct { .. } | TExprKind::Call { .. });
+        let is_result = matches!(arg.kind, TExprKind::NewStruct { .. } | TExprKind::Call { .. } | TExprKind::CallIndirect { .. });
         let scratch = self.cur_expr_scratch.get(&(arg as *const TExpr as usize)).copied();
         if let Some((_, size)) = scratch.filter(|_| !is_result) {
             self.emit_expr_scratch_addr(arg, "x1");
@@ -716,12 +721,13 @@ impl Codegen {
         self.ins(&format!("add sp, sp, #{}", tail + 16 * cells.len()));
     }
 
-    fn emit_call_indirect(&mut self, callee: &TExpr, args: &[TExpr], slot_types: &[Type]) {
+    /// `result` is the place in the frame for a returned struct.
+    fn emit_call_indirect(&mut self, callee: &TExpr, args: &[TExpr], slot_types: &[Type], result: Option<usize>) {
         // Evaluate callee once and keep its address beneath the staged arguments.
         self.emit_expr(callee, slot_types);
         self.ins("str x0, [sp, #-16]!");
         let mut reg_plan = Vec::with_capacity(args.len());
-        let (mut int_idx, mut flt_idx) = (0usize, 0usize);
+        let (mut int_idx, mut flt_idx) = (usize::from(result.is_some()), 0usize);
         for arg in args {
             self.emit_expr(arg, slot_types);
             if arg.ty == Type::Float {
@@ -742,6 +748,9 @@ impl Codegen {
             ));
         }
         self.ins("ldr x16, [sp], #16");
+        if let Some(offset) = result {
+            self.emit_frame_addr("x0", self.cur_extra_base + offset as i64);
+        }
         self.ins("blr x16");
     }
 

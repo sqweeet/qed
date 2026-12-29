@@ -630,16 +630,6 @@ impl<'a> FnChecker<'a> {
             params.push(p);
         }
         let ret = sig.return_type.clone();
-        if ret != Type::Void && ret.is_value_aggregate(self.struct_layouts) {
-            return Err(self.err(
-                "E0301",
-                span,
-                format!(
-                    "function '{}' cannot be used as a function value: unsupported aggregate return '{}'",
-                    sig.display_name, ret
-                ),
-            ));
-        }
         let ty = Type::Fn {
             params,
             ret: Box::new(ret),

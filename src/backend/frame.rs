@@ -41,7 +41,7 @@ impl CallSig {
     /// copied by the callee, too late if another argument changes it first.
     fn copies_argument(&self, args: &[TExpr], i: usize, layouts: &HashMap<String, StructLayout>) -> bool {
         self.params.get(i).is_some_and(|p| p.is_value_aggregate(layouts))
-            && !matches!(args[i].kind, TExprKind::NewStruct { .. } | TExprKind::Call { .. })
+            && !matches!(args[i].kind, TExprKind::NewStruct { .. } | TExprKind::Call { .. } | TExprKind::CallIndirect { .. })
             && args[i + 1..].iter().any(has_effects)
     }
 }
@@ -92,7 +92,7 @@ impl Scratch<'_> {
     }
 
     fn expr(&mut self, e: &TExpr) {
-        if matches!(e.kind, TExprKind::NewStruct { .. } | TExprKind::Call { .. })
+        if matches!(e.kind, TExprKind::NewStruct { .. } | TExprKind::Call { .. } | TExprKind::CallIndirect { .. })
             && e.ty.is_value_aggregate(self.layouts)
         {
             self.reserve(e);

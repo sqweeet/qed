@@ -378,6 +378,10 @@ impl Monomorphizer {
         match ty {
             Type::Pointer(inner) => Type::Pointer(Box::new(self.canonicalize_arg_type(caller_mod, inner))),
             Type::Slice(inner) => Type::Slice(Box::new(self.canonicalize_arg_type(caller_mod, inner))),
+            Type::Fn { params, ret } => Type::Fn {
+                params: params.iter().map(|ty| self.canonicalize_arg_type(caller_mod, ty)).collect(),
+                ret: Box::new(self.canonicalize_arg_type(caller_mod, ret)),
+            },
             Type::Struct(None, name) => {
                 let tid = if self.local_types_by_mod[caller_mod].contains(name) {
                     caller_mod
