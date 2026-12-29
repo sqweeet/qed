@@ -180,7 +180,7 @@ impl Codegen {
             || self.cur_leaf_no_frame
             || func.zero_stack
             || export_global
-            || func.return_type == Type::Float
+            || func.return_type.is_float()
             || func.return_type == Type::Void
             || func.return_type.is_value_aggregate(&self.layouts)
             || func
@@ -220,7 +220,7 @@ impl Codegen {
         // rcx/rdx/r8/r9 regardless of how many preceding args were floats.
         let mut param_reg: HashMap<usize, &'static str> = HashMap::new();
         for (pos, (_, slot, ty)) in func.params.iter().enumerate() {
-            if *ty != Type::Float && pos < WIN_INT_REGS.len() {
+            if !ty.is_float() && pos < WIN_INT_REGS.len() {
                 param_reg.insert(*slot, WIN_INT_REGS[pos]);
             }
         }
@@ -404,7 +404,7 @@ impl Codegen {
                 self.emit_struct_slot_addr(*slot, "r11");
                 self.emit_copy_bytes_with("r11", "r10", size, "rax");
             } else if pos < WIN_INT_REGS.len() {
-                if *ty == Type::Float {
+                if ty.is_float() {
                     if loc != SlotLoc::Unused {
                         self.emit_store_local_flt(*slot, &format!("xmm{}", pos));
                     }
@@ -416,7 +416,7 @@ impl Codegen {
                 // [rbp + 16]..[rbp + 48) is rcx/rdx/r8/r9 home space, so the
                 // first stack slot is [rbp + 48].
                 let caller_off = 48 + (pos - WIN_INT_REGS.len()) * 8;
-                if *ty == Type::Float {
+                if ty.is_float() {
                     self.ins(&format!("movsd xmm0, qword ptr [rbp + {}]", caller_off));
                     self.emit_store_local_flt(*slot, "xmm0");
                 } else {

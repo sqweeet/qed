@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFunction, TStmt};
-use crate::syntax::ast::Type;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotLoc {
@@ -53,7 +52,7 @@ fn requires_all_stack(func: &TFunction) -> bool {
 // QED passes an aggregate result pointer before all declared parameters.
 // Reserve the shifted incoming arguments until the prologue has copied them.
 fn int_param_count(func: &TFunction, layouts: &HashMap<String, StructLayout>) -> usize {
-    func.params.iter().filter(|(_, _, ty)| *ty != Type::Float).count()
+    func.params.iter().filter(|(_, _, ty)| !ty.is_float()).count()
         + usize::from(func.return_type.is_value_aggregate(layouts))
 }
 
@@ -236,7 +235,7 @@ fn assign_slots(
         if w == 0 {
             continue;
         }
-        if *ty == Type::Float {
+        if ty.is_float() {
             flt_slots.push((slot, w));
         } else {
             int_slots.push((slot, w));

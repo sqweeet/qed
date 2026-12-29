@@ -61,11 +61,32 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 | `str` | — | C null-terminated `const char*` | `.len`, `+`, `f"..."` built in |
 | `ptr` | — | Opaque C `void*` | Use `ptr` instead of `*void` |
 | `void` | — | No return value | Functions only |
-| `i32` | — | Signed 32-bit C `int` | **Valid only in `extern fn` signatures** |
+| `i8`, `i16`, `i32` | — | Signed 8, 16 and 32-bit integers | True element size in arrays; `i32` is C `int` |
+| `u16`, `u32` | — | Unsigned 16 and 32-bit integers | True element size in arrays |
+| `f32` | — | IEEE 754 32-bit float | C `float`; every operation rounds to 32 bits |
+
+### Narrow Numbers
+
+`i8`, `i16`, `u16`, `i32`, `u32` and `f32` work everywhere `int` and `float` do: variables, parameters, fields, arrays, `Vec<i32>`, `Map<u16, f32>`, enums, constants, `match`, `print`, C functions and callbacks. Use them for graphics data, file formats and C libraries. Counts and indexes stay `int`.
+
+```qed
+let vertices: f32[] = [0.0, 0.5, -0.5, -0.5];    // 16 bytes
+let indices: u16[] = [0, 1, 2];                  // 6 bytes
+let sum: i32 = 2147483647;
+sum += 1;                                        // -2147483648
+let i = indices[1] as int;                       // an index is an int
+```
+
+- **Overflow** wraps around at the width of the type, as `int` does at 64 bits. This is defined behaviour in every backend.
+- **Conversions** need `as`. To a narrower integer it keeps the low bits: `300 as i8` is `44`. From `float` or `f32` it converts to `int` first (toward zero, the nearest `int` if out of range, NaN to `0`) and keeps the low bits of that. `x as f32` rounds to the nearest `f32`.
+- **Shifts** use the low 6 bits of the count, like `int`: an `i32` shifted left by 40 is `0`.
+- **`f32`** arithmetic gives what C `float` gives. A literal takes the nearest `f32` of its `float` value. Printing writes the shortest text that reads back to the same `f32`; `x as float` shows the exact value: `0.1` becomes `0.10000000149011612`.
+- **The prover** knows the range of each integer type and that it wraps, so `x + 1 > x` is not proven for an `i32` that may be the largest one. About the value of an `f32` it proves nothing, as for `float`; such conditions are checked at run time.
+- A struct, enum or import of the module called like one of these types keeps its meaning there.
 
 ### Compound Types
 
-- **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` uses 1-byte stride for `*u8` and 8-byte stride for all other types. There are no runtime bounds checks on raw pointers. Where the allocation is visible in the same function (`let p = new T[n]`), the prover checks accesses like those of a slice and rejects a definite violation (`E0405`); all others are counted as `unchecked raw accesses` in reports.
+- **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` steps by the size of the element: 1 byte for `*u8` and `*i8`, 2 for `*i16` and `*u16`, 4 for `*i32`, `*u32` and `*f32`, the size of the struct for `*MyStruct`, and 8 for everything else. There are no runtime bounds checks on raw pointers. Where the allocation is visible in the same function (`let p = new T[n]`), the prover checks accesses like those of a slice and rejects a definite violation (`E0405`); all others are counted as `unchecked raw accesses` in reports.
 - **Safe slices (`T[]`):** e.g. `int[]`, `float[]`, `u8[]`. Length-tracked heap buffers created with `[a, b, c]` or `make T[n]`. `make T[h][w]` makes `h` rows of `w` elements each, `make T[h][w][d]` one level more, and `make T[][n]` makes `n` empty rows.
   - `arr.len` → `int` (always `>= 0`)
   - `arr.ptr` → `*T` (direct pointer for C FFI)
@@ -102,7 +123,7 @@ let (a, (b, _)) = (1, (2, 3));     // tuples inside tuples
 
 ### Explicit Casts (`as`)
 
-QED never converts a value between the numeric types (`int`, `u8`, `float`) on its own. A number that is written out, or named by a `const`, takes the type of its place instead: `byte == '\n'`, `bytes[0] = 65`, `x * 2` and `let xs: float[] = [1, 2.5];` need no cast. One that does not fit is an error (`let b: u8 = 300;`, `E0301`). For everything else use `as`:
+QED never converts a value between the numeric types (`int`, `u8`, `float`, `i32`, `f32`, ...) on its own. A number that is written out, or named by a `const`, takes the type of its place instead: `byte == '\n'`, `bytes[0] = 65`, `x * 2` and `let xs: float[] = [1, 2.5];` need no cast. One that does not fit is an error (`let b: u8 = 300;`, `E0301`). For everything else use `as`:
 
 - Numeric ↔ numeric: `x as float`, `f as int`, `n as u8`, `b as int`
 - `bool` → integer: `flag as int`, `flag as u8`
@@ -192,7 +213,7 @@ An assignment evaluates the indices of its target from left to right, then the v
 
 A compound assignment reads the current value before it runs the right side: `x.n += f()` adds to the `x.n` from before the call. If a call finds the object, as in `get(x).n += f()`, that call and the read come after the right side.
 
-Bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`) require matching `int` or `u8` operands.
+Bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`) require matching whole numbers (`int`, `u8`, `i32`, ...).
 
 ---
 
@@ -231,7 +252,7 @@ let kind = match c {
 ```
 
 - Missing an enum variant without a wildcard `_ => { ... }` arm is a compile error (`E0319`).
-- An arm takes several values with `|` and, for `int` and `u8`, a range: `1..5` without the end, `1..=5` with it. A bitwise or in a pattern needs parentheses: `(1 | 2)`. Variants with payloads can share an arm that does not name them: `Shape.Circle(_) | Shape.Dot`.
+- An arm takes several values with `|` and, for whole numbers, a range: `1..5` without the end, `1..=5` with it. A bitwise or in a pattern needs parentheses: `(1 | 2)`. Variants with payloads can share an arm that does not name them: `Shape.Circle(_) | Shape.Dot`.
 - **Tuples and nested patterns:** `(0, _)`, `Some((name, 1))`, `Deep((Some(s), n))`. A name binds the part, unless it is a constant. The arms together have to take every value; the error names one that is missing (`E0319`). `match (a, b) { ... }` compares two values at once and takes neither of them.
 
 ```qed
@@ -239,7 +260,7 @@ let text = match (x % 3, x % 5) { (0, 0) => "FizzBuzz", (0, _) => "Fizz", (_, 0)
 ```
 
 - An arm is a block or one statement that ends with `;` or `,`: `None => break,`.
-- `match` also works on `int`, `u8`, `bool`, and `str` (wildcard `_` recommended).
+- `match` also works on whole numbers of any size, `bool`, and `str` (wildcard `_` recommended).
 - **Data-carrying enums** (`std.option.Option<T> = None | Some(T)`, `std.result.Result<T,E> = Ok(T) | Err(E)`, or custom `enum E<T> { A(T), B }`): constructors take the type from their payload, `let o = Some(0)`, or from the context: `None` and `Ok(0)` need a variable, parameter or return value with a type (`E0322`); patterns `Some(x)` bind a payload scoped to that arm; integer casts are forbidden (`E0314`). Ordinary `match` borrows the payload; `match move r` moves it out; a borrowed payload cannot escape/return past its owner (`E0406`).
 
 ### `if` and `match` as Values
@@ -421,7 +442,7 @@ let d = a.add(b).len_sq(); // method chaining works directly
 - A method without `self` belongs to the type itself: `fn origin() -> *Vec2 { ... }` is called as `Vec2.origin()`. Enums can have them too, `Color.parse("red")`; generic types cannot be called this way. A method may have the name `new`: `Queue.new()`.
 - Use `own self` if a method consumes/takes ownership of the receiver. Such a method needs a struct created with `new`; a struct stored by value has no owner to give away (`E0406`).
 - A method called on a struct stored by value gets its address. If the method returns or stores `self`, that is a borrow of the variable, object or buffer that holds the struct.
-- **Memory layout:** every ordinary struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`, slices, enums) occupies an 8-byte slot; an inline value-struct field occupies its full recursively computed size (8-byte aligned). Heap `*Struct` layouts remain C-compatible; by-value aggregates are internal ABI only (`extern fn` rejects them). Value-struct calls use a hidden destination pointer and explicit frame copies — no heap allocation.
+- **Memory layout:** every ordinary struct field (`int`, `float`, `i32`, `f32`, `bool`, `u8`, `str`, `ptr`, `*T`, slices, enums) occupies an 8-byte slot; an inline value-struct field occupies its full recursively computed size (8-byte aligned). Heap `*Struct` layouts remain C-compatible; by-value aggregates are internal ABI only (`extern fn` rejects them). Value-struct calls use a hidden destination pointer and explicit frame copies — no heap allocation.
 
 ### Enums
 
@@ -445,7 +466,7 @@ impl HttpCode {
 let name = find_name(id).unwrap_or("nobody"); // Option and Result
 ```
 
-An enum with memory inside (`str`, slices, pointers) is stored in an `own` field. This is how trees are written; long ones are freed without recursion:
+An enum with memory inside (`str`, slices, pointers) is stored in an `own` field. This is how trees are written; deep ones are freed without a stack overflow, also when the way back to a node leads through other types:
 
 ```qed
 enum Expr { Num(int), Var(str), Add(*Pair) }
@@ -502,7 +523,7 @@ let v = pick_second<int>(10, 99);
 | `{42:5}` | `   42` | At least 5 characters (1 to 999). Numbers go to the right, `str` and `bool` to the left. |
 | `{name:<10}`, `{name:>10}` | `Ann       `, `       Ann` | Left or right. Width counts UTF-8 characters, not bytes. |
 | `{-42:05}` | `-0042` | Filled with zeros after the sign. Only for numbers. |
-| `{255:x}`, `{255:X}`, `{255:04x}` | `ff`, `FF`, `00ff` | Hexadecimal digits of an `int` or `u8`. A negative `int` shows its 64 bits. |
+| `{255:x}`, `{255:X}`, `{255:04x}` | `ff`, `FF`, `00ff` | Hexadecimal digits of a whole number. A negative one shows the bits of its type: 64 for `int`, 32 for `i32`. |
 | `{5:b}`, `{5:08b}` | `101`, `00000101` | Binary digits. |
 | `{name:?}` | `"Ann"` | Text in quotes, with escapes. Other values do not change. |
 | `{names:,}` | `Ann, Bob` | Elements of a slice or `Vec` without brackets and quotes. |
@@ -884,7 +905,7 @@ extern "exit" fn c_exit(code: i32);
 ```
 
 - Every QED struct field (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`) occupies an **8-byte slot** in declaration order (`int64_t`, `double`, pointers in C). Do not mirror QED slices (`T[]`) directly in C structs — pass `slice.ptr` and `slice.len` instead.
-- `i32` converts automatically to/from QED `int` (including proper sign extension on return). `bool` and `u8` results use the low byte of the C result.
+- An `i32` parameter or result of an `extern fn` also takes and gives an `int`, without a cast: the low 32 bits are passed, a result is sign-extended. The other narrow types need matching values. As a function value, an `extern fn` with `i32` parameters has the type `fn(int) -> ...`. `bool` and `u8` results use the low byte of the C result.
 - The names of C math functions (`sqrt`, `round`, `exp`, ...) belong to the C library. The C backend lets the compiler replace such a call with its own code, so give your own functions other names.
 - Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. They are compiled with `-O2` and [cached](#native-files-and-the-object-cache). Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
 
@@ -914,8 +935,8 @@ fn ascending(a: ptr, b: ptr) -> int {
 }
 ```
 
-- `i32` is allowed in the types of a callback. The QED function uses `int` there.
-- For a callback with `i32`, `u8` or `bool` parameters, pass the function by its name. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
+- Where a callback has `i32`, the QED function may use `i32` or `int`.
+- For a callback with `i32`, `u8`, `bool` or other narrow parameters, pass the function by its name. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
 - `null` is a valid argument for a callback parameter. Slices, structs and functions cannot be parameters of a callback.
 - A callback may run on another thread. QED does not check data races.
 
@@ -933,7 +954,7 @@ fn ascending(a: ptr, b: ptr) -> int {
 | **`std/set`** | `Set<T>` in insertion order, backed by `Map<T, bool>`: `new_set<T>()`, `set_with_capacity<T>(n)`, `insert(own k) -> bool`, `contains(k)`, `remove(k) -> bool`, `len`, `is_empty()`, `clear()`, `first()`, `next(i)`, `item_at(i)`, `remove_at(i)` *(borrowed)*, `items<T>(s) -> *Vec<T>` *(copies)*. |
 | **`std/str`** | [Text functions](#text) on UTF-8 bytes: `len`, `is_empty`, `equals`, `compare`, `bytes`, `byte_at`, `starts_with`, `ends_with`, `contains`, `count`, `find`, `find_from`, `rfind`, `slice`, `concat`, `repeat`, `replace`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `split`, `lines`, `words`, `join`, `join_slice`, `to_int`, `to_float`, `parse_int`, `parse_float` |
 | **`std/strbuf`** | `StrBuf`, `new_strbuf()`, `strbuf_with_capacity(bytes)` build text in linear time: `append(s)`, `append_byte(b)`, `append_int(n)`, `append_float(x)` *(shortest exact text)*, `append_bytes(u8[])`, `append_slice(s, start, end)` *(clamped like `str.slice`)*, `slice(start, end) -> str` *(clamped copy)*, `find(needle, from) -> int` *(or `-1`)*, `len`, `is_empty()`, `reserve(extra)`, `truncate(n)`, `clear()`, `to_str()` *(copy)*, `finish() -> str` *(takes the builder, copies nothing)*. Prefer it to `s = s + piece` in a loop. |
-| **`std/sort`** | `sort<T>(items: T[])` for `int`, `float` and `u8` *(linear time, `NaN` last)*, `sort_by<T>(items, compare: fn(T, T) -> int)` *(stable, O(n log n) at worst)*, `reverse<T>`, `is_sorted<T>`, `min<T>`, `max<T>` *(skip `NaN`)*, `lower_bound<T>(sorted, x)`, `binary_search<T>(sorted, x)` *(first match or `-1`)*. For a `Vec`: `sort_vec<T>`, `sort_vec_by<T>`, `sort_strings(*Vec<str>)`, `lower_bound_vec<T>`, `binary_search_vec<T>`, `min_vec<T>`, `max_vec<T>`. The comparator returns a negative, zero or positive `int`. Sorting allocates a buffer of the same length. |
+| **`std/sort`** | `sort<T>(items: T[])` for numbers of every type *(linear time, `NaN` last)*, `sort_by<T>(items, compare: fn(T, T) -> int)` *(stable, O(n log n) at worst)*, `reverse<T>`, `is_sorted<T>`, `min<T>`, `max<T>` *(skip `NaN`)*, `lower_bound<T>(sorted, x)`, `binary_search<T>(sorted, x)` *(first match or `-1`)*. For a `Vec`: `sort_vec<T>`, `sort_vec_by<T>`, `sort_strings(*Vec<str>)`, `lower_bound_vec<T>`, `binary_search_vec<T>`, `min_vec<T>`, `max_vec<T>`. The comparator returns a negative, zero or positive `int`. Sorting allocates a buffer of the same length. |
 | **`std/fmt`** | `number(x: float)` *(shortest text that reads back to the same value: `0.1`, `1e+300`)*, `fixed(x, decimals)` *(correctly rounded)*, `hex(n)`, `binary(n)` *(64-bit pattern)*, `thousands(n)`, `zero_pad(n, width)`, `pad_left(s, width, fill)`, `pad_right(s, width, fill)`. Widths count characters, `fill` is a byte such as `' '`. All return owned strings. |
 | **`std/path`** | `join(base, child)`, `basename(p)`, `dirname(p)`, `ext(p)` return owned strings. `is_absolute(p)` returns a boolean. |
 | **`std/time`** | `unix()`, `unix_ms()`, `monotonic_ms()`, `sleep_ms(ms)`, `iso_utc(seconds)`. |
@@ -963,7 +984,7 @@ Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqr
 
 ### Hash maps
 
-Keys can be `int`, `u8`, `bool`, `str`, enums, and structs of these, compared by content:
+Keys can be whole numbers of any size, `bool`, `str`, enums, and structs of these, compared by content:
 
 ```qed
 struct Cell { x: int; y: int; }

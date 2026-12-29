@@ -160,8 +160,8 @@ impl Analyzer<'_> {
                 TExpr { kind, ty: ty.clone(), span }
             }
             Type::Bool => TExpr { kind: TExprKind::BoolLit(false), ty: Type::Bool, span },
-            Type::Float => TExpr { kind: TExprKind::FloatLit(0.0), ty: Type::Float, span },
-            Type::Int | Type::U8 | Type::CInt32 | Type::Enum(..) => TExpr { ty: ty.clone(), ..int(0, span) },
+            Type::Float | Type::F32 => TExpr { kind: TExprKind::FloatLit(0.0), ty: ty.clone(), span },
+            Type::Int | Type::U8 | Type::Narrow(_) | Type::Enum(..) => TExpr { ty: ty.clone(), ..int(0, span) },
             _ => null(ty.clone(), span),
         })
     }

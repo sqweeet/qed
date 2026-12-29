@@ -30,7 +30,7 @@ impl FnChecker<'_> {
         if self.is_tuple(&ty) || arms.iter().any(|arm| arm.pattern.is_deep()) {
             return self.match_deep(value, arms, span);
         }
-        if !matches!(ty, Type::Int | Type::U8 | Type::Bool | Type::Str | Type::Enum(..)) {
+        if !matches!(ty, Type::Int | Type::U8 | Type::Narrow(_) | Type::Bool | Type::Str | Type::Enum(..)) {
             return Err(self
                 .err("E0319", scrutinee.span, format!("cannot match on value of type '{ty}'"))
                 .with_hint("match supports enum, int, u8, bool, str and tuples"));

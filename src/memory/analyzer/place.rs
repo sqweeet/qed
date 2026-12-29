@@ -119,9 +119,11 @@ impl Analyzer<'_> {
         }
     }
 
+    /// `source` is the expression that `base` came from.
     pub(super) fn load_element(
         &mut self,
         base: &Res,
+        source: &TExpr,
         ty: &Type,
         is_slice: bool,
         span: Span,
@@ -136,6 +138,12 @@ impl Analyzer<'_> {
         out.literal = base.val.literal && matches!(ty, Type::Slice(_));
         for loan in &base.val.loans {
             match loan.reach {
+                // Behind a plain pointer, but it belongs to what holds it.
+                Reach::Via | Reach::Beyond
+                    if types.is_owning_slice(loan.ty) || types.has_drop(ty) && self.is_cells(source) =>
+                {
+                    out.add_loan(loan.part(None, types.id(ty)));
+                }
                 Reach::Via | Reach::Beyond => self.load_plain(loan, None, types.id(ty), &mut out),
                 Reach::Cells if types.has_drop(ty) => {
                     out.cell |= self.manages_cells;
@@ -153,6 +161,12 @@ impl Analyzer<'_> {
             }
         }
         self.live_value(out, span)
+    }
+
+    /// True for the element buffer of a `Vec` or `Map`.
+    fn is_cells(&self, buffer: &TExpr) -> bool {
+        matches!(&buffer.kind, TExprKind::FieldLoad { base, offset, .. }
+            if self.ctx.types.is_cell_buffer(&base.ty, *offset))
     }
 
     /// True for an enum variable that borrows its pointer payload.

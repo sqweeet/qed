@@ -1,0 +1,176 @@
+// Canonical Huffman codes as DEFLATE uses them (RFC 1951, 3.2.2).
+
+const MAX_BITS = 15;
+const FAST_BITS = 10;
+
+struct Weight { count: int; symbol: int; }
+
+fn reverse_bits(code: int, width: int) -> int {
+    let out = 0;
+    for i in 0..width { out |= ((code >> i) & 1) << (width - 1 - i); }
+    return out;
+}
+
+// Code lengths for symbols that appear `counts` times, at most `limit` bits.
+fn code_lengths(counts: int[], limit: int) -> int[]
+    ensures result.len == counts.len
+{
+    let lengths = make int[counts.len];
+    let used: *Vec<Weight> = new_vec();
+    for symbol, count in counts {
+        if count > 0 { used.push(Weight { count: count, symbol: symbol }); }
+    }
+    let n = used.len;
+    if n == 0 { return lengths; }
+    if n == 1 {
+        lengths[used[0].symbol] = 1;
+        return lengths;
+    }
+    used.sort_by(fn(a: Weight, b: Weight) -> int => a.count - b.count);
+
+    // Join the two lightest trees until one is left. Leaves and joined trees
+    // both come in rising order, so two queues are enough.
+    let weights = make int[2 * n];
+    let parents = make int[2 * n];
+    for i in 0..n { weights[i] = used[i].count; }
+    let leaf = 0;
+    let tree = n;
+    for next in n..2 * n - 1 {
+        for side in 0..2 {
+            let pick = 0;
+            if leaf < n && (tree >= next || weights[leaf] <= weights[tree]) {
+                pick = leaf;
+                leaf += 1;
+            } else {
+                pick = tree;
+                tree += 1;
+            }
+            weights[next] += weights[pick];
+            parents[pick] = next;
+        }
+    }
+    let depths = make int[2 * n];
+    let per_length = make int[limit + 1];
+    for (let i = 2 * n - 3; i >= 0; i -= 1) {
+        depths[i] = depths[parents[i]] + 1;
+        if i < n { per_length[if depths[i] > limit { limit } else { depths[i] }] += 1; }
+    }
+
+    // Codes that were cut to `limit` take too much room. Give it back by
+    // making shorter codes longer.
+    let room = 0;
+    for bits in 1..=limit { room += per_length[bits] << (limit - bits); }
+    while room > 1 << limit {
+        per_length[limit] -= 1;
+        for (let bits = limit - 1; bits > 0; bits -= 1) {
+            if per_length[bits] > 0 {
+                per_length[bits] -= 1;
+                per_length[bits + 1] += 2;
+                break;
+            }
+        }
+        room -= 1;
+    }
+    let at = 0;
+    for (let bits = limit; bits > 0; bits -= 1) {
+        for i in 0..per_length[bits] {
+            lengths[used[at].symbol] = bits;
+            at += 1;
+        }
+    }
+    return lengths;
+}
+
+struct Encoder {
+    codes: int[];        // bits in the order they are written
+    lengths: int[];
+}
+
+fn new_encoder(own lengths: int[]) -> *Encoder {
+    let per_length = make int[MAX_BITS + 2];
+    for bits in lengths { per_length[bits + 1] += 1; }
+    per_length[1] = 0;
+    let next = make int[MAX_BITS + 2];
+    for bits in 1..=MAX_BITS { next[bits] = (next[bits - 1] + per_length[bits]) << 1; }
+    let codes = make int[lengths.len];
+    for symbol, bits in lengths {
+        if bits > 0 {
+            codes[symbol] = reverse_bits(next[bits], bits);
+            next[bits] += 1;
+        }
+    }
+    return new Encoder { codes: codes, lengths: lengths };
+}
+
+struct Decoder {
+    fast: int[];         // by the next bits: symbol << 4 | length, 0 if longer
+    counts: int[];
+    symbols: int[];
+}
+
+// None if the lengths describe no valid code. One symbol alone is valid.
+fn new_decoder(lengths: int[]) -> Option<*Decoder> {
+    let counts = make int[MAX_BITS + 1];
+    for bits in lengths { counts[bits] += 1; }
+    let used = lengths.len - counts[0];
+    counts[0] = 0;
+    let left = 1;
+    for bits in 1..=MAX_BITS {
+        left = left * 2 - counts[bits];
+        if left < 0 { return None; }
+    }
+    if left > 0 && used > 1 { return None; }
+
+    let starts = make int[MAX_BITS + 2];
+    for bits in 1..=MAX_BITS { starts[bits + 1] = starts[bits] + counts[bits]; }
+    let symbols = make int[used];
+    for symbol, bits in lengths {
+        if bits > 0 {
+            symbols[starts[bits]] = symbol;
+            starts[bits] += 1;
+        }
+    }
+    let fast = make int[1 << FAST_BITS];
+    let code = 0;
+    let at = 0;
+    for bits in 1..=FAST_BITS {
+        for i in 0..counts[bits] {
+            for (let slot = reverse_bits(code, bits); slot < fast.len; slot += 1 << bits) {
+                fast[slot] = (symbols[at] << 4) | bits;
+            }
+            code += 1;
+            at += 1;
+        }
+        code <<= 1;
+    }
+    return Some(new Decoder { fast: fast, counts: counts, symbols: symbols });
+}
+
+test "codes are complete and short" {
+    let seed = 12345;
+    for round in 0..200 {
+        let counts = make int[2 + round];
+        for i in 0..counts.len {
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF;
+            counts[i] = if round % 3 == 0 { 1 << (i % 40) } else { seed >> (seed & 15) & 1023 };
+        }
+        for limit in [9, 15] {
+            let lengths = code_lengths(counts, limit);
+            let used = 0;
+            let room = 0;
+            for i, bits in lengths {
+                assert(bits <= limit && (bits > 0) == (counts[i] > 0), "every used symbol has a code");
+                if bits > 0 { room += 1 << (limit - bits); used += 1; }
+            }
+            if used > 1 { assert(room == 1 << limit, "the code is complete"); }
+            assert(new_decoder(lengths).is_some(), "the code can be read");
+        }
+    }
+}
+
+test "broken codes are refused" {
+    assert(new_decoder([1, 1, 1]).is_none(), "too many codes");
+    assert(new_decoder([1, 2]).is_none(), "missing codes");
+    assert(new_decoder([1, 0]).is_some(), "one symbol");
+    assert(new_decoder([0, 0]).is_some(), "no symbols");
+}

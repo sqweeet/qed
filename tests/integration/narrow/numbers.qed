@@ -1,0 +1,53 @@
+struct P { a: i8, b: i16, c: u16, d: i32, e: u32, f: f32, g: u8, }
+const BIG: i32 = 1 << 20;
+const TAB: i16[] = [1, -2, 300];
+const FT: f32[] = [0.1, 2.5];
+const HALF: f32 = 0.5;
+let counter: i32 = 7;
+let ratio: f32 = 1.5;
+fn add(a: i32, b: i32) -> i32 { return a + b; }
+fn mix(a: f32, b: i8, c: u32, d: f32) -> f32 { return a * d + b as f32 - c as f32; }
+fn largest<T>(a: T, b: T) -> T { if a > b { return a; } return b; }
+fn apply(f: fn(f32) -> f32, x: f32) -> f32 { return f(x); }
+fn twice(x: f32) -> f32 { return x * 2; }
+fn main() {
+    let m: i32 = 2147483647;
+    println(add(m, 1), add(-5, 3));
+    let b: i8 = -128;
+    println(-b, ~b, b - 1, b / -1, b as u8, b as u32, b as f32);
+    let u: u32 = 0;
+    println(u - 1, ~u, (u - 1) >> 28, (0 - 1) as u16);
+    println(mix(1.5, -3, 7, 0.1));
+    let x: f32 = 0.1;
+    let y: f32 = 0.2;
+    println(x + y, x as float, x / 3, 1.0e10 as f32, 16777217 as f32);
+    println(f"{b:x} {b:b} {m:08x} {x:.3} {x:>8} {1.0 as f32}");
+    let p = P { a: -1, b: -2, c: 65535, d: -4, e: 4294967295, f: 3.25, g: 9 };
+    println(p.a, p.b, p.c, p.d, p.e, p.f, p.g);
+    println(p);
+    let s: i32[] = [1, -2, 3];
+    let fs: f32[] = [0.1, 0.2, 0.3];
+    let hs = make i16[4];
+    hs[1] = -7;
+    hs[2] += 5;
+    hs[2] <<= 13;
+    println(s, fs, hs, TAB, FT, HALF, BIG);
+    let total: f32 = 0;
+    for v in fs { total += v; }
+    println(total);
+    println(largest<i32>(3, -4), largest(x, y), largest(b, 5));
+    println(apply(twice, 0.7), apply(fn(v: f32) -> f32 { return v + 1; }, 1.5));
+    counter += 5;
+    ratio *= 3;
+    println(counter, ratio);
+    let v = new_vec<i32>();
+    v.push(5); v.push(-6);
+    println(v, v[1], v.len);
+    let k = new_map<i16, f32>();
+    k[-3] = 1.25;
+    println(k, k[-3]);
+    let o: Option<i32> = Some(-9);
+    match o { Some(n) => { println(n); } None => {} }
+    match m { 1 => { println("one"); } 2..=2147483647 => { println("many"); } _ => {} }
+    println(300.7 as f32 as u8, -1.5 as i32, 5000000000.0 as i32, true as i16);
+}

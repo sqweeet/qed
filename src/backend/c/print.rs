@@ -50,8 +50,8 @@ impl CGen<'_> {
         for (i, value) in template.values.iter().enumerate() {
             let v = self.expr(value).s;
             self.line(&match value.ty {
-                Type::Float => format!("a{id}[{i}].f = {v};"),
-                Type::Int | Type::U8 | Type::Bool | Type::Enum(_, _) => format!("a{id}[{i}].i = {v};"),
+                Type::Float | Type::F32 => format!("a{id}[{i}].f = {v};"),
+                Type::Int | Type::U8 | Type::Narrow(_) | Type::Bool | Type::Enum(_, _) => format!("a{id}[{i}].i = {v};"),
                 _ => format!("a{id}[{i}].p = (const void *){v};"),
             });
         }

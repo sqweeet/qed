@@ -56,10 +56,11 @@ fn peephole_arm64(asm: String) -> String {
             }
         }
 
-        // Pattern 3: self-move `mov r, r` / `fmov d, d`
+        // Pattern 3: self-move `mov r, r` / `fmov d, d`, but not `mov w0, w0`,
+        // which clears the upper half of x0
         if let Some(rest) = cur.strip_prefix("mov ").or_else(|| cur.strip_prefix("fmov ")) {
             if let Some((a, b)) = rest.split_once(", ") {
-                if a == b {
+                if a == b && !a.starts_with('w') {
                     i += 1;
                     continue;
                 }
@@ -196,13 +197,14 @@ fn peephole_x86_64(asm: String) -> String {
             }
         }
 
-        // Pattern 2: self-move `mov r, r` / `movapd x, x`
+        // Pattern 2: self-move `mov r, r` / `movapd x, x`, but not `mov eax, eax`,
+        // which clears the upper half of rax
         if let Some(rest) = cur
             .strip_prefix("mov ")
             .or_else(|| cur.strip_prefix("movapd "))
         {
             if let Some((a, b)) = rest.split_once(", ") {
-                if a == b {
+                if a == b && !a.starts_with('e') {
                     i += 1;
                     continue;
                 }

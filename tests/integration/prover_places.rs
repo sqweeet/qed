@@ -273,3 +273,21 @@ fn main() {{
 }}
 "), "0 0\n");
 }
+
+/// The caller took any number for the result of a function without `ensures`,
+/// and refused programs over a value that the function never returns.
+#[test]
+fn a_result_without_a_promise_disproves_nothing() {
+    let shared = "
+struct P { own items: *Vec<int>; own ids: *Vec<int>; }
+fn pick(p: *P) -> int { let s = 0; for i in 0..p.ids.len { if p.ids[i] > 90 { s = i; } } return s; }
+fn half(x: int) -> int requires x >= 0 { return x / 2; }
+fn mk() -> *P { let p = new P { items: new_vec(), ids: new_vec() }; p.items.push(8); p.ids.push(0); return p; }
+";
+    let body = "let p = mk(); println(p.items[pick(p)], half(pick(p)), p.items[p.ids[0]]);";
+    runs("unknown_result", &format!("{shared}fn main() {{ {body} }}"), "8 0 8\n");
+    traps("unknown_result_trap", &format!("{shared}fn main() {{ let p = mk(); p.ids[0] = 5; println(p.items[p.ids[0]]); }}"), "");
+    // A promise that is too weak for the call still refuses it.
+    let weak = "fn low(n: int) -> int ensures result == n - 5 { return n - 5; }";
+    refuses("weak_promise", "E0402", &format!("{shared}{weak} fn main() {{ println(half(low(2))); }}"));
+}

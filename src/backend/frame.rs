@@ -5,7 +5,7 @@ use crate::sema::effects::has_effects;
 use crate::sema::ir::{
     CheckedProgram, StateTransition, StructLayout, TContract, TExpr, TExprKind, TFuncRef, TFunction, TStmt,
 };
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{Narrow, Type};
 
 /// How the result register of a call becomes a QED value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +16,18 @@ pub(super) enum ReturnFix {
     /// C leaves the bits above a narrow result undefined.
     Byte,
     Bool,
+    Narrow(Narrow),
+}
+
+/// The type that says how a struct field lies in memory: a `u8` or a `bool`
+/// takes a whole word there.
+pub(super) fn field_store(ty: &Type) -> &Type {
+    if *ty == Type::U8 { &Type::Int } else { ty }
+}
+
+/// True if a field is a word for a general register.
+pub(super) fn is_word_field(ty: &Type) -> bool {
+    !matches!(ty, Type::Float | Type::F32 | Type::Narrow(_))
 }
 
 /// What a call site needs to know about a function.
@@ -32,6 +44,7 @@ impl CallSig {
             _ if f.ret_is_i32 => ReturnFix::Int32,
             Type::U8 if f.is_extern => ReturnFix::Byte,
             Type::Bool if f.is_extern => ReturnFix::Bool,
+            Type::Narrow(n) if f.is_extern => ReturnFix::Narrow(n),
             _ => ReturnFix::Full,
         };
         Self { ret, variadic: f.variadic.then_some(f.param_types.len()), params: f.param_types.clone() }
