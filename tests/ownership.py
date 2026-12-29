@@ -34,6 +34,7 @@ struct Node { val: int; own name: str; own next: *Node; tag: str; peer: *Node; }
 struct View { s: str; n: *Node; }
 enum Item { Nil, Text(str), Ref(*Node), Num(int) }
 struct Box { own node: *Node; own texts: *Vec<str>; words: str[]; }
+struct Cur { own all: *Vec<*Node>; own first: *Node; at: *Node; word: str; view: View; up: *Vec<*Cur>; }
 fn mk(i: int) -> *Node { return new Node { val: i, name: f"n{i}", next: null, tag: "t", peer: null }; }
 fn box(i: int) -> *Box { return new Box { node: mk(i), texts: new_vec<str>(), words: ["w", f"w{i}"] }; }
 fn show(n: *Node) { if n == null { println("null"); return; } print(n.val, n.name, n.tag, ""); if n.peer != null { print(n.peer.val, ""); } show(n.next); }
@@ -72,18 +73,37 @@ fn apply(f: fn(str, str) -> str, a: str) -> str { return f(a, "-"); }
 fn twice(a: str, b: str) -> str { return a + b + a; }
 fn total(own v: *Vec<*Node>) -> int ensures result * result >= v.len * 0 { let t = 0; for n in v { t += n.val; } return t; }
 fn swap(w: str[], i: int, j: int) { let t = w[i]; w[i] = w[j]; w[j] = t; }
+fn both(a: *Node, b: *Node) { if a == null || b == null { return; } let p = a.name; b.name = "both"; println(p, b.name); }
+fn trade(a: *Node, b: *Node) { if a == null || b == null { return; } let t = a.tag; a.tag = b.tag; b.tag = t; a.peer = b.peer; }
+fn late(n: *Node) -> str { if n == null { return "none"; } defer n.next = null; return n.name; }
+fn cur(i: int) -> *Cur { let c = new Cur { all: new_vec<*Node>(), first: mk(i), at: null, word: "w", view: view("v", null), up: null }; c.all.push(mk(i + 1)); return c; }
+impl Cur {
+    fn seek(self, i: int) { if i >= 0 && i < self.all.len { self.at = self.all.get(i); self.word = self.at.name; } }
+    fn mark(self) { if self.first != null { self.at = self.first; self.view.s = self.first.name; } }
+    fn aim(self, s: str, n: *Node) { self.view = view(s, n); }
+    fn say(self, s: str) { self.word = s; }
+    fn look(self, s: str) { self.view.s = s; }
+    fn face(self, n: *Node) { self.view.n = n; }
+    fn wipe(self) { self.all.clear(); }
+    fn reset(self) { self.at = null; self.word = ""; self.view = view("", null); }
+    fn over(self) { self.reset(); self.wipe(); self.first = null; }
+    fn tell(self) { println(self.word, self.view.s); show(self.at); show(self.view.n); }
+    fn alone(self) -> int { if self.up != null { self.up.clear(); } return 1; }
+}
+fn hang(v: *Vec<*Cur>, i: int) { let c = cur(i); c.up = v; v.push(c); }
 '''
 
 DEFAULT = {'str': '"end"', '*Node': 'null', 'int': '0'}
 # A `peer` is a node that somebody else owns. An owned pointer mixed with one
-# from a plain field is never freed, so generated code keeps them apart.
+# from a plain field is never freed, so generated code keeps them apart. For
+# the same reason only functions, which borrow their arguments, set plain fields.
 VALUES = {
     'str': '"none"', '*Node': 'null', 'int': '0', '*Vec<str>': 'new_vec<str>()',
     '*Vec<*Node>': 'new_vec<*Node>()', '*Box': 'box(1)', 'str[]': '["p", "q"]',
     'Option<str>': 'word(1)', 'Option<*Node>': 'maybe(1)', 'Result<int, str>': 'check(1)',
     '*Map<int, str>': 'new_map<int, str>()', '*Map<str, *Node>': 'new_map<str, *Node>()',
     'Item': 'Item.Nil', 'Option<Item>': 'wrap(0, null)', 'Result<Item, *Node>': 'read(1)',
-    'peer': 'null', 'View': 'view("v", null)', '*Vec<*Vec<str>>': 'new_vec<*Vec<str>>()', 'fn(str, str) -> str': 'pick',
+    '*Cur': 'cur(1)', '*Vec<*Cur>': 'new_vec<*Cur>()', 'peer': 'null', 'View': 'view("v", null)', '*Vec<*Vec<str>>': 'new_vec<*Vec<str>>()', 'fn(str, str) -> str': 'pick',
 }
 
 
@@ -167,6 +187,7 @@ class Program:
             return rng.choice((var, var, f'move {var}'))
         sub = (lambda t: self.value(t, scope, depth - 1)) if depth else (lambda t: VALUES[t])
         node, box, nodes, texts, words = (self.of(scope, t) for t in ('*Node', '*Box', '*Vec<*Node>', '*Vec<str>', 'str[]'))
+        cur = self.of(scope, '*Cur')
         options = {
             'int': [i, f'eat({sub("*Node")})', f'({sub("str")}).len', f'total({sub("*Vec<*Node>")})'],
             'str': ['"lit"', f'f"s{i}"', f'f"{{{var or f"label({i})"}}}-{i}"', f'label({i})', f'pick({sub("str")}, {sub("str")})', f'{sub("str")} + "x"', f'apply({sub("fn(str, str) -> str")}, {sub("str")})'],
@@ -178,6 +199,8 @@ class Program:
             options += [f'{texts}.get(0)', f'{texts}.pop()'] if texts else []
             options += [f'{words}[{rng.randrange(2)}]'] if words else []
             options += [f'{box}.first()', f'{box}.words[1]', f'{box}.texts.pop()'] if box else []
+            options += [f'{cur}.word', f'{cur}.view.s'] if cur else []
+            options += [f'late({sub("*Node")})']
         if ty == '*Node':
             options += [f'{node}.next', f'move {node}.next'] if node else []
             options += [f'{nodes}.get(0)', f'{nodes}.pop()'] if nodes else []
@@ -208,8 +231,14 @@ class Program:
             options += [f'{nodes}.get(0)'] if nodes else []
         if ty.startswith('fn'):
             options.append('twice')
+            options += [f'{cur}.at', f'{cur}.view.n', f'{cur}.first'] if cur else []
+        if ty == 'View' and cur:
+            options += [f'{cur}.view'] * 2
         if ty == '*Box':
             options.append(f'box({i})')
+        if ty == '*Cur':
+            rows = self.of(scope, '*Vec<*Cur>')
+            options += [f'cur({i})'] + ([f'{rows}.pop()', f'{rows}.get(0)'] if rows else [])
         calls = [c for c in self.known if c[2] == ty]
         if calls and depth and rng.random() < 0.5:
             name, params, _ = rng.choice(calls)
@@ -246,7 +275,7 @@ class Program:
                       f'if {name} != null {{ {name}.tag = "z"; {name}.val += 1; }}', f'{name} = move {name}.next;', f'eat(move {name});',
                       f'defer show({name});', f'if {name} != null {{ let t = move {name}.name; {name}.name = t + "m"; }}',
                       f'if {name} != null {{ let t = move {name}.next; show(t); {name}.next = {node()}; }}', f'if {name} != null {{ free({name}.next); }}']
-                     + ([f'linked({name}, {lent});', f'adopt({name}, {lent});'] if lent else []),
+                     + ([f'linked({name}, {lent});', f'adopt({name}, {lent});', f'both({name}, {lent});', f'trade({name}, {lent});'] if lent else []),
             '*Vec<str>': [f'{name}.push({text()});', f'{name}.push({text()});', f'if {name}.len > 0 {{ {name}.set(0, {text()}); }}',
                           f'if {name}.len > 0 {{ println({name}.get(0)); }}', f'if {name}.len > 0 {{ {name}.pop(); }}', f'{name}.clear();',
                           f'{name} = {self.value(ty, scope, 1)};'],
@@ -261,6 +290,13 @@ class Program:
                     + ([f'linked({lent}, {name});'] * 2 if lent else []),
             'Item': [f'tell({name});', f'tell({name});', f'{name} = {self.value(ty, scope, 1)};', f'tell(move {name});'],
             'View': [f'use({name});', f'println({name}.s);', f'{name} = {self.value(ty, scope, 1)};', f'show({name}.n);'],
+            '*Cur': [f'{name}.tell();', f'{name}.tell();', f'{name}.seek({i});', f'{name}.mark();', f'{name}.aim({text()}, {lent or "null"});',
+                     f'{name}.wipe();', f'{name}.reset();', f'{name}.over();', f'{name}.first = {node()};', f'{name}.at = {name}.first;',
+                     f'{name}.say({text()});', f'{name}.look({text()});', f'{name}.face({lent or "null"});', f'{name}.word = "lit";', f'{name} = {self.value(ty, scope, 1)};',
+                     f'if {name}.first != null {{ {name}.first.name = {text()}; }}', f'{name}.all.push({node()});', f'{name}.alone();'],
+            '*Vec<*Cur>': [f'hang({name}, {i});', f'hang({name}, {i});', f'{name}.clear();', f'for c in {name} {{ c.tell(); }}',
+                           f'if {name}.len > 0 {{ let c = {name}.get(0); c.alone(); }}', f'if {name}.len > 0 {{ {name}.get(0).mark(); }}',
+                           f'if {name}.len > 0 {{ let c = {name}.pop(); c.seek(0); c.tell(); }}'],
             '*Vec<*Vec<str>>': [f'{name}.push({self.value("*Vec<str>", scope, 1)});', f'if {name}.len > 0 {{ {name}.get(0).push({text()}); }}',
                                 f'{name}.clear();', f'for row in {name} {{ for cell in row {{ print(cell, ""); }} }}'],
             '*Map<str, *Node>': [f'{name}.insert({text()}, {node()});', f'{name}.remove({text()});', f'{name}.clear();',

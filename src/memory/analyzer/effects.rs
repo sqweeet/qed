@@ -127,8 +127,9 @@ impl Analyzer<'_> {
             let Some(index) = param_of(&clash.used).filter(|i| *i < args.vals.len()) else { continue };
             let Some(owner) = args.vals.get(clash.by.param) else { continue };
             let same_pointer = args.vals[index].id != 0 && args.vals[index].id == owner.id;
-            if clash.used.reach == Reach::Whole && same_pointer {
-                // An object is never a part of itself.
+            if clash.used.reach == Reach::Whole && same_pointer && !clash.by.via {
+                // An object is never a part of itself, but a plain pointer in
+                // it may lead back to its owner.
                 continue;
             }
             for (at, types) in self.released_places(&clash.by, summary, args) {
@@ -149,7 +150,10 @@ impl Analyzer<'_> {
                 for (loan, fate) in used.loans.iter().zip(fates) {
                     match fate {
                         Fate::Keep => {}
-                        Fate::End => return Err(self.argument_conflict_error(args.sources[index], at.root, callee)),
+                        Fate::End => {
+                            let alone = clash.by.param == index;
+                            return Err(self.argument_conflict_error(args.sources[index], at.root, callee, alone));
+                        }
                         Fate::Doubt(doubt) => self.note_loan_use(&Loan { doubt, ..*loan }),
                     }
                 }

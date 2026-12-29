@@ -97,3 +97,32 @@ fn an_object_and_its_part() {
         "b1!\n",
     );
 }
+
+#[test]
+fn an_object_that_reaches_its_owner() {
+    let tree = r#"
+struct T { own kids: *Vec<*T>; up: *T; own name: str; }
+fn t(n: int, up: *T) -> *T { return new T { kids: new_vec<*T>(), up: up, name: f"t{n}" }; }
+"#;
+    let run = "fn main() { let r = t(1, null); r.kids.push(t(2, r)); if r.kids.len > 0 { r.kids.get(0).visit(); } println(r.name, r.kids.len); }";
+    bad(
+        "method_frees_its_own_object",
+        &format!("{tree}impl T {{ fn visit(self) {{ if self.up != null {{ self.up.kids.clear(); }} println(self.name); }} }}\n{run}"),
+        &["'T.visit' may release this value and use it after that", "'r'", "do not use `self` after the release"],
+    );
+    bad(
+        "through_another_method",
+        &format!("{tree}impl T {{ fn wipe(self) {{ if self.up != null {{ self.up.kids.clear(); }} }} fn visit(self) {{ self.wipe(); println(self.name); }} }}\n{run}"),
+        &["'T.visit' may release this value", "'r'"],
+    );
+    good(
+        "owner_grows",
+        &format!("{tree}impl T {{ fn visit(self) {{ if self.up != null {{ self.up.kids.push(t(3, self.up)); println(self.up.kids.len); }} println(self.name); }} }}\n{run}"),
+        "2\nt2\nt1 2\n",
+    );
+    good(
+        "release_is_the_last_step",
+        &format!("{tree}impl T {{ fn visit(self) {{ println(self.name); if self.up != null {{ self.up.kids.clear(); }} }} }}\n{run}"),
+        "t2\nt1 0\n",
+    );
+}

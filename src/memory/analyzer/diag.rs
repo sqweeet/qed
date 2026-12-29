@@ -157,13 +157,25 @@ impl Analyzer<'_> {
         )
     }
 
-    pub(super) fn argument_conflict_error(&self, source: &TExpr, owner: Root, callee: &str) -> CompileError {
+    /// `alone`: the released memory was found through the same argument.
+    pub(super) fn argument_conflict_error(
+        &self,
+        source: &TExpr,
+        owner: Root,
+        callee: &str,
+        alone: bool,
+    ) -> CompileError {
         let place = self.quoted_place(source);
+        let hint = match alone {
+            true if callee.contains('.') => format!("in '{callee}', do not use `self` after the release"),
+            true => format!("in '{callee}', do not use the argument after the release"),
+            false => "pass a copy, or make the call without this argument".to_string(),
+        };
         self.error(
             "E0406",
             source.span,
             format!("'{callee}' may release {place} and use it after that: it belongs to {}", self.root_name(owner)),
-            "pass a copy, or make the call without this argument".to_string(),
+            hint,
         )
     }
 
