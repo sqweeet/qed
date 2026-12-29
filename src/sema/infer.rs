@@ -3,11 +3,12 @@
 //! Generic code is expanded before the types of values are known. So the
 //! checker finds the arguments, asks for them here, and the program is
 //! expanded and checked once more. A program without such calls takes one round.
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::diagnostics::Span;
 use crate::syntax::ast::{EnumDecl, FunctionDecl, StructDecl, Type};
+use crate::syntax::loader::Library;
 
 use super::mono::{mangle_name, subst_type};
 
@@ -29,6 +30,14 @@ pub(crate) struct Written {
     pub text: String,
 }
 
+/// A generic function of a library module for one type of elements.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Method {
+    pub module: usize,
+    pub name: &'static str,
+    pub elem: Type,
+}
+
 pub(crate) struct Request {
     pub place: Place,
     pub span: Span,
@@ -44,12 +53,29 @@ pub(crate) struct Generics {
     pub enums: HashMap<(usize, String), EnumDecl>,
     /// The template and the arguments of `Vec__int`.
     pub instances: HashMap<(usize, String), (String, Vec<Type>)>,
+    /// The instances of generic functions.
+    pub expanded: HashSet<(usize, String)>,
     pub requests: RefCell<Vec<Request>>,
     /// By the module and the name of the function.
     pub written: RefCell<BTreeMap<(usize, String), Written>>,
-    /// `std.str`, if it is one of the modules.
-    pub text: Option<usize>,
-    pub wants_text: Cell<bool>,
+    /// Instances of library functions that methods need, see `checker/list.rs`,
+    /// and the names of those that exist.
+    pub wanted: RefCell<Vec<Method>>,
+    pub methods: HashMap<Method, String>,
+    /// See `Program::library`.
+    pub library: [Option<usize>; 2],
+    pub wanted_library: RefCell<BTreeSet<Library>>,
+}
+
+impl Generics {
+    /// Was the function written for any type?
+    pub fn is_instance(&self, module: usize, function: &str) -> bool {
+        let of_type = |method: &str| {
+            let mut types = self.instances.keys().filter(|(id, _)| *id == module);
+            types.any(|(_, name)| method.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with("__")))
+        };
+        self.expanded.contains(&(module, function.to_string())) || function.strip_prefix("__impl_").is_some_and(of_type)
+    }
 }
 
 /// The type parameters found so far.

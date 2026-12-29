@@ -3,6 +3,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::TExpr;
 use crate::sema::FuncSig;
 use crate::syntax::ast::Expr;
+use crate::syntax::loader::Library;
 
 use super::typecall::call;
 use super::FnChecker;
@@ -37,15 +38,19 @@ impl<'a> FnChecker<'a> {
     }
 
     fn text_function(&self, name: &str, span: Span) -> Result<&'a FuncSig, CompileError> {
-        let Some(module) = self.generics.text else {
-            // The program is checked again together with the module.
-            self.generics.wants_text.set(true);
-            return Err(self
-                .err("E0317", span, format!("'str.{name}' needs the standard library, which was not found"))
-                .with_hint("set QED_STD_PATH to the `std` directory"));
-        };
+        let module = self.library(Library::Text, &format!("str.{name}"), span)?;
         let sigs = self.sigs;
         let missing = || self.err("E0317", span, format!("std.str has no function '{name}'"));
         sigs[module].get(name).ok_or_else(missing)
+    }
+
+    /// The module that has the functions for these methods.
+    pub(super) fn library(&self, library: Library, method: &str, span: Span) -> Result<usize, CompileError> {
+        self.generics.library[library as usize].ok_or_else(|| {
+            // The program is checked again together with the module.
+            self.generics.wanted_library.borrow_mut().insert(library);
+            self.err("E0317", span, format!("'{method}' needs the standard library, which was not found"))
+                .with_hint("set QED_STD_PATH to the `std` directory")
+        })
     }
 }

@@ -6,7 +6,7 @@ use crate::syntax::lexer::Lexer;
 use crate::syntax::loader::Program;
 use crate::syntax::parser::Parser;
 
-use super::infer::{Generics, Place};
+use super::infer::{Generics, Method, Place};
 use super::names::Names;
 
 // Bound both depth and breadth. A recursive template can grow its arguments
@@ -31,7 +31,6 @@ pub(crate) struct Monomorphizer {
     impl_templates: HashMap<(usize, String), Vec<ImplDecl>>,
     instantiated_structs: HashSet<(usize, String)>,
     instantiated_enums: HashSet<(usize, String)>,
-    instantiated_fns: HashSet<(usize, String)>,
     pending_enums: Vec<(usize, EnumDecl)>,
     imports_by_mod: Vec<HashMap<String, usize>>,
     imported_symbols_by_mod: Vec<HashMap<String, usize>>,
@@ -57,8 +56,12 @@ impl Monomorphizer {
     pub fn expand_inferred(&mut self, program: &mut Program) -> Result<bool, CompileError> {
         let requests = self.generics.requests.take();
         let written = self.generics.written.take();
-        if requests.is_empty() && written.is_empty() {
+        let methods = self.generics.wanted.take();
+        if requests.is_empty() && written.is_empty() && methods.is_empty() {
             return Ok(false);
+        }
+        for method in methods {
+            self.expand_method(program, method)?;
         }
         for ((module, _), new) in written {
             let file = &self.mod_meta[module].0;
@@ -78,6 +81,20 @@ impl Monomorphizer {
                 .err(r.place.module, "E0322", r.span, format!("'{}' needs type arguments here", r.name))
                 .with_hint(format!("name them: `{}<int>(...)`", r.name))),
         }
+    }
+
+    fn expand_method(&mut self, program: &mut Program, method: Method) -> Result<(), CompileError> {
+        let (mut structs, mut impls, mut functions) = Default::default();
+        let args = std::slice::from_ref(&method.elem);
+        let (module, name) = self.instantiate_fn(
+            method.module, &None, method.name, args, Span::dummy(), &mut structs, &mut impls, &mut functions,
+        )?;
+        structs.into_iter().for_each(|(id, item)| program.modules[id].ast.structs.push(item));
+        impls.into_iter().for_each(|(id, item)| program.modules[id].ast.impls.push(item));
+        functions.into_iter().for_each(|(id, item)| program.modules[id].ast.functions.push(item));
+        debug_assert_eq!(module, method.module);
+        self.generics.methods.insert(method, name);
+        Ok(())
     }
 
     fn take_inferred(&mut self, module: usize, span: Span, args: &mut Vec<Type>) {
@@ -185,7 +202,7 @@ impl Monomorphizer {
                 functions: fn_templates,
                 structs: struct_templates,
                 enums: enum_templates,
-                text: program.text,
+                library: program.library,
                 ..Default::default()
             },
             names: Names::default(),
@@ -195,7 +212,6 @@ impl Monomorphizer {
             impl_templates,
             instantiated_structs: HashSet::new(),
             instantiated_enums: HashSet::new(),
-            instantiated_fns: HashSet::new(),
             pending_enums: Vec::new(),
             imports_by_mod,
             imported_symbols_by_mod,
@@ -211,7 +227,7 @@ impl Monomorphizer {
 
     fn check_growth(&self, module: usize, span: Span, name: &str, symbol: &str) -> Result<(), CompileError> {
         let count = self.instantiated_structs.len() + self.instantiated_enums.len()
-            + self.instantiated_fns.len();
+            + self.generics.expanded.len();
         if self.round >= MAX_ROUNDS || count > MAX_SPECIALIZATIONS || symbol.len() > MAX_SYMBOL_BYTES {
             return Err(self.err(
                 module, "E0322", span,
@@ -623,7 +639,7 @@ impl Monomorphizer {
         }
 
         let mangled = mangle_name(name, &resolved_targs);
-        if self.instantiated_fns.insert((target_mod, mangled.clone())) {
+        if self.generics.expanded.insert((target_mod, mangled.clone())) {
             self.check_growth(caller_mod, span, name, &mangled)?;
             self.names.add(&mangled, name, &resolved_targs);
             let subst: HashMap<String, Type> = tmpl

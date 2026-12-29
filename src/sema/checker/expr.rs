@@ -226,11 +226,20 @@ impl<'a> FnChecker<'a> {
                         ty: tinner.ty,
                         span,
                     }),
-                    TExprKind::FieldLoad { ref base, offset, .. } if self.is_owned_field(&base.ty, offset) => {
+                    // `own v: T` is a plain number if `T` is.
+                    TExprKind::FieldLoad { ref base, offset, .. }
+                        if self.is_owned_field(&base.ty, offset) && !tinner.ty.is_numeric() && tinner.ty != Type::Bool =>
+                    {
                         Ok(TExpr::take_place(tinner, span))
                     }
                     TExprKind::IndexLoad { ref base, .. } if base.ty.owned_elements().is_some() => {
                         Ok(TExpr::take_place(tinner, span))
+                    }
+                    // In a generic function the same place may own its value for another type.
+                    TExprKind::IndexLoad { .. } | TExprKind::FieldLoad { .. }
+                        if self.generics.is_instance(self.module.id, &self.function) =>
+                    {
+                        Ok(tinner)
                     }
                     _ => Err(self
                         .err("E0321", inner.span, "'move' takes a local variable, an owned field, or an element of a 'str[]' or 'T[][]'")
@@ -708,9 +717,7 @@ impl<'a> FnChecker<'a> {
         let mut params = Vec::with_capacity(sig.params.len());
         for (_, pty) in &sig.params {
             let p = as_value(pty);
-            if matches!(p, Type::Void | Type::Null)
-                || p.is_value_aggregate(self.struct_layouts)
-            {
+            if matches!(p, Type::Void | Type::Null) {
                 return Err(self.err(
                     "E0301",
                     span,
@@ -1309,6 +1316,9 @@ impl<'a> FnChecker<'a> {
         if tbase.ty == Type::Str {
             return self.check_text_method(tbase, name, args, span);
         }
+        if matches!(tbase.ty, Type::Slice(_)) {
+            return self.check_list_method(tbase, name, args, span);
+        }
         let (target_mod_id, struct_name) = match &tbase.ty {
             Type::Pointer(inner) => match inner.as_ref() {
                 Type::Struct(Some(m_str), sname) => {
@@ -1368,6 +1378,9 @@ impl<'a> FnChecker<'a> {
                         return self.check_indirect_call(callee, &params, &ret, args, span);
                     }
                 }
+            }
+            if self.vec_layout(&tbase.ty).is_some() {
+                return self.check_list_method(tbase, name, args, span);
             }
             return Err(self.err(
                 "E0317",

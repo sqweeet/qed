@@ -13,10 +13,11 @@ pub mod visit;
 
 
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 
 use crate::diagnostics::CompileError;
 use crate::syntax::ast::Type;
-use crate::syntax::loader::{with_text, Program};
+use crate::syntax::loader::{with_library, Library, Program};
 
 use self::bodies::check_all_bodies;
 use self::checker::Tables;
@@ -46,22 +47,24 @@ pub(crate) struct FuncSig {
 }
 
 pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedProgram, CompileError> {
-    let mut wants_text = false;
-    let checked = check_modules(program, require_main, &mut wants_text);
-    if !wants_text {
-        return checked;
+    let mut wanted = BTreeSet::new();
+    let mut checked = check_modules(program, require_main, &mut wanted);
+    let mut larger = None;
+    // A module shows its next method call only when the last one is known.
+    while !wanted.is_empty() {
+        let Some(program) = with_library(larger.as_ref().unwrap_or(program), &wanted)? else { break };
+        wanted.clear();
+        checked = check_modules(&program, require_main, &mut wanted);
+        larger = Some(program);
     }
-    match with_text(program)? {
-        Some(program) => check_modules(&program, require_main, &mut wants_text),
-        None => checked,
-    }
+    checked
 }
 
-/// `wants_text` says that a method of `str` was called without `std.str`.
+/// `wanted` gets the modules whose methods were called without an import.
 fn check_modules(
     program: &Program,
     require_main: bool,
-    wants_text: &mut bool,
+    wanted: &mut BTreeSet<Library>,
 ) -> Result<CheckedProgram, CompileError> {
     validate_selective_imports(program)?;
     let mut program = program.clone();
@@ -74,7 +77,7 @@ fn check_modules(
             Err(error) => break Err(error),
         }
     };
-    *wants_text = mono.generics.wants_text.get();
+    wanted.append(&mut mono.generics.wanted_library.borrow_mut());
     let names = mono.names.with_types(&program);
     match checked {
         Ok(checked) => Ok(CheckedProgram { names, ..checked }),

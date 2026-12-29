@@ -4,6 +4,7 @@ pub(crate) mod equal;
 mod foreign;
 mod generic;
 mod index;
+mod list;
 mod lift;
 mod literal;
 mod make;

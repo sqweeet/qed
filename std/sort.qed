@@ -234,7 +234,7 @@ fn scatter(src: *int, dst: *int, n: int, counts: *int, table: int, shift: int) {
 // --- Any type with a comparator ---
 
 fn sort_by<T>(items: T[], compare: fn(T, T) -> int) {
-    sort_raw<T>(items.ptr, items.len, compare);
+    sort_raw<T>(elements<T>(items), items.len, compare);
 }
 
 fn sort_vec_by<T>(v: *Vec<T>, compare: fn(T, T) -> int) {
@@ -244,6 +244,20 @@ fn sort_vec_by<T>(v: *Vec<T>, compare: fn(T, T) -> int) {
 // Byte order, the same as str.compare.
 fn sort_strings(v: *Vec<str>) {
     sort_text(v.data, v.len);
+}
+
+fn sort_string_slice(items: str[]) {
+    sort_text(elements<str>(items), items.len);
+}
+
+// The elements for a function that only makes them change places, so a slice
+// that owns them still does. The write says that the slice cannot be constant.
+fn elements<T>(items: T[]) -> *T {
+    if items.len > 0 {
+        let first = move items[0];
+        items[0] = first;
+    }
+    return __qed_offset(items.ptr, 0) as *T;
 }
 
 fn at_most(n: int, limit: int) -> int
@@ -325,6 +339,22 @@ fn merge<T>(p: *T, spare: *T, lo: int, mid: int, hi: int, compare: fn(T, T) -> i
 
 // --- Searching a sorted sequence ---
 
+// Position of the first element equal to x, or -1. The order does not matter.
+fn index_of<T>(items: T[], x: T) -> int
+    ensures result >= -1 && result < items.len
+{
+    for i in 0..items.len {
+        if items[i] == x {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn contains<T>(items: T[], x: T) -> bool {
+    return index_of<T>(items, x) >= 0;
+}
+
 // First position whose element is not less than x, or the length.
 fn lower_bound<T>(items: T[], x: T) -> int
     ensures result >= 0 && result <= items.len
@@ -385,7 +415,7 @@ fn is_sorted<T>(items: T[]) -> bool {
 }
 
 fn reverse<T>(items: T[]) {
-    reverse_raw<T>(items.ptr, items.len);
+    reverse_raw<T>(elements<T>(items), items.len);
 }
 
 fn reverse_raw<T>(p: *T, n: int) {

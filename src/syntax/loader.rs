@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -45,11 +45,33 @@ impl NativeModules {
     }
 }
 
+/// Modules whose functions are methods of built-in types. A program that calls
+/// such a method gets the module without an import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Library {
+    /// `std.str` for `str`.
+    Text,
+    /// `std.sort` for slices and `Vec`.
+    Lists,
+}
+
+impl Library {
+    const ALL: [Self; 2] = [Self::Text, Self::Lists];
+
+    fn path(self) -> Option<PathBuf> {
+        let file = match self {
+            Self::Text => "std/str.qed",
+            Self::Lists => "std/sort.qed",
+        };
+        fs::canonicalize(find_std_file(file)?).ok()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Program {
     pub modules: Vec<LoadedModule>,
-    /// Number of `std.str`, whose functions are the methods of `str`.
-    pub text: Option<usize>,
+    /// The numbers of the modules in `Library::ALL` that the program has.
+    pub library: [Option<usize>; 2],
     /// True iff any module (transitively, including aliases/selective imports)
     /// resolved `net` from the canonical standard library rather than a local
     /// or project module.
@@ -73,15 +95,14 @@ pub fn load_program_with_project(
         native: NativeModules::default(),
     };
     loader.load_module(entry_path, None, 0)?;
-    let text = text_path().and_then(|path| loader.path_to_id.get(&path).copied());
+    let library = Library::ALL.map(|module| loader.path_to_id.get(&module.path()?).copied());
     let native = loader.native;
-    Ok(Program { modules: loader.modules, text, uses_std_net: native.net, native })
+    Ok(Program { modules: loader.modules, library, uses_std_net: native.net, native })
 }
 
-/// The program together with `std.str`, for a program that calls methods of
-/// `str` and does not import the module. `None` without a standard library.
-pub fn with_text(program: &Program) -> Result<Option<Program>, CompileError> {
-    let Some(path) = text_path() else { return Ok(None) };
+/// The program together with modules whose methods it calls without an import.
+/// `None` without a standard library.
+pub fn with_library(program: &Program, wanted: &BTreeSet<Library>) -> Result<Option<Program>, CompileError> {
     let project = ResolvedProject::default();
     let mut loader = Loader {
         modules: program.modules.clone(),
@@ -89,12 +110,17 @@ pub fn with_text(program: &Program) -> Result<Option<Program>, CompileError> {
         project: &project,
         native: program.native,
     };
-    let text = Some(loader.load_module(&path, None, 0)?);
-    Ok(Some(Program { modules: loader.modules, text, ..*program }))
-}
-
-fn text_path() -> Option<PathBuf> {
-    fs::canonicalize(find_std_file("std/str.qed")?).ok()
+    let mut library = program.library;
+    for &module in wanted {
+        let Some(path) = module.path() else { return Ok(None) };
+        library[module as usize] = Some(loader.load_module(&path, None, 0)?);
+    }
+    // One of them may have loaded another one.
+    for module in Library::ALL {
+        let path = module.path();
+        library[module as usize] = path.and_then(|path| loader.path_to_id.get(&path).copied());
+    }
+    Ok(Some(Program { modules: loader.modules, library, ..*program }))
 }
 
 struct Loader<'a> {
