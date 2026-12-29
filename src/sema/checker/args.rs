@@ -47,6 +47,10 @@ impl FnChecker<'_> {
             if value.ty == Type::Null {
                 value.ty = expected;
             }
+            let owned = sig.param_owned.get(values.len()).copied().unwrap_or(false);
+            if !owned {
+                self.lend_to_interface(&mut value);
+            }
             values.push(value);
         }
         let left_out = params.len().saturating_sub(args.len());
