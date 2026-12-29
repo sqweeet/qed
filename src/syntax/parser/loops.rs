@@ -151,6 +151,7 @@ impl Parser<'_> {
         let span = self.expect_kind(&TokenKind::For, "E0214", "expected 'for'")?.span;
         if matches!(self.peek_kind(), TokenKind::Ident(_))
             && matches!(self.peek_next_kind(), Some(TokenKind::In | TokenKind::Comma))
+            || self.at_loop_tuple()
         {
             return self.parse_for_in(label, span);
         }
@@ -183,16 +184,23 @@ impl Parser<'_> {
     /// `for i in start..end`, `for x in list`, `for i, x in list` or
     /// `for key, value in map`.
     fn parse_for_in(&mut self, label: Option<String>, span: Span) -> Result<Stmt, CompileError> {
-        let mut var = self.expect_ident("E0214", "expected loop variable name")?;
+        let mut parts = Vec::new();
+        let mut var = self.parse_loop_var(&mut parts)?;
         let mut index = None;
         if self.eat(&TokenKind::Comma) {
-            index = Some(std::mem::replace(&mut var, self.expect_ident("E0214", "expected loop variable name")?));
+            index = Some(std::mem::replace(&mut var, self.parse_loop_var(&mut parts)?));
         }
         self.expect_kind(&TokenKind::In, "E0214", "expected 'in' after the loop variables")?;
         let first = self.parse_expr_no_struct_lit()?;
         if !self.check(&TokenKind::DotDot) {
             let invariants = self.parse_invariants()?;
-            return self.loop_with_body(label, span, |body| Stmt::ForIn { index, var, iter: first, invariants, body, span });
+            return self.loop_with_body(label, span, |mut body| {
+                body.stmts.splice(0..0, parts);
+                Stmt::ForIn { index, var, iter: first, invariants, body, span }
+            });
+        }
+        if !parts.is_empty() {
+            return Err(self.error_here("E0214", "a range gives numbers, and a tuple cannot take one"));
         }
         if index.is_some() {
             return Err(self.error_here("E0214", "a range has only one loop variable"));
