@@ -4,8 +4,10 @@
 //! Operands run from left to right, so everything to the left of such an
 //! expression is saved first. The right side of `&&` and `||` moves into an
 //! `if`, and the condition of a `while` into the loop.
+use std::collections::HashSet;
+
 use crate::sema::ir::*;
-use crate::sema::visit::{expr_mut, operands_mut};
+use crate::sema::visit::{expr_mut, exprs_mut, operands_mut};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
 
 use super::value::{each_store, is_declare};
@@ -190,12 +192,13 @@ impl FnChecker<'_> {
             count += 1;
         });
         let addressed = self.passes_address(e);
+        let keeps = self.keeps_value(e);
         let mut at = 0;
         operands_mut(e, &mut |operand| {
             if at <= last {
                 self.lift_expr(operand, out);
             }
-            if at < last {
+            if at < last && !keeps[at] {
                 if at == 0 && addressed {
                     self.save_place(operand, out);
                 } else {
@@ -204,6 +207,48 @@ impl FnChecker<'_> {
             }
             at += 1;
         });
+    }
+
+    /// Which operands are variables that no later operand can change? They stay
+    /// where they are: a saved copy would only borrow, and `own` needs the owner.
+    fn keeps_value(&mut self, e: &mut TExpr) -> Vec<bool> {
+        let mut operands = Vec::new();
+        operands_mut(e, &mut |operand| {
+            let local = match operand.kind {
+                TExprKind::LoadLocal(slot) => Some((slot, operand.ty.is_value_struct())),
+                _ => None,
+            };
+            let mut waiting = Vec::new();
+            expr_mut(operand, &mut |e| waiting.extend(moved_slot(e)));
+            operands.push((local, waiting));
+        });
+        (0..operands.len())
+            .map(|at| {
+                let later = operands[at + 1..].iter().flat_map(|(_, waiting)| waiting.iter().copied());
+                operands[at].0.is_some_and(|(slot, in_place)| !self.may_change(slot, in_place, later.collect()))
+            })
+            .collect()
+    }
+
+    /// Do the statements that `waiting` values need write to the variable? A
+    /// struct that lies in its slot also changes through fields and methods.
+    fn may_change(&mut self, slot: usize, in_place: bool, mut waiting: Vec<usize>) -> bool {
+        let mut seen = HashSet::new();
+        while let Some(next) = waiting.pop() {
+            let Some(setup) = self.setups.get_mut(&next).filter(|_| seen.insert(next)) else { continue };
+            if stores_to(setup, slot) {
+                return true;
+            }
+            let mut used = false;
+            exprs_mut(setup, &mut |e| {
+                used |= matches!(e.kind, TExprKind::LoadLocal(s) | TExprKind::Move { slot: s } if s == slot);
+                waiting.extend(moved_slot(e));
+            });
+            if used && in_place {
+                return true;
+            }
+        }
+        false
     }
 
     fn lift_short_circuit(&mut self, op: BinOp, lhs: TExpr, rhs: &mut TExpr, out: &mut Vec<TStmt>) -> TExpr {
@@ -274,6 +319,29 @@ impl FnChecker<'_> {
             _ => self.save_operand(e, out),
         }
     }
+}
+
+fn moved_slot(e: &TExpr) -> Option<usize> {
+    match e.kind {
+        TExprKind::Move { slot } => Some(slot),
+        _ => None,
+    }
+}
+
+fn stores_to(stmts: &[TStmt], slot: usize) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        TStmt::StoreLocal { slot: to, .. } => *to == slot,
+        TStmt::If { then_body, else_body, .. } => {
+            stores_to(then_body, slot) || else_body.as_deref().is_some_and(|body| stores_to(body, slot))
+        }
+        TStmt::While { body, .. } | TStmt::Arena { body, .. } | TStmt::Block(body) => stores_to(body, slot),
+        TStmt::For { init, step, body, .. } => {
+            let header = init.iter().chain(step);
+            stores_to(body, slot) || header.into_iter().any(|s| stores_to(std::slice::from_ref(&**s), slot))
+        }
+        TStmt::Defer { stmt, .. } => stores_to(std::slice::from_ref(&**stmt), slot),
+        _ => false,
+    })
 }
 
 fn expr(kind: TExprKind, ty: Type, span: crate::diagnostics::Span) -> TExpr {

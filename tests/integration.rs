@@ -5372,6 +5372,8 @@ mod struct_keys;
 mod test_runner;
 #[path = "integration/vec_index.rs"]
 mod vec_index;
+#[path = "integration/programs.rs"]
+mod programs;
 #[path = "integration/inference.rs"]
 mod inference;
 #[path = "integration/sema_stability.rs"]
