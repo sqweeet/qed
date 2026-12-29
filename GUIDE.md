@@ -146,6 +146,38 @@ match state {
 - `match` also works on `int`, `u8`, `bool`, and `str` (wildcard `_` recommended).
 - **Data-carrying enums** (`std.option.Option<T> = None | Some(T)`, `std.result.Result<T,E> = Ok(T) | Err(E)`, or custom `enum E<T> { A(T), B }`): constructors infer the concrete type from the expected variable/return/call context (`let o: Option<int> = Option.Some(0)`); patterns `Option.Some(x)` bind a payload scoped to that arm; integer casts are forbidden (`E0314`). Ordinary `match` borrows the payload; `match move r` moves it out; a borrowed payload cannot escape/return past its owner (`E0406`).
 
+### `if` and `match` as Values
+
+```qed
+let size = if n > 10 { "big" } else if n > 0 { "small" } else { "none" };
+let port = match find_port(name) {
+    Option.Some(p) => p,
+    Option.None => { println("no port, using the default"); 8080 }
+};
+```
+
+- A block ends with its value, an expression **without `;`**. An arm of `match` is a block or `pattern => value,`.
+- Every branch gives the same type (`E0301`). A branch may leave instead, with `return`, `break` or `continue`. `else` is required, and a `match` has to cover every value (`E0231`).
+- A variable declared inside of the branch gives its value away. A variable from outside is borrowed, as in `let a = b;`; write `move b` to take it.
+- Neither these forms nor `?` can be used in contracts (`E0310`), in the condition or step of `for (;;)` (`E0324`), or inside `f"..."` (`if` and `match` only).
+
+### `?` for `Result` and `Option`
+
+```qed
+import std.result { Result };
+
+fn load(path: str) -> Result<Config, str> {
+    let text = read(path)?;          // Err: return it from `load`
+    let port = parse_port(text)?;    // Ok: the payload
+    return Result.Ok(Config { port: port });
+}
+```
+
+- `e?` is the payload of `Ok` or `Some`. For `Err` or `None` the function returns at once; deferred statements run and owned values are freed as with `return`.
+- The function has to return a `Result` with the same error type, or an `Option` for an `Option` (`E0324`). `?` cannot stand inside of `defer`.
+- `r?` on a variable moves the payload out, so `r` cannot be used after it.
+- Operands still run from left to right: in `f(a(), b()?)` the call `a()` has run when `b()` fails.
+
 ### Loops
 
 ```qed
@@ -920,7 +952,7 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | Range | Category | Key Codes |
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
-| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
-| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...` |
+| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
+| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option` |
 | `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |

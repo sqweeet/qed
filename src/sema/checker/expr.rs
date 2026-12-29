@@ -322,6 +322,8 @@ impl<'a> FnChecker<'a> {
                 }
             }
             ExprKind::FormatStr { parts } => self.check_format_str(parts, span),
+            ExprKind::Value(stmt) => self.check_value(stmt, None, span),
+            ExprKind::Try(inner) => self.check_try(inner, span),
             ExprKind::Call {
                 module, name, args, ..
             } => self.check_call(module, name, args, span),
@@ -336,6 +338,9 @@ impl<'a> FnChecker<'a> {
         expr: &Expr,
         expected: Option<&Type>,
     ) -> Result<TExpr, CompileError> {
+        if let ExprKind::Value(stmt) = &expr.kind {
+            return self.check_value(stmt, expected, expr.span);
+        }
         if let Some(expected_ty @ Type::Enum(key, _)) = expected {
             if let Some(edef) = self.find_enum_def_by_key(key).cloned() {
                 if edef.is_data {

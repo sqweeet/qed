@@ -101,7 +101,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_expr_no_struct_lit(&mut self) -> Result<Expr, CompileError> {
+    pub(super) fn parse_expr_no_struct_lit(&mut self) -> Result<Expr, CompileError> {
         let saved = self.allow_struct_lit;
         self.allow_struct_lit = false;
         let res = self.parse_expr();
@@ -110,6 +110,19 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_match_stmt(&mut self) -> Result<Stmt, CompileError> {
+        self.parse_match(|p| {
+            if p.check(&TokenKind::LBrace) {
+                return p.parse_block();
+            }
+            let span = p.peek().span;
+            Ok(Block { stmts: vec![p.parse_stmt()?], span })
+        })
+    }
+
+    pub(super) fn parse_match(
+        &mut self,
+        mut parse_body: impl FnMut(&mut Self) -> Result<Block, CompileError>,
+    ) -> Result<Stmt, CompileError> {
         let span = self.expect_kind(&TokenKind::Match, "E0224", "expected 'match'")?.span;
         let scrutinee = self.parse_expr_no_struct_lit()?;
         self.expect_kind(&TokenKind::LBrace, "E0224", "expected '{' after match expression")?;
@@ -124,15 +137,7 @@ impl<'a> Parser<'a> {
                 MatchPattern::Expr(self.parse_expr()?)
             };
             self.expect_kind(&TokenKind::FatArrow, "E0224", "expected '=>' after match pattern")?;
-            let body = if self.check(&TokenKind::LBrace) {
-                self.parse_block()?
-            } else {
-                let s = self.parse_stmt()?;
-                Block {
-                    stmts: vec![s],
-                    span: arm_span,
-                }
-            };
+            let body = parse_body(self)?;
             self.eat(&TokenKind::Comma);
             arms.push(MatchArm {
                 pattern,
@@ -206,7 +211,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_assign_or_expr_stmt(&mut self, require_semi: bool) -> Result<Stmt, CompileError> {
+    pub(super) fn parse_assign_or_expr_stmt(&mut self, require_semi: bool) -> Result<Stmt, CompileError> {
         let lhs = self.parse_expr()?;
         if let Some(op) = self.eat_assign_op() {
             let span = lhs.span;

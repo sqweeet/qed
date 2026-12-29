@@ -314,6 +314,11 @@ pub enum Stmt {
         span: Span,
     },
     Block(Block),
+    /// The value of a branch, see `ExprKind::Value`.
+    Yield {
+        value: Expr,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -412,6 +417,10 @@ pub enum ExprKind {
         is_heap: bool,
     },
     Move(Box<Expr>),
+    /// `e?`: the payload of `Ok` or `Some`, or a return with the other one.
+    Try(Box<Expr>),
+    /// `if` or `match` whose branches end with `Stmt::Yield`.
+    Value(Box<Stmt>),
     CallValue {
         callee: Box<Expr>,
         args: Vec<Expr>,

@@ -1,10 +1,12 @@
 mod expr;
 mod foreign;
+mod lift;
 mod place;
 mod print;
 mod stmt;
+mod value;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
@@ -25,8 +27,14 @@ pub struct FnChecker<'a> {
     pub slot_types: Vec<Type>,
     pub(super) return_type: Type,
     pub(super) loop_depth: usize,
-    /// Checking `requires` or `ensures`, which may only read values.
+    /// Checking a condition of a contract, which may only read values.
     pub in_contract: bool,
+    pub(super) defer_depth: usize,
+    pub(super) targets: Vec<value::Target>,
+    /// Statements that an expression waits for, by the slot of its value.
+    pub(super) setups: HashMap<usize, Vec<TStmt>>,
+    /// Variables that the branches of a value fill directly.
+    pub(super) filled: HashSet<usize>,
 }
 
 impl<'a> FnChecker<'a> {
@@ -53,6 +61,10 @@ impl<'a> FnChecker<'a> {
             return_type,
             loop_depth: 0,
             in_contract: false,
+            defer_depth: 0,
+            targets: Vec::new(),
+            setups: HashMap::new(),
+            filled: HashSet::new(),
         }
     }
 

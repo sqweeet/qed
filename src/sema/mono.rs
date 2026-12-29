@@ -709,7 +709,7 @@ impl Monomorphizer {
                 }
                 self.rewrite_expr(cur_mod, value, new_structs, new_impls, new_fns)
             }
-            Stmt::Expr { expr, .. } | Stmt::Prove { cond: expr, .. } => {
+            Stmt::Expr { expr, .. } | Stmt::Prove { cond: expr, .. } | Stmt::Yield { value: expr, .. } => {
                 self.rewrite_expr(cur_mod, expr, new_structs, new_impls, new_fns)
             }
             Stmt::If {
@@ -827,9 +827,10 @@ impl Monomorphizer {
     ) -> Result<(), CompileError> {
         let span = expr.span;
         match &mut expr.kind {
-            ExprKind::Unary { expr: i, .. } | ExprKind::Move(i) => {
+            ExprKind::Unary { expr: i, .. } | ExprKind::Move(i) | ExprKind::Try(i) => {
                 self.rewrite_expr(cur_mod, i, new_structs, new_impls, new_fns)
             }
+            ExprKind::Value(stmt) => self.rewrite_stmt(cur_mod, stmt, new_structs, new_impls, new_fns),
             ExprKind::CallValue { callee, args } => {
                 self.rewrite_expr(cur_mod, callee, new_structs, new_impls, new_fns)?;
                 for a in args {
@@ -1083,7 +1084,7 @@ fn subst_stmt(stmt: &mut Stmt, map: &HashMap<String, Type>) {
             }
             subst_expr(value, map);
         }
-        Stmt::Expr { expr, .. } | Stmt::Prove { cond: expr, .. } => subst_expr(expr, map),
+        Stmt::Expr { expr, .. } | Stmt::Prove { cond: expr, .. } | Stmt::Yield { value: expr, .. } => subst_expr(expr, map),
         Stmt::If {
             cond,
             then_block,
@@ -1180,7 +1181,8 @@ fn subst_stmt(stmt: &mut Stmt, map: &HashMap<String, Type>) {
 
 fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
     match &mut expr.kind {
-        ExprKind::Unary { expr: i, .. } | ExprKind::Move(i) => subst_expr(i, map),
+        ExprKind::Unary { expr: i, .. } | ExprKind::Move(i) | ExprKind::Try(i) => subst_expr(i, map),
+        ExprKind::Value(stmt) => subst_stmt(stmt, map),
         ExprKind::CallValue { callee, args } => {
             subst_expr(callee, map);
             for a in args {

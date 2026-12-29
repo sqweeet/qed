@@ -113,6 +113,7 @@ impl Parser<'_> {
             // format string needs its own unescaped source for the same step.
             let mut child = Parser::new(self.file, inner, tokens);
             child.depth = self.depth;
+            child.in_format = true;
             let mut expr = child.parse_expr().map_err(original_error)?;
             if !child.is_eof() {
                 return Err(CompileError::with_span(
@@ -177,7 +178,7 @@ fn relocate(expr: &mut Expr, locate: &impl Fn(Span) -> Span) {
     expr.span = locate(expr.span);
     let rec = |e: &mut Expr| relocate(e, locate);
     match &mut expr.kind {
-        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Move(expr)
+        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Move(expr) | ExprKind::Try(expr)
         | ExprKind::FieldAccess { base: expr, .. } | ExprKind::NewArray { len: expr, .. }
         | ExprKind::MakeSlice { len: expr, .. } => rec(expr),
         ExprKind::Binary { lhs, rhs, .. } | ExprKind::Index { base: lhs, index: rhs } => {
@@ -202,5 +203,6 @@ fn relocate(expr: &mut Expr, locate: &impl Fn(Span) -> Span) {
         }
         ExprKind::IntLit(_) | ExprKind::FloatLit(_) | ExprKind::StrLit(_)
         | ExprKind::BoolLit(_) | ExprKind::NullLit | ExprKind::Var(_) => {}
+        ExprKind::Value(_) => unreachable!("refused inside of a format string"),
     }
 }

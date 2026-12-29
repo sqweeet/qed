@@ -134,6 +134,7 @@ fn check_all_bodies(
             };
 
             let body = checker.check_block_stmts(&func.body)?;
+            let body = checker.lift(body);
             if sig.return_type != Type::Void && !guarantees_return(&body) {
                 return Err(CompileError::with_span(
                     "E0305",
@@ -184,6 +185,7 @@ fn check_all_bodies(
                 Type::Void,
             );
             let body = checker.check_block_stmts(&td.body)?;
+            let body = checker.lift(body);
             typed_tests.push(TFunction {
                 key: format!("m{}::__test_{}", module.id, t_idx),
                 name: format!("test \"{}\"", td.name),

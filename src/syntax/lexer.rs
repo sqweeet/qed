@@ -58,6 +58,7 @@ impl<'a> Lexer<'a> {
                 }
                 b'%' => { self.advance(); TokenKind::Percent }
                 b'~' => { self.advance(); TokenKind::Tilde }
+                b'?' => { self.advance(); TokenKind::Question }
                 b'+' => {
                     self.advance();
                     if self.eat(b'=') { TokenKind::PlusEq } else { TokenKind::Plus }

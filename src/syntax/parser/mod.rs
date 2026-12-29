@@ -1,6 +1,7 @@
 mod expr;
 mod format;
 mod stmt;
+mod value;
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
@@ -15,6 +16,8 @@ pub struct Parser<'a> {
     pub(super) pos: usize,
     pub(super) pending_gt: bool,
     pub(super) allow_struct_lit: bool,
+    /// Parsing the inside of `f"{...}"`.
+    pub(super) in_format: bool,
     // Bound both parser recursion and the trees built by iterative syntax,
     // e.g. a + b + ... or x.a.b.c. Siblings share the same budget.
     depth: usize,
@@ -30,6 +33,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             pending_gt: false,
             allow_struct_lit: true,
+            in_format: false,
             depth: 0,
             height: 0,
         }

@@ -16,7 +16,7 @@ impl Analyzer<'_> {
 
     pub(super) fn root_name(&self, root: Root) -> String {
         match root {
-            Root::Slot(slot) if self.is_temp(slot) || self.slots.names[slot].starts_with("__") => {
+            Root::Slot(slot) if self.is_hidden(slot) => {
                 "a temporary value".to_string()
             }
             Root::Slot(slot) => format!("'{}'", self.slots.names[slot]),
@@ -25,10 +25,19 @@ impl Analyzer<'_> {
         }
     }
 
+    /// The program has no name for this slot.
+    pub(super) fn is_hidden(&self, slot: usize) -> bool {
+        self.is_temp(slot) || self.slots.names[slot].starts_with("__")
+    }
+
+    pub(super) fn slot_name(&self, slot: usize) -> String {
+        if self.is_hidden(slot) { "this value".to_string() } else { format!("'{}'", self.slots.names[slot]) }
+    }
+
     /// The source text of a place, as far as it can be told.
     fn place_name(&self, expr: &TExpr) -> Option<String> {
         match &expr.kind {
-            TExprKind::LoadLocal(slot) if !self.slots.names[*slot].starts_with("__") => {
+            TExprKind::LoadLocal(slot) if !self.is_hidden(*slot) => {
                 Some(self.slots.names[*slot].clone())
             }
             TExprKind::Cast { expr, .. } | TExprKind::SlicePtr { slice: expr } => self.place_name(expr),
@@ -79,18 +88,21 @@ impl Analyzer<'_> {
         )
     }
 
+    pub(super) fn dead_slot_error(&self, slot: usize, dead: &Dead, span: Span) -> CompileError {
+        if !self.slots.names[slot].starts_with("__for_") {
+            return self.dead_error(&self.slot_name(slot), dead, span);
+        }
+        self.error(
+            "E0410",
+            if dead.span.line > 0 { dead.span } else { span },
+            format!("cannot change {} while iterating over it", dead.owner),
+            "collect the changes and apply them after the loop, or leave the loop right after the change".to_string(),
+        )
+    }
+
     pub(super) fn dead_error(&self, what: &str, dead: &Dead, span: Span) -> CompileError {
         let owner = &dead.owner;
         let line = dead.span.line;
-        if what.starts_with("'__for_") {
-            return self.error(
-                "E0410",
-                if line > 0 { dead.span } else { span },
-                format!("cannot change {owner} while iterating over it"),
-                "collect the changes and apply them after the loop, or leave the loop right after the change"
-                    .to_string(),
-            );
-        }
         let (code, reason, hint) = match dead.cause {
             Cause::Freed => (
                 "E0406",
@@ -289,13 +301,13 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn partly_owned_error(&self, slot: usize, val: &Val, span: Span) -> CompileError {
-        let name = &self.slots.names[slot];
+        let name = self.slot_name(slot);
         let owner = val.tied().next().map_or(String::new(), |l| format!(" from {}", self.root_name(l.root)));
         self.error(
             "E0406",
             span,
-            format!("'{name}' is owned on some paths but borrowed{owner} on others, so it cannot be given away"),
-            format!("make '{name}' own its value on every path, for example with a copy"),
+            format!("{name} is owned on some paths but borrowed{owner} on others, so it cannot be given away"),
+            format!("make {name} own its data on every path, for example with a copy"),
         )
     }
 

@@ -175,6 +175,10 @@ impl<'a> Parser<'a> {
                         span,
                     };
                 }
+            } else if self.check(&TokenKind::Question) {
+                // Errors point at the operator.
+                let span = self.advance().span;
+                expr = Expr { kind: ExprKind::Try(Box::new(expr)), span };
             } else if self.check(&TokenKind::LParen) {
                 let args = self.parse_call_args()?;
                 let span = expr.span;
@@ -226,6 +230,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::New => self.parse_new_expr(),
             TokenKind::Make => self.parse_make_expr(),
+            TokenKind::If | TokenKind::Match => self.parse_value(),
             TokenKind::LBracket => self.parse_array_lit(),
             TokenKind::LParen => {
                 self.advance();

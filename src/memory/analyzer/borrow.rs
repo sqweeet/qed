@@ -88,7 +88,7 @@ impl Analyzer<'_> {
         }
         if let Some(dead) = &val.dead {
             self.lend_at(dead.span);
-            return Err(self.dead_error(&format!("'{}'", self.slots.names[slot]), dead, span));
+            return Err(self.dead_slot_error(slot, dead, span));
         }
         self.note_use(&val);
         Ok(())

@@ -6,7 +6,7 @@ use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::super::build::{int, not, store, when};
-use super::super::value::Val;
+use super::super::value::{Owns, Val};
 use super::place::with_object;
 use super::{Analyzer, Res};
 
@@ -33,6 +33,16 @@ impl<'a> Analyzer<'a> {
             | TExprKind::NullLit
             | TExprKind::FuncRef { .. } => Res { expr: expr.clone(), val: Val::none() },
             TExprKind::LoadLocal(slot) => self.load_local(*slot, expr)?,
+            // The branches of an `if` or `match` with a value disagree on who
+            // owns it. The slot keeps its share, like any other local.
+            TExprKind::Move { slot }
+                if self.is_hidden(*slot)
+                    && expr.ty != Type::Str
+                    && self.state.slot(*slot).owns == Owns::Maybe =>
+            {
+                let kind = TExprKind::LoadLocal(*slot);
+                self.load_local(*slot, &TExpr { kind, ..expr.clone() })?
+            }
             TExprKind::Move { slot } => self.explicit_move(*slot, expr, out)?,
             TExprKind::Unary { op, expr } => {
                 let expr = Box::new(self.operand(expr, out)?.expr);

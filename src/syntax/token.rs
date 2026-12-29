@@ -69,6 +69,7 @@ pub enum TokenKind {
     Pipe,
     Caret,
     Tilde,
+    Question,
     Shl,
     Shr,
     Eq,

@@ -107,7 +107,12 @@ match o {
     Option.Some(x) => { println(x); } // x is scoped to this arm only
     Option.None => { println(-1); }
 }
+
+let size = if n > 10 { "big" } else { "small" };               // blocks end with a value without `;`, else is required
+let v = match o { Option.Some(x) => x, Option.None => return 1 }; // arms: `pat => value,` or a block; a branch may leave
+let text = read(path)?; // Err/None returns from this function, which must return a Result with the same error type (or an Option)
 ```
+- `if`/`match` values and `?` are not allowed in contracts or in the condition/step of `for (;;)`. A local declared in a branch is given away, an outer one is borrowed (`move x` takes it). `r?` moves the payload out of `r`.
 - Inline struct fields can hold data enums with copyable payloads. For enum payloads that own memory (including strings, pointers and slices), keep the enum in a local and match it before storing the contents.
 - Parameterized enums with payloads (`enum E<T> { A(T), B }`) monomorphize to tag + inline payload; constructors infer from the expected type (`let o: Option<int> = Option.Some(1)`), patterns bind one payload value, casts between integers and data enums are rejected (`E0314`), and exhaustive match/local-borrow/non-exhaustive checks apply (`E0319`).
 - Bitwise operators (on `int` / `u8`): `&`, `|`, `^`, `~`, `<<`, `>>`, plus `&=`, `|=`, `^=`, `<<=`, `>>=`.

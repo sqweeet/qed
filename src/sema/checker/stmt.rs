@@ -20,7 +20,7 @@ impl<'a> FnChecker<'a> {
         Ok(out)
     }
 
-    fn check_stmt(&mut self, stmt: &Stmt) -> Result<TStmt, CompileError> {
+    pub(super) fn check_stmt(&mut self, stmt: &Stmt) -> Result<TStmt, CompileError> {
         match stmt {
             Stmt::Let { name, ty, init, span } => self.check_let(name, ty, init, *span),
             Stmt::Assign { target, op, value, span } => {
@@ -28,7 +28,7 @@ impl<'a> FnChecker<'a> {
             }
             Stmt::Match { scrutinee, arms, span } => self.check_match(scrutinee, arms, *span),
             Stmt::Prove { cond, raw_text, message, span } => {
-                let tcond = self.check_expr(cond)?;
+                let tcond = self.check_condition(cond)?;
                 if tcond.ty != Type::Bool {
                     return Err(self.err(
                         "E0310",
@@ -103,6 +103,7 @@ impl<'a> FnChecker<'a> {
                     Some(s) => Some(Box::new(self.check_stmt(s)?)),
                     None => None,
                 };
+                let before = self.setups.len();
                 let tcond = match cond {
                     Some(c) => {
                         let tc = self.check_expr(c)?;
@@ -122,6 +123,11 @@ impl<'a> FnChecker<'a> {
                     Some(s) => Some(Box::new(self.check_stmt(s)?)),
                     None => None,
                 };
+                if self.setups.len() != before {
+                    return Err(self
+                        .err("E0324", *span, "'?', 'if' and 'match' values cannot be used in the condition or step of a 'for'")
+                        .with_hint("compute the value inside of the loop, or use 'while'"));
+                }
                 self.loop_depth += 1;
                 let tbody = self.check_block_stmts(body)?;
                 self.loop_depth -= 1;
@@ -167,7 +173,10 @@ impl<'a> FnChecker<'a> {
                 Ok(TStmt::Continue)
             }
             Stmt::Defer { stmt, span } => {
-                let tstmt = self.check_stmt(stmt)?;
+                self.defer_depth += 1;
+                let tstmt = self.check_stmt(stmt);
+                self.defer_depth -= 1;
+                let tstmt = tstmt?;
                 Ok(TStmt::Defer {
                     stmt: Box::new(tstmt),
                     span: *span,
@@ -184,6 +193,7 @@ impl<'a> FnChecker<'a> {
                 })
             }
             Stmt::Block(b) => Ok(TStmt::Block(self.check_block_stmts(b)?)),
+            Stmt::Yield { value, span } => self.check_yield(value, *span),
         }
     }
 
@@ -245,6 +255,9 @@ impl<'a> FnChecker<'a> {
                     if let (Type::Enum(_, _), TExprKind::IntLit(v)) = (&sty, &tp.kind) {
                         covered_enum_vals.insert(*v);
                     }
+                    if let TExprKind::BoolLit(value) = tp.kind {
+                        covered_enum_vals.insert(value as i64);
+                    }
                     Some(tp)
                 }
             };
@@ -282,9 +295,11 @@ impl<'a> FnChecker<'a> {
         }
 
         // Desugar match into StoreLocal + nested If/Else chain
+        let both = sty == Type::Bool && covered_enum_vals.len() == 2;
         let mut chain: Option<Vec<TStmt>> = None;
         for (pat, body, arm_span) in checked_arms.into_iter().rev() {
             match pat {
+                Some(_) if both && chain.is_none() => chain = Some(body),
                 None => {
                     chain = Some(body);
                 }
@@ -869,10 +884,18 @@ impl<'a> FnChecker<'a> {
         })
     }
 
+    /// The condition of `prove` or `invariant`.
+    fn check_condition(&mut self, cond: &Expr) -> Result<TExpr, CompileError> {
+        let outer = std::mem::replace(&mut self.in_contract, true);
+        let checked = self.check_expr(cond);
+        self.in_contract = outer;
+        checked
+    }
+
     fn check_invariants(&mut self, invs: &[ContractClause]) -> Result<Vec<TContract>, CompileError> {
         let mut out = Vec::new();
         for inv in invs {
-            let te = self.check_expr(&inv.expr)?;
+            let te = self.check_condition(&inv.expr)?;
             if te.ty != Type::Bool {
                 return Err(self.err(
                     "E0310",

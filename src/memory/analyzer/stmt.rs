@@ -154,6 +154,15 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let first = !self.declared.contains_key(&slot);
+        if first && matches!(value.kind, TExprKind::Move { slot: from } if from == slot) {
+            // The checker marks here where a slot begins that branches fill.
+            self.declare(slot);
+            self.state.set(slot, Val::none());
+            if let Some(&hidden) = self.hidden.get(&slot) {
+                out.push(self.clear_slot(hidden, span));
+            }
+            return Ok(());
+        }
         let ty = self.slots.types[slot].clone();
         let Res { expr, val } = match self.moved_payload(value, out)? {
             Some(res) => res,

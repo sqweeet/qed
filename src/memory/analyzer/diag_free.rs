@@ -21,7 +21,7 @@ impl Analyzer<'_> {
         self.error(
             "E0408",
             span,
-            format!("arena-allocated value cannot escape into outer variable '{}'", self.slots.names[slot]),
+            format!("arena-allocated value cannot escape into outer variable {}", self.slot_name(slot)),
             "keep arena pointers inside the `arena` block, or allocate the value outside it".to_string(),
         )
     }

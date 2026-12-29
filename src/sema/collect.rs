@@ -300,7 +300,7 @@ fn ast_block_frees_var(block: &crate::syntax::ast::Block, pname: &str) -> bool {
             ExprKind::MethodCall { base, args, .. } => {
                 expr_frees_var(base, pname) || args.iter().any(|a| expr_frees_var(a, pname))
             }
-            ExprKind::Unary { expr: i, .. } | ExprKind::Cast { expr: i, .. } | ExprKind::Move(i) => {
+            ExprKind::Unary { expr: i, .. } | ExprKind::Cast { expr: i, .. } | ExprKind::Move(i) | ExprKind::Try(i) => {
                 expr_frees_var(i, pname)
             }
             ExprKind::Binary { lhs, rhs, .. } => {
@@ -315,6 +315,7 @@ fn ast_block_frees_var(block: &crate::syntax::ast::Block, pname: &str) -> bool {
                 crate::syntax::ast::FmtPart::Expr(e, _) => expr_frees_var(e, pname),
                 _ => false,
             }),
+            ExprKind::Value(stmt) => stmt_frees_var(stmt, pname),
             _ => false,
         }
     }
@@ -358,6 +359,7 @@ fn ast_block_frees_var(block: &crate::syntax::ast::Block, pname: &str) -> bool {
                     || arms.iter().any(|a| ast_block_frees_var(&a.body, pname))
             }
             Stmt::Prove { cond, .. } => expr_frees_var(cond, pname),
+            Stmt::Yield { value, .. } => expr_frees_var(value, pname),
             _ => false,
         }
     }

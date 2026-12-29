@@ -63,6 +63,11 @@ fn stmt_mut(s: &mut TStmt, f: &mut dyn FnMut(&mut TExpr)) {
 
 pub fn expr_mut(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
     f(e);
+    operands_mut(e, &mut |operand| expr_mut(operand, f));
+}
+
+/// Calls `f` for the direct operands of `e`, in the order they run.
+pub fn operands_mut(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
     match &mut e.kind {
         TExprKind::Unary { expr: inner, .. }
         | TExprKind::Cast { expr: inner, .. }
@@ -72,23 +77,23 @@ pub fn expr_mut(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::StrLen { expr: inner }
         | TExprKind::NewArray { len: inner, .. }
         | TExprKind::MakeSlice { len: inner, .. }
-        | TExprKind::FieldLoad { base: inner, .. } => expr_mut(inner, f),
+        | TExprKind::FieldLoad { base: inner, .. } => f(inner),
         TExprKind::Binary { lhs: a, rhs: b, .. } | TExprKind::IndexLoad { base: a, index: b, .. } => {
-            expr_mut(a, f);
-            expr_mut(b, f);
+            f(a);
+            f(b);
         }
         TExprKind::Call { args, runtime_requires, .. } => {
-            args.iter_mut().for_each(|a| expr_mut(a, f));
-            runtime_requires.iter_mut().for_each(|(cond, _)| expr_mut(cond, f));
+            args.iter_mut().for_each(|a| f(a));
+            runtime_requires.iter_mut().for_each(|(cond, _)| f(cond));
         }
         TExprKind::CallIndirect { callee, args } => {
-            expr_mut(callee, f);
-            args.iter_mut().for_each(|a| expr_mut(a, f));
+            f(callee);
+            args.iter_mut().for_each(|a| f(a));
         }
         TExprKind::BuiltinPrint { args: list, .. }
         | TExprKind::StrBuild { parts: list, .. }
-        | TExprKind::ArrayLit { elems: list, .. } => list.iter_mut().for_each(|a| expr_mut(a, f)),
-        TExprKind::NewStruct { field_inits, .. } => field_inits.iter_mut().for_each(|(_, _, v)| expr_mut(v, f)),
+        | TExprKind::ArrayLit { elems: list, .. } => list.iter_mut().for_each(|a| f(a)),
+        TExprKind::NewStruct { field_inits, .. } => field_inits.iter_mut().for_each(|(_, _, v)| f(v)),
         TExprKind::IntLit(_)
         | TExprKind::EncodedInt(_)
         | TExprKind::FloatLit(_)
