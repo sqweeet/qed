@@ -50,6 +50,7 @@ impl Analyzer<'_> {
     ) -> Vec<(TyId, Vec<Held>)> {
         let types = self.ctx.types;
         let effect = &summary.params[index];
+        let inner = effect.on_part();
         let mut out = Vec::new();
         for (field, ty) in self.taken_from(effect, goal.ty) {
             // Everything that the field owned, not one element of a buffer
@@ -60,6 +61,7 @@ impl Analyzer<'_> {
             for object in args.vals[index].tied() {
                 let from = object.part(*field, *ty);
                 let is_whole = is_whole && object.reach == Reach::Whole;
+                let effect = if object.reach == Reach::Whole { effect } else { &inner };
                 let mut held = self.held_by_part(&from, goal, effect, is_whole, span);
                 // The callee gave this field a new value in all elements first.
                 held.retain(|h| !h.at.is_some_and(|at| summary.has_cleared(index, *field, at)));

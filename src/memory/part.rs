@@ -99,6 +99,18 @@ impl Types<'_> {
         loss.moved && is_inside && self.name(loss.part) != Type::Str && self.concerns(within.ty, within.offset, loss)
     }
 
+    /// True if a value moved away that may have the borrow, but surely not the
+    /// memory it points to. Others like it in the part still borrow that.
+    pub fn leaves_target(&self, within: &Within, loss: &Loss) -> bool {
+        let target = match within.loan.reach {
+            Reach::Whole => within.ty,
+            _ => within.loan.ty,
+        };
+        let is_moved = |ty: TyId| self.has_part(loss.part, ty);
+        let has_target = is_moved(target) || self.element(target).is_some_and(is_moved);
+        self.moves_place(within, loss) && !has_target
+    }
+
     /// May the lost value be what `field` of the part leads to? Either the part
     /// lost it, or an object behind that field did.
     fn concerns(&self, part: TyId, field: Option<usize>, loss: &Loss) -> bool {

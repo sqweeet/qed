@@ -75,7 +75,7 @@ impl Analyzer<'_> {
             self.release(&res.val, None, &types, Cause::Taken, span, Except::default());
             let mut val = Val { known: self.is_known(&res.val, &ty), ..Val::owned() };
             if let Some((owner, field)) = self.buffer_owner(source) {
-                let object = self.peek(owner)?;
+                let object = self.object_of(owner, &res.val)?;
                 self.lose(&object, (&owner.ty, Some(field)), &ty, Cause::Taken, span);
                 let from = object.tied().flat_map(|l| self.callers(l.root));
                 from.for_each(|index| val.hold(from_caller(index)));
@@ -238,7 +238,7 @@ impl Analyzer<'_> {
         self.check_place(base, "`move` takes a part of it", span)?;
         let holder = direct_local(base);
         let source_object = (**base).clone();
-        let shared = self.in_arena(base)?;
+        let shared = self.object_of(base, &res.val).and_then(|object| self.only_in_arena(&object, base))?;
         let object = match base.ty.is_value_struct() {
             true => self.settled((**base).clone(), out),
             false => self.reusable((**base).clone(), out),
@@ -255,7 +255,7 @@ impl Analyzer<'_> {
         }
 
         let types = self.ctx.types.released_from(&source_object.ty, offset, &field_ty);
-        let object = self.peek(&source_object)?;
+        let object = self.object_of(&source_object, &res.val)?;
         let held = self.held_by_place(&object, (&source_object.ty, Some(offset)), &res.val, &field_ty, span);
         // The object itself stays: it cannot be a part of its own field.
         let except = match holder {
@@ -285,6 +285,22 @@ impl Analyzer<'_> {
             return Err(self.maybe_arena_error(object));
         }
         Ok(count > 0)
+    }
+
+    /// The object behind `object`, one of whose parts is `part`. The loans of
+    /// the part tell where an element or the result of a call is.
+    fn object_of(&mut self, object: &TExpr, part: &Val) -> Result<Val, CompileError> {
+        let val = self.peek(object)?;
+        if !val.loans.is_empty() || part.loans.is_empty() {
+            return Ok(val);
+        }
+        let ty = self.ctx.types.id(&object.ty);
+        let mut val = Val { id: self.fresh_id(), raw: part.raw, ..val };
+        for loan in &part.loans {
+            let reach = if loan.reach.is_tied() { Reach::Inside } else { loan.reach };
+            val.add_loan(Loan { ty, reach, ..*loan });
+        }
+        Ok(val)
     }
 
     fn peek(&mut self, object: &TExpr) -> Result<Val, CompileError> {
