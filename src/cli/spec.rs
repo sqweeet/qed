@@ -91,11 +91,11 @@ import std/io;                          // next_line()->Option<str> (None at end
 // w.write(s), write_line, write_byte, write_int, write_float, write_bytes, flush()->bool, close()->bool (call one at the end). Take w out with `let r = io.create(p); match move r { ... }`
 import std/os;                          // os.args()->*Vec<str> (without program name), os.env(name)->Option<str>, getenv_or(name, fallback), set_env/unset_env, cwd()/set_cwd(p), exit(code), unix_time()
 // os.run(["git","status"])->Result<*Output,RunError>: o.status, o.out, o.err, o.ok(). No shell. os.run_vec(*Vec<str>, stdin_text). RunError = NotFound | Denied | Failed
-import std/thread { spawn, start, new_mutex, new_channel, new_atomic, parallel_for, parallel_map, cpu_count }; // named functions only, arguments are given to the thread
-// spawn(f, value)->*Thread<R>, t.join()->R; start(f, value)->*Task (no result). No join: the thread goes on alone and ends with main. A failed check in any thread ends the program with code 1
-// new_mutex(v)->*Mutex<T>: let g = m.lock(); g.value += 1; g.unlock() (or end of scope). new_atomic(n)->*AtomicInt: load, store, add->new, swap->old, compare_swap(old,n)->bool
+import std/thread { spawn, start, spawn_with, start_with, new_mutex, new_channel, new_atomic, parallel_for, parallel_map, cpu_count }; // a thread owns what it is given
+// spawn(move fn() -> R { ... })->*Thread<R>, t.join()->R; start(move fn() { ... })->*Task (no result); clone() handles before the closure takes them. spawn_with(f, value) / start_with(f, value) call a function with a value. No join: the thread goes on alone and ends with main. A failed check in any thread ends the program with code 1
+// new_mutex(v)->*Mutex<T>: let g = m.lock(); g.value += 1; g.unlock() (or end of scope); m.lock().value += 1 holds the lock for this statement. new_atomic(n)->*AtomicInt: load, store, add->new, swap->old, compare_swap(old,n)->bool
 // new_channel(cap)->*Channel<T>: send(v)->bool (false if closed), recv()->Option<T> (None if closed and empty), try_recv, close, len. m.clone() makes another handle to give away
-// parallel_for(n, shared, fn(S,int)), parallel_map(n, shared, fn(S,int)->R)->*Vec<R>: shared is read-only. E0420: only values that own all their parts (or handles) cross; E0421: no module variables in threads; E0422: shared changed or returned
+// parallel_for(n, shared, closure(S,int)), parallel_map(n, shared, closure(S,int)->R)->*Vec<R>: shared and captures are read-only. E0420: only values that own all their parts (or handles) cross, a closure only if all its captures do; E0421: no module variables in threads; E0422: shared changed or returned
 import mydep;                           // package from qed.toml [dependencies] (resolves src/lib.qed)
 import mydep/submod { helper };         // submodule from dependency package
 import utils/log;                       // resolves relative to current file OR <project_root>/src/

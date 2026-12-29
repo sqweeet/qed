@@ -9,8 +9,8 @@ use std::collections::HashSet;
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::global_use::Uses;
 use crate::sema::ir::{TExprKind, TFunction};
-use crate::syntax::ast::Type;
 
+use super::closures::{bodies, is_callable};
 use super::{error, exprs_of, Threads};
 
 pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
@@ -21,8 +21,8 @@ pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
     }
     let uses = Uses::of_program(threads.program);
     for entry in &threads.entries {
-        for arg in entry.args.iter().filter(|a| matches!(a.ty, Type::Fn { .. })) {
-            let Some(first) = threads.given(arg).into_iter().find(|f| !uses.of(&f.key).is_empty()) else { continue };
+        for arg in entry.args.iter().filter(|a| is_callable(&a.ty)) {
+            let Some(first) = bodies(threads, arg).into_iter().map(|b| b.func).find(|f| !uses.of(&f.key).is_empty()) else { continue };
             let (func, span) = place(threads, first, &uses, &variables);
             let reached = match func.key == first.key {
                 true => format!("'{}' runs in another thread", first.name),

@@ -1184,51 +1184,45 @@ match os.run(["git", "status", "--short"]) {
 ### Threads
 
 ```qed
-import std.thread { spawn, start, new_mutex, new_channel, parallel_map, Mutex, Channel };
+import std.thread { spawn, start, new_mutex, new_channel, parallel_map, Channel };
 import std.option { Option };
-
-struct Job { own out: *Channel<str>; own total: *Mutex<int>; id: int; }
-
-fn work(job: *Job) {
-    let guard = job.total.lock();
-    guard.value += job.id;
-    guard.unlock();
-    job.out.send(f"job {job.id}");
-}
-
-fn square(numbers: int[], i: int) -> int {
-    return if 0 <= i && i < numbers.len { numbers[i] * numbers[i] } else { 0 };
-}
-
-fn length(text: str) -> int { return text.len; }
 
 fn main() {
     let out: *Channel<str> = new_channel(8);
     let total = new_mutex(0);
-    let task = start(work, new Job { out: out.clone(), total: total.clone(), id: 7 });
+    let (to, sum) = (out.clone(), total.clone());
+    let task = start(move fn() {
+        sum.lock().value += 7;
+        to.send("job " + "7");
+    });
     task.join();
     match out.recv() { Some(text) => { println(text, total.lock().value); } None => {} }
-    println(spawn(length, "four").join());
-    println(parallel_map(3, [1, 2, 3], square).len);
+
+    let word = "four";
+    println(spawn(move fn() -> int { return word.len; }).join());
+
+    let factor = 3;
+    println(parallel_map(4, 0, fn(shared: int, i: int) -> int => i % 10 * factor).len);
 }
 ```
 
-- `spawn(f, value)` runs `f(value)` in a new thread and returns a `*Thread<R>`. `join()` waits, returns the result and ends the handle. `start` does the same for a function without a result and returns a `*Task`. The value is given to the thread: using it afterwards is `E0406`.
+- `spawn(move fn() -> R { ... })` runs a [closure](#closures) in a new thread and returns a `*Thread<R>`. `join()` waits, returns the result and ends the handle. `start` does the same for a closure without a result and returns a `*Task`. The thread takes what the closure uses: using it afterwards is `E0406`, so `clone()` a handle first.
+- `spawn_with(f, value)` and `start_with(f, value)` run `f(value)` instead. The value is given to the thread.
 - A handle that ends without `join()` lets its thread go on alone. The program ends when `main` returns, whatever its threads are doing, so join those whose work matters.
 - A failed check in any thread (`assert`, division by zero, a bound) prints its message and ends the whole program with code 1. There is no result to hand to `join`.
-- `new_mutex(value)` takes a value. `lock()` waits and returns a guard; read and change `guard.value`. The lock opens at `guard.unlock()` or when the guard goes out of scope, also on an early `return`. A guard without a name (`m.lock().value`) lives until the end of the function. Locking twice in one thread ends the program with a message instead of waiting forever. Two threads that wait for each other's lock are not detected.
+- `new_mutex(value)` takes a value. `lock()` waits and returns a guard; read and change `guard.value`. The lock opens at `guard.unlock()` or when the guard goes out of scope, also on an early `return`. A guard without a name (`m.lock().value += 1`) lives until the end of its statement, or as long as a variable points into the value: after `let s = m.lock().value;` with a text the lock stays closed, so write `m.lock().value.clone()`. Two such guards in one statement lock twice. Locking twice in one thread ends the program with a message instead of waiting forever. Two threads that wait for each other's lock are not detected.
 - `move guard.value` takes the value out and leaves `null` for the next holder of the lock, so store a new value before the lock opens.
 - `new_atomic(n)` is an `*AtomicInt` with `load()`, `store(n)`, `add(n)` *(returns the new value)*, `swap(n)` *(returns the old value)* and `compare_swap(old, n) -> bool`.
 - `new_channel(capacity)` is a queue. `send(value) -> bool` waits for room and gives `false` once the channel is closed; `recv() -> Option<T>` waits for a value and gives `None` when the channel is closed and empty; `try_recv()` never waits; `close()` and `len()`. A channel does not close by itself when its senders end, so call `close()`, or `recv()` waits forever.
 - `clone()` on a mutex, a channel or an atomic number makes a second handle for the same thing. The value inside ends with the last handle.
-- `parallel_for(count, shared, body)` calls `body(shared, i)` for every `i` from 0 to `count` on all processors and returns when all are done. `parallel_map` also collects the results in order in a `*Vec<R>`. `shared` is only borrowed. The prover does not know the range of `i` inside `body`, so check it there.
+- `parallel_for(count, shared, body)` calls `body(shared, i)` for every `i` from 0 to `count` on all processors and returns when all are done. `parallel_map` also collects the results in order in a `*Vec<R>`. `shared` is only borrowed, and `body` may be a closure that reads variables around it. The prover does not know the range of `i` inside `body`, so check it there.
 - Each `print` call of a thread comes out as a whole. The working directory and the environment belong to the whole program; `std/os` may be used from any thread, but C libraries that read the environment themselves may not expect a change.
 
 **What the compiler checks.** A program that it accepts has no data race between threads of this module, as long as raw `ptr` casts and C code keep their promises.
 
-- `E0420`: a value that crosses to another thread owns all it leads to: numbers, `str`, slices, `Vec`, `Map`, structs with `own` fields, enums of these, and handles. A plain `*T` or `str` field, a `ptr`, a raw array of owners (`own *S` from `new`) or a guard cannot cross.
+- `E0420`: a value that crosses to another thread owns all it leads to: numbers, `str`, slices, `Vec`, `Map`, structs with `own` fields, enums of these, and handles. A plain `*T` or `str` field, a `ptr`, a raw array of owners (`own *S` from `new`) or a guard cannot cross. A closure crosses if everything it captured does, so it needs `move`; a variable that it shares with the code around it cannot cross, not even inside another closure. A closure that is not written directly in the call counts as every closure of its type in the program.
 - `E0421`: a function that may run in a thread does not use the variables of a module, also not through other functions, contracts or a function that C calls back. A call through a function value counts as a call of every function used as a value. Give the thread a copy, or a `clone()` of a handle that the variable holds; a parallel loop may borrow the variable as `shared`.
-- `E0422`: the body of a parallel loop only reads `shared`. It may use the handles in it. The result of `parallel_map` or `spawn` cannot be a part of the argument; return a copy.
+- `E0422`: the body of a parallel loop only reads `shared` and what it captured. It may use the handles in them. Calling a closure that changes its own captures is a change. The result of `parallel_map` or `spawn` cannot be a part of the argument or of a capture; return a copy.
 - The prover knows nothing about a value after `lock()`, `load()`, `recv()` or `len()` beyond its type, because another thread may have changed it.
 
 ### Binary data
