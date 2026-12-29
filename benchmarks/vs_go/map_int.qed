@@ -1,0 +1,26 @@
+// Hash map with int keys: insert, hit, miss, iterate, remove.
+const N = 1000000;
+
+fn next(x: int) -> int { return (x * 1103515245 + 12345) & 0x7FFFFFFFFFFF; }
+
+fn main() {
+    let m = new_map<int, int>();
+    let x = 42;
+    for i in 0..N { x = next(x); m[x] = i; }
+    let sum = 0; let missing = 0;
+    for round in 0..3 {
+        x = 42;
+        for i in 0..N {
+            x = next(x);
+            if let Some(v) = m.get(x) { sum += v; }
+            if !m.contains(x + 1) { missing += 1; }
+        }
+    }
+    for key, value in m { sum ^= key + value; }
+    x = 42;
+    for i in 0..N {
+        x = next(x);
+        if i % 2 == 0 { m.remove(x); }
+    }
+    println(m.len, sum, missing);
+}

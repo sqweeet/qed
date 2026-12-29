@@ -1,0 +1,26 @@
+// Builds, splits, joins, searches and changes text.
+import std.str;
+
+fn main() {
+    let total = 0;
+    for round in 0..10 {
+        let b = new_strbuf();
+        for i in 0..200000 {
+            b.append("item");
+            b.append_int(i);
+            b.append(if i % 3 == 0 { " ; " } else { "," });
+        }
+        let text = b.finish();
+        let parts = text.split(",");
+        for p in parts { if p.contains(";") { total += 1; } total += p.len; }
+        let joined = parts.join("|");
+        total += joined.replace("item1", "x").len + joined.upper().count("ITEM9");
+    }
+    // Short strings, each made from two others.
+    let last = "";
+    for i in 0..2000000 {
+        let name = f"k{i}";
+        if name > last { last = name; }
+    }
+    println(total, last);
+}

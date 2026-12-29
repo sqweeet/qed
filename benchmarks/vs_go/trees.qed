@@ -1,0 +1,25 @@
+// Binary trees: many small allocations that live for different times.
+struct Tree { own left: *Tree; own right: *Tree; }
+
+fn build(depth: int) -> *Tree {
+    if depth == 0 { return new Tree { left: null, right: null }; }
+    return new Tree { left: build(depth - 1), right: build(depth - 1) };
+}
+
+fn count(t: *Tree) -> int {
+    if t.left == null { return 1; }
+    return 1 + count(t.left) + count(t.right);
+}
+
+fn main() {
+    let deepest = 18;
+    println("stretch", count(build(deepest + 1)));
+    let kept = build(deepest);
+    for depth in 4..=deepest step 2 {
+        let rounds = 1 << (deepest - depth + 4);
+        let nodes = 0;
+        for i in 0..rounds { nodes += count(build(depth)); }
+        println(rounds, depth, nodes);
+    }
+    println("kept", count(kept));
+}
