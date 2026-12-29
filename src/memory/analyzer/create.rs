@@ -136,7 +136,11 @@ impl Analyzer<'_> {
             types.layouts.get(struct_key).map(|l| l.owned_fields.as_slice()).unwrap_or_default();
 
         let sources: Vec<&TExpr> = field_inits.iter().map(|(_, _, e)| e).collect();
-        let parts = self.sequence(&sources, out)?;
+        let mut parts = self.sequence(&sources, out)?;
+        let along = match inline || is_enum || arena_slot.is_some() {
+            true => Vec::new(),
+            false => self.moved_along(field_inits, owned, &mut parts),
+        };
         let mut val = if inline { Val::none() } else { self.allocated(arena_slot, &whole.ty) };
         let parts = self.give_each(&sources, parts, out, &mut |this, index, part, setup| {
             let (offset, ty, source) = &field_inits[index];
@@ -164,6 +168,7 @@ impl Analyzer<'_> {
             }
             Ok(given)
         })?;
+        along.into_iter().for_each(|entry| val.hold(entry));
         let field_inits = field_inits
             .iter()
             .zip(parts)
@@ -176,6 +181,46 @@ impl Analyzer<'_> {
             arena_slot,
         };
         Ok(Res { expr: TExpr { kind, ..whole.clone() }, val })
+    }
+
+    /// A field may hold a borrow of an owner that moves into another field of
+    /// the same new object. It stays alive there: from now on it is a borrow of
+    /// the new object itself. Takes such borrows out of the operands and returns
+    /// them as the new object holds them.
+    fn moved_along(&mut self, inits: &[(usize, Type, TExpr)], owned: &[(usize, Type)], parts: &mut [Res]) -> Vec<Held> {
+        let is_owned = |offset: usize| owned.iter().any(|(o, _)| *o == offset);
+        // Only what a pointer leads to stays where it is.
+        let moves: Vec<(usize, Loan)> = inits
+            .iter()
+            .filter(|(offset, ty, _)| is_owned(*offset) && matches!(ty, Type::Pointer(_)))
+            .filter_map(|(offset, ty, source)| {
+                let slot = direct_local(source).filter(|slot| self.state.slot(*slot).owns == Owns::Yes)?;
+                let whole = Loan::new(Root::Holder, Reach::Whole, ANY, None);
+                Some((slot, whole.part(Some(*offset), self.ctx.types.id(ty))))
+            })
+            .collect();
+        let place = |entry: &Held| {
+            let loan = entry.loan.filter(|l| l.reach.is_tied())?;
+            let (_, part) = moves.iter().find(|(slot, _)| loan.root == Root::Slot(*slot))?;
+            Some(part.outside(&Loan { root: Root::Holder, ..loan }))
+        };
+        let mut out = Vec::new();
+        for ((offset, ty, source), part) in inits.iter().zip(parts).filter(|((offset, ..), _)| is_owned(*offset)) {
+            let ty = self.ctx.types.id(ty);
+            let local = direct_local(source).filter(|slot| self.state.slot(*slot).owns == Owns::Yes);
+            let val = match local {
+                Some(slot) => self.state.slot_mut(slot),
+                None if part.val.owns == Owns::Yes => &mut part.val,
+                None => continue,
+            };
+            let found: Vec<(Held, Loan)> = val.held.iter().filter_map(|h| Some((h.clone(), place(h)?))).collect();
+            val.held.retain(|h| place(h).is_none());
+            for (entry, loan) in found {
+                let at = self.ctx.types.spot_in(&entry, ty);
+                out.push(Held { offset: Some(*offset), loan: Some(loan), at, within: None, only: 0, ..entry });
+            }
+        }
+        out
     }
 
     /// The payload decides who owns an enum value. Strings are always owned.
