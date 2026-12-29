@@ -367,7 +367,7 @@ struct Holder {
   ```
 - **A `ptr` that comes from C code is a handle.** The compiler does not know what it points to and does not check its lifetime. A `ptr` cast from a QED value is followed like that value.
 - **Strings are copied when an owner needs one:** a literal or a borrowed string stored in an `own str` field, an `own` parameter, an enum payload or an element of `str[]` becomes a new owned string, so a literal is never passed to `free`. Use `move` to hand over a string without the copy. Slices and `*T` are never copied silently: storing a borrowed one where ownership is needed is `E0406`.
-- **`str[]` owns its strings.** Other slices of pointers (`*T[]`) only refer to their elements.
+- **`str[]` owns its strings.** Other slices of pointers (`make *T[n]`, `[a, b]`) only refer to their elements.
 - **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. Mark the field `own`, or keep the owner somewhere else.
 
 ### Linked Structures
