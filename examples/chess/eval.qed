@@ -1,0 +1,74 @@
+// The value of a position in centipawns, seen from the side to move.
+import bits;
+import tables { Tables };
+import position { Position, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING };
+
+const VALUES = [100, 320, 330, 500, 900, 0];
+
+// Seen from white with a8 first. Black mirrors the ranks.
+const PLACES = [
+    [0, 0, 0, 0, 0, 0, 0, 0,  50, 50, 50, 50, 50, 50, 50, 50,
+     10, 10, 20, 30, 30, 20, 10, 10,  5, 5, 10, 25, 25, 10, 5, 5,
+     0, 0, 0, 20, 20, 0, 0, 0,  5, -5, -10, 0, 0, -10, -5, 5,
+     5, 10, 10, -20, -20, 10, 10, 5,  0, 0, 0, 0, 0, 0, 0, 0],
+    [-50, -40, -30, -30, -30, -30, -40, -50,  -40, -20, 0, 0, 0, 0, -20, -40,
+     -30, 0, 10, 15, 15, 10, 0, -30,  -30, 5, 15, 20, 20, 15, 5, -30,
+     -30, 0, 15, 20, 20, 15, 0, -30,  -30, 5, 10, 15, 15, 10, 5, -30,
+     -40, -20, 0, 5, 5, 0, -20, -40,  -50, -40, -30, -30, -30, -30, -40, -50],
+    [-20, -10, -10, -10, -10, -10, -10, -20,  -10, 0, 0, 0, 0, 0, 0, -10,
+     -10, 0, 5, 10, 10, 5, 0, -10,  -10, 5, 5, 10, 10, 5, 5, -10,
+     -10, 0, 10, 10, 10, 10, 0, -10,  -10, 10, 10, 10, 10, 10, 10, -10,
+     -10, 5, 0, 0, 0, 0, 5, -10,  -20, -10, -10, -10, -10, -10, -10, -20],
+    [0, 0, 0, 0, 0, 0, 0, 0,  5, 10, 10, 10, 10, 10, 10, 5,
+     -5, 0, 0, 0, 0, 0, 0, -5,  -5, 0, 0, 0, 0, 0, 0, -5,
+     -5, 0, 0, 0, 0, 0, 0, -5,  -5, 0, 0, 0, 0, 0, 0, -5,
+     -5, 0, 0, 0, 0, 0, 0, -5,  0, 0, 0, 5, 5, 0, 0, 0],
+    [-20, -10, -10, -5, -5, -10, -10, -20,  -10, 0, 0, 0, 0, 0, 0, -10,
+     -10, 0, 5, 5, 5, 5, 0, -10,  -5, 0, 5, 5, 5, 5, 0, -5,
+     0, 0, 5, 5, 5, 5, 0, -5,  -10, 5, 5, 5, 5, 5, 0, -10,
+     -10, 0, 5, 0, 0, 0, 0, -10,  -20, -10, -10, -5, -5, -10, -10, -20],
+];
+const KING_MIDDLE = [
+    -30, -40, -40, -50, -50, -40, -40, -30,  -30, -40, -40, -50, -50, -40, -40, -30,
+    -30, -40, -40, -50, -50, -40, -40, -30,  -30, -40, -40, -50, -50, -40, -40, -30,
+    -20, -30, -30, -40, -40, -30, -30, -20,  -10, -20, -20, -20, -20, -20, -20, -10,
+    20, 20, 0, 0, 0, 0, 20, 20,  20, 30, 10, 0, 0, 10, 30, 20,
+];
+const KING_END = [
+    -50, -40, -30, -20, -20, -30, -40, -50,  -30, -20, -10, 0, 0, -10, -20, -30,
+    -30, -10, 20, 30, 30, 20, -10, -30,  -30, -10, 30, 40, 40, 30, -10, -30,
+    -30, -10, 30, 40, 40, 30, -10, -30,  -30, -10, 20, 30, 30, 20, -10, -30,
+    -30, -30, 0, 0, 0, 0, -30, -30,  -50, -30, -30, -30, -30, -30, -30, -50,
+];
+
+fn side_value(p: *Position, t: *Tables, us: int, phase: int) -> int {
+    let flip = if us == 0 { 56 } else { 0 };
+    let occupied = p.occupied();
+    let total = 0;
+    for kind in PAWN..KING {
+        let b = p.sets[us * 6 + kind];
+        while b != 0 {
+            let s = bits.first(b);
+            total += VALUES[kind] + PLACES[kind][s ^ flip];
+            if kind == BISHOP { total += 4 * bits.count(t.bishop_from(s, occupied)); }
+            if kind == ROOK { total += 2 * bits.count(t.rook_from(s, occupied)); }
+            b &= b - 1;
+        }
+    }
+    if bits.count(p.sets[us * 6 + BISHOP]) >= 2 { total += 30; }
+    for file in 0..8 {
+        let pawns = bits.count(p.sets[us * 6 + PAWN] & (bits.FILE_A << file));
+        if pawns > 1 { total -= 12 * (pawns - 1); }
+    }
+    let king = bits.first(p.sets[us * 6 + KING]) ^ flip;
+    return total + (KING_MIDDLE[king] * phase + KING_END[king] * (24 - phase)) / 24;
+}
+
+fn evaluate(p: *Position, t: *Tables) -> int {
+    let phase = bits.count(p.sets[KNIGHT] | p.sets[6 + KNIGHT] | p.sets[BISHOP] | p.sets[6 + BISHOP])
+        + 2 * bits.count(p.sets[ROOK] | p.sets[6 + ROOK])
+        + 4 * bits.count(p.sets[QUEEN] | p.sets[6 + QUEEN]);
+    if phase > 24 { phase = 24; }
+    let white = side_value(p, t, 0, phase) - side_value(p, t, 1, phase);
+    return if p.side == 0 { white } else { -white };
+}

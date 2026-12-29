@@ -1,0 +1,48 @@
+// Bitboards: one bit per square, a1 = bit 0, h1 = bit 7, h8 = bit 63.
+
+const FILE_A = 0x0101010101010101;
+const FILE_H = 0x8080808080808080;
+const RANK_1 = 0xFF;
+const RANK_3 = 0xFF0000;
+const RANK_6 = 0xFF0000000000;
+const RANK_8 = 0xFF00000000000000;
+
+const DEBRUIJN = 0x03f79d71b4cb0a89;
+const BIT_INDEX = [
+    0, 1, 48, 2, 57, 49, 28, 3, 61, 58, 50, 42, 38, 29, 17, 4,
+    62, 55, 59, 36, 53, 51, 43, 22, 45, 39, 33, 30, 24, 18, 12, 5,
+    63, 47, 56, 27, 60, 41, 37, 16, 54, 35, 52, 21, 44, 32, 23, 11,
+    46, 26, 40, 15, 34, 20, 31, 10, 25, 14, 19, 9, 13, 8, 7, 6,
+];
+
+// `>>` keeps the sign. This one shifts zeros in, for 1 <= n <= 63.
+fn shr(x: int, n: int) -> int {
+    return (x >> n) & ((1 << (64 - n)) - 1);
+}
+
+fn bit(square: int) -> int {
+    return 1 << square;
+}
+
+fn count(b: int) -> int {
+    let x = b - (shr(b, 1) & 0x5555555555555555);
+    x = (x & 0x3333333333333333) + (shr(x, 2) & 0x3333333333333333);
+    x = (x + shr(x, 4)) & 0x0F0F0F0F0F0F0F0F;
+    return shr(x * 0x0101010101010101, 56);
+}
+
+// The lowest square of a set that is not empty.
+fn first(b: int) -> int {
+    return BIT_INDEX[shr((b & -b) * DEBRUIJN, 58) & 63];
+}
+
+test "bit helpers" {
+    for s in 0..64 {
+        assert(first(bit(s)) == s, "single bit");
+        assert(first(bit(s) | bit(63)) == s, "lowest of two");
+        assert(count(-1 << s) == 64 - s, "count");
+    }
+    assert(count(0) == 0, "empty");
+    assert(count(FILE_A | FILE_H) == 16, "files");
+    assert(shr(-1, 63) == 1, "logical shift");
+}
