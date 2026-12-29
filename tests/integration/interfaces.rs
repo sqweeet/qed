@@ -236,3 +236,31 @@ fn same(s: Shape) -> Shape { return s; }"#;
         rejected(&format!("interface_{name}"), &format!("{HEAD}{extra}\nfn main() {{ {body} }}"), code, &[part]);
     }
 }
+
+#[test]
+fn module_variables_and_narrow_numbers() {
+    let head = r#"
+interface Wave { fn at(self, shift: i8) -> f32; fn code(self) -> u16; fn reset(self); }
+struct Tone { own name: str; level: f32; }
+let current: Wave = new Tone { name: "first", level: 1.5 };
+impl Wave for Tone {
+    fn at(self, shift: i8) -> f32 { return self.level + (shift as f32); }
+    fn code(self) -> u16 { return 65535; }
+    fn reset(self) { current = new Tone { name: "reset", level: 0.0 }; println(self.name); }
+}
+"#;
+    let body = r#"
+fn main() {
+    println(current.at(-3), current.code());
+    current = new Tone { name: f"tone {2}", level: 4.0 };
+    println(current);
+    let t = new Tone { name: "x", level: 0.5 };
+    t.reset();
+    println(current);
+}
+"#;
+    all("interface_variables", &format!("{head}{body}"), "-1.5 65535\nTone { name: \"tone 2\", level: 4 }\nx\nTone { name: \"reset\", level: 0 }\n");
+    // The call frees the object and then prints its name.
+    let freed = format!("{head}fn main() {{ current.reset(); }}");
+    rejected("interface_reset", &freed, "E0406", &["may release 'current'"]);
+}
