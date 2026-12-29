@@ -5,6 +5,8 @@ use super::memory_audit::runs;
 
 #[path = "closures/rules.rs"]
 mod rules;
+#[path = "closures/operands.rs"]
+mod operands;
 
 /// The same output on every backend, and all memory is freed exactly once.
 fn good(name: &str, source: &str, expected: &str) {
