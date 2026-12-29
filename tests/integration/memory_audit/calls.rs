@@ -172,3 +172,27 @@ fn functions_behind_one_pointer_agree_on_strings() {
         "u1\n<q>\n",
     );
 }
+
+/// Such a struct lives in the stack frame or inside of another object. Freeing
+/// it crashed, or damaged the heap without a sign.
+#[test]
+fn a_struct_stored_by_value_cannot_be_given_away() {
+    let head = "struct B { n: int; }\nstruct H { b: B; k: int; }\n\
+                impl B { fn close(own self) { println(self.n); } fn kill(self) { free(self); } \
+                fn next(own self) -> *B { self.n += 1; return self; } fn get(self) -> int { return self.n; } }\n";
+    for (name, body, place) in [
+        ("value_closed", "let b = B { n: 4 }; b.close();", "'b'"),
+        ("value_freed", "let b = B { n: 4 }; b.kill();", "'b'"),
+        ("value_returned", "let b = B { n: 4 }; println(b.next().n);", "'b'"),
+        ("inline_field_closed", "let h = new H { b: B { n: 1 }, k: 2 }; h.b.close(); println(h.k);", "'h.b'"),
+        ("element_closed", "let a = make B[3]; a[0].close(); println(a.len);", "'a[..]'"),
+        ("literal_closed", "B { n: 4 }.close();", "this value"),
+    ] {
+        rejected(name, &format!("{head}fn main() {{ {body} }}"), "E0406", &[place, "is stored by value", "takes ownership"]);
+    }
+    runs(
+        "heap_struct_closed",
+        &format!("{head}fn main() {{ let b = B {{ n: 4 }}; println(b.get()); let p = new B {{ n: 5 }}; let q = p.next(); q.close(); (new B {{ n: 7 }}).close(); }}"),
+        "4\n6\n7\n",
+    );
+}

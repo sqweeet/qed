@@ -278,6 +278,16 @@ impl Analyzer<'_> {
         self.error("E0406", span, format!("{place} is borrowed from {owner} and cannot be given to {target}"), hint)
     }
 
+    pub(super) fn value_take_error(&self, source: &TExpr, callee: &str) -> CompileError {
+        let place = self.quoted_place(source);
+        self.error(
+            "E0406",
+            source.span,
+            format!("{place} is stored by value and cannot be given to '{callee}', which takes ownership"),
+            "create the struct with `new`, or let the method borrow it with a plain `self`".to_string(),
+        )
+    }
+
     pub(super) fn partly_owned_error(&self, slot: usize, val: &Val, span: Span) -> CompileError {
         let name = &self.slots.names[slot];
         let owner = val.tied().next().map_or(String::new(), |l| format!(" from {}", self.root_name(l.root)));

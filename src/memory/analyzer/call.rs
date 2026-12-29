@@ -2,6 +2,7 @@
 
 use crate::diagnostics::CompileError;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
+use crate::syntax::ast::Type;
 
 use super::super::summary::Summary;
 use super::super::walk::substitute;
@@ -21,6 +22,15 @@ impl Analyzer<'_> {
             None => target_sym.trim_start_matches('_').to_string(),
         };
         let sources: Vec<&TExpr> = args.iter().collect();
+        if let (Some(summary), Some(callee)) = (&summary, self.ctx.registry.get(callee_key)) {
+            // A method can be called on a struct stored by value. It gets the
+            // address inside of a stack frame or of another object.
+            for ((source, effect), param) in args.iter().zip(&summary.params).zip(&callee.param_types) {
+                if effect.consumes && source.ty.is_value_struct() && matches!(param, Type::Pointer(_)) {
+                    return Err(self.value_take_error(source, &name));
+                }
+            }
+        }
         let parts = self.sequence(&sources, out)?;
         let parts = self.pass(&sources, parts, summary.as_ref(), &name, out)?;
         let (mut args, vals): (Vec<_>, Vec<_>) = parts.into_iter().map(|r| (r.expr, r.val)).unzip();
