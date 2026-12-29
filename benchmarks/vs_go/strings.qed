@@ -1,5 +1,5 @@
 // Builds, splits, joins, searches and changes text.
-import std.str;
+import std.str { compare };
 
 fn main() {
     let total = 0;
@@ -20,7 +20,7 @@ fn main() {
     let last = "";
     for i in 0..2000000 {
         let name = f"k{i}";
-        if name > last { last = name; }
+        if compare(name, last) > 0 { last = move name; }
     }
     println(total, last);
 }
