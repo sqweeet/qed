@@ -65,6 +65,16 @@ impl<'a> FnChecker<'a> {
                 Err(_) => {}
             }
         }
+        let mut hinted = known.clone();
+        if let Some(expected) = expected.filter(|_| known.missing().is_some()) {
+            hinted.learn(&function.return_type, expected);
+        }
+        for (param, _) in open.iter().filter(|(_, value)| value.ty == Type::Float) {
+            // Only an `f32` takes the literal as well.
+            if hinted.apply(self.module.id, &param.ty) != Some(Type::F32) {
+                known.learn(&param.ty, &Type::Float);
+            }
+        }
         if let Some(expected) = expected.filter(|_| known.missing().is_some()) {
             known.learn(&function.return_type, expected);
         }
@@ -115,6 +125,11 @@ impl<'a> FnChecker<'a> {
                 open.push((field, value));
             } else {
                 known.learn(&field.ty, &value.ty);
+            }
+        }
+        for (field, _) in open.iter().filter(|(_, value)| value.ty == Type::Float) {
+            if known.apply(self.module.id, &field.ty) != Some(Type::F32) {
+                known.learn(&field.ty, &Type::Float);
             }
         }
         for (field, value) in open {
@@ -194,6 +209,7 @@ impl<'a> FnChecker<'a> {
 fn is_open(value: &TExpr) -> bool {
     match &value.kind {
         TExprKind::IntLit(_) => value.ty == Type::Int,
+        TExprKind::FloatLit(_) => value.ty == Type::Float,
         TExprKind::Unary { op: UnaryOp::Neg, expr } => is_open(expr),
         _ => value.ty == Type::Null,
     }

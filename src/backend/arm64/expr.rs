@@ -1,4 +1,4 @@
-use crate::backend::frame::ReturnFix;
+use crate::backend::frame::{field_store, ReturnFix};
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
 
@@ -25,7 +25,7 @@ impl Codegen {
                 if slot_types.get(*slot).map(|t| t.is_value_aggregate(&self.layouts)).unwrap_or(false) {
                     self.emit_struct_slot_addr(*slot, "x0");
                 } else {
-                    let reg = if slot_types.get(*slot) == Some(&Type::Float) {
+                    let reg = if slot_types.get(*slot).is_some_and(Type::is_float) {
                         "d0"
                     } else {
                         "x0"
@@ -34,7 +34,7 @@ impl Codegen {
                 }
             }
             TExprKind::Unary { op, expr: inner } => {
-                if self.opt_enabled && inner.ty != Type::Float {
+                if self.opt_enabled && !inner.ty.is_float() {
                     if let Some(src) = self.resolve_int_atom(inner, "x0") {
                         match op {
                             UnaryOp::Neg => self.ins(&format!("neg x0, {}", src)),
@@ -52,7 +52,7 @@ impl Codegen {
                 self.emit_expr(inner, slot_types);
                 match op {
                     UnaryOp::Neg => {
-                        self.ins(if inner.ty == Type::Float {
+                        self.ins(if inner.ty.is_float() {
                             "fneg d0, d0"
                         } else {
                             "neg x0, x0"
@@ -80,7 +80,11 @@ impl Codegen {
                         self.ins("fcvtzs x0, d0");
                         self.ins("and x0, x0, #255");
                     }
+                    (Type::Float, Type::F32) => self.ins("fcvt s0, d0"),
+                    (Type::F32, Type::Float) => self.ins("fcvt d0, s0"),
+                    (_, Type::F32) => self.ins("scvtf s0, x0"),
                     (_, Type::U8) => self.ins("and x0, x0, #255"),
+                    (_, Type::Narrow(n)) => self.emit_narrow(*n),
                     _ => {}
                 }
             }
@@ -176,13 +180,7 @@ impl Codegen {
                         self.emit_trap_with_message("array index out of bounds");
                         self.line(&format!("{}:", ok_lbl));
                         self.ins(&format!("ldr x1, [{}]", breg));
-                        if *elem_ty == Type::U8 {
-                            self.ins(&format!("ldrb w0, [x1, {}]", ireg));
-                        } else if *elem_ty == Type::Float {
-                            self.ins(&format!("ldr d0, [x1, {}, lsl #3]", ireg));
-                        } else {
-                            self.ins(&format!("ldr x0, [x1, {}, lsl #3]", ireg));
-                        }
+                        self.emit_load_elem(elem_ty, "x1", &ireg);
                         return;
                     }
                     let base_ptr = if *is_slice {
@@ -192,24 +190,13 @@ impl Codegen {
                         breg
                     };
                     if let TExprKind::IntLit(k) = index.kind {
-                        if *elem_ty == Type::U8 && (0..=4095).contains(&k) {
-                            self.ins(&format!("ldrb w0, [{}, #{}]", base_ptr, k));
-                            return;
-                        }
-                        if *elem_ty != Type::U8 && (0..=4095).contains(&k) {
-                            let l = if *elem_ty == Type::Float { "ldr d0" } else { "ldr x0" };
-                            self.ins(&format!("{}, [{}, #{}]", l, base_ptr, k * 8));
+                        if (0..=4095).contains(&k) {
+                            self.emit_load_at(elem_ty, &base_ptr, k as usize * elem_ty.elem_size_bytes());
                             return;
                         }
                     }
                     let ireg = self.resolve_simple_int(index, "x2", "x10").unwrap();
-                    if *elem_ty == Type::U8 {
-                        self.ins(&format!("ldrb w0, [{}, {}]", base_ptr, ireg));
-                    } else if *elem_ty == Type::Float {
-                        self.ins(&format!("ldr d0, [{}, {}, lsl #3]", base_ptr, ireg));
-                    } else {
-                        self.ins(&format!("ldr x0, [{}, {}, lsl #3]", base_ptr, ireg));
-                    }
+                    self.emit_load_elem(elem_ty, &base_ptr, &ireg);
                     return;
                 }
 
@@ -228,13 +215,7 @@ impl Codegen {
                     }
                     self.ins("ldr x1, [x1]");
                 }
-                if *elem_ty == Type::U8 {
-                    self.ins("ldrb w0, [x1, x0]");
-                } else if *elem_ty == Type::Float {
-                    self.ins("ldr d0, [x1, x0, lsl #3]");
-                } else {
-                    self.ins("ldr x0, [x1, x0, lsl #3]");
-                }
+                self.emit_load_elem(elem_ty, "x1", "x0");
             }
             TExprKind::FieldLoad {
                 base,
@@ -262,14 +243,7 @@ impl Codegen {
                     }
                     return;
                 }
-                let dst = if *field_ty == Type::Float { "d0" } else { "x0" };
-                if *offset % 8 == 0 && *offset <= 32760 {
-                    self.ins(&format!("ldr {}, [{}, #{}]", dst, breg, offset));
-                } else {
-                    self.emit_load_imm("x10", *offset as i64);
-                    self.ins(&format!("add x9, {}, x10", breg));
-                    self.ins(&format!("ldr {}, [x9]", dst));
-                }
+                self.emit_load_at(field_store(field_ty), &breg, *offset);
             }
             TExprKind::SliceLen { slice } => {
                 let sreg = if self.opt_enabled {
@@ -420,22 +394,7 @@ impl Codegen {
                     self.emit_expr(e, slot_types);
                     self.ins("ldr x9, [sp]");
                     let off = (i as i64) * stride;
-                    if *elem_ty == Type::U8 {
-                        if off <= 4095 {
-                            self.ins(&format!("strb w0, [x9, #{}]", off));
-                        } else {
-                            self.emit_load_imm("x10", off);
-                            self.ins("strb w0, [x9, x10]");
-                        }
-                    } else {
-                        let reg = if *elem_ty == Type::Float { "d0" } else { "x0" };
-                        if off % 8 == 0 && off <= 32760 {
-                            self.ins(&format!("str {}, [x9, #{}]", reg, off));
-                        } else {
-                            self.emit_load_imm("x10", off);
-                            self.ins(&format!("str {}, [x9, x10]", reg));
-                        }
-                    }
+                    self.emit_store_at(elem_ty, "x9", off as usize);
                 }
 
                 if let Some(a_slot) = arena_slot {
@@ -485,8 +444,7 @@ impl Codegen {
                                 self.emit_load_imm("x10", *offset as i64);
                                 self.ins("add x9, x9, x10");
                             }
-                            let reg = if *fty == Type::Float { "d0" } else { "x0" };
-                            self.ins(&format!("str {}, [x9]", reg));
+                            self.emit_store_at(field_store(fty), "x9", 0);
                         }
                     }
                     self.emit_expr_scratch_addr(expr, "x0");
@@ -514,13 +472,7 @@ impl Codegen {
                         self.emit_copy_bytes("x9", "x0", fty.size_bytes_with(&self.layouts));
                         continue;
                     }
-                    let reg = if *fty == Type::Float { "d0" } else { "x0" };
-                    if *offset % 8 == 0 && *offset <= 32760 {
-                        self.ins(&format!("str {}, [x9, #{}]", reg, offset));
-                    } else {
-                        self.emit_load_imm("x10", *offset as i64);
-                        self.ins(&format!("str {}, [x9, x10]", reg));
-                    }
+                    self.emit_store_at(field_store(fty), "x9", *offset);
                 }
                 self.ins("ldr x0, [sp], #16");
             }
@@ -528,7 +480,7 @@ impl Codegen {
                 if slot_types.get(*slot).map(|t| t.is_value_aggregate(&self.layouts)).unwrap_or(false) {
                     self.emit_struct_slot_addr(*slot, "x0");
                 } else {
-                    let reg = if slot_types.get(*slot) == Some(&Type::Float) {
+                    let reg = if slot_types.get(*slot).is_some_and(Type::is_float) {
                         "d0"
                     } else {
                         "x0"
@@ -592,6 +544,7 @@ impl Codegen {
             ReturnFix::Full => {}
             ReturnFix::Int32 => self.ins("sxtw x0, w0"),
             ReturnFix::Byte => self.ins("and w0, w0, #0xff"),
+            ReturnFix::Narrow(n) => self.emit_narrow(n),
             ReturnFix::Bool => {
                 self.ins("tst w0, #0xff");
                 self.ins("cset x0, ne");
@@ -650,13 +603,13 @@ impl Codegen {
         // Volatile locals are confined to separate call-free regions.
         if !force_general && self.opt_enabled && !args.is_empty() && args[1..].iter().all(Self::is_direct_call_arg) {
             self.emit_expr(&args[0], slot_types);
-            let (mut int_idx, mut flt_idx) = if args[0].ty == Type::Float {
+            let (mut int_idx, mut flt_idx) = if args[0].ty.is_float() {
                 (0usize, 1usize)
             } else {
                 (1usize, 0usize)
             };
             for arg in &args[1..] {
-                if arg.ty == Type::Float {
+                if arg.ty.is_float() {
                     self.emit_direct_arg_into(arg, true, flt_idx);
                     flt_idx += 1;
                 } else {
@@ -673,7 +626,7 @@ impl Codegen {
         let (mut int_idx, mut flt_idx) = if sret_rel.is_some() { (1usize, 0usize) } else { (0usize, 0usize) };
         for arg in args {
             self.emit_arg(arg, slot_types);
-            if arg.ty == Type::Float {
+            if arg.ty.is_float() {
                 self.ins("str d0, [sp, #-16]!");
                 reg_plan.push((true, flt_idx));
                 flt_idx += 1;
@@ -730,7 +683,7 @@ impl Codegen {
         let (mut int_idx, mut flt_idx) = (usize::from(result.is_some()), 0usize);
         for arg in args {
             self.emit_expr(arg, slot_types);
-            if arg.ty == Type::Float {
+            if arg.ty.is_float() {
                 self.ins("str d0, [sp, #-16]!");
                 reg_plan.push((true, flt_idx));
                 flt_idx += 1;
@@ -779,7 +732,7 @@ impl Codegen {
             return;
         }
 
-        if lhs.ty == Type::Float {
+        if lhs.ty.is_float() {
             let (left, right) = if self.opt_enabled {
                 self.emit_float_operands(lhs, rhs, slot_types)
             } else {

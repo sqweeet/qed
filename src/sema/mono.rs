@@ -315,6 +315,11 @@ impl Monomorphizer {
 
             for m in &mut program.modules {
                 let mid = m.id;
+                for c in &mut m.ast.consts {
+                    if let Some(ty) = &mut c.ty {
+                        self.rewrite_type(mid, ty, c.span, &mut new_structs, &mut new_impls)?;
+                    }
+                }
                 for s in &mut m.ast.structs {
                     for f in &mut s.fields {
                         self.rewrite_type(
@@ -1205,7 +1210,8 @@ pub(super) fn mangle_type(ty: &Type) -> String {
         Type::Str => "str".to_string(),
         Type::Ptr => "ptr".to_string(),
         Type::Void => "void".to_string(),
-        Type::CInt32 => "i32".to_string(),
+        Type::Narrow(n) => n.name().to_string(),
+        Type::F32 => "f32".to_string(),
         Type::Null => "null".to_string(),
         Type::Pointer(inner) => format!("ptr_{}", mangle_type(inner)),
         Type::Slice(inner) => format!("slice_{}", mangle_type(inner)),

@@ -1,0 +1,245 @@
+// Legal moves. Checks and pins are worked out first, so no move has to be
+// played and taken back to see whether it is allowed.
+import bits;
+import tables { Tables, new_tables };
+import position { Position, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, EMPTY,
+                  WHITE_SHORT, WHITE_LONG, CASTLE, PASSANT, pack, parse_fen, move_name, START };
+
+const MAX_MOVES = 256;       // no position has more than 218
+
+// Pieces of `by` that attack a square, given the occupied squares.
+fn attackers(p: *Position, t: *Tables, square: int, by: int, occupied: int) -> int {
+    let o = by * 6;
+    let queens = p.sets[o + QUEEN];
+    return (t.pawn[1 - by][square] & p.sets[o + PAWN])
+        | (t.knight[square] & p.sets[o + KNIGHT])
+        | (t.king[square] & p.sets[o + KING])
+        | (t.rook_from(square, occupied) & (p.sets[o + ROOK] | queens))
+        | (t.bishop_from(square, occupied) & (p.sets[o + BISHOP] | queens));
+}
+
+fn in_check(p: *Position, t: *Tables) -> bool {
+    let king = bits.first(p.sets[p.side * 6 + KING]);
+    return attackers(p, t, king, 1 - p.side, p.occupied()) != 0;
+}
+
+struct List {
+    moves: int[];
+    len: int;
+}
+
+fn new_list() -> *List { return new List { moves: make int[MAX_MOVES], len: 0 }; }
+
+impl List {
+    fn add(self, m: int) {
+        self.moves[self.len] = m;
+        self.len += 1;
+    }
+
+    fn add_all(self, from: int, targets: int) {
+        while targets != 0 {
+            self.add(pack(from, bits.first(targets)));
+            targets &= targets - 1;
+        }
+    }
+
+    fn add_pawn(self, from: int, to: int) {
+        if to < 8 || to >= 56 {
+            self.add(pack(from, to, QUEEN));
+            self.add(pack(from, to, KNIGHT));
+            self.add(pack(from, to, ROOK));
+            self.add(pack(from, to, BISHOP));
+        } else {
+            self.add(pack(from, to));
+        }
+    }
+
+    // Pawns that all moved by `step`.
+    fn add_pawns(self, targets: int, step: int, king: int, pinned: int, t: *Tables) {
+        while targets != 0 {
+            let to = bits.first(targets);
+            let from = to - step;
+            if pinned & bits.bit(from) == 0 || t.line[king][from] & bits.bit(to) != 0 { self.add_pawn(from, to); }
+            targets &= targets - 1;
+        }
+    }
+}
+
+// Own pieces that stand alone between the king and an enemy slider.
+fn pinned_pieces(p: *Position, t: *Tables, king: int, us: int) -> int {
+    let them = (1 - us) * 6;
+    let queens = p.sets[them + QUEEN];
+    let snipers = (t.rook_from(king, 0) & (p.sets[them + ROOK] | queens))
+        | (t.bishop_from(king, 0) & (p.sets[them + BISHOP] | queens));
+    let pinned = 0;
+    while snipers != 0 {
+        let blockers = t.between[king][bits.first(snipers)] & p.occupied();
+        if blockers != 0 && blockers & (blockers - 1) == 0 { pinned |= blockers & p.colors[us]; }
+        snipers &= snipers - 1;
+    }
+    return pinned;
+}
+
+fn up(b: int, us: int) -> int { return if us == 0 { b << 8 } else { bits.shr(b, 8) }; }
+
+// Fill `list` with the legal moves, or with captures and promotions only.
+fn generate(p: *Position, t: *Tables, list: *List, loud: bool = false) {
+    list.len = 0;
+    let us = p.side;
+    let them = 1 - us;
+    let base = us * 6;
+    let mine = p.colors[us];
+    let theirs = p.colors[them];
+    let occupied = mine | theirs;
+    let king = bits.first(p.sets[base + KING]);
+    let wanted = if loud { theirs } else { ~mine };
+
+    // The king may not hide behind itself.
+    let without_king = occupied ^ bits.bit(king);
+    let steps = t.king[king] & wanted;
+    while steps != 0 {
+        let to = bits.first(steps);
+        if attackers(p, t, to, them, without_king) == 0 { list.add(pack(king, to)); }
+        steps &= steps - 1;
+    }
+
+    let checkers = attackers(p, t, king, them, occupied);
+    if checkers & (checkers - 1) != 0 { return; }
+    // In check, a move has to take the checker or stand in its way.
+    let allowed = if checkers == 0 { -1 } else { checkers | t.between[king][bits.first(checkers)] };
+    let targets = wanted & allowed;
+    let pinned = pinned_pieces(p, t, king, us);
+
+    let b = p.sets[base + KNIGHT] & ~pinned;
+    while b != 0 {
+        let from = bits.first(b);
+        list.add_all(from, t.knight[from] & targets);
+        b &= b - 1;
+    }
+    b = p.sets[base + BISHOP] | p.sets[base + QUEEN];
+    while b != 0 {
+        let from = bits.first(b);
+        let reach = t.bishop_from(from, occupied) & targets;
+        if pinned & bits.bit(from) != 0 { reach &= t.line[king][from]; }
+        list.add_all(from, reach);
+        b &= b - 1;
+    }
+    b = p.sets[base + ROOK] | p.sets[base + QUEEN];
+    while b != 0 {
+        let from = bits.first(b);
+        let reach = t.rook_from(from, occupied) & targets;
+        if pinned & bits.bit(from) != 0 { reach &= t.line[king][from]; }
+        list.add_all(from, reach);
+        b &= b - 1;
+    }
+
+    let pawns = p.sets[base + PAWN];
+    let step = if us == 0 { 8 } else { -8 };
+    let left = up(pawns & ~bits.FILE_A, us);        // still one file short
+    let right = up(pawns & ~bits.FILE_H, us);
+    list.add_pawns(bits.shr(left, 1) & theirs & allowed, step - 1, king, pinned, t);
+    list.add_pawns((right << 1) & theirs & allowed, step + 1, king, pinned, t);
+    let one = up(pawns, us) & ~occupied;
+    let two = up(one & (if us == 0 { bits.RANK_3 } else { bits.RANK_6 }), us) & ~occupied;
+    if loud { one &= bits.RANK_1 | bits.RANK_8; two = 0; }
+    list.add_pawns(one & allowed, step, king, pinned, t);
+    list.add_pawns(two & allowed, step * 2, king, pinned, t);
+
+    if p.passant >= 0 {
+        let taken = bits.bit(p.passant ^ 8);
+        let landing = bits.bit(p.passant);
+        let from_set = t.pawn[them][p.passant] & pawns;
+        while from_set != 0 {
+            let from = bits.first(from_set);
+            // Two pawns leave one rank at once, so look at the result.
+            let after = (occupied ^ bits.bit(from) ^ taken) | landing;
+            if attackers(p, t, king, them, after) & ~taken == 0 { list.add(pack(from, p.passant, 0, PASSANT)); }
+            from_set &= from_set - 1;
+        }
+    }
+
+    if !loud && checkers == 0 {
+        let rights = p.castling >> (us * 2);
+        if rights & WHITE_SHORT != 0 && occupied & (3 << (king + 1)) == 0
+            && attackers(p, t, king + 1, them, occupied) == 0 && attackers(p, t, king + 2, them, occupied) == 0 {
+            list.add(pack(king, king + 2, 0, CASTLE));
+        }
+        if rights & WHITE_LONG != 0 && occupied & (7 << (king - 3)) == 0
+            && attackers(p, t, king - 1, them, occupied) == 0 && attackers(p, t, king - 2, them, occupied) == 0 {
+            list.add(pack(king, king - 2, 0, CASTLE));
+        }
+    }
+}
+
+// The number of move sequences of a length: the standard test of a generator.
+fn perft(p: *Position, t: *Tables, depth: int) -> int {
+    if depth == 0 { return 1; }
+    let list = new_list();
+    generate(p, t, list);
+    if depth == 1 { return list.len; }
+    let total = 0;
+    for i in 0..list.len {
+        let m = list.moves[i];
+        let undo = p.play(m);
+        total += perft(p, t, depth - 1);
+        p.undo(m, undo);
+    }
+    return total;
+}
+
+struct Case { fen: str; counts: int[]; }
+
+// Published values: https://www.chessprogramming.org/Perft_Results
+fn cases() -> *Vec<Case> {
+    let all: *Vec<Case> = new_vec();
+    all.push(Case { fen: START, counts: [20, 400, 8902, 197281] });
+    all.push(Case { fen: "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", counts: [48, 2039, 97862] });
+    all.push(Case { fen: "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", counts: [14, 191, 2812, 43238, 674624] });
+    all.push(Case { fen: "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", counts: [6, 264, 9467, 422333] });
+    all.push(Case { fen: "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", counts: [44, 1486, 62379] });
+    all.push(Case { fen: "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", counts: [46, 2079, 89890] });
+    return all;
+}
+
+test "perft matches the published counts" {
+    let t = new_tables();
+    let all = cases();
+    for i in 0..all.len {
+        match parse_fen(all[i].fen) {
+            Ok(p) => {
+                for d, expected in all[i].counts { assert(perft(p, t, d + 1) == expected, "perft"); }
+                assert(p.fen() == all[i].fen, "undo restores the position");
+            }
+            Err(e) => assert(false, "valid position"),
+        }
+    }
+}
+
+fn check_tree(p: *Position, t: *Tables, depth: int) {
+    let list = new_list();
+    let loud = new_list();
+    generate(p, t, list);
+    generate(p, t, loud, true);
+    let captures = 0;
+    for i in 0..list.len {
+        let m = list.moves[i];
+        let target = p.board[m >> 6 & 63];
+        if target != EMPTY || m >> 12 != 0 && m >> 15 != CASTLE { captures += 1; }
+        let undo = p.play(m);
+        assert(p.hash == p.full_hash(), "the hash follows the moves");
+        if depth > 1 { check_tree(p, t, depth - 1); }
+        p.undo(m, undo);
+    }
+    assert(captures == loud.len, "loud moves are the captures and promotions");
+}
+
+test "hash and loud moves" {
+    let t = new_tables();
+    let all = cases();
+    for c in all {
+        match parse_fen(c.fen) {
+            Ok(p) => { check_tree(p, t, 3); }
+            Err(e) => assert(false, "valid position"),
+        }
+    }
+}

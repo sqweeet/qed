@@ -1,6 +1,6 @@
 mod consts;
 mod layout;
-pub(crate) use consts::{collect_consts, Constants};
+pub(crate) use consts::{collect_consts, is_memory, Constants};
 pub(crate) use layout::build_struct_layouts;
 
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use crate::syntax::ast::{ContractClause, Expr, ExprKind, Stmt, Type};
 use crate::syntax::loader::{LoadedModule, Program};
 
 use super::checker::{FnChecker, Tables};
-use super::externs::{as_value, extern_sig};
+use super::externs::extern_sig;
 use super::names::Names;
 use super::ir::{EnumDef, TContract, TFuncRef};
 use super::types::{canonical_struct_key, check_param_count, resolve_type, validate_value_type};
@@ -401,7 +401,7 @@ fn check_contracts(
     let mut checker = FnChecker::new(module, tables, function, return_type.clone());
     checker.in_contract = true;
     for (pname, pty) in params {
-        let pty_norm = as_value(pty);
+        let pty_norm = sig.value_type(pty);
         checker.declare_var(pname, pty_norm, Span::dummy())?;
     }
 

@@ -459,7 +459,7 @@ impl<'a> FnChecker<'a> {
                     "'for .. in start..end' requires 'int' bounds, found '{}' and '{}'",
                     tstart.ty, tend.ty
                 ),
-            ));
+            ).with_hint("the loop counts in 'int': convert the bounds with `as int`"));
         }
 
         self.push_scope();

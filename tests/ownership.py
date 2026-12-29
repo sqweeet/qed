@@ -10,6 +10,7 @@ tests/ownership_guard.c, with and without overwriting freed memory. It must
 print the same text both times and free everything only once. A program that
 reaches the end of `main` must leak nothing. The others have to stop at a check
 of QED or at a null pointer of their own: any other crash is a failure.
+Every second program also keeps values in variables of the module.
 """
 import argparse
 import collections
@@ -143,6 +144,9 @@ VALUES = {
     '*Cur': 'cur(1)', '*Vec<*Cur>': 'new_vec<*Cur>()', 'peer': 'null', 'View': 'view("v", null)', 'Row': 'row(1)', 'Note': 'Note.Nil', 'Note[]': 'notes(1)', 'Option<str>[]': '[word(1), word(2)]', 'Row[]': '[row(1), row(2)]', 'Page': 'page(1)', '*Vec<Note>': 'new_vec<Note>()', '*Vec<*Vec<str>>': 'new_vec<*Vec<str>>()', 'fn(str, str) -> str': 'pick',
 }
 
+# `move` cannot leave these types without a value.
+EMPTY = {'View': 'View { s: "", n: null }', 'Result<int, str>': 'Result.Ok(0)', 'Result<Item, *Node>': 'Result.Err(null)'}
+
 
 class Block:
     """A statement with a body, or one line if `parts` is empty."""
@@ -164,8 +168,11 @@ class Block:
 
 
 class Program:
-    def __init__(self, rng):
+    def __init__(self, rng, shared):
         self.rng, self.count, self.functions, self.known = rng, 0, [], []
+        # Half of the programs keep values in variables of the module.
+        kinds = [ty for ty in VALUES if ty not in ('int', 'peer') and not ty.startswith('fn')]
+        self.shared = [(self.name('g'), rng.choice(kinds)) for _ in range(rng.randint(1, 6))] if shared else []
         for _ in range(rng.randrange(4)):
             self.functions.append(self.function())
         self.functions.append(self.function(main=True))
@@ -176,7 +183,7 @@ class Program:
 
     def function(self, main=False):
         rng = self.rng
-        params, scope = [], []
+        params, scope = [], list(self.shared)
         for _ in range(0 if main else rng.randint(1, 3)):
             ty = rng.choice(('str', '*Node', '*Node', '*Vec<str>', '*Vec<*Node>', '*Box', 'str[]', 'int'))
             own = ty != 'int' and rng.random() < 0.3
@@ -430,8 +437,16 @@ class Program:
         lines = []
         for function in self.functions:
             function.lines(lines, 0)
-        main = f'fn main() {{ let code = start(); println("{END}", code); }}'
-        return PRELUDE + '\n'.join([*(text for text, _ in lines), main, '']), [item for _, item in lines]
+        shared = [f'let {name}: {ty} = {VALUES[ty]};' for name, ty in self.shared]
+        # What a variable holds at the end is not a leak, so take it out. That
+        # leaves an empty slice in two blocks behind, see `Program.kept`.
+        taken = ' '.join(f'{name} = {EMPTY[ty]};' if ty in EMPTY else f'{{ let last = move {name}; }}' for name, ty in self.shared)
+        main = f'fn main() {{ let code = start(); {taken} println("{END}", code); }}'
+        return PRELUDE + '\n'.join([*(text for text, _ in lines), *shared, main, '']), [item for _, item in lines]
+
+    def kept(self):
+        """How many blocks the variables of the module hold at the end."""
+        return sum(2 for _, ty in self.shared if ty.endswith('[]') or ty in ('Row', 'Page'))
 
     def remove(self, gone):
         for function in self.functions:
@@ -474,7 +489,7 @@ def accepted(qedc, program, entry, binary, flags, codes):
 
 
 def check(qedc, guard, folder, seed, codes):
-    program = Program(random.Random(seed))
+    program = Program(random.Random(seed), seed % 2 == 0)
     entry, binary = folder / f'p{seed}.qed', folder / f'p{seed}'
     source = accepted(qedc, program, entry, binary, MODES[seed % len(MODES)], codes)
     if source is None:
@@ -489,7 +504,7 @@ def check(qedc, guard, folder, seed, codes):
     ended = END.encode() in wipe.stdout
     same = (keep.stdout, keep.returncode) == (wipe.stdout, wipe.returncode)
     bad_frees = counts and counts.group(2, 3) != (b'0', b'0')
-    leaked = counts and ended and counts.group(1) != b'0'
+    leaked = counts and ended and int(counts.group(1)) != program.kept()
     # Without counts and without a fault nobody knows how the program ended.
     crashed = int(fault.group(1)) >= 4096 if fault else not counts
     silent = not fault and not ended and b'CONTRACT VIOLATION' not in wipe.stdout + wipe.stderr

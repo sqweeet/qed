@@ -91,6 +91,7 @@ impl Generics {
 }
 
 /// The type parameters found so far.
+#[derive(Clone)]
 pub(crate) struct Bindings<'a> {
     generics: &'a Generics,
     params: &'a [String],

@@ -1,3 +1,4 @@
+use crate::backend::frame::is_word_field;
 use std::fmt::Write;
 
 use crate::opt::regalloc::SlotLoc;
@@ -274,7 +275,7 @@ impl Codegen {
     pub(super) fn resolve_int_atom(&mut self, expr: &TExpr, scratch: &str) -> Option<String> {
         match &expr.kind {
             TExprKind::LoadLocal(slot) => {
-                if expr.ty == Type::Float {
+                if expr.ty.is_float() {
                     return None;
                 }
                 if expr.ty.is_value_aggregate(&self.layouts) {
@@ -334,7 +335,7 @@ impl Codegen {
                 base,
                 offset,
                 field_ty,
-            } if *field_ty != Type::Float
+            } if is_word_field(field_ty)
                 && !field_ty.is_value_aggregate(&self.layouts)
                 && *offset % 8 == 0
                 && *offset <= 32760 =>
@@ -562,7 +563,7 @@ impl Codegen {
                 offset,
                 field_ty,
             } => {
-                *field_ty != Type::Float
+                is_word_field(field_ty)
                     && !field_ty.is_value_aggregate(&self.layouts)
                     && *offset % 8 == 0
                     && *offset <= 32760
@@ -582,7 +583,7 @@ impl Codegen {
                 offset,
                 field_ty,
             } => {
-                *field_ty != Type::Float
+                is_word_field(field_ty)
                     && !field_ty.is_value_aggregate(&self.layouts)
                     && *offset % 8 == 0
                     && *offset <= 32760
@@ -602,7 +603,7 @@ impl Codegen {
                 base: inner,
                 offset,
                 field_ty,
-            } if *field_ty != Type::Float
+            } if is_word_field(field_ty)
                 && !field_ty.is_value_aggregate(&self.layouts)
                 && *offset % 8 == 0
                 && *offset <= 32760 =>
@@ -617,7 +618,7 @@ impl Codegen {
 
     pub(super) fn is_simple_int_atom(expr: &TExpr) -> bool {
         match &expr.kind {
-            TExprKind::LoadLocal(_) => expr.ty != Type::Float,
+            TExprKind::LoadLocal(_) => !expr.ty.is_float(),
             TExprKind::IntLit(_) | TExprKind::BoolLit(_) | TExprKind::NullLit => true,
             _ => false,
         }
@@ -634,7 +635,7 @@ impl Codegen {
                 offset,
                 field_ty,
             } => {
-                *field_ty != Type::Float
+                is_word_field(field_ty)
                     && !field_ty.is_value_aggregate(&self.layouts)
                     && *offset % 8 == 0
                     && *offset <= 32760
@@ -683,7 +684,7 @@ impl Codegen {
 
     pub(super) fn can_resolve_simple_flt(&self, expr: &TExpr) -> bool {
         match &expr.kind {
-            TExprKind::LoadLocal(_) => expr.ty == Type::Float,
+            TExprKind::LoadLocal(_) => expr.ty.is_float(),
             TExprKind::FloatLit(_) => true,
             TExprKind::Binary { .. } => self.has_loop_product(expr),
             TExprKind::FieldLoad {

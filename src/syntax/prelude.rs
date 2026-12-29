@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use crate::diagnostics::Span;
-use crate::syntax::ast::{tuple_name, ImportDecl, ModuleAst};
+use crate::syntax::ast::{tuple_name, ImportDecl, ModuleAst, Type};
+use crate::syntax::number::Narrow;
 use crate::syntax::token::{Token, TokenKind};
 
 const NAMES: [(&str, &str); 10] = [
@@ -32,12 +33,15 @@ pub(super) struct Prelude {
     taken: Vec<&'static str>,
     /// Where the module uses a name of the library for the first time.
     used: BTreeMap<&'static str, Span>,
+    /// Structs and enums of the module that are called like a number type.
+    own_numbers: Vec<String>,
 }
 
 impl Prelude {
     /// Finds the variants that the module uses as names of its own.
     pub fn new(tokens: &[Token]) -> Self {
         let mut taken = Vec::new();
+        let mut own_numbers = Vec::new();
         let mut in_import = false;
         for (i, token) in tokens.iter().enumerate() {
             match &token.kind {
@@ -54,6 +58,11 @@ impl Prelude {
                         }
                         _ => false,
                     };
+                    let is_type = matches!(before(1), Some(TokenKind::Struct | TokenKind::Enum));
+                    let imported = in_import && matches!(before(1), Some(TokenKind::LBrace | TokenKind::Comma));
+                    if (is_type || imported) && (name == "f32" || Narrow::parse(name).is_some()) {
+                        own_numbers.push(name.clone());
+                    }
                     if in_import || declared {
                         taken.extend(VARIANTS.iter().map(|(variant, _)| *variant).filter(|variant| variant == name));
                     }
@@ -61,7 +70,16 @@ impl Prelude {
                 _ => {}
             }
         }
-        Self { taken, used: BTreeMap::new() }
+        Self { taken, used: BTreeMap::new(), own_numbers }
+    }
+
+    /// The number type with this name, unless the module has a type of its
+    /// own that is called so.
+    pub fn number(&self, name: &str) -> Option<Type> {
+        if self.own_numbers.iter().any(|own| own == name) {
+            return None;
+        }
+        if name == "f32" { Some(Type::F32) } else { Narrow::parse(name).map(Type::Narrow) }
     }
 
     /// Writes the enum before a variant that stands alone.

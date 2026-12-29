@@ -16,7 +16,7 @@ impl FnChecker<'_> {
             return Ok(());
         }
         Err(self
-            .err("E0301", arg.span, "a callback with i32, u8 or bool parameters must be a function name")
+            .err("E0301", arg.span, "a callback with i32, u8, bool or other narrow parameters must be a function name")
             .with_hint("pass the function itself instead of a variable that holds it"))
     }
 
@@ -28,7 +28,7 @@ impl FnChecker<'_> {
                 arg.ty = Type::Ptr;
                 true
             }
-            Type::Int | Type::U8 | Type::Bool | Type::Float | Type::Str | Type::Ptr | Type::Fn { .. } => true,
+            Type::Int | Type::U8 | Type::Narrow(_) | Type::Bool | Type::Float | Type::F32 | Type::Str | Type::Ptr | Type::Fn { .. } => true,
             Type::Pointer(_) => true,
             ty @ Type::Enum(_, _) => !ty.is_data_enum_with(self.struct_layouts),
             _ => false,

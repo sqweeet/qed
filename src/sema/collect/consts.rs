@@ -1,23 +1,39 @@
 //! Constants and the variables of modules. A constant array and all variables
-//! live in static memory, see `ir::Static`.
+//! live in static memory, see `ir::Static`. Every module has up to two objects
+//! for its variables: one for numbers and functions, and one for everything that
+//! can hold memory. The memory pass follows the second one like a parameter of
+//! each function that uses it, see `memory::globals`.
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::checker::literal::{fit_f32, fit_whole, range_hint};
 use crate::sema::ir::{ConstVal, EnumDef, Static, StaticValue, StructLayout};
-use crate::sema::types::{canonical_struct_key, resolve_type};
+use crate::sema::globals::start_order;
+use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
 use crate::syntax::ast::{BinOp, ConstDecl, Expr, ExprKind, Type, UnaryOp};
 use crate::syntax::loader::{LoadedModule, Program};
 
 /// The struct whose fields are the variables of a module. No program can write
 /// this name.
 const VARIABLES: &str = "module variables";
+/// The same for the variables that can hold memory.
+const MEMORY: &str = "module memory";
+
+/// Is this the struct with the variables that can hold memory, or a pointer to it?
+pub(crate) fn is_memory(ty: &Type) -> bool {
+    match ty {
+        Type::Pointer(inner) => is_memory(inner),
+        Type::Struct(_, name) => name == MEMORY,
+        _ => false,
+    }
+}
 
 pub(crate) struct Constants {
     pub values: HashMap<(usize, String), ConstVal>,
     pub statics: Vec<Static>,
-    /// Layouts of the structs named `VARIABLES`.
+    /// Layouts of the structs named `VARIABLES` and `MEMORY`.
     pub layouts: Vec<StructLayout>,
 }
 
@@ -25,11 +41,12 @@ pub(crate) fn collect_consts(
     program: &Program,
     struct_exists: &HashMap<(usize, String), Span>,
     enums: &HashMap<(usize, String), EnumDef>,
+    structs: &HashMap<String, StructLayout>,
 ) -> Result<Constants, CompileError> {
     let mut out = Constants { values: HashMap::new(), statics: Vec::new(), layouts: Vec::new() };
-    for module in program.modules.iter().rev() {
-        let mut fields = Vec::new();
-        let mut first_values = Vec::new();
+    for module in start_order(program).into_iter().map(|id| &program.modules[id]) {
+        let mut numbers = Variables::new(module, VARIABLES, "variables");
+        let mut memory = Variables::new(module, MEMORY, "memory");
         let mut waiting: VecDeque<&ConstDecl> = module.ast.consts.iter().collect();
         let mut postponed = 0;
         while let Some(decl) = waiting.pop_front() {
@@ -37,6 +54,16 @@ pub(crate) fn collect_consts(
             let eval = Eval { module, consts: &out.values, enums, waiting: &waiting, later: &later };
             if out.values.contains_key(&(module.id, decl.name.clone())) {
                 return Err(eval.err("E0300", decl.span, format!("duplicate const '{}'", decl.name)));
+            }
+            if decl.at_start {
+                let ty = eval.declared_type(decl, struct_exists)?;
+                let is_number = ty.is_numeric() || matches!(ty, Type::Bool | Type::Fn { .. })
+                    || matches!(ty, Type::Enum(..)) && !ty.is_data_enum_with(structs);
+                let object = if is_number { &mut numbers } else { &mut memory };
+                let words = ty.size_bytes_with(structs).div_ceil(8).max(1);
+                let place = object.add(&decl.name, ty, vec![StaticValue::Word(0); words], structs);
+                out.values.insert((module.id, decl.name.clone()), place);
+                continue;
             }
             let mut value = match eval.expr(&decl.value) {
                 // It uses a constant from further down.
@@ -58,40 +85,68 @@ pub(crate) fn collect_consts(
             }
             if decl.is_var {
                 let first = eval.first_value(decl, &value)?;
-                let (ty, offset) = (value.ty(), fields.len() * 8);
-                let object = Type::Struct(Some(format!("m{}", module.id)), VARIABLES.to_string());
-                fields.push((decl.name.clone(), ty.clone(), offset));
-                first_values.push(first);
-                value = ConstVal::Var { sym: variables_of(module), object, ty, offset };
+                value = numbers.add(&decl.name, value.ty(), vec![first], structs);
             } else if let ConstVal::Array { elem, items, sym: None } = value {
                 let sym = format!("_{}__const_{}", module.sym_prefix, decl.name);
                 value = lay_out(&sym, &elem, &items, &mut out.statics);
             }
             out.values.insert((module.id, decl.name.clone()), value);
         }
-        if !fields.is_empty() {
-            out.statics.push(Static { sym: variables_of(module), elem: None, values: first_values });
-            out.layouts.push(StructLayout {
-                canonical_key: canonical_struct_key(module.id, VARIABLES),
-                display_name: VARIABLES.to_string(),
-                size_bytes: fields.len() * 8,
-                fields,
-                owned_fields: Vec::new(),
-                buffers: Vec::new(),
-                live_elems: None,
-                is_copyable: true,
-                is_data_enum: false,
-                is_interface: false,
-                enum_variants: Vec::new(),
-                map_drop: None,
-            });
+        for object in [numbers, memory].into_iter().filter(|object| !object.layout.fields.is_empty()) {
+            out.statics.push(object.data);
+            out.layouts.push(object.layout);
         }
     }
     Ok(out)
 }
 
-fn variables_of(module: &LoadedModule) -> String {
-    format!("_{}__variables", module.sym_prefix)
+/// The static object with variables of a module.
+struct Variables {
+    data: Static,
+    layout: StructLayout,
+    ty: Type,
+}
+
+impl Variables {
+    fn new(module: &LoadedModule, name: &str, suffix: &str) -> Self {
+        let layout = StructLayout {
+            canonical_key: canonical_struct_key(module.id, name),
+            display_name: name.to_string(),
+            size_bytes: 0,
+            fields: Vec::new(),
+            owned_fields: Vec::new(),
+            buffers: Vec::new(),
+            live_elems: None,
+            is_copyable: true,
+            is_data_enum: false,
+            is_interface: false,
+            enum_variants: Vec::new(),
+            map_drop: None,
+        };
+        let data = Static { sym: format!("_{}__{suffix}", module.sym_prefix), elem: None, values: Vec::new() };
+        Self { data, layout, ty: Type::Struct(Some(format!("m{}", module.id)), name.to_string()) }
+    }
+
+    /// A variable owns what it holds, like an `own` field.
+    fn add(
+        &mut self,
+        name: &str,
+        ty: Type,
+        first: Vec<StaticValue>,
+        structs: &HashMap<String, StructLayout>,
+    ) -> ConstVal {
+        let offset = self.layout.size_bytes;
+        let is_part = matches!(&ty, Type::Enum(key, _) if structs.get(key).is_some_and(|l| !l.is_copyable))
+            || ty.is_owning_struct(structs);
+        if is_part || matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Str) {
+            self.layout.owned_fields.push((offset, ty.clone()));
+            self.layout.is_copyable = false;
+        }
+        self.layout.size_bytes += first.len() * 8;
+        self.layout.fields.push((name.to_string(), ty.clone(), offset));
+        self.data.values.extend(first);
+        ConstVal::Var { sym: self.data.sym.clone(), object: self.ty.clone(), ty, offset }
+    }
 }
 
 /// Gives an array its place in static memory, its inner arrays first.
@@ -115,9 +170,36 @@ fn plain(value: &ConstVal) -> StaticValue {
         ConstVal::Int(n) | ConstVal::Enum(_, n) => StaticValue::Word(*n),
         ConstVal::U8(b) => StaticValue::Word(i64::from(*b)),
         ConstVal::Bool(b) => StaticValue::Word(i64::from(*b)),
+        ConstVal::Narrow(_, n) => StaticValue::Word(*n),
         ConstVal::Float(x) => StaticValue::Word(x.to_bits() as i64),
+        ConstVal::F32(x) => StaticValue::Word(i64::from((*x as f32).to_bits())),
         ConstVal::Str(text) => StaticValue::Text(text.clone()),
         ConstVal::Array { .. } | ConstVal::Var { .. } => unreachable!("not a plain value"),
+    }
+}
+
+/// The integer type's constant with the lowest bits of `n`.
+fn whole(ty: &Type, n: i64) -> ConstVal {
+    match ty {
+        Type::U8 => ConstVal::U8(n as u8),
+        Type::Narrow(narrow) => ConstVal::Narrow(*narrow, narrow.wrap(n)),
+        _ => ConstVal::Int(n),
+    }
+}
+
+fn number(value: &ConstVal) -> Option<i64> {
+    match value {
+        ConstVal::Int(n) | ConstVal::Narrow(_, n) | ConstVal::Enum(_, n) => Some(*n),
+        ConstVal::U8(b) => Some(i64::from(*b)),
+        _ => None,
+    }
+}
+
+fn widen(value: ConstVal) -> ConstVal {
+    match value {
+        ConstVal::Narrow(_, n) => ConstVal::Int(n),
+        ConstVal::F32(x) => ConstVal::Float(x),
+        other => other,
     }
 }
 
@@ -139,12 +221,28 @@ impl Eval<'_> {
         self.err("E0320", span, "const value must be a compile-time constant expression")
     }
 
+    /// The type of a variable whose first value is computed at the start.
+    fn declared_type(
+        &self,
+        decl: &ConstDecl,
+        struct_exists: &HashMap<(usize, String), Span>,
+    ) -> Result<Type, CompileError> {
+        let Some(ty) = &decl.ty else {
+            return Err(self
+                .err("E0320", decl.span, format!("the variable '{}' needs a type", decl.name))
+                .with_hint(format!("write it down, for example `let {}: *Vec<int> = new_vec();`", decl.name)));
+        };
+        let ty = resolve_type(self.module, ty, decl.span, struct_exists, self.enums, false)?;
+        validate_value_type(self.module, &ty, decl.span, false)?;
+        Ok(ty)
+    }
+
     /// The value of a variable before the program starts.
     fn first_value(&self, decl: &ConstDecl, value: &ConstVal) -> Result<StaticValue, CompileError> {
         match value {
             ConstVal::Str(_) | ConstVal::Array { .. } => Err(self
-                .err("E0320", decl.span, format!("a variable of a module cannot hold '{}'", value.ty()))
-                .with_hint("it holds a number, a 'bool' or an enum without payload; keep the rest in a struct and pass it on")),
+                .err("E0320", decl.span, format!("the variable '{}' needs a type", decl.name))
+                .with_hint(format!("write its type: `let {}: {} = ...;`", decl.name, value.ty()))),
             other => Ok(plain(other)),
         }
     }
@@ -152,12 +250,11 @@ impl Eval<'_> {
     /// As in ordinary code, a written number takes the type of its place.
     fn fit(&self, value: ConstVal, want: &Type, expr: &Expr) -> Result<ConstVal, CompileError> {
         Ok(match (want, value) {
-            (Type::U8, ConstVal::Int(n)) if (0..=255).contains(&n) => ConstVal::U8(n as u8),
-            (Type::U8, ConstVal::Int(n)) => {
-                return Err(self
-                    .err("E0301", expr.span, format!("{n} does not fit in 'u8'"))
-                    .with_hint("a 'u8' holds 0 to 255; `as u8` keeps the lowest 8 bits"));
+            (Type::U8 | Type::Narrow(_), ConstVal::Int(n)) => {
+                whole(want, fit_whole(n, want).map_err(|text| self.unfit(text, want, expr))?)
             }
+            (Type::F32, ConstVal::Int(n)) if n.unsigned_abs() <= 1 << 24 => ConstVal::F32(n as f64),
+            (Type::F32, ConstVal::Float(x)) => ConstVal::F32(fit_f32(x).map_err(|text| self.unfit(text, want, expr))?),
             (Type::Float, ConstVal::Int(n)) if n.unsigned_abs() <= 1 << 53 => ConstVal::Float(n as f64),
             (Type::Slice(elem), ConstVal::Array { items, sym: None, .. }) => {
                 let parts = match &expr.kind {
@@ -178,6 +275,10 @@ impl Eval<'_> {
             }
             (_, value) => value,
         })
+    }
+
+    fn unfit(&self, text: String, want: &Type, expr: &Expr) -> CompileError {
+        self.err("E0301", expr.span, text).with_hint(range_hint(want))
     }
 
     fn known(&self, module: usize, name: &str, span: Span) -> Result<Option<ConstVal>, CompileError> {
@@ -219,6 +320,9 @@ impl Eval<'_> {
                 _ => Err(self.not_constant(expr.span)),
             },
             ExprKind::Unary { op, expr: inner } => match (op, self.expr(inner)?) {
+                (UnaryOp::Neg, ConstVal::Narrow(n, v)) if n.is_signed() => Ok(ConstVal::Narrow(n, n.wrap(-v))),
+                (UnaryOp::BitNot, ConstVal::Narrow(n, v)) => Ok(ConstVal::Narrow(n, n.wrap(!v))),
+                (UnaryOp::Neg, ConstVal::F32(x)) => Ok(ConstVal::F32(-x)),
                 (UnaryOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(n.wrapping_neg())),
                 (UnaryOp::Neg, ConstVal::Float(f)) => Ok(ConstVal::Float(-f)),
                 (UnaryOp::BitNot, ConstVal::Int(n)) => Ok(ConstVal::Int(!n)),
@@ -228,11 +332,18 @@ impl Eval<'_> {
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, self.expr(lhs)?, self.expr(rhs)?, expr.span, rhs.span),
             ExprKind::Cast { expr: inner, target_ty } => match (self.expr(inner)?, target_ty) {
                 (val, ty) if val.ty() == *ty => Ok(val),
-                (ConstVal::Int(n), Type::U8) => Ok(ConstVal::U8(n as u8)),
-                (ConstVal::Int(n), Type::Float) => Ok(ConstVal::Float(n as f64)),
-                (ConstVal::U8(b), Type::Int) => Ok(ConstVal::Int(b as i64)),
-                (ConstVal::U8(b), Type::Float) => Ok(ConstVal::Float(b as f64)),
-                (ConstVal::Enum(_, n), Type::Int) => Ok(ConstVal::Int(n)),
+                (ConstVal::Float(x) | ConstVal::F32(x), ty) if ty.is_integer() => Ok(whole(ty, x as i64)),
+                (ConstVal::Float(x) | ConstVal::F32(x), Type::F32) => Ok(ConstVal::F32(f64::from(x as f32))),
+                (ConstVal::F32(x), Type::Float) => Ok(ConstVal::Float(x)),
+                (ConstVal::Bool(b), ty) if ty.is_integer() => Ok(whole(ty, i64::from(b))),
+                (value, ty) if ty.is_numeric() && number(&value).is_some() => {
+                    let n = number(&value).unwrap_or_default();
+                    Ok(match ty {
+                        Type::Float => ConstVal::Float(n as f64),
+                        Type::F32 => ConstVal::F32(f64::from(n as f32)),
+                        _ => whole(ty, n),
+                    })
+                }
                 _ => Err(self.err("E0320", expr.span, format!("a const expression cannot cast to '{target_ty}'"))),
             },
             _ => Err(self.not_constant(expr.span)),
@@ -242,7 +353,7 @@ impl Eval<'_> {
     /// The first element gives the type, unless a later number is a float.
     fn array(&self, elems: &[Expr], expr: &Expr) -> Result<ConstVal, CompileError> {
         let items = elems.iter().map(|e| self.expr(e)).collect::<Result<Vec<_>, _>>()?;
-        let elem = match items.iter().find(|item| matches!(item, ConstVal::Float(_))).or(items.first()) {
+        let elem = match items.iter().find(|item| matches!(item, ConstVal::Float(_) | ConstVal::F32(_) | ConstVal::Narrow(..))).or(items.first()) {
             Some(item) => item.ty(),
             None => Type::Int,
         };
@@ -293,8 +404,26 @@ impl Eval<'_> {
             (Float(a), Int(b)) => (Float(a), Float(b as f64)),
             (U8(a), Int(b @ 0..=255)) => (U8(a), U8(b as u8)),
             (Int(a @ 0..=255), U8(b)) => (U8(a as u8), U8(b)),
+            (value @ (ConstVal::Narrow(..) | ConstVal::F32(_)), other) => {
+                let ty = value.ty();
+                let other = self.fit(other, &ty, &Expr { kind: ExprKind::IntLit(0), span: right })?;
+                (value, other)
+            }
+            (other, value @ (ConstVal::Narrow(..) | ConstVal::F32(_))) => {
+                let ty = value.ty();
+                (self.fit(other, &ty, &Expr { kind: ExprKind::IntLit(0), span })?, value)
+            }
             other => other,
         };
+        let packed = a.ty();
+        if packed == b.ty() && matches!(packed, Type::Narrow(_) | Type::F32) {
+            let result = self.binary(op, widen(a), widen(b), span, right)?;
+            return Ok(match result {
+                Int(n) => whole(&packed, n),
+                Float(x) => ConstVal::F32(f64::from(x as f32)),
+                other => other,
+            });
+        }
         let order = match (&a, &b) {
             (Int(a), Int(b)) => a.partial_cmp(b),
             (U8(a), U8(b)) => a.partial_cmp(b),

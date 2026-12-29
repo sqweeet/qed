@@ -9,7 +9,7 @@ mod replay;
 pub mod report;
 pub mod solver;
 mod symbolic;
-mod walk;
+pub(crate) mod walk;
 
 use crate::diagnostics::CompileError;
 use crate::sema::ir::CheckedProgram;

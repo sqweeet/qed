@@ -5280,6 +5280,8 @@ mod path;
 
 #[path = "integration/fs.rs"]
 mod fs_tests;
+#[path = "integration/deep_drops.rs"]
+mod deep_drops;
 #[path = "integration/text_blocks.rs"]
 mod text_blocks;
 #[path = "integration/time.rs"]
@@ -5374,6 +5376,12 @@ mod struct_keys;
 mod test_runner;
 #[path = "integration/vec_index.rs"]
 mod vec_index;
+#[path = "integration/globals.rs"]
+mod globals;
+#[path = "integration/programs.rs"]
+mod programs;
+#[path = "integration/projects.rs"]
+mod projects;
 #[path = "integration/inference.rs"]
 mod inference;
 #[path = "integration/sema_stability.rs"]
@@ -5404,3 +5412,7 @@ mod backend_audit;
 mod interfaces;
 #[path = "integration/tuples.rs"]
 mod tuples;
+#[path = "integration/narrow.rs"]
+mod narrow;
+#[path = "integration/given_operands.rs"]
+mod given_operands;
