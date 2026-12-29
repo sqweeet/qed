@@ -236,13 +236,8 @@ impl<'a> FnChecker<'a> {
                 })
             }
             ExprKind::ArrayLit { elems } => self.check_array(elems, None, span),
-            ExprKind::NewStruct {
-                module: mod_alias,
-                name,
-                fields,
-                is_heap,
-                ..
-            } => {
+            ExprKind::NewStruct { module: mod_alias, name, fields, is_heap, .. } => {
+                self.check_generic_struct(expr, None)?;
                 if *is_heap {
                     self.check_new_struct(mod_alias, name, fields, span)
                 } else {
@@ -287,12 +282,18 @@ impl<'a> FnChecker<'a> {
             ExprKind::FormatStr { parts } => self.check_format_str(parts, span),
             ExprKind::Value(stmt) => self.check_value(stmt, None, span),
             ExprKind::Try(inner) => self.check_try(inner, span),
-            ExprKind::Call {
-                module, name, args, ..
-            } => self.check_call(module, name, args, span),
-            ExprKind::MethodCall {
-                base, name, args, ..
-            } => self.check_method_call(base, name, args, span),
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.check_any_call(expr, None),
+        }
+    }
+
+    fn check_any_call(&mut self, expr: &Expr, expected: Option<&Type>) -> Result<TExpr, CompileError> {
+        if let Some(value) = self.check_generic(expr, expected)? {
+            return Ok(value);
+        }
+        match &expr.kind {
+            ExprKind::Call { module, name, args, .. } => self.check_call(module, name, args, expr.span),
+            ExprKind::MethodCall { base, name, args, .. } => self.check_method_call(base, name, args, expr.span),
+            _ => unreachable!("not a call"),
         }
     }
 
@@ -302,6 +303,7 @@ impl<'a> FnChecker<'a> {
         expected: Option<&Type>,
     ) -> Result<TExpr, CompileError> {
         match (&expr.kind, expected) {
+            (ExprKind::NewStruct { .. }, Some(_)) => self.check_generic_struct(expr, expected)?,
             (ExprKind::Value(stmt), _) => return self.check_value(stmt, expected, expr.span),
             (ExprKind::ArrayLit { elems }, Some(Type::Slice(elem))) => {
                 return self.check_array(elems, Some(elem), expr.span);
@@ -342,7 +344,10 @@ impl<'a> FnChecker<'a> {
                 }
             }
         }
-        let mut value = self.check_expr(expr)?;
+        let mut value = match &expr.kind {
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.check_any_call(expr, expected)?,
+            _ => self.check_expr(expr)?,
+        };
         if let Some(want) = expected {
             self.fit_literal(&mut value, want)?;
         }

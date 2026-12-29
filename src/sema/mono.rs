@@ -4,6 +4,9 @@ use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
 use crate::syntax::loader::Program;
 
+use super::infer::{Generics, Place};
+use super::names::Names;
+
 // Bound both depth and breadth. A recursive template can grow its arguments
 // or fan out into many distinct specializations within a single round.
 const MAX_ROUNDS: usize = 16;
@@ -13,19 +16,18 @@ const MAX_SYMBOL_BYTES: usize = 16 * 1024;
 /// Monomorphizes all generic structs, impl blocks, and functions into concrete AST
 /// declarations, and lowers all concrete `impl Struct { fn m(...) }` methods into
 /// module functions named `__impl_<Struct>__<method>`.
-pub(crate) fn monomorphize_and_lower_impls(program: &mut Program) -> Result<(), CompileError> {
-    let mut mono = Monomorphizer::new(program)?;
-    mono.run(program)?;
-    lower_concrete_impls(program);
-    Ok(())
-}
-
-struct Monomorphizer {
+///
+/// Calls without type arguments wait for the checker, see `infer.rs`.
+pub(crate) struct Monomorphizer {
+    pub generics: Generics,
+    pub names: Names,
+    /// Type arguments that the checker found, until their call takes them.
+    inferred: HashMap<Place, Vec<Type>>,
+    /// The function that is rewritten now.
+    function: String,
     round: usize,
-    struct_templates: HashMap<(usize, String), StructDecl>,
     enum_templates: HashMap<(usize, String), EnumDecl>,
     impl_templates: HashMap<(usize, String), Vec<ImplDecl>>,
-    fn_templates: HashMap<(usize, String), FunctionDecl>,
     instantiated_structs: HashSet<(usize, String)>,
     instantiated_enums: HashSet<(usize, String)>,
     instantiated_fns: HashSet<(usize, String)>,
@@ -36,7 +38,44 @@ struct Monomorphizer {
     mod_meta: Vec<(String, String)>,
 }
 
+/// Stands for the name of a function in `Place`.
+pub(crate) fn test_name(index: usize) -> String {
+    format!("test {index}")
+}
+
 impl Monomorphizer {
+    /// Expands the program as far as its own type arguments go.
+    pub fn expand(program: &mut Program) -> Result<Self, CompileError> {
+        let mut mono = Self::new(program)?;
+        mono.run(program)?;
+        lower_concrete_impls(program);
+        Ok(mono)
+    }
+
+    /// Expands it further with what the checker found. False: nothing to do.
+    pub fn expand_inferred(&mut self, program: &mut Program) -> Result<bool, CompileError> {
+        let requests = self.generics.requests.take();
+        if requests.is_empty() {
+            return Ok(false);
+        }
+        self.inferred = requests.iter().map(|r| (r.place.clone(), r.args.clone())).collect();
+        self.run(program)?;
+        lower_concrete_impls(program);
+        match requests.iter().find(|r| self.inferred.contains_key(&r.place)) {
+            None => Ok(true),
+            Some(r) => Err(self
+                .err(r.place.module, "E0322", r.span, format!("'{}' needs type arguments here", r.name))
+                .with_hint(format!("name them: `{}<int>(...)`", r.name))),
+        }
+    }
+
+    fn take_inferred(&mut self, module: usize, span: Span, args: &mut Vec<Type>) {
+        if args.is_empty() && !self.inferred.is_empty() {
+            let place = Place { module, function: self.function.clone(), start: span.start };
+            args.extend(self.inferred.remove(&place).into_iter().flatten());
+        }
+    }
+
     fn new(program: &Program) -> Result<Self, CompileError> {
         let mut struct_templates = HashMap::new();
         let mut enum_templates = HashMap::new();
@@ -116,11 +155,13 @@ impl Monomorphizer {
         }
 
         Ok(Self {
+            generics: Generics { functions: fn_templates, structs: struct_templates, ..Default::default() },
+            names: Names::default(),
+            inferred: HashMap::new(),
+            function: String::new(),
             round: 0,
-            struct_templates,
             enum_templates,
             impl_templates,
-            fn_templates,
             instantiated_structs: HashSet::new(),
             instantiated_enums: HashSet::new(),
             instantiated_fns: HashSet::new(),
@@ -201,7 +242,8 @@ impl Monomorphizer {
                 for f in &mut m.ast.functions {
                     self.rewrite_fn(mid, f, &mut new_structs, &mut new_impls, &mut new_fns)?;
                 }
-                for t in &mut m.ast.tests {
+                for (index, t) in m.ast.tests.iter_mut().enumerate() {
+                    self.function = test_name(index);
                     self.rewrite_block(
                         mid,
                         &mut t.body,
@@ -311,7 +353,7 @@ impl Monomorphizer {
                     .collect();
                 let cmod = match mod_alias {
                     None => {
-                        let tid = if self.struct_templates.contains_key(&(caller_mod, name.clone()))
+                        let tid = if self.generics.structs.contains_key(&(caller_mod, name.clone()))
                             || self.enum_templates.contains_key(&(caller_mod, name.clone()))
                         {
                             caller_mod
@@ -380,6 +422,8 @@ impl Monomorphizer {
             .insert((target_mod, mangled.clone()))
         {
             self.check_growth(caller_mod, span, name, &mangled)?;
+            self.generics.instances.insert((target_mod, mangled.clone()), (name.to_string(), resolved_targs.clone()));
+            self.names.add(&mangled, name, &resolved_targs);
             let subst: HashMap<String, Type> = tmpl
                 .type_params
                 .iter()
@@ -410,10 +454,10 @@ impl Monomorphizer {
         new_structs: &mut Vec<(usize, StructDecl)>,
         new_impls: &mut Vec<(usize, ImplDecl)>,
     ) -> Result<(usize, String), CompileError> {
-        let is_local = self.struct_templates.contains_key(&(caller_mod, name.to_string()));
+        let is_local = self.generics.structs.contains_key(&(caller_mod, name.to_string()));
         let target_mod =
             self.resolve_target_mod_for_symbol(caller_mod, mod_alias, name, is_local, span)?;
-        let Some(tmpl) = self.struct_templates.get(&(target_mod, name.to_string())).cloned() else {
+        let Some(tmpl) = self.generics.structs.get(&(target_mod, name.to_string())).cloned() else {
             return Err(self.err(
                 caller_mod,
                 "E0322",
@@ -448,6 +492,8 @@ impl Monomorphizer {
             .insert((target_mod, mangled.clone()))
         {
             self.check_growth(caller_mod, span, name, &mangled)?;
+            self.generics.instances.insert((target_mod, mangled.clone()), (name.to_string(), resolved_targs.clone()));
+            self.names.add(&mangled, name, &resolved_targs);
             let subst: HashMap<String, Type> = tmpl
                 .type_params
                 .iter()
@@ -508,10 +554,10 @@ impl Monomorphizer {
         new_impls: &mut Vec<(usize, ImplDecl)>,
         new_fns: &mut Vec<(usize, FunctionDecl)>,
     ) -> Result<(usize, String), CompileError> {
-        let is_local = self.fn_templates.contains_key(&(caller_mod, name.to_string()));
+        let is_local = self.generics.functions.contains_key(&(caller_mod, name.to_string()));
         let target_mod =
             self.resolve_target_mod_for_symbol(caller_mod, mod_alias, name, is_local, span)?;
-        let Some(tmpl) = self.fn_templates.get(&(target_mod, name.to_string())).cloned() else {
+        let Some(tmpl) = self.generics.functions.get(&(target_mod, name.to_string())).cloned() else {
             return Err(self.err(
                 caller_mod,
                 "E0322",
@@ -543,6 +589,7 @@ impl Monomorphizer {
         let mangled = mangle_name(name, &resolved_targs);
         if self.instantiated_fns.insert((target_mod, mangled.clone())) {
             self.check_growth(caller_mod, span, name, &mangled)?;
+            self.names.add(&mangled, name, &resolved_targs);
             let subst: HashMap<String, Type> = tmpl
                 .type_params
                 .iter()
@@ -654,6 +701,7 @@ impl Monomorphizer {
         new_impls: &mut Vec<(usize, ImplDecl)>,
         new_fns: &mut Vec<(usize, FunctionDecl)>,
     ) -> Result<(), CompileError> {
+        self.function.clone_from(&f.name);
         for p in &mut f.params {
             self.rewrite_type(cur_mod, &mut p.ty, p.span, new_structs, new_impls)?;
         }
@@ -877,6 +925,7 @@ impl Monomorphizer {
                 for (_, fe, _) in fields {
                     self.rewrite_expr(cur_mod, fe, new_structs, new_impls, new_fns)?;
                 }
+                self.take_inferred(cur_mod, span, type_args);
                 if !type_args.is_empty() {
                     let (target_mod, mangled) = self.instantiate_struct(
                         cur_mod,
@@ -904,6 +953,7 @@ impl Monomorphizer {
                 for a in args {
                     self.rewrite_expr(cur_mod, a, new_structs, new_impls, new_fns)?;
                 }
+                self.take_inferred(cur_mod, span, type_args);
                 if !type_args.is_empty() {
                     let (target_mod, mangled) = self.instantiate_fn(
                         cur_mod,
@@ -933,6 +983,7 @@ impl Monomorphizer {
                 for a in args {
                     self.rewrite_expr(cur_mod, a, new_structs, new_impls, new_fns)?;
                 }
+                self.take_inferred(cur_mod, span, type_args);
                 // Check if `base` is an imported module alias calling a generic function `mod.fn<T>(...)`
                 if !type_args.is_empty() {
                     if let ExprKind::Var(alias) = &base.kind {
@@ -976,7 +1027,7 @@ fn lower_concrete_impls(program: &mut Program) {
     }
 }
 
-fn mangle_name(base: &str, args: &[Type]) -> String {
+pub(crate) fn mangle_name(base: &str, args: &[Type]) -> String {
     let mut out = base.to_string();
     for a in args {
         out.push_str("__");
@@ -1017,7 +1068,7 @@ fn mangle_type(ty: &Type) -> String {
     }
 }
 
-fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
+pub(crate) fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
     match ty {
         Type::Struct(None, name) => map.get(name).cloned().unwrap_or_else(|| ty.clone()),
         Type::Pointer(inner) => Type::Pointer(Box::new(subst_type(inner, map))),

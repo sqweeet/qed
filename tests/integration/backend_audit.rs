@@ -17,7 +17,7 @@ mod print;
 mod semantics;
 
 /// Compiles and runs one program in every code generation mode.
-fn check_all(name: &str, source: &str, expected: &str) {
+pub(crate) fn check_all(name: &str, source: &str, expected: &str) {
     let dir = TestDir(temp_test_dir(name));
     fs::write(dir.0.join("main.qed"), source).unwrap();
     for (mode, opts) in modes() {

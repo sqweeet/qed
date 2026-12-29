@@ -143,7 +143,7 @@ let node = move list.head;     // takes the value of an `own` field and leaves n
 - **Range, slice, Vec and string loops (auto-proven bounds!):** `for i in 0..arr.len { ... }`, `for x in arr { ... }`, `for x in vec { ... }` (canonical `std.vec.Vec<T>`), and `for b in "UTF-8" { ... }` (bytes `u8` up to the first NUL) automatically synthesize `invariant` facts. Sources are evaluated once, lengths once, and mutating/moving/freeing a live `Vec` source (including aliases or mutating calls) is rejected (`E0410`).
 - **Strings out-of-the-box:** `s.len`, `"a" + "b"` concatenation, and `f"x={x}, name={name}"` format strings (auto-freed via RAII or allocated in active `arena`). Layouts: `{x:.2}` digits after the point, `{n:5}` width, `{n:05}` zeros, `{s:<10}`/`{s:>10}` alignment (`[<|>][0][width][.precision]`, bad ones are `E0229`/`E0301`).
 - **Methods (`impl`):** `impl Vec2 { fn len_sq(self) -> float { return self.x * self.x + self.y * self.y; } }` called as `v.len_sq()` (supports `own self`, contracts, and chaining `v.add(u).len_sq()`).
-- **Compile-time Generics (monomorphized):** `struct Box<T> { val: T; }`, `impl<T> Box<T> { ... }`, `fn id<T>(x: T) -> T { return x; }`, instantiated via `new Box<int> { val: 1 }`, `id<int>(42)`, `vec.new_vec<float>()`.
+- **Compile-time Generics (monomorphized):** `struct Box<T> { val: T; }`, `impl<T> Box<T> { ... }`, `fn id<T>(x: T) -> T { return x; }`, instantiated via `new Box { val: 1 }`, `id(42)`, `vec.new_vec<float>()`. Type arguments may be left out where the arguments or the expected type tell them (`let v: *Vec<int> = new_vec();`), else `E0322`; types are always written in full (`*Vec<int>`).
 
 ### Function Values & Indirect Calls
 ```

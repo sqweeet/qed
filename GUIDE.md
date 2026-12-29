@@ -308,7 +308,8 @@ let p = new Pair<int, float> { first: 7, second: 3.5 };
 let v = pick_second<int>(10, 99);
 ```
 
-- Type arguments are always explicit at instantiation (`Pair<int, float>`, `pick_second<int>(...)`, `vec.new_vec<int>()`).
+- Type arguments may be left out where the call tells them: `pick_second(10, 99)`, `new Pair { first: 7, second: 3.5 }`, `sort.sort(items)`. They come from the arguments first, then from the type that the context expects (`let v: *Vec<int> = new_vec();`), and number literals count last. If something stays open, name it: `new_vec<int>()` (`E0322`).
+- Types are always written in full: `*Vec<int>`, `Pair<int, float>`.
 - Generics are monomorphized at compile time with zero runtime overhead.
 
 ---
@@ -920,7 +921,7 @@ Run with `qedc test [file.qed] [--strict] [--safe]`. Test files do not require a
 ### Flags
 
 - `--strict` — require 100% static proofs (no runtime fallback checks).
-- `--json` — output structured JSON diagnostics / verification report.
+- `--json` — output structured JSON diagnostics / verification report. The type checker reports the first error of every function, so `errors` may hold several.
 - `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).
 - `--backend c|asm` — code generator. The default is `c`: `qedc` emits C and the system compiler optimizes it with `-O3`. `asm` is qedc's own assembly generator. It is always used for `--safe`, for another `--target` and for `qedc asm`. Both give the same results (see below).
 - `--no-opt` — no QED optimizer passes, and `-O0` with the C backend. The build is the fastest and the code maps directly to the source, which suits a debugger. Tail recursion is not turned into loops.

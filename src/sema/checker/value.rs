@@ -111,7 +111,7 @@ impl FnChecker<'_> {
                 None => "Option<...>".to_string(),
             };
             return Err(self
-                .err("E0324", span, format!("'?' returns {} early, but this function returns {}", self.full_name(&outcome.ty), self.full_name(&returned)))
+                .err("E0324", span, format!("'?' returns '{}' early, but this function returns '{returned}'", outcome.ty))
                 .with_hint(format!("declare the return type as {wants}, or handle the value with 'match'")));
         }
         // `r?` takes the value out of the local.
@@ -180,13 +180,6 @@ impl FnChecker<'_> {
             _ => return None,
         };
         Some((def.clone(), bad))
-    }
-
-    /// The type with its parameters.
-    fn full_name(&self, ty: &Type) -> String {
-        let Some((def, _)) = self.outcome_enum(ty) else { return format!("'{ty}'") };
-        let args = def.payloads.iter().flatten().map(Type::to_string).collect::<Vec<_>>();
-        format!("'{}<{}>'", def.display_name, args.join(", "))
     }
 
     fn waiting(&mut self, slot: usize, ty: Type, setup: Vec<TStmt>, span: Span) -> TExpr {

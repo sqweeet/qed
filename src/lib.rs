@@ -73,10 +73,7 @@ pub fn verify_file(
     on_compiler_stack(|| {
         let project = load_project_for_entry(entry_path)?;
         let program = syntax::loader::load_program_with_project(entry_path, &project)?;
-        let mut checked = sema::check_program(&program, require_main)?;
-        let report = prover::verify_program(&mut checked, mode)?;
-        memory::analyze_and_lower(&mut checked, &MemoryConfig::default())?;
-        Ok(report)
+        check_program(&program, mode, require_main, &ProtectConfig::default()).map(|(_, report)| report)
     })
 }
 
@@ -133,17 +130,14 @@ pub fn compile_to_c(entry_path: &Path, opts: &BuildOptions) -> Result<(String, V
 fn check_program(
     program: &syntax::loader::Program,
     mode: VerifyMode,
-    test_mode: bool,
+    require_main: bool,
     protect_cfg: &ProtectConfig,
 ) -> Result<(CheckedProgram, VerificationReport), CompileError> {
-    let mut checked = sema::check_program(program, !test_mode)?;
-    let report = prover::verify_program(&mut checked, mode)?;
-    memory::analyze_and_lower(
-        &mut checked,
-        &MemoryConfig {
-            zeroize: protect_cfg.enabled,
-        },
-    )?;
+    let mut checked = sema::check_program(program, require_main)?;
+    let memory = MemoryConfig { zeroize: protect_cfg.enabled };
+    let report = prover::verify_program(&mut checked, mode)
+        .and_then(|report| memory::analyze_and_lower(&mut checked, &memory).map(|_| report))
+        .map_err(|error| checked.names.fix(error))?;
     backend::adapters::add_adapters(&mut checked);
     Ok((checked, report))
 }
@@ -156,7 +150,7 @@ fn emit_asm(
     opt_cfg: &OptConfig,
     protect_cfg: &ProtectConfig,
 ) -> Result<(String, VerificationReport), CompileError> {
-    let (mut checked, report) = check_program(program, mode, test_mode, protect_cfg)?;
+    let (mut checked, report) = check_program(program, mode, !test_mode, protect_cfg)?;
     opt::optimize_program(&mut checked, opt_cfg);
     protect::apply_protection(&mut checked, protect_cfg);
     let backend_opt = opt_cfg.enabled && !protect_cfg.enabled;
@@ -172,7 +166,7 @@ fn emit_c(
     opts: &BuildOptions,
 ) -> Result<(String, VerificationReport), CompileError> {
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
-    let (mut checked, report) = check_program(program, mode, opts.test_mode, &opts.protect)?;
+    let (mut checked, report) = check_program(program, mode, !opts.test_mode, &opts.protect)?;
     if opts.opt.enabled {
         opt::optimize_for_c(&mut checked);
     }

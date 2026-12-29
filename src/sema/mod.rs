@@ -1,23 +1,27 @@
+mod bodies;
 pub(crate) mod checker;
 pub(crate) mod collect;
 pub mod effects;
 pub(crate) mod externs;
+mod infer;
 pub mod ir;
 pub(crate) mod mono;
+pub mod names;
 pub(crate) mod types;
 pub mod visit;
 
-use std::collections::HashMap;
 
-use crate::diagnostics::{CompileError, Span};
+use crate::diagnostics::CompileError;
 use crate::syntax::ast::Type;
 use crate::syntax::loader::Program;
 
-use self::checker::FnChecker;
+use self::bodies::check_all_bodies;
+use self::checker::Tables;
 use self::collect::{
     build_func_registry, build_struct_layouts, collect_consts, collect_enums,
     collect_function_sigs, collect_struct_names,
 };
+use self::infer::Generics;
 use self::ir::*;
 
 #[derive(Debug, Clone)]
@@ -38,12 +42,32 @@ pub(crate) struct FuncSig {
 pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedProgram, CompileError> {
     validate_selective_imports(program)?;
     let mut program = program.clone();
-    mono::monomorphize_and_lower_impls(&mut program)?;
-    let struct_exists = collect_struct_names(&program)?;
-    let enums = collect_enums(&program, &struct_exists)?;
-    let consts = collect_consts(&program, &struct_exists, &enums)?;
-    let struct_layouts = build_struct_layouts(&program, &struct_exists, &enums)?;
-    let sigs = collect_function_sigs(&program, &struct_exists, &enums)?;
+    let mut mono = mono::Monomorphizer::expand(&mut program)?;
+    let checked = loop {
+        let checked = check_expanded(&program, &mono.generics, require_main);
+        match mono.expand_inferred(&mut program) {
+            Ok(true) => {}
+            Ok(false) => break checked,
+            Err(error) => break Err(error),
+        }
+    };
+    let names = mono.names.with_types(&program);
+    match checked {
+        Ok(checked) => Ok(CheckedProgram { names, ..checked }),
+        Err(error) => Err(names.fix(error)),
+    }
+}
+
+fn check_expanded(
+    program: &Program,
+    generics: &Generics,
+    require_main: bool,
+) -> Result<CheckedProgram, CompileError> {
+    let struct_exists = collect_struct_names(program)?;
+    let enums = collect_enums(program, &struct_exists)?;
+    let consts = collect_consts(program, &struct_exists, &enums)?;
+    let struct_layouts = build_struct_layouts(program, &struct_exists, &enums)?;
+    let sigs = collect_function_sigs(program, &struct_exists, &enums)?;
 
     if require_main && !sigs[0].contains_key("main") {
         return Err(CompileError::new(
@@ -54,23 +78,16 @@ pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedPro
         .with_hint("add `fn main() -> int { return 0; }` or run `qedc test` for test-only files"));
     }
 
-    let func_registry = build_func_registry(
-        &program,
-        &sigs,
-        &struct_exists,
-        &struct_layouts,
-        &enums,
-        &consts,
-    )?;
-    let (functions, tests) = check_all_bodies(
-        &program,
-        &sigs,
-        &struct_exists,
-        &struct_layouts,
-        &enums,
-        &consts,
-        &func_registry,
-    )?;
+    let tables = Tables {
+        sigs: &sigs,
+        struct_exists: &struct_exists,
+        struct_layouts: &struct_layouts,
+        enums: &enums,
+        consts: &consts,
+        generics,
+    };
+    let func_registry = build_func_registry(program, &tables)?;
+    let (functions, tests) = check_all_bodies(program, &tables, &func_registry)?;
 
     let enum_tags = enums
         .values()
@@ -88,130 +105,8 @@ pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedPro
         func_registry,
         enum_tags,
         uses_std_net: program.uses_std_net,
+        names: Default::default(),
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn check_all_bodies(
-    program: &Program,
-    sigs: &[HashMap<String, FuncSig>],
-    struct_exists: &HashMap<(usize, String), Span>,
-    struct_layouts: &HashMap<String, StructLayout>,
-    enums: &HashMap<(usize, String), EnumDef>,
-    consts: &HashMap<(usize, String), ConstVal>,
-    func_registry: &HashMap<String, TFuncRef>,
-) -> Result<(Vec<TFunction>, Vec<TFunction>), CompileError> {
-    let mut typed_functions = Vec::new();
-    let mut typed_tests = Vec::new();
-
-    for module in &program.modules {
-        for func in &module.ast.functions {
-            let sig = &sigs[module.id][&func.name];
-            let fref = &func_registry[&sig.key];
-
-            let mut checker = FnChecker::new(
-                module,
-                sigs,
-                struct_exists,
-                struct_layouts,
-                enums,
-                consts,
-                sig.return_type.clone(),
-            );
-            let mut params = Vec::new();
-            for (pname, pty) in &sig.params {
-                checker.ensure_value_copyable(pty, func.span)?;
-                let slot = checker.declare_var(pname, pty.clone(), func.span)?;
-                params.push((pname.clone(), slot, pty.clone()));
-            }
-            if sig.return_type != Type::Void {
-                checker.ensure_value_copyable(&sig.return_type, func.span)?;
-            }
-            let result_slot = if !fref.ensures.is_empty() && sig.return_type != Type::Void {
-                Some(checker.alloc_anon_slot("result", sig.return_type.clone()))
-            } else {
-                None
-            };
-
-            let body = checker.check_block_stmts(&func.body)?;
-            let body = checker.lift(body);
-            if sig.return_type != Type::Void && !guarantees_return(&body) {
-                return Err(CompileError::with_span(
-                    "E0305",
-                    &module.display_name,
-                    &module.source,
-                    func.span,
-                    format!(
-                        "function '{}' returns '{}' but not all paths return a value",
-                        func.name, sig.return_type
-                    ),
-                )
-                .with_hint("add a 'return' statement on all control-flow paths"));
-            }
-
-            let is_entry_main = module.id == 0 && func.name == "main";
-            typed_functions.push(TFunction {
-                key: sig.key.clone(),
-                name: sig.display_name.clone(),
-                sym_name: sig.sym_name.clone(),
-                file: module.display_name.clone(),
-                source: module.source.clone(),
-                span: func.span,
-                is_entry_main,
-                main_has_args: is_entry_main && params.len() == 2,
-                zero_stack: false,
-                is_test: false,
-                test_title: None,
-                params,
-                param_owned: sig.param_owned.clone(),
-                slot_names: checker.slot_names,
-                slot_types: checker.slot_types,
-                result_slot,
-                return_type: sig.return_type.clone(),
-                requires: fref.requires.clone(),
-                ensures: fref.ensures.clone(),
-                body,
-            });
-        }
-
-        for (t_idx, td) in module.ast.tests.iter().enumerate() {
-            let mut checker = FnChecker::new(
-                module,
-                sigs,
-                struct_exists,
-                struct_layouts,
-                enums,
-                consts,
-                Type::Void,
-            );
-            let body = checker.check_block_stmts(&td.body)?;
-            let body = checker.lift(body);
-            typed_tests.push(TFunction {
-                key: format!("m{}::__test_{}", module.id, t_idx),
-                name: format!("test \"{}\"", td.name),
-                sym_name: format!("_{}__test_{}", module.sym_prefix, t_idx),
-                file: module.display_name.clone(),
-                source: module.source.clone(),
-                span: td.span,
-                is_entry_main: false,
-                main_has_args: false,
-                zero_stack: false,
-                is_test: true,
-                test_title: Some(td.name.clone()),
-                params: Vec::new(),
-                param_owned: Vec::new(),
-                slot_names: checker.slot_names,
-                slot_types: checker.slot_types,
-                result_slot: None,
-                return_type: Type::Void,
-                requires: Vec::new(),
-                ensures: Vec::new(),
-                body,
-            });
-        }
-    }
-
-    Ok((typed_functions, typed_tests))
 }
 
 fn validate_selective_imports(program: &Program) -> Result<(), CompileError> {
@@ -260,28 +155,4 @@ fn validate_selective_imports(program: &Program) -> Result<(), CompileError> {
         }
     }
     Ok(())
-}
-
-fn guarantees_return(stmts: &[TStmt]) -> bool {
-    for stmt in stmts {
-        match stmt {
-            TStmt::Return { .. } => return true,
-            TStmt::Block(inner) | TStmt::Arena { body: inner, .. } => {
-                if guarantees_return(inner) {
-                    return true;
-                }
-            }
-            TStmt::If {
-                then_body,
-                else_body: Some(else_stmts),
-                ..
-            } => {
-                if guarantees_return(then_body) && guarantees_return(else_stmts) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
 }

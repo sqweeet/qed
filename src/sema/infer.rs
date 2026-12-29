@@ -1,0 +1,154 @@
+//! Type arguments that a call leaves out: `max(a, b)` for `max<int>(a, b)`.
+//!
+//! Generic code is expanded before the types of values are known. So the
+//! checker finds the arguments, asks for them here, and the program is
+//! expanded and checked once more. A program without such calls takes one round.
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use crate::diagnostics::Span;
+use crate::syntax::ast::{FunctionDecl, StructDecl, Type};
+
+use super::mono::{mangle_name, subst_type};
+
+/// A generic function or struct without its type arguments, at one place of
+/// one (already expanded) function.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Place {
+    pub module: usize,
+    pub function: String,
+    pub start: usize,
+}
+
+pub(crate) struct Request {
+    pub place: Place,
+    pub span: Span,
+    pub name: String,
+    pub args: Vec<Type>,
+}
+
+/// What the expansion knows about generic declarations.
+#[derive(Default)]
+pub(crate) struct Generics {
+    pub functions: HashMap<(usize, String), FunctionDecl>,
+    pub structs: HashMap<(usize, String), StructDecl>,
+    /// The template and the arguments of `Vec__int`.
+    pub instances: HashMap<(usize, String), (String, Vec<Type>)>,
+    pub requests: RefCell<Vec<Request>>,
+}
+
+/// The type parameters found so far.
+pub(crate) struct Bindings<'a> {
+    generics: &'a Generics,
+    params: &'a [String],
+    pub found: HashMap<String, Type>,
+    /// A parameter that two arguments want to be different types.
+    pub conflict: Option<(String, Type, Type)>,
+}
+
+impl<'a> Bindings<'a> {
+    pub fn new(generics: &'a Generics, params: &'a [String]) -> Self {
+        Self { generics, params, found: HashMap::new(), conflict: None }
+    }
+
+    pub fn missing(&self) -> Option<&'a String> {
+        self.params.iter().find(|p| !self.found.contains_key(*p))
+    }
+
+    /// Does the type mention a parameter that is not known yet?
+    pub fn needs(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Struct(None, name) => self.params.contains(name) && !self.found.contains_key(name),
+            Type::Pointer(inner) | Type::Slice(inner) => self.needs(inner),
+            Type::Generic(_, _, args) => args.iter().any(|a| self.needs(a)),
+            Type::Fn { params, ret } => params.iter().any(|p| self.needs(p)) || self.needs(ret),
+            _ => false,
+        }
+    }
+
+    /// Reads the parameters of `declared` off the type of a value.
+    pub fn learn(&mut self, declared: &Type, actual: &Type) {
+        match (declared, actual) {
+            (Type::Struct(None, name), _) if self.params.contains(name) => {
+                let actual = to_source(actual);
+                match self.found.get(name) {
+                    None => {
+                        self.found.insert(name.clone(), actual);
+                    }
+                    Some(known) if *known != actual && self.conflict.is_none() => {
+                        self.conflict = Some((name.clone(), known.clone(), actual));
+                    }
+                    Some(_) => {}
+                }
+            }
+            (Type::Pointer(declared), Type::Pointer(actual)) | (Type::Slice(declared), Type::Slice(actual)) => {
+                self.learn(declared, actual);
+            }
+            (Type::Fn { params, ret }, Type::Fn { params: actual, ret: actual_ret }) => {
+                params.iter().zip(actual).for_each(|(p, a)| self.learn(p, a));
+                self.learn(ret, actual_ret);
+            }
+            (Type::Generic(_, name, args), _) => {
+                let instance = match actual {
+                    Type::Struct(Some(module), name) => module_id(module).map(|id| (id, name.clone())),
+                    Type::Enum(key, _) => {
+                        key.split_once("::").and_then(|(m, name)| Some((module_id(m)?, name.to_string())))
+                    }
+                    _ => None,
+                };
+                let generics = self.generics;
+                let Some((template, known)) = instance.and_then(|key| generics.instances.get(&key)) else { return };
+                if template == name {
+                    args.iter().zip(known).for_each(|(declared, actual)| self.learn(declared, actual));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The checked form of a declared type, if it is already expanded.
+    pub fn apply(&self, module: usize, declared: &Type) -> Option<Type> {
+        self.settle(module, &subst_type(declared, &self.found))
+    }
+
+    fn settle(&self, module: usize, ty: &Type) -> Option<Type> {
+        Some(match ty {
+            Type::Pointer(inner) => Type::Pointer(Box::new(self.settle(module, inner)?)),
+            Type::Slice(inner) => Type::Slice(Box::new(self.settle(module, inner)?)),
+            Type::Struct(Some(alias), name) if alias.starts_with("__m") => {
+                Type::Struct(Some(alias[2..].to_string()), name.clone())
+            }
+            Type::Generic(None, name, args) => {
+                let symbol = mangle_name(name, args);
+                let id = [module].into_iter().chain(self.generics.instances.keys().map(|k| k.0));
+                let mut found = id.filter(|id| self.generics.instances.contains_key(&(*id, symbol.clone())));
+                let id = found.next()?;
+                if !self.generics.structs.contains_key(&(id, name.clone())) {
+                    return Some(Type::Enum(format!("m{id}::{symbol}"), name.clone()));
+                }
+                Type::Struct(Some(format!("m{id}")), symbol)
+            }
+            Type::Struct(..) | Type::Generic(..) | Type::Fn { .. } => return None,
+            plain => plain.clone(),
+        })
+    }
+}
+
+fn module_id(module: &str) -> Option<usize> {
+    module.strip_prefix("__m").or(module.strip_prefix('m'))?.parse().ok()
+}
+
+/// A checked type as it stands in the program during the expansion.
+fn to_source(ty: &Type) -> Type {
+    match ty {
+        Type::Pointer(inner) => Type::Pointer(Box::new(to_source(inner))),
+        Type::Slice(inner) => Type::Slice(Box::new(to_source(inner))),
+        Type::Struct(Some(module), name) if !module.starts_with("__") => {
+            Type::Struct(Some(format!("__{module}")), name.clone())
+        }
+        Type::Fn { params, ret } => {
+            Type::Fn { params: params.iter().map(to_source).collect(), ret: Box::new(to_source(ret)) }
+        }
+        other => other.clone(),
+    }
+}

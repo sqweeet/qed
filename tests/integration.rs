@@ -5410,6 +5410,8 @@ mod cli_stability;
 #[path = "integration/codegen_stability.rs"]
 mod codegen_stability;
 
+#[path = "integration/inference.rs"]
+mod inference;
 #[path = "integration/sema_stability.rs"]
 mod sema_stability;
 

@@ -11,6 +11,8 @@ pub struct CompileError {
     pub counterexample: Option<Vec<(String, i64)>>,
     pub span: Option<Span>,
     pub source_line: Option<String>,
+    /// Independent errors that were found in the same run.
+    pub more: Vec<CompileError>,
 }
 
 impl CompileError {
@@ -23,6 +25,7 @@ impl CompileError {
             counterexample: None,
             span: None,
             source_line: None,
+            more: Vec::new(),
         }
     }
 
@@ -45,7 +48,15 @@ impl CompileError {
             counterexample: None,
             span: Some(span),
             source_line,
+            more: Vec::new(),
         }
+    }
+
+    /// One error that carries all the others.
+    pub fn all(errors: Vec<CompileError>) -> Option<Self> {
+        let mut errors = errors.into_iter();
+        let first = errors.next()?;
+        Some(Self { more: errors.collect(), ..first })
     }
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
@@ -90,7 +101,8 @@ impl CompileError {
     }
 
     pub fn to_json(&self) -> String {
-        format!("{{\"ok\":false,\"errors\":[{}]}}", self.to_json_item())
+        let items: Vec<String> = std::iter::once(self).chain(&self.more).map(Self::to_json_item).collect();
+        format!("{{\"ok\":false,\"errors\":[{}]}}", items.join(","))
     }
 }
 
@@ -144,6 +156,9 @@ impl fmt::Display for CompileError {
         }
         if let Some(hint) = &self.hint {
             writeln!(f, "hint: {}", hint)?;
+        }
+        for error in &self.more {
+            write!(f, "\n{error}")?;
         }
         Ok(())
     }

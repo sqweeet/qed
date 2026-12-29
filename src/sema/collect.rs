@@ -7,9 +7,9 @@ use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::{BinOp, ContractClause, Expr, ExprKind, Stmt, Type, UnaryOp};
 use crate::syntax::loader::{LoadedModule, Program};
 
-use super::checker::FnChecker;
+use super::checker::{FnChecker, Tables};
 use super::externs::{as_value, extern_sig};
-use super::ir::{ConstVal, EnumDef, StructLayout, TContract, TFuncRef};
+use super::ir::{ConstVal, EnumDef, TContract, TFuncRef};
 use super::types::{canonical_struct_key, check_param_count, resolve_type, validate_value_type};
 use super::FuncSig;
 
@@ -516,31 +516,16 @@ pub(crate) fn collect_function_sigs(
     Ok(sigs)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_func_registry(
     program: &Program,
-    sigs: &[HashMap<String, FuncSig>],
-    struct_exists: &HashMap<(usize, String), Span>,
-    struct_layouts: &HashMap<String, StructLayout>,
-    enums: &HashMap<(usize, String), EnumDef>,
-    consts: &HashMap<(usize, String), ConstVal>,
+    tables: &Tables,
 ) -> Result<HashMap<String, TFuncRef>, CompileError> {
     let mut registry = HashMap::new();
     for module in &program.modules {
         for ext in &module.ast.externs {
-            let sig = &sigs[module.id][&ext.name];
-            let (req, ens, res_slot) = check_contracts(
-                module,
-                sigs,
-                struct_exists,
-                struct_layouts,
-                enums,
-                consts,
-                &sig.params,
-                &sig.return_type,
-                &ext.requires,
-                &ext.ensures,
-            )?;
+            let sig = &tables.sigs[module.id][&ext.name];
+            let (req, ens, res_slot) =
+                check_contracts(module, tables, &ext.name, sig, &ext.requires, &ext.ensures)?;
             registry.insert(
                 sig.key.clone(),
                 TFuncRef {
@@ -560,19 +545,9 @@ pub(crate) fn build_func_registry(
             );
         }
         for func in &module.ast.functions {
-            let sig = &sigs[module.id][&func.name];
-            let (req, ens, res_slot) = check_contracts(
-                module,
-                sigs,
-                struct_exists,
-                struct_layouts,
-                enums,
-                consts,
-                &sig.params,
-                &sig.return_type,
-                &func.requires,
-                &func.ensures,
-            )?;
+            let sig = &tables.sigs[module.id][&func.name];
+            let (req, ens, res_slot) =
+                check_contracts(module, tables, &func.name, sig, &func.requires, &func.ensures)?;
             registry.insert(
                 sig.key.clone(),
                 TFuncRef {
@@ -595,28 +570,16 @@ pub(crate) fn build_func_registry(
     Ok(registry)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_contracts(
     module: &LoadedModule,
-    sigs: &[HashMap<String, FuncSig>],
-    struct_exists: &HashMap<(usize, String), Span>,
-    struct_layouts: &HashMap<String, StructLayout>,
-    enums: &HashMap<(usize, String), EnumDef>,
-    consts: &HashMap<(usize, String), ConstVal>,
-    params: &[(String, Type)],
-    return_type: &Type,
+    tables: &Tables,
+    function: &str,
+    sig: &FuncSig,
     requires: &[ContractClause],
     ensures: &[ContractClause],
 ) -> Result<(Vec<TContract>, Vec<TContract>, Option<usize>), CompileError> {
-    let mut checker = FnChecker::new(
-        module,
-        sigs,
-        struct_exists,
-        struct_layouts,
-        enums,
-        consts,
-        return_type.clone(),
-    );
+    let (params, return_type) = (&sig.params, &sig.return_type);
+    let mut checker = FnChecker::new(module, tables, function, return_type.clone());
     checker.in_contract = true;
     for (pname, pty) in params {
         let pty_norm = as_value(pty);

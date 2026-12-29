@@ -117,6 +117,7 @@ pub struct CheckedProgram {
     pub enum_tags: HashMap<String, Vec<i64>>,
     /// True when the program resolved the canonical std/net module anywhere.
     pub uses_std_net: bool,
+    pub names: super::names::Names,
 }
 
 #[derive(Debug, Clone)]

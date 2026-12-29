@@ -1,5 +1,6 @@
 mod expr;
 mod foreign;
+mod generic;
 mod lift;
 mod literal;
 mod place;
@@ -13,8 +14,19 @@ use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
 use crate::syntax::loader::LoadedModule;
 
+use super::infer::Generics;
 use super::ir::*;
 use super::FuncSig;
+
+/// The declarations of the whole program.
+pub(crate) struct Tables<'a> {
+    pub sigs: &'a [HashMap<String, FuncSig>],
+    pub struct_exists: &'a HashMap<(usize, String), Span>,
+    pub struct_layouts: &'a HashMap<String, StructLayout>,
+    pub enums: &'a HashMap<(usize, String), EnumDef>,
+    pub consts: &'a HashMap<(usize, String), ConstVal>,
+    pub generics: &'a Generics,
+}
 
 pub struct FnChecker<'a> {
     pub(super) module: &'a LoadedModule,
@@ -23,6 +35,9 @@ pub struct FnChecker<'a> {
     pub(super) struct_layouts: &'a HashMap<String, StructLayout>,
     pub(super) enums: &'a HashMap<(usize, String), EnumDef>,
     pub(super) consts: &'a HashMap<(usize, String), ConstVal>,
+    pub(super) generics: &'a Generics,
+    /// The name of the function, to find a call in it again.
+    pub(super) function: String,
     pub(super) scopes: Vec<HashMap<String, (usize, Type)>>,
     pub slot_names: Vec<String>,
     pub slot_types: Vec<Type>,
@@ -39,23 +54,16 @@ pub struct FnChecker<'a> {
 }
 
 impl<'a> FnChecker<'a> {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        module: &'a LoadedModule,
-        sigs: &'a [HashMap<String, FuncSig>],
-        struct_exists: &'a HashMap<(usize, String), Span>,
-        struct_layouts: &'a HashMap<String, StructLayout>,
-        enums: &'a HashMap<(usize, String), EnumDef>,
-        consts: &'a HashMap<(usize, String), ConstVal>,
-        return_type: Type,
-    ) -> Self {
+    pub(crate) fn new(module: &'a LoadedModule, tables: &Tables<'a>, function: &str, return_type: Type) -> Self {
         Self {
             module,
-            sigs,
-            struct_exists,
-            struct_layouts,
-            enums,
-            consts,
+            sigs: tables.sigs,
+            struct_exists: tables.struct_exists,
+            struct_layouts: tables.struct_layouts,
+            enums: tables.enums,
+            consts: tables.consts,
+            generics: tables.generics,
+            function: function.to_string(),
             scopes: vec![HashMap::new()],
             slot_names: Vec::new(),
             slot_types: Vec::new(),
