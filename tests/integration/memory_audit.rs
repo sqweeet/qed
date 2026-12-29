@@ -28,6 +28,8 @@ mod moves;
 mod parts;
 #[path = "memory_audit/plain_fields.rs"]
 mod plain_fields;
+#[path = "memory_audit/spots.rs"]
+mod spots;
 #[path = "memory_audit/structures.rs"]
 mod structures;
 #[path = "memory_audit/values.rs"]

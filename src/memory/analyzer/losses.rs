@@ -121,19 +121,6 @@ impl Analyzer<'_> {
         Some(Loss { owner, field: Some(field), part, moved: false, chain: false, outer, out: false })
     }
 
-    /// The plain field of `object` has got a new value, so it does not matter
-    /// what this object lost before. The others like it are not affected.
-    pub(super) fn refresh(&mut self, object: &Val, offset: usize) {
-        for loan in object.tied().filter(|l| only_object(object, l) != 0) {
-            let old = |h: &Held| {
-                h.only == object.id && h.within.is_some_and(|w| w.ty == loan.ty && w.offset == Some(offset))
-            };
-            if self.state.root(loan.root).held.iter().any(old) {
-                self.state.root_mut(loan.root).held.retain(|h| !old(h));
-            }
-        }
-    }
-
     /// The object from which `buffer[i]` takes an element, and its type.
     pub(super) fn buffer_owner<'e>(&self, element: &'e TExpr) -> Option<(&'e TExpr, usize)> {
         match &element.kind {
@@ -227,7 +214,7 @@ impl Analyzer<'_> {
 }
 
 /// The id of an object that the root may have many of.
-fn only_object(object: &Val, loan: &Loan) -> u32 {
+pub(super) fn only_object(object: &Val, loan: &Loan) -> u32 {
     if loan.reach == Reach::Whole { 0 } else { object.id }
 }
 

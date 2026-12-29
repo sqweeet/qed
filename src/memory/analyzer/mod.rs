@@ -23,6 +23,7 @@ mod parts;
 mod place;
 mod ret;
 mod scope;
+mod spots;
 mod stmt;
 mod store;
 mod take;

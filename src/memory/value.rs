@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::diagnostics::Span;
 
 use super::part::Within;
+use super::spot::Spot;
 use super::types::TyId;
 
 /// Something that owns memory: a local slot, or the object behind a borrowed
@@ -105,6 +106,9 @@ pub(super) struct Held {
     pub ty: TyId,
     pub loan: Option<Loan>,
     pub dead: Option<Rc<Dead>>,
+    /// The field that holds the borrow, if its object is only a part of the
+    /// holder.
+    pub at: Option<Spot>,
     /// Set if the borrow stays inside one part of the holder.
     pub within: Option<Within>,
     /// `Val::id` of the only object whose borrow is dead, if the holder has
@@ -114,7 +118,16 @@ pub(super) struct Held {
 
 impl Held {
     pub fn new(offset: Option<usize>, ty: TyId, loan: Loan) -> Self {
-        Self { offset, ty, loan: Some(loan), dead: None, within: None, only: 0 }
+        Self { offset, ty, loan: Some(loan), dead: None, at: None, within: None, only: 0 }
+    }
+
+    /// The same outside this function or loop, where ids mean nothing.
+    pub fn without_ids(self) -> Self {
+        Self { only: 0, at: self.at.map(|spot| Spot { object: 0, ..spot }), ..self }
+    }
+
+    pub fn has_ids(&self) -> bool {
+        self.only != 0 || self.at.is_some_and(|spot| spot.object != 0)
     }
 
     /// True for a borrow of the holder itself.
@@ -272,7 +285,7 @@ impl Val {
             h.offset == entry.offset
                 && h.ty == entry.ty
                 && h.loan == entry.loan
-                && (h.within, h.only) == (entry.within, entry.only)
+                && (h.at, h.within, h.only) == (entry.at, entry.within, entry.only)
                 && h.dead.is_some() == entry.dead.is_some()
         };
         if !self.held.iter().any(same) {

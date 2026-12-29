@@ -253,7 +253,7 @@ impl<'a> Analyzer<'a> {
         result.loans = result.loans.iter().map(|l| Loan { doubt: 0, ..*l }).collect();
         result.loans.dedup();
         let known = |h: &Held| h.is_own() || h.loan.is_none_or(|l| l.ty != UNKNOWN);
-        let held = result.held.into_iter().filter(known).map(|h| Held { dead: None, ..h }).collect();
+        let held = result.held.into_iter().filter(known).map(|h| Held { dead: None, ..h.without_ids() }).collect();
         self.summary.result = Val { held, gone: None, dead: None, cell: false, id: 0, ..result };
         Ok(())
     }

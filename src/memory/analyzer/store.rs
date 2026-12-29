@@ -62,7 +62,7 @@ impl Analyzer<'_> {
                 self.store_into_value(&object, &val, span)?;
             } else if types.tracks(ty) {
                 let own = self.own_loans(&object, value);
-                self.hold_in(&object.val, Some(at), ty, &val.val, &own, span)?;
+                self.hold_in(&self.known_part(source, &object.val), Some(at), ty, &val.val, &own, span)?;
             }
             let (base, value) = (with_object(base, source, object.expr), val.expr);
             out.push(TStmt::StoreField { base, offset, field_ty: ty.clone(), value, span });

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
+use super::spot::Fresh;
 use super::value::{Dead, Held, Loan, Owns, Root, Val};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -15,9 +16,9 @@ pub(super) struct State {
     slots: Vec<Rc<Val>>,
     /// Objects behind borrowed parameters. Only `held` is used.
     params: Vec<Rc<Val>>,
-    /// Plain fields (parameter, offset) that got a new value on every path, so
-    /// what the caller stored there does not matter any more.
-    pub replaced: BTreeSet<(usize, usize)>,
+    /// Plain fields that got a new value on every path, so what the caller
+    /// stored there does not matter any more.
+    pub replaced: BTreeSet<Fresh>,
     /// Releases of parameter memory so far: numbers of `Analyzer::doubts`.
     pub released: BTreeSet<u16>,
     /// `own` fields that hold null.
@@ -100,12 +101,11 @@ impl State {
         let slots = self.slots.iter_mut().enumerate().map(|(i, val)| (val, start.slots.get(i)));
         let params = self.params.iter_mut().zip(start.params.iter().map(Some));
         for (val, known) in slots.chain(params) {
-            let stale = |h: &Held| h.only != 0 && known.is_none_or(|k| !k.held.contains(h));
+            let stale = |h: &Held| h.has_ids() && known.is_none_or(|k| !k.held.contains(h));
             if val.held.iter().any(stale) {
                 let val = Rc::make_mut(val);
                 for entry in std::mem::take(&mut val.held) {
-                    let only = if stale(&entry) { 0 } else { entry.only };
-                    val.hold(Held { only, ..entry });
+                    val.hold(if stale(&entry) { entry.without_ids() } else { entry });
                 }
             }
         }

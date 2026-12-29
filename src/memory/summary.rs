@@ -7,6 +7,7 @@ use crate::sema::ir::{CheckedProgram, TExprKind, TFunction};
 use crate::syntax::ast::Type;
 
 use super::release::{Clash, Losses, Move, Release};
+use super::spot::Fresh;
 use super::state::add_drop;
 use super::types::{add_types, TyId};
 use super::value::{Held, Loan, Owns, Val};
@@ -58,8 +59,8 @@ pub(super) struct ParamEffect {
 pub(super) struct Exit {
     /// `(into, entry)`: the object of parameter `into` keeps this borrow.
     pub kept: Vec<(usize, Held)>,
-    /// Fields (parameter, offset) whose old value is gone on every path.
-    pub replaced: BTreeSet<(usize, usize)>,
+    /// Fields whose old value is gone on every path.
+    pub replaced: BTreeSet<Fresh>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,7 +176,8 @@ impl Summary {
         for (into, entry) in &exit.kept {
             let same = |(at, held): &(usize, Held)| {
                 at == into
-                    && (held.offset, held.ty, held.loan, held.within) == (entry.offset, entry.ty, entry.loan, entry.within)
+                    && (held.offset, held.ty, held.loan) == (entry.offset, entry.ty, entry.loan)
+                    && (held.at, held.within) == (entry.at, entry.within)
                     && held.dead.is_some() == entry.dead.is_some()
             };
             if !mine.kept.iter().any(same) {

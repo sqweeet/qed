@@ -90,7 +90,7 @@ impl Analyzer<'_> {
             return;
         }
         if let Root::Param(param) = root {
-            let replaced = self.state.replaced.iter().filter(|(p, _)| *p == param).map(|(_, at)| *at);
+            let replaced = self.state.replaced.iter().filter(|f| f.param == param && f.part.is_none()).map(|f| f.offset);
             let known = replaced.chain(fresh.iter().copied()).collect();
             add_drop(&mut self.state.dropped, (param, field), &known);
         }

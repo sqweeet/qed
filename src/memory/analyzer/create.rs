@@ -99,7 +99,8 @@ impl Analyzer<'_> {
             // A part without an owner is behind the plain field that got it.
             let offset = if part.is_owned() { offset } else { Some(BEYOND) };
             let within = within(entry, ty).filter(|_| place == Root::Holder);
-            into.hold(Held { offset, loan: entry.loan.map(outside), within, ..entry.clone() });
+            let at = self.ctx.types.spot_in(entry, ty);
+            into.hold(Held { offset, loan: entry.loan.map(outside), at, within, only: 0, ..entry.clone() });
         }
     }
 

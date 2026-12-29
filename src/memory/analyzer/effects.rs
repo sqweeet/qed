@@ -9,6 +9,7 @@ use crate::syntax::ast::Type;
 
 use super::super::part::Within;
 use super::super::release::Release;
+use super::super::spot::Fresh;
 use super::super::state::{add_drop, Ending, Except, Fate};
 use super::super::summary::{param_of, Exit, Summary};
 use super::super::types::{TyId, ANY, UNKNOWN};
@@ -62,8 +63,8 @@ impl Analyzer<'_> {
             }
         }
         let replaced = || summary.exit.iter().flat_map(|e| e.replaced.iter().copied());
-        for (index, offset) in replaced() {
-            if let Some(root) = args.vals.get(index).and_then(|val| self.exact_root(val)) {
+        for Fresh { param, offset, .. } in replaced().filter(|f| f.part.is_none()) {
+            if let Some(root) = args.vals.get(param).and_then(|val| self.exact_root(val)) {
                 self.replace_field(root, offset);
             }
         }
@@ -71,8 +72,8 @@ impl Analyzer<'_> {
             self.release_at(at, &types, Cause::Changed, span, except);
         }
         self.call_losses(summary, &args, &behind, span);
-        for (index, offset) in replaced() {
-            args.vals.get(index).into_iter().for_each(|val| self.refresh(val, offset));
+        for fresh in replaced() {
+            args.vals.get(fresh.param).into_iter().for_each(|val| self.refresh_arg(fresh, val, sources[fresh.param]));
         }
         self.call_fields(summary, &args.vals, span);
         for (object, entry) in stores {
@@ -297,7 +298,7 @@ impl Analyzer<'_> {
         }
         if entry.offset == Some(BEYOND) {
             if entry.dead.is_some() {
-                let store = (Loan::new(Root::Param(index), Reach::Via, ANY, None), Held { offset: None, ..entry });
+                let store = (Loan::new(Root::Param(index), Reach::Via, ANY, None), Held { offset: None, ..entry }.without_ids());
                 if !self.summary.stores.contains(&store) {
                     self.summary.stores.push(store);
                 }
@@ -320,6 +321,6 @@ impl Analyzer<'_> {
             return;
         }
         let loan = entry.loan.map(|l| Loan { doubt: 0, ..l });
-        exit.kept.push((index, Held { loan, ..entry }));
+        exit.kept.push((index, Held { loan, ..entry }.without_ids()));
     }
 }

@@ -9,6 +9,7 @@ use crate::syntax::ast::Type;
 
 use super::super::part::{Harm, Within};
 use super::super::release::{Loss, Move};
+use super::super::spot::Spot;
 use super::super::summary::{param_of, ParamEffect, Summary};
 use super::super::types::TyId;
 use super::super::value::{may_match, Cause, Dead, Held, Loan, Reach, Root, Val};
@@ -152,18 +153,18 @@ impl Analyzer<'_> {
                 let effect = if is_whole && entry.offset == from.field { &nothing } else { effect };
                 match self.settle(&within, false, effect, goal, &dead) {
                     Settled::Known(place) => {
-                        out.extend(place.map(|p| p.entry(entry.ty)));
+                        out.extend(place.map(|p| p.entry(entry, entry.at)));
                         continue;
                     }
                     Settled::Unknown if is_freed(within.loan.ty) => {
-                        out.push(gone(entry.ty, &dead));
+                        out.push(gone(entry, &dead));
                         continue;
                     }
                     // Its memory is still somewhere in the old holder.
                     Settled::Unknown => {}
                 }
             }
-            let entry = Held { offset: None, within: None, ..entry.clone() };
+            let entry = Held { offset: None, within: None, ..entry.clone().without_ids() };
             let Some(own) = entry.loan.filter(|_| entry.is_own()) else {
                 out.push(entry);
                 continue;
@@ -210,7 +211,8 @@ impl Analyzer<'_> {
             let own = entry.loan.filter(|l| entry.is_own() && l.reach.is_tied());
             let Some(loan) = own else {
                 let inside = |l: Loan| if entry.is_own() { Loan { reach: Reach::Inside, field: None, ..l } } else { l };
-                out.push(Held { offset: None, loan: entry.loan.map(inside), ..entry.clone() });
+                let at = self.ctx.types.spot_in(entry, ty);
+                out.push(Held { offset: None, loan: entry.loan.map(inside), at, ..entry.clone().without_ids() });
                 continue;
             };
             let (within, is_top) = match entry.within {
@@ -218,8 +220,8 @@ impl Analyzer<'_> {
                 None => (Within { ty, offset: entry.offset, loan }, true),
             };
             match self.settle(&within, is_top, effect, goal, &dead) {
-                Settled::Known(place) => out.extend(place.map(|p| p.entry(entry.ty))),
-                Settled::Unknown => out.push(gone(entry.ty, &dead)),
+                Settled::Known(place) => out.extend(place.map(|p| p.entry(entry, self.ctx.types.spot_in(entry, ty)))),
+                Settled::Unknown => out.push(gone(entry, &dead)),
             }
         }
         out
@@ -303,8 +305,10 @@ struct Place {
 }
 
 impl Place {
-    fn entry(self, ty: TyId) -> Held {
-        Held { offset: self.offset, ty, loan: self.loan, dead: self.dead, within: self.within, only: 0 }
+    /// `at`: where the entry was. A field of the value itself needs no spot.
+    fn entry(self, old: &Held, at: Option<Spot>) -> Held {
+        let at = at.filter(|_| self.offset.is_none()).map(|spot| Spot { object: 0, ..spot });
+        Held { offset: self.offset, ty: old.ty, loan: self.loan, dead: self.dead, at, within: self.within, only: 0 }
     }
 }
 
@@ -316,8 +320,8 @@ struct Goal {
     is_field: bool,
 }
 
-fn gone(ty: TyId, dead: &Rc<Dead>) -> Held {
-    Held { offset: None, ty, loan: None, dead: Some(dead.clone()), within: None, only: 0 }
+fn gone(old: &Held, dead: &Rc<Dead>) -> Held {
+    Held { offset: None, loan: None, dead: Some(dead.clone()), within: None, ..old.clone().without_ids() }
 }
 
 pub(super) fn inside(loan: &Loan) -> Loan {

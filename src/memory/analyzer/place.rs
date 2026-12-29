@@ -4,6 +4,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
+use super::super::spot::Fresh;
 use super::super::types::{TyId, ANY, UNKNOWN};
 use super::super::value::{may_match, Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::{Analyzer, Res};
@@ -178,10 +179,10 @@ impl Analyzer<'_> {
             return Some(Loan::new(root, Reach::Beyond, id, field));
         }
         let replaced = match (object.root, field) {
-            (Root::Param(index), Some(at)) => self.state.replaced.contains(&(index, at)),
+            (Root::Param(param), Some(offset)) => self.state.replaced.contains(&Fresh { param, part: None, offset }),
             _ => false,
         };
-        (!replaced).then(|| Loan::new(root, Reach::Via, id, field))
+        (!replaced && !self.is_fresh(object, offset)).then(|| Loan::new(root, Reach::Via, id, field))
     }
 
     /// An owned parameter came from the caller, who knows its plain pointers.
@@ -209,25 +210,31 @@ impl Analyzer<'_> {
         trusted: Option<&Trusted>,
         out: &mut Val,
     ) -> bool {
-        let offset = field_in(object, offset);
+        let place = Place { offset: field_in(object, offset), at: self.plain_field(object.ty, offset) };
         let holder = self.state.root(object.root);
-        let mut known = self.load_entries(&holder.held, object.root, offset, id, trusted, out);
+        let mut known = self.load_entries(&holder.held, object.root, place, id, trusted, out);
         if let Root::Param(index) = object.root {
             // Two parameters may be the same object.
             let ty = &self.func.params[index].2;
             for (other, _) in self.func.params.iter().enumerate().filter(|(i, p)| *i != index && p.2 == *ty) {
                 let other = Root::Param(other);
-                known |= self.load_entries(&self.state.root(other).held, other, offset, id, trusted, out);
+                known |= self.load_entries(&self.state.root(other).held, other, place, id, trusted, out);
             }
         }
         known
+    }
+
+    /// None if the field owns its value: what is read lies somewhere behind it.
+    pub(super) fn plain_field(&self, object: TyId, offset: Option<usize>) -> Option<(TyId, usize)> {
+        let is_plain = |at: &usize| !self.ctx.types.owns_field(&self.ctx.types.name(object), *at);
+        offset.filter(is_plain).map(|at| (object, at))
     }
 
     pub(super) fn load_entries(
         &self,
         held: &[Held],
         root: Root,
-        offset: Option<usize>,
+        place: Place,
         id: TyId,
         trusted: Option<&Trusted>,
         out: &mut Val,
@@ -240,7 +247,7 @@ impl Analyzer<'_> {
             _ => false,
         };
         for entry in held.iter().filter(|h| !left_out(h)) {
-            if may_match(entry.offset, offset) && self.readable(entry.ty, id) {
+            if place.may_have(entry) && self.readable(entry.ty, id) {
                 known = true;
                 if let Some(mut loan) = entry.loan {
                     if loan.root == Root::Holder {
@@ -285,6 +292,21 @@ impl Analyzer<'_> {
             return Err(self.dead_error("the value stored here", dead, span));
         }
         Ok(val)
+    }
+}
+
+/// The field to read: of the holder, and of the object that is there.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    pub offset: Option<usize>,
+    pub at: Option<(TyId, usize)>,
+}
+
+impl Place {
+    /// Another field of an object of this type is another place.
+    fn may_have(&self, entry: &Held) -> bool {
+        let is_other = |(ty, offset): (TyId, usize)| entry.at.is_some_and(|s| s.ty == ty && s.offset != offset);
+        may_match(entry.offset, self.offset) && !self.at.is_some_and(is_other)
     }
 }
 

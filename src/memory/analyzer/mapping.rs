@@ -9,7 +9,7 @@ use super::super::release::Release;
 use super::super::summary::{param_of, Summary};
 use super::super::types::{add_types, TyId, ANY};
 use super::super::value::{Held, Loan, Reach, Root, Val};
-use super::place::Trusted;
+use super::place::{Place, Trusted};
 use super::Analyzer;
 
 /// The arguments of a call as the caller sees them.
@@ -44,7 +44,8 @@ impl Analyzer<'_> {
                     arg.loans.iter().filter(fits).for_each(|l| out.add_loan(*l));
                 }
                 if arg.is_owned() {
-                    self.load_entries(&arg.held, Root::Holder, loan.field, loan.ty, trusted, out);
+                    let place = Place { offset: loan.field, at: self.plain_field(self.ctx.types.id(ty), loan.field) };
+                    self.load_entries(&arg.held, Root::Holder, place, loan.ty, trusted, out);
                     out.loans.retain(|l| l.root != Root::Holder);
                 }
                 for object in &arg.loans {

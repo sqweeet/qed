@@ -8,6 +8,7 @@ use crate::syntax::ast::Type;
 
 use super::super::part::Within;
 use super::super::release::Move;
+use super::super::spot::Fresh;
 use super::super::types::{TyId, UNKNOWN};
 use super::super::value::{Held, Loan, Reach, Root, Val, BEYOND};
 use super::place::field_in;
@@ -92,7 +93,7 @@ impl Analyzer<'_> {
             self.check_hold(object, entry, span)?;
             for target in &object.loans {
                 let target = if target.reach.is_tied() { *target } else { Loan { reach: Reach::Beyond, ..*target } };
-                self.hold_at(&target, Held { offset: Some(BEYOND), ..entry.clone() });
+                self.hold_at(&target, 0, Held { offset: Some(BEYOND), ..entry.clone() });
             }
         }
         Ok(())
@@ -100,11 +101,15 @@ impl Analyzer<'_> {
 
     /// The field at `offset` gets a new value: what the old one held is gone.
     pub(super) fn replace_field(&mut self, root: Root, offset: usize) {
-        if self.state.root(root).held.iter().any(|h| h.offset == Some(offset)) {
-            self.state.root_mut(root).held.retain(|h| h.offset != Some(offset));
-        }
+        let ty = self.type_of(root).map(|ty| self.ctx.types.id(ty)).filter(|ty| !self.ctx.types.is_link(*ty));
+        self.drop_held(root, |h| {
+            // Entries that came along with the object may only know the type.
+            let same = h.at.is_some_and(|at| Some(at.ty) == ty && at.offset == offset);
+            h.offset == Some(offset) || same
+        });
         if let Root::Param(index) = root {
-            self.state.replaced.insert((index, offset));
+            self.state.replaced.retain(|f| f.param != index || f.part.is_none_or(|(field, _)| field != offset));
+            self.state.replaced.insert(Fresh { param: index, part: None, offset });
             for ((param, _), fresh) in &mut self.state.dropped {
                 if *param == index {
                     fresh.insert(offset);
@@ -122,7 +127,8 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Result<(), CompileError> {
         for entry in held {
-            let entry = Held { offset: field, within: within(entry, ty), ..entry.clone() };
+            let at = self.ctx.types.spot_in(entry, ty);
+            let entry = Held { offset: field, at, within: within(entry, ty), only: 0, ..entry.clone() };
             self.hold_seen(object, entry, &|target, own| target.part(field, own.ty).outside(own), span)?;
         }
         Ok(())
@@ -147,7 +153,7 @@ impl Analyzer<'_> {
                 Reach::Inside => within(&entry, target.ty),
                 _ => entry.within,
             };
-            self.hold_at(target, Held { loan: Some(outside(target, &own)), within, ..entry.clone() });
+            self.hold_at(target, object.id, Held { loan: Some(outside(target, &own)), within, ..entry.clone() });
         }
         Ok(())
     }
@@ -155,7 +161,7 @@ impl Analyzer<'_> {
     pub(super) fn hold_entry(&mut self, object: &Val, entry: Held, span: Span) -> Result<(), CompileError> {
         self.check_hold(object, &entry, span)?;
         for target in &object.loans {
-            self.hold_at(target, entry.clone());
+            self.hold_at(target, object.id, entry.clone());
         }
         Ok(())
     }
@@ -185,17 +191,18 @@ impl Analyzer<'_> {
         Ok(())
     }
 
-    fn hold_at(&mut self, target: &Loan, mut entry: Held) {
+    fn hold_at(&mut self, target: &Loan, object: u32, mut entry: Held) {
         if let (Root::Param(_), Some(loan), false) = (target.root, entry.loan, target.reach.is_tied()) {
             let into = Loan { doubt: 0, ..*target };
             let loan = Loan { doubt: 0, ..loan };
-            let store = (into, Held { offset: None, loan: Some(loan), ..entry.clone() });
+            let store = (into, Held { offset: None, loan: Some(loan), ..entry.clone() }.without_ids());
             if loan.ty == UNKNOWN {
                 self.note_move(into, entry.offset, &loan);
             } else if !self.summary.stores.contains(&store) {
                 self.summary.stores.push(store);
             }
         }
+        entry.at = self.spot_at(target, &entry, object);
         if entry.offset != Some(BEYOND) {
             entry.offset = field_in(target, entry.offset);
         }

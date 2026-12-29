@@ -34,7 +34,8 @@ struct Node { val: int; own name: str; own next: *Node; tag: str; peer: *Node; }
 struct View { s: str; n: *Node; }
 enum Item { Nil, Text(str), Ref(*Node), Num(int) }
 struct Box { own node: *Node; own texts: *Vec<str>; words: str[]; }
-struct Cur { own all: *Vec<*Node>; own first: *Node; at: *Node; word: str; view: View; up: *Vec<*Cur>; }
+struct Pane { at: *Node; word: str; hint: str; }
+struct Cur { own all: *Vec<*Node>; own first: *Node; at: *Node; word: str; view: View; up: *Vec<*Cur>; own pane: *Pane; }
 fn mk(i: int) -> *Node { return new Node { val: i, name: f"n{i}", next: null, tag: "t", peer: null }; }
 fn box(i: int) -> *Box { return new Box { node: mk(i), texts: new_vec<str>(), words: ["w", f"w{i}"] }; }
 fn show(n: *Node) { if n == null { println("null"); return; } print(n.val, n.name, n.tag, ""); if n.peer != null { print(n.peer.val, ""); } show(n.next); }
@@ -76,7 +77,7 @@ fn swap(w: str[], i: int, j: int) { let t = w[i]; w[i] = w[j]; w[j] = t; }
 fn both(a: *Node, b: *Node) { if a == null || b == null { return; } let p = a.name; b.name = "both"; println(p, b.name); }
 fn trade(a: *Node, b: *Node) { if a == null || b == null { return; } let t = a.tag; a.tag = b.tag; b.tag = t; a.peer = b.peer; }
 fn late(n: *Node) -> str { if n == null { return "none"; } defer n.next = null; return n.name; }
-fn cur(i: int) -> *Cur { let c = new Cur { all: new_vec<*Node>(), first: mk(i), at: null, word: "w", view: view("v", null), up: null }; c.all.push(mk(i + 1)); return c; }
+fn cur(i: int) -> *Cur { let c = new Cur { all: new_vec<*Node>(), first: mk(i), at: null, word: "w", view: view("v", null), up: null, pane: new Pane { at: null, word: "p", hint: "h" } }; c.all.push(mk(i + 1)); return c; }
 impl Cur {
     fn seek(self, i: int) { if i >= 0 && i < self.all.len { self.at = self.all.get(i); self.word = self.at.name; } }
     fn mark(self) { if self.first != null { self.at = self.first; self.view.s = self.first.name; } }
@@ -88,11 +89,15 @@ impl Cur {
     fn reset(self) { self.at = null; self.word = ""; self.view = view("", null); }
     fn over(self) { self.reset(); self.wipe(); self.first = null; }
     fn tell(self) { println(self.word, self.view.s); show(self.at); show(self.view.n); }
+    fn pin(self, s: str, n: *Node) { self.pane.word = s; self.pane.at = n; }
+    fn unpin(self) { self.pane.word = "none"; self.pane.at = null; }
+    fn read(self) { println(self.pane.word, self.pane.hint); show(self.pane.at); }
     fn alone(self) -> int { if self.up != null { self.up.clear(); } return 1; }
 }
 fn hang(v: *Vec<*Cur>, i: int) { let c = cur(i); c.up = v; v.push(c); }
 fn marked(i: int) -> *Cur { let c = cur(i); c.seek(0); c.view.s = c.first.name; c.first.tag = c.first.name; c.first.peer = c.at; return c; }
 fn refit(c: *Cur, i: int) { c.first = mk(i); c.at = c.first; c.view.s = c.first.name; }
+fn barter(a: *Cur, b: *Cur) { let t = move a.pane; a.pane = move b.pane; b.pane = t; }
 fn strip(c: *Cur) -> *Node { return move c.first; }
 fn gut(own c: *Cur) -> *Node { return move c.first; }
 fn pull(v: *Vec<*Cur>) -> *Node { if v.len == 0 { return null; } let c = v.pop(); return move c.first; }
@@ -313,12 +318,16 @@ class Program:
                      f'{name}.wipe();', f'{name}.reset();', f'{name}.over();', f'{name}.first = {node()};', f'{name}.at = {name}.first;',
                      f'{name}.say({text()});', f'{name}.look({text()});', f'{name}.face({lent or "null"});', f'{name}.word = "lit";', f'{name} = {self.value(ty, scope, 1)};',
                      f'if {name}.first != null {{ {name}.first.name = {text()}; }}', f'{name}.all.push({node()});', f'{name}.alone();',
-                     f'refit({name}, {i});', f'show(strip({name}));'],
+                     f'refit({name}, {i});', f'show(strip({name}));', f'{name}.pin({text()}, {lent or "null"});', f'{name}.unpin();',
+                     f'{name}.read();', f'println({name}.pane.word);', f'println({name}.pane.hint);', f'{name}.pane.hint = "lit";', f'{name}.pane.word = "";',
+                     f'{name}.pane.at = {name}.first; {name}.pane.word = {name}.word; {name}.read();', f'barter({name}, {self.of(scope, "*Cur")});'],
             '*Vec<*Cur>': [f'hang({name}, {i});', f'hang({name}, {i});', f'{name}.clear();', f'for c in {name} {{ c.tell(); }}',
                            f'if {name}.len > 0 {{ let c = {name}.get(0); c.alone(); }}', f'if {name}.len > 0 {{ {name}.get(0).mark(); }}',
                            f'if {name}.len > 0 {{ let c = {name}.pop(); c.seek(0); c.tell(); }}', f'{name}.push(marked({i}));', f'{name}.push(marked({i}));',
                            f'patch({name}, {i});', f'graft({name});', f'sift({name}, {i});', f'show(pull({name}));',
                            f'for c in {name} {{ refit(c, {i}); c.tell(); }}', f'for c in {name} {{ c.at = c.first; c.tell(); }}',
+                           f'for c in {name} {{ c.pane.at = c.first; c.pane.word = c.word; c.read(); }}', f'for c in {name} {{ c.unpin(); }}',
+                           f'for c in {name} {{ println(c.pane.word, c.pane.hint); c.pane.word = {text()}; c.read(); c.pane.word = ""; }}',
                            f'if {name}.len > 0 {{ let c = {name}.pop(); c.tell(); show(c.first); }}'],
             '*Vec<*Vec<str>>': [f'{name}.push({self.value("*Vec<str>", scope, 1)});', f'if {name}.len > 0 {{ {name}.get(0).push({text()}); }}',
                                 f'{name}.clear();', f'for row in {name} {{ for cell in row {{ print(cell, ""); }} }}'],

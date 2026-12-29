@@ -137,7 +137,10 @@ impl Analyzer<'_> {
             ),
         };
         let hint = if what.contains("value stored") && !matches!(dead.cause, Cause::LeftScope | Cause::ArenaEnded) {
-            format!("store `null` or a new value in the field after line {line}, before it is read")
+            format!(
+                "store `null` or a new value in the field after line {line}, before it is read; an `own` field \
+                 keeps its own copy of a string"
+            )
         } else {
             hint
         };

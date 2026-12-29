@@ -12,6 +12,7 @@ mod build;
 mod drops;
 mod part;
 mod release;
+mod spot;
 mod state;
 mod summary;
 mod types;
