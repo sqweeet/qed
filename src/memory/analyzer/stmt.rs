@@ -261,7 +261,7 @@ impl<'a> Analyzer<'a> {
         let expr = self.spill(value.clone(), out);
         out.push(store_field(self.slots.load(matched, value.span), 0, int(-1, value.span)));
         let val = if whole.owns == Owns::Yes || is_text {
-            Val { held: whole.held.clone(), ..Val::owned() }
+            Val { held: whole.held.clone(), known: whole.known && !whole.raw, ..Val::owned() }
         } else {
             // The inner enum owns its strings and borrows its pointers as well.
             Val { gone: None, id: 0, ..Val::clone(&whole) }

@@ -198,11 +198,18 @@ impl Analyzer<'_> {
 
     pub(super) fn outlives_error(&self, loan: &Loan, span: Span) -> CompileError {
         let owner = self.root_name(loan.root);
+        let name = owner.trim_matches('\'');
+        let hint = match loan.reach {
+            Reach::Whole => format!(
+                "give {owner} to its owner first, and store the pointer from there: `list.push({name}); item.next = list.get(list.len - 1);`"
+            ),
+            _ => format!("store a copy, or give ownership away with `move {name}`"),
+        };
         self.error(
             "E0406",
             span,
             format!("a value borrowed from {owner} does not live long enough to be stored here"),
-            format!("store a copy, or give ownership away with `move {}`", owner.trim_matches('\'')),
+            hint,
         )
     }
 

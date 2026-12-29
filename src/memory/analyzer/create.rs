@@ -30,7 +30,7 @@ impl Analyzer<'_> {
                 let loan = Loan::new(Root::Slot(slot), Reach::Whole, ty, None);
                 Val { id, ..Val::borrowed(vec![loan]) }
             }
-            None => Val { id, ..Val::owned() },
+            None => Val { id, known: true, ..Val::owned() },
         }
     }
 
@@ -75,6 +75,7 @@ impl Analyzer<'_> {
         part: &Val,
     ) {
         let ties = self.held(offset, ty, part);
+        let known = self.is_known(part, ty);
         let ty = self.ctx.types.id(ty);
         let (into, place) = match arena {
             Some(slot) => {
@@ -83,6 +84,7 @@ impl Analyzer<'_> {
             }
             None => (into, Root::Holder),
         };
+        into.known &= known;
         for mut entry in ties {
             if let Some(loan) = entry.loan.as_mut().filter(|l| l.root == place) {
                 loan.root = Root::Holder;
@@ -134,6 +136,7 @@ impl Analyzer<'_> {
                 given.val.loans.iter().for_each(|l| val.add_loan(*l));
                 val.raw |= given.val.raw;
                 val.literal |= given.val.literal;
+                val.known &= this.is_known(&given.val, ty);
                 val.hold_behind(&given.val);
             } else {
                 if arena_slot.is_none() && given.val.loans.iter().any(|l| this.is_arena(l.root)) {
@@ -185,6 +188,7 @@ impl Analyzer<'_> {
             // A string payload says nothing about pointers in other variants.
             whole.owns = Owns::No;
             whole.text = true;
+            whole.known = true;
         }
         Ok(taken)
     }

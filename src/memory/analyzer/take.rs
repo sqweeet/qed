@@ -47,7 +47,10 @@ impl Analyzer<'_> {
                 Owns::No if res.val.tied().next().is_some() => {
                     Err(self.borrowed_take_error(source, &res.val, taker, span))
                 }
-                _ => Ok(Res { val: Val { owns: Owns::Yes, loans: Vec::new(), ..res.val }, ..res }),
+                _ => {
+                    let known = self.is_known(&res.val, &res.expr.ty);
+                    Ok(Res { val: Val { owns: Owns::Yes, loans: Vec::new(), known, ..res.val }, ..res })
+                }
             };
         }
         if self.replaced_field.is_some() && direct_field(source) == self.replaced_field {
@@ -58,7 +61,7 @@ impl Analyzer<'_> {
             // Container code moves elements out of its own buffer.
             let types = self.ctx.types.released_with(&ty);
             self.release(&res.val, None, &types, Cause::Taken, span, Except::default());
-            let mut val = Val::owned();
+            let mut val = Val { known: self.is_known(&res.val, &ty), ..Val::owned() };
             if let Some((owner, field)) = self.buffer_owner(source) {
                 let object = self.peek(owner)?;
                 self.lose(&object, (&owner.ty, Some(field)), &ty, Cause::Taken, span);
@@ -78,7 +81,7 @@ impl Analyzer<'_> {
             return Err(self.arena_take_error(taker, span));
         }
         if self.consume_param(source, &res.val) {
-            return Ok(Res { expr: res.expr, val: Val::owned() });
+            return Ok(Res { expr: res.expr, val: Val { known: true, ..Val::owned() } });
         }
         if res.val.tied().next().is_some() {
             return Err(self.borrowed_take_error(source, &res.val, taker, span));
@@ -89,7 +92,8 @@ impl Analyzer<'_> {
             let gone = Gone { freed: false, span, always: true };
             self.state.slot_mut(slot).gone = Some(gone);
         }
-        Ok(Res { expr: res.expr, val: Val::owned() })
+        let known = self.is_known(&res.val, &ty);
+        Ok(Res { expr: res.expr, val: Val { known, ..Val::owned() } })
     }
 
     /// The caller may know more about a pointer from a plain field.
@@ -141,7 +145,8 @@ impl Analyzer<'_> {
 
         let mut expr = expr.clone();
         replace_inside_casts(&mut expr, &taken);
-        let mut val = Val { id: self.fresh_id(), gone: None, dead: None, ..Val::clone(&old) };
+        let known = self.is_known(&old, &expr.ty);
+        let mut val = Val { id: self.fresh_id(), known, gone: None, dead: None, ..Val::clone(&old) };
         if let Root::Param(index) = self.origin(Root::Slot(slot)) {
             val.hold(from_caller(index));
         }
@@ -223,7 +228,8 @@ impl Analyzer<'_> {
         let whole = self.note_taken(&object, offset);
         self.release(&res.val, None, &types, Cause::Taken, span, except);
         self.lose(&object, (&source_object.ty, Some(offset)), &field_ty, Cause::Taken, span);
-        let mut val = Val { id: self.fresh_id(), taken: whole, ..Val::owned() };
+        let known = self.is_known(&object, &source_object.ty);
+        let mut val = Val { id: self.fresh_id(), taken: whole, known, ..Val::owned() };
         held.into_iter().for_each(|entry| val.hold(entry));
         Ok(Res { expr, val })
     }

@@ -34,6 +34,7 @@ impl Analyzer<'_> {
         let tracked = self.ctx.types.tracks(&whole.ty);
         let Some(summary) = summary else {
             self.state.empty.clear();
+            self.call_unknown(sources, &vals);
             // An `extern` function: nothing is known about its result.
             let id = self.fresh_id();
             return Ok(if tracked { Val { id, ..Val::raw() } } else { Val::none() });
@@ -42,7 +43,9 @@ impl Analyzer<'_> {
         self.check_args(summary, &args, callee)?;
 
         // Everything is translated first: the releases change what is known.
+        let known = self.call_origins(summary, &args);
         let result = if tracked { self.call_result(summary, &args, &whole.ty, span) } else { Val::none() };
+        let result = Val { known: known && summary.result.known, ..result };
         let stores = self.stores_of_call(summary, &args);
         let moved = self.parts_moved(summary, &args, span);
         let mut releases = Vec::new();
@@ -281,6 +284,7 @@ impl Analyzer<'_> {
         }
         let mut exit = Exit { replaced: self.state.replaced.clone(), kept: Vec::new() };
         for index in 0..self.func.params.len() {
+            self.summary.params[index].hides |= !self.state.root(Root::Param(index)).known;
             for entry in self.state.root(Root::Param(index)).held.clone() {
                 self.note_kept(index, entry, &mut exit);
             }

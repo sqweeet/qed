@@ -49,6 +49,8 @@ pub(super) struct ParamEffect {
     /// Stored as an element of a plain slice or buffer. As with a direct
     /// `items[i] = x`, an owned argument moves there and nobody frees it.
     pub leaks: bool,
+    /// A pointer of unknown origin may be in a plain field now, see `known.rs`.
+    pub hides: bool,
     /// Borrowed strings are stored through this `*str`. The strings of a
     /// `str[]` must not be replaced that way.
     pub fills: bool,
@@ -115,6 +117,7 @@ impl Summary {
             mine.escapes |= theirs.escapes;
             mine.leaks |= theirs.leaks;
             mine.fills |= theirs.fills;
+            mine.hides |= theirs.hides;
             mine.releases.extend(&theirs.releases);
             theirs.losses.iter().for_each(|(loss, fresh)| add_drop(&mut mine.losses, *loss, fresh));
             theirs.losses_via.iter().for_each(|(loss, fresh)| add_drop(&mut mine.losses_via, *loss, fresh));

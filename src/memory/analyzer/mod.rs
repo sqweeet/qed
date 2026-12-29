@@ -16,6 +16,7 @@ mod expr;
 mod fields;
 mod free;
 mod hold;
+mod known;
 mod loops;
 mod losses;
 mod mapping;
@@ -222,7 +223,7 @@ impl<'a> Analyzer<'a> {
             || self.plan.consumed[index];
         if owned && self.ctx.types.has_drop(ty) {
             self.summary.params[index].consumes = true;
-            self.state.set(slot, Val { taken: Some(fields::whole_param(index)), ..Val::owned() });
+            self.state.set(slot, Val { taken: Some(fields::whole_param(index)), known: true, ..Val::owned() });
         } else {
             let loan = Loan::new(Root::Param(index), Reach::Whole, self.ctx.types.id(ty), None);
             let lent = self.ctx.types.is_data_enum(ty);

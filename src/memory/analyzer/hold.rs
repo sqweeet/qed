@@ -74,6 +74,7 @@ impl Analyzer<'_> {
         own: &[Loan],
         span: Span,
     ) -> Result<(), CompileError> {
+        self.note_origin(object, value, ty);
         let place = object.single_loan().filter(|_| !own.is_empty());
         for entry in self.held(offset, ty, value) {
             match place.filter(|p| entry.loan.is_some_and(|l| l.root == p.root)) {
@@ -171,7 +172,9 @@ impl Analyzer<'_> {
         if let Some(loan) = entry.loan {
             if self.is_arena(loan.root) {
                 self.check_arena_store(object, &loan, span)?;
-            } else if !object.loans.iter().any(|l| l.reach.is_tied() || matches!(l.root, Root::Param(_))) {
+            } else if !object.loans.iter().any(|l| l.reach.is_tied() || matches!(l.root, Root::Param(_)))
+                && !self.is_null_field(object)
+            {
                 // An object of unknown origin: it may live longer than any local.
                 match loan.root {
                     Root::Param(index) => self.summary.params[index].escapes |= loan.reach.is_tied(),

@@ -99,6 +99,7 @@ impl Analyzer<'_> {
         if let Some(root) = self.exact_root(&object) {
             self.replace_field(root, offset);
         }
+        self.note_origin(&object, &given.val, ty);
         self.hold_part(&object, (Some(offset), self.ctx.types.id(ty)), &given.val.held, span)
     }
 
@@ -126,7 +127,9 @@ impl Analyzer<'_> {
             return self.hold_value(&places, None, &val.expr.ty, &val.val, &[], span);
         };
         self.check_arena_escape(slot, &val.val, span)?;
+        let known = self.is_known(&val.val, &val.expr.ty);
         let into = self.state.slot_mut(slot);
+        into.known &= known;
         for loan in &val.val.loans {
             into.add_loan(*loan);
         }
@@ -280,11 +283,13 @@ impl Analyzer<'_> {
             && self.ctx.types.has_drop(elem_ty)
             && object.loans.iter().any(|l| matches!(l.reach, Reach::Inside | Reach::Cells) && !self.is_arena(l.root));
         if val.val.cell {
+            self.note_origin(object, &val.val, elem_ty);
             return Ok(val);
         }
         if owning && !self.moves_within(object, &val.val) {
             let given = self.take(value, val, Taker::Element, out)?;
             // An element of any other buffer is read like one behind a plain field.
+            self.note_origin(object, &given.val, elem_ty);
             for loan in &object.loans {
                 let buffer = Val { id: object.id, ..Val::borrowed(vec![*loan]) };
                 match loan.reach {

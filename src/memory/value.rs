@@ -196,6 +196,9 @@ pub(super) struct Val {
     pub loans: Vec<Loan>,
     /// Borrows stored inside an owned value.
     pub held: Vec<Held>,
+    /// Every pointer in the plain fields of the object is null or in `held`,
+    /// see `known.rs`. A parameter's object is judged by the caller.
+    pub known: bool,
     pub gone: Option<Gone>,
     pub dead: Option<Rc<Dead>>,
     /// Equal nonzero ids mean the same pointer.
@@ -216,6 +219,7 @@ impl Val {
             cell: false,
             loans: Vec::new(),
             held: Vec::new(),
+            known: true,
             gone: None,
             dead: None,
             id: 0,
@@ -224,7 +228,7 @@ impl Val {
     }
 
     pub fn owned() -> Self {
-        Self { owns: Owns::Yes, ..Self::none() }
+        Self { owns: Owns::Yes, known: false, ..Self::none() }
     }
 
     pub fn raw() -> Self {
@@ -319,6 +323,7 @@ impl Val {
             cell: self.cell || other.cell,
             loans: self.loans.clone(),
             held: self.held.clone(),
+            known: self.known && other.known,
             gone: match (self.gone, other.gone) {
                 (Some(a), Some(b)) => Some(Gone { always: a.always && b.always, ..a }),
                 (Some(g), None) | (None, Some(g)) => Some(Gone { always: false, ..g }),
