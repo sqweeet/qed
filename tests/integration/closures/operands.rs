@@ -176,4 +176,6 @@ fn main() -> int { let s = f"a{1}"; let f = fn() -> int { s = f"zz{s}"; return s
     rejected("closure_operands", r##"enum E { A(str), N }
 fn show(e: E, n: int) { println(e, n); }
 fn main() -> int { let e = E.A(f"q{1}"); let f = fn() -> int { e = E.N; return 1; }; show(e, f()); return 0; }"##, "E0406", &["before the same expression uses it"]);
+    rejected("closure_operands", r##"struct M { own cb: closure(*M, str) -> void; own name: str; }
+fn main() -> int { let k = 1; let m = new M { cb: fn(x: *M, s: str) { x.name = f"new{k}"; println(s); }, name: f"n{1}" };  m.cb(m, m.name); return 0; }"##, "E0406", &["'the closure' may release 'm.name'"]);
 }
