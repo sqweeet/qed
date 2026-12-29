@@ -205,7 +205,7 @@ impl DropGlue {
 
     fn owns_contents(types: &Types, key: &str) -> bool {
         let layout = &types.layouts[key];
-        !layout.owned_fields.is_empty() || layout.live_elems.is_some()
+        !layout.owned_fields.is_empty() || layout.live_elems.is_some() || layout.release.is_some()
     }
 
     /// Frees only a string payload: the other payloads are borrowed.
@@ -290,6 +290,9 @@ impl DropGlue {
         let layout = &types.layouts[key];
         let ty = slots.types[object].clone();
         let load = local(object, ty.clone(), Span::dummy());
+        if let Some(offset) = layout.release {
+            return vec![when(not_null(load.clone()), vec![release_handle(load, offset)], None)];
+        }
         let (link, last, children) = links(types, &layout.owned_fields, &ty);
         let is_link = |at: &usize| last == Some(*at) || children.contains(at);
 
@@ -418,4 +421,15 @@ impl DropGlue {
         out.push(repeat(compare(BinOp::Lt, at, count), body));
         out
     }
+}
+
+/// `object.release(object)`: a handle of `std/thread` ends itself.
+fn release_handle(object: TExpr, offset: usize) -> TStmt {
+    let span = Span::dummy();
+    let ty = Type::Fn { params: vec![Type::Ptr], ret: Box::new(Type::Void) };
+    let callee = Box::new(field(object.clone(), offset, ty));
+    let from_ty = object.ty.clone();
+    let raw = TExprKind::Cast { expr: Box::new(object), from_ty, to_ty: Type::Ptr };
+    let args = vec![TExpr { kind: raw, ty: Type::Ptr, span }];
+    TStmt::Expr(TExpr { kind: TExprKind::CallIndirect { callee, args }, ty: Type::Void, span })
 }

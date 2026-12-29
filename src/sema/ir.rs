@@ -28,6 +28,9 @@ pub struct StructLayout {
     pub enum_variants: Vec<(i64, Option<Type>)>,
     /// For canonical `std/map.qed` Map: (keys_off, vals_off, states_off, cap_off, key_ty, val_ty).
     pub map_drop: Option<(usize, usize, usize, usize, Type, Type)>,
+    /// For the handles of canonical `std/thread.qed`: the field with the function
+    /// that ends the object, instead of the usual destructor.
+    pub release: Option<usize>,
 }
 
 #[derive(Debug, Clone)]

@@ -11,6 +11,7 @@
 #else
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -33,6 +34,18 @@ static void *qed_os_grow(void *old, size_t size) {
     return memory;
 }
 
+/* One thread at a time changes or reads what the whole process has once: the
+ * environment, inherited handles and the action of a signal. */
+#ifdef _WIN32
+static SRWLOCK qed_os_gate = SRWLOCK_INIT;
+static void qed_os_enter(void) { AcquireSRWLockExclusive(&qed_os_gate); }
+static void qed_os_leave(void) { ReleaseSRWLockExclusive(&qed_os_gate); }
+#else
+static pthread_mutex_t qed_os_gate = PTHREAD_MUTEX_INITIALIZER;
+static void qed_os_enter(void) { pthread_mutex_lock(&qed_os_gate); }
+static void qed_os_leave(void) { pthread_mutex_unlock(&qed_os_gate); }
+#endif
+
 /* The arguments of this process with the program name first. */
 char **qed_os_args(int64_t *count) {
 #if defined(_WIN32)
@@ -44,6 +57,7 @@ char **qed_os_args(int64_t *count) {
 #else
     static char **args;
     static int64_t total;
+    qed_os_enter();
     if (!args) {
         FILE *file = fopen("/proc/self/cmdline", "rb");
         char *text = NULL;
@@ -61,18 +75,35 @@ char **qed_os_args(int64_t *count) {
         for (size_t at = 0; at < length; at += strlen(text + at) + 1) args[total++] = text + at;
     }
     *count = total;
+    qed_os_leave();
     return args;
 #endif
+}
+
+/* A copy of the variable for the caller to free, or NULL. */
+char *qed_os_get_env(const char *name) {
+    qed_os_enter();
+    const char *value = getenv(name);
+    char *copy = NULL;
+    if (value) {
+        size_t size = strlen(value) + 1;
+        copy = memcpy(qed_os_grow(NULL, size), value, size);
+    }
+    qed_os_leave();
+    return copy;
 }
 
 /* Returns 1 when the variable is set to `value`, or removed for NULL. */
 int qed_os_set_env(const char *name, const char *value) {
     if (!name[0] || strchr(name, '=')) return 0;
+    qed_os_enter();
 #ifdef _WIN32
-    return _putenv_s(name, value ? value : "") == 0;
+    int failed = _putenv_s(name, value ? value : "") != 0;
 #else
-    return (value ? setenv(name, value, 1) : unsetenv(name)) == 0;
+    int failed = (value ? setenv(name, value, 1) : unsetenv(name)) != 0;
 #endif
+    qed_os_leave();
+    return !failed;
 }
 
 /* The working directory for the caller to free, or NULL. */
@@ -202,6 +233,9 @@ QedOsRun *qed_os_run(char **args, int64_t count, const char *input) {
     SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
     HANDLE ours[3] = {0}, theirs[3] = {0};
     int ready = 1;
+    fflush(NULL);
+    /* Another program started now would keep our pipes open. */
+    qed_os_enter();
     for (int i = 0; i < 3 && ready; i++) {
         ready = CreatePipe(i ? &ours[i] : &theirs[i], i ? &theirs[i] : &ours[i], &inherit, 0) &&
                 SetHandleInformation(ours[i], HANDLE_FLAG_INHERIT, 0);
@@ -214,7 +248,6 @@ QedOsRun *qed_os_run(char **args, int64_t count, const char *input) {
     startup.hStdInput = theirs[0];
     startup.hStdOutput = theirs[1];
     startup.hStdError = theirs[2];
-    fflush(NULL);
     if (ready && !CreateProcessA(NULL, line.data, NULL, NULL, TRUE, 0, NULL, NULL, &startup, &process)) {
         DWORD code = GetLastError();
         ready = 0;
@@ -222,6 +255,7 @@ QedOsRun *qed_os_run(char **args, int64_t count, const char *input) {
         if (code == ERROR_ACCESS_DENIED || code == ERROR_BAD_EXE_FORMAT) run->error = 2;
     }
     for (int i = 0; i < 3; i++) if (theirs[i]) CloseHandle(theirs[i]);
+    qed_os_leave();
     if (ready) {
         QedOsReader out = {ours[1], &run->out}, err = {ours[2], &run->err};
         HANDLE readers[2] = {CreateThread(NULL, 0, qed_os_reader, &out, 0, NULL),
@@ -294,6 +328,22 @@ static void qed_os_talk(QedOsRun *run, int feed, int out, int err, const char *i
     for (int i = 0; i < 3; i++) qed_os_close(&fds[i].fd);
 }
 
+/* A child that stops reading must not kill this process. The first of several
+ * threads that talk to one saves the action, the last one restores it. */
+static void qed_os_ignore_pipe(int start) {
+    static struct sigaction before;
+    static int talking;
+    qed_os_enter();
+    if (start && talking++ == 0) {
+        struct sigaction ignore;
+        memset(&ignore, 0, sizeof ignore);
+        ignore.sa_handler = SIG_IGN;
+        sigaction(SIGPIPE, &ignore, &before);
+    }
+    if (!start && --talking == 0) sigaction(SIGPIPE, &before, NULL);
+    qed_os_leave();
+}
+
 /* Runs args[0] from PATH and waits for it. `input` becomes its stdin. */
 QedOsRun *qed_os_run(char **args, int64_t count, const char *input) {
     QedOsRun *run = qed_os_grow(NULL, sizeof *run);
@@ -318,27 +368,25 @@ QedOsRun *qed_os_run(char **args, int64_t count, const char *input) {
         sigaddset(&signals, SIGPIPE);
         posix_spawnattr_setsigdefault(&attributes, &signals);
         posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGDEF);
+        fflush(NULL);
+        pid_t child;
+        qed_os_enter();
 #ifdef __APPLE__
         char **environment = *_NSGetEnviron();
 #else
         char **environment = environ;
 #endif
-        fflush(NULL);
-        pid_t child;
         int code = posix_spawnp(&child, argv[0], &actions, &attributes, argv, environment);
+        qed_os_leave();
         posix_spawn_file_actions_destroy(&actions);
         posix_spawnattr_destroy(&attributes);
         qed_os_close(&feed[0]);
         qed_os_close(&out[1]);
         qed_os_close(&err[1]);
         if (code == 0) {
-            /* A child that stops reading must not kill this process. */
-            struct sigaction ignore, before;
-            memset(&ignore, 0, sizeof ignore);
-            ignore.sa_handler = SIG_IGN;
-            sigaction(SIGPIPE, &ignore, &before);
+            qed_os_ignore_pipe(1);
             qed_os_talk(run, feed[1], out[0], err[0], input);
-            sigaction(SIGPIPE, &before, NULL);
+            qed_os_ignore_pipe(0);
             feed[1] = out[0] = err[0] = -1;
             int status = 0;
             pid_t done;
