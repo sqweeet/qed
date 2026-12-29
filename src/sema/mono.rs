@@ -260,6 +260,11 @@ impl Monomorphizer {
 
             for m in &mut program.modules {
                 let mid = m.id;
+                for c in &mut m.ast.consts {
+                    if let Some(ty) = &mut c.ty {
+                        self.rewrite_type(mid, ty, c.span, &mut new_structs, &mut new_impls)?;
+                    }
+                }
                 for s in &mut m.ast.structs {
                     for f in &mut s.fields {
                         self.rewrite_type(

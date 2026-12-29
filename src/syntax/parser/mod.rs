@@ -137,6 +137,7 @@ impl<'a> Parser<'a> {
         self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after const declaration")?;
         Ok(ConstDecl {
             is_var,
+            at_start: false,
             name,
             ty,
             value,

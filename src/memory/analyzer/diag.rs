@@ -2,6 +2,7 @@
 //! one way to fix the program.
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::collect::is_memory;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
@@ -21,6 +22,7 @@ impl Analyzer<'_> {
                 "a temporary value".to_string()
             }
             Root::Slot(slot) => format!("'{}'", self.slots.names[slot]),
+            Root::Param(index) if is_memory(&self.func.params[index].2) => "a variable of a module".to_string(),
             Root::Param(index) => format!("'{}'", self.func.params[index].0),
             Root::Holder => "the object itself".to_string(),
         }
@@ -45,6 +47,9 @@ impl Analyzer<'_> {
             TExprKind::FieldLoad { base, offset, .. } => {
                 let layout = self.ctx.types.pointee(&base.ty)?;
                 let (field, _, _) = layout.fields.iter().find(|(_, _, at)| at == offset)?;
+                if is_memory(&base.ty) {
+                    return Some(field.clone());
+                }
                 Some(format!("{}.{}", self.place_name(base)?, field))
             }
             TExprKind::IndexLoad { base, .. } => Some(format!("{}[..]", self.place_name(base)?)),

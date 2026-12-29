@@ -110,7 +110,34 @@ let verbose = false;
 fn hit() { hits += 1; }
 ```
 
-Other modules reach it as `stats.hits` after `import stats;`, or by name after `import stats { hits };`. It holds a number, a `bool` or an enum without payload, and it starts with a constant. Keep strings, slices and pointers in a struct and pass that on. A call may change any variable, so the prover forgets their values where the called function writes them.
+Other modules reach it as `stats.hits` after `import stats;`, or by name after `import stats { hits };`.
+
+A variable can hold any value, also one that owns memory. Such a variable needs a type, unless its first value is a number, a `bool`, an enum without payload or a text:
+
+```qed
+import std.vec { Vec };
+import std.map { Map };
+
+let names: *Vec<str> = new_vec();
+let ages: *Map<str, int> = new_map();
+let title = "start";
+
+fn add(name: str) { names.push(name.clone()); }
+
+fn main() {
+    add("Ada");
+    ages["Ada"] = 36;
+    title = f"{names.len} names";   // frees the old text
+    println(title, names[0]);
+}
+```
+
+- **Start.** The first values are computed before `main`: imported modules first, then from top to bottom. A first value may call functions, but none that uses a variable without a value yet (`E0320`). `qedc test` does the same once, before the first test. The tests of a run share the variables, so a test must not rely on their first values.
+- **Ownership.** The variable owns what it holds. Assigning a new value frees the old one, `move names` takes the value out and leaves `null`, an empty slice or the empty variant. Give the variable a new value before other functions use it. Reading it gives a borrow, and this borrow ends with every call that may replace the value: `let s = names[0]; reset(); println(s);` is `E0406` if `reset` assigns `names`. Use `names[0].clone()` to keep the text.
+- **Function values.** A function that uses a variable with memory, itself or through a call, cannot be stored or passed as a value (`E0406`), because nobody could tell which borrows its call ends. Functions that only use numbers, `bool`, enums without payload and function variables can.
+- **End.** Nothing is freed when the program ends. The operating system takes the memory back, and no code runs that could still use it.
+- **Proofs.** A call may change any variable that the called function writes, itself or through other calls. The prover then forgets its value and everything that it leads to.
+- **Threads.** Every `let` of a module is mutable state that all functions share. `const` never changes.
 
 Local variables are mutable and infer their type from the initializer:
 
