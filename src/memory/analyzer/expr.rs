@@ -124,8 +124,9 @@ impl<'a> Analyzer<'a> {
         let TExprKind::IndexLoad { base, index, elem_ty, is_slice, check_bounds } = &whole.kind else {
             unreachable!("called for an element");
         };
+        let source = base;
         let [base, index] = self.reads([base, index], out)?;
-        let val = self.load_element(&base, elem_ty, *is_slice, whole.span)?;
+        let val = self.load_element(&base, source, elem_ty, *is_slice, whole.span)?;
         let kind = TExprKind::IndexLoad {
             base: Box::new(base.expr),
             index: Box::new(index.expr),

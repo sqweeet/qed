@@ -1,0 +1,87 @@
+// CRC-32 for gzip and PNG, Adler-32 for zlib streams.
+
+// Eight tables let the loop take eight bytes at a time.
+struct Crc { tables: int[]; }
+
+fn new_crc() -> *Crc
+    ensures result.tables.len == 2048
+{
+    let tables = make int[2048];
+    for i in 0..256 {
+        let c = i;
+        for bit in 0..8 {
+            c = if c & 1 == 1 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 };
+        }
+        tables[i] = c;
+    }
+    for i in 256..2048 {
+        let before = tables[i - 256];
+        tables[i] = (before >> 8) ^ tables[before & 255];
+    }
+    return new Crc { tables: tables };
+}
+
+impl Crc {
+    // Continue a checksum. Start with 0.
+    fn update(self, crc: int, data: u8[], start: int, end: int) -> int
+        requires 0 <= start && start <= end && end <= data.len && self.tables.len == 2048
+    {
+        let t = self.tables;
+        let c = crc ^ 0xFFFFFFFF;
+        let i = start;
+        while end - i >= 8
+            invariant i >= start && i <= end
+        {
+            let low = c ^ (data[i] as int | (data[i + 1] as int << 8) | (data[i + 2] as int << 16) | (data[i + 3] as int << 24));
+            c = t[1792 + (low & 255)] ^ t[1536 + ((low >> 8) & 255)] ^ t[1280 + ((low >> 16) & 255)] ^ t[1024 + ((low >> 24) & 255)]
+                ^ t[768 + data[i + 4] as int] ^ t[512 + data[i + 5] as int] ^ t[256 + data[i + 6] as int] ^ t[data[i + 7] as int];
+            i += 8;
+        }
+        while i < end
+            invariant i >= start && i <= end
+        {
+            c = (c >> 8) ^ t[(c ^ data[i] as int) & 255];
+            i += 1;
+        }
+        return c ^ 0xFFFFFFFF;
+    }
+
+    fn of(self, data: u8[]) -> int
+        requires self.tables.len == 2048
+    {
+        return self.update(0, data, 0, data.len);
+    }
+}
+
+fn adler32(data: u8[]) -> int {
+    let a = 1;
+    let b = 0;
+    let i = 0;
+    while i < data.len
+        invariant i >= 0 && i <= data.len
+    {
+        // 5552 bytes cannot overflow 32 bits, and 64 bits leave more room.
+        let stop = if data.len - i > 5552 { i + 5552 } else { data.len };
+        while i < stop
+            invariant i >= 0 && i <= stop && stop <= data.len
+        {
+            a += data[i] as int;
+            b += a;
+            i += 1;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    return (b << 16) | a;
+}
+
+test "known checksums" {
+    let crc = new_crc();
+    let digits = "123456789".bytes();
+    assert(crc.of(digits) == 0xCBF43926, "crc32 check value");
+    assert(crc.of("".bytes()) == 0, "crc32 of nothing");
+    assert(crc.of("The quick brown fox jumps over the lazy dog".bytes()) == 0x414FA339, "crc32 of a sentence");
+    assert(digits.len == 9, "nine digits");
+    assert(crc.update(crc.update(0, digits, 0, 4), digits, 4, 9) == 0xCBF43926, "crc32 in parts");
+    assert(adler32("Wikipedia".bytes()) == 0x11E60398, "adler32");
+}

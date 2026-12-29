@@ -1,0 +1,211 @@
+// Path tracing: follow light backwards from the camera through the scene.
+import std.math { sqrt, cos, sin, tan, pow, TAU, MAX_FLOAT };
+import vec3 { Vec3, v3, add, sub, mul, scale, dot, cross, unit, length, frame };
+import obj { Mesh, Triangle, Material, Surface };
+import bvh { Bvh, Ray, new_ray, new_bvh };
+
+const MAX_DEPTH = 12;
+const NUDGE = 1e-6;
+
+struct Camera { from: Vec3; to: Vec3; angle: float; }
+
+struct Random { state: int; }
+
+impl Random {
+    // PCG with 64 bits of state.
+    fn next(self) -> float {
+        let old = self.state;
+        self.state = old * 6364136223846793005 + 1442695040888963407;
+        let x = (((old >> 18) & 0x3FFFFFFFFFFF) ^ old) >> 27 & 0xFFFFFFFF;
+        let r = (old >> 59) & 31;
+        let y = ((x >> r) | (x << ((32 - r) & 31))) & 0xFFFFFFFF;
+        return y as float * 2.3283064365386963e-10;
+    }
+}
+
+struct Light { triangle: int; area: float; }
+
+struct Scene {
+    own mesh: *Mesh;
+    own tree: *Bvh;
+    lights: Light[];
+    light_area: float;
+    sky: Vec3;
+}
+
+fn new_scene(own mesh: *Mesh, sky: Vec3) -> *Scene {
+    let lights: *Vec<Light> = new_vec();
+    let total = 0.0;
+    for i, t in mesh.triangles {
+        let glow = mesh.materials[t.material].light;
+        if glow.x + glow.y + glow.z > 0.0 {
+            let area = length(cross(sub(t.b, t.a), sub(t.c, t.a))) * 0.5;
+            total += area;
+            lights.push(Light { triangle: i, area: area });
+        }
+    }
+    let tree = new_bvh(mesh);
+    return new Scene { mesh: mesh, tree: tree, lights: lights[..], light_area: total, sky: sky };
+}
+
+impl Scene {
+    // Light that reaches a matte point directly from a random spot on a lamp.
+    fn direct(self, point: Vec3, normal: Vec3, r: *Random) -> Vec3 {
+        let none = v3(0.0, 0.0, 0.0);
+        if self.lights.len == 0 { return none; }
+        let pick = r.next() * self.light_area;
+        let i = 0;
+        while i < self.lights.len - 1 && pick >= self.lights[i].area {
+            pick -= self.lights[i].area;
+            i += 1;
+        }
+        let lamp = self.mesh.triangles[self.lights[i].triangle];
+        let s = sqrt(r.next());
+        let t = r.next();
+        let spot = add(add(scale(lamp.a, 1.0 - s), scale(lamp.b, s * (1.0 - t))), scale(lamp.c, s * t));
+        let way = sub(spot, point);
+        let distance = length(way);
+        way = scale(way, 1.0 / distance);
+        let facing = dot(way, normal);
+        if facing <= 0.0 { return none; }
+        let lamp_normal = unit(cross(sub(lamp.b, lamp.a), sub(lamp.c, lamp.a)));
+        let lamp_facing = dot(way, lamp_normal);
+        if lamp_facing < 0.0 { lamp_facing = -lamp_facing; }
+        let shadow = self.tree.hit(new_ray(point, way), distance * (1.0 - 1e-6), true);
+        if shadow.triangle >= 0 { return none; }
+        let k = facing * lamp_facing * self.light_area / (distance * distance * TAU * 0.5);
+        return scale(self.mesh.materials[lamp.material].light, k);
+    }
+
+    fn trace(self, ray: Ray, depth: int, see_lamps: bool, r: *Random) -> Vec3 {
+        let hit = self.tree.hit(ray, MAX_FLOAT);
+        if hit.triangle < 0 { return self.sky; }
+        let t = self.mesh.triangles[hit.triangle];
+        let m = self.mesh.materials[t.material];
+        let glow = if see_lamps { m.light } else { v3(0.0, 0.0, 0.0) };
+        let color = m.color;
+        if depth >= MAX_DEPTH { return glow; }
+        if depth >= 4 {
+            // Stop at random, and make the survivors brighter instead.
+            let keep = if color.x > color.y { color.x } else { color.y };
+            if color.z > keep { keep = color.z; }
+            if keep < 0.05 { keep = 0.05; }
+            if r.next() >= keep { return glow; }
+            color = scale(color, 1.0 / keep);
+        }
+        let normal = unit(cross(sub(t.b, t.a), sub(t.c, t.a)));
+        let outside = dot(normal, ray.way) < 0.0;
+        if !outside { normal = scale(normal, -1.0); }
+        let point = add(ray.origin, scale(ray.way, hit.distance));
+        let above = add(point, scale(normal, NUDGE));
+        let mirrored = sub(ray.way, scale(normal, 2.0 * dot(normal, ray.way)));
+
+        return match m.surface {
+            Surface.Matte => {
+                let near = self.direct(above, normal, r);
+                let turn = TAU * r.next();
+                let out = r.next();
+                let f = frame(normal);
+                let side = sqrt(out);
+                let way = add(add(scale(f.u, side * cos(turn)), scale(f.v, side * sin(turn))), scale(f.n, sqrt(1.0 - out)));
+                let far = self.trace(new_ray(above, unit(way)), depth + 1, false, r);
+                add(glow, mul(color, add(near, far)))
+            }
+            Surface.Mirror => add(glow, mul(color, self.trace(new_ray(above, mirrored), depth + 1, true, r))),
+            Surface.Glass => {
+                let ratio = if outside { 1.0 / m.index } else { m.index };
+                let c = -dot(normal, ray.way);
+                let rest = 1.0 - ratio * ratio * (1.0 - c * c);
+                let base = (1.0 - m.index) / (1.0 + m.index);
+                let straight = base * base;
+                let cosine = if outside { c } else if rest > 0.0 { sqrt(rest) } else { 0.0 };
+                let bounce = straight + (1.0 - straight) * pow(1.0 - cosine, 5.0);
+                if rest <= 0.0 || r.next() < bounce {
+                    self.trace(new_ray(above, mirrored), depth + 1, true, r)
+                } else {
+                    let way = add(scale(ray.way, ratio), scale(normal, ratio * c - sqrt(rest)));
+                    let below = sub(point, scale(normal, NUDGE));
+                    mul(color, self.trace(new_ray(below, unit(way)), depth + 1, true, r))
+                }
+            }
+        };
+    }
+}
+
+fn channel(x: float) -> u8 {
+    let y = if x < 1.0 { pow(x, 1.0 / 2.2) } else { 1.0 };
+    return (y * 255.0 + 0.5) as u8;
+}
+
+fn render(scene: *Scene, camera: Camera, width: int, height: int, samples: int) -> u8[]
+    requires width > 0 && width <= 16384 && height > 0 && height <= 16384 && samples > 0
+    ensures result.len == width * height * 3
+{
+    let image = make u8[width * height * 3];
+    let ahead = unit(sub(camera.to, camera.from));
+    let right = unit(cross(ahead, v3(0.0, 1.0, 0.0)));
+    let up = cross(right, ahead);
+    let half = tan(camera.angle * TAU / 720.0);
+    for y in 0..height {
+        for x in 0..width {
+            // Every pixel has its own sequence, so the order does not matter.
+            let r = new Random { state: (y * width + x) * 2654435761 + 1 };
+            for i in 0..3 { let _ = r.next(); }
+            let sum = v3(0.0, 0.0, 0.0);
+            for s in 0..samples {
+                let px = ((x as float + r.next()) * 2.0 - width as float) / height as float * half;
+                let py = (height as float - (y as float + r.next()) * 2.0) / height as float * half;
+                let way = unit(add(ahead, add(scale(right, px), scale(up, py))));
+                sum = add(sum, scene.trace(new_ray(camera.from, way), 0, true, r));
+            }
+            let c = scale(sum, 1.0 / samples as float);
+            let at = (y * width + x) * 3;
+            image[at] = channel(c.x);
+            image[at + 1] = channel(c.y);
+            image[at + 2] = channel(c.z);
+        }
+    }
+    return image;
+}
+
+// A box around the camera whose walls glow and reflect half of all light:
+// every ray gathers light + light / 2 + light / 4 + ... = 2 * light.
+test "a closed box adds up to the exact sum" {
+    let mesh = new Mesh { triangles: new_vec(), materials: new_vec() };
+    mesh.materials.push(Material {
+        name: "wall", color: v3(0.5, 0.5, 0.5), light: v3(0.2, 0.1, 0.05), surface: Surface.Mirror, index: 1.0,
+    });
+    for k in 0..3 {
+        for side in [-1.0, 1.0] {
+            let corners = make Vec3[4];
+            for i in 0..4 {
+                let a = if i == 0 || i == 3 { -1.0 } else { 1.0 };
+                let b = if i < 2 { -1.0 } else { 1.0 };
+                corners[i] = if k == 0 { v3(side, a, b) } else if k == 1 { v3(a, side, b) } else { v3(a, b, side) };
+            }
+            mesh.triangles.push(Triangle { a: corners[0], b: corners[1], c: corners[2], material: 0 });
+            mesh.triangles.push(Triangle { a: corners[0], b: corners[2], c: corners[3], material: 0 });
+        }
+    }
+    let scene = new_scene(mesh, v3(9.0, 9.0, 9.0));
+    let r = new Random { state: 5 };
+    let sum = v3(0.0, 0.0, 0.0);
+    let n = 4000;
+    for i in 0..n {
+        let way = unit(v3(r.next() - 0.5, r.next() - 0.5, r.next() - 0.5));
+        sum = add(sum, scene.trace(new_ray(v3(0.1, 0.2, 0.3), way), 0, true, r));
+    }
+    let mean = scale(sum, 1.0 / n as float);
+    assert(length(sub(mean, v3(0.4, 0.2, 0.1))) < 0.01, "twice the light");
+}
+
+test "random numbers fill the range" {
+    let r = new Random { state: 1 };
+    let sum = 0.0;
+    for i in 0..10000 {
+        let x = r.next();
+        assert(x >= 0.0 && x < 1.0, "in range");
+        sum += x;
+    }
+    assert(sum > 4850.0 && sum < 5150.0, "even");
+}

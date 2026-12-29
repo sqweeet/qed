@@ -1,0 +1,114 @@
+// The gzip file format (RFC 1952) and zlib streams (RFC 1950).
+import checksum { new_crc, adler32 };
+import inflate { new_reader, InflateError };
+import deflate { deflate };
+
+enum GzipError { NotGzip, Unsupported, Truncated, BadData, BadChecksum, BadSize }
+
+const HEADER_CRC = 2;
+const EXTRA = 4;
+const NAME = 8;
+const COMMENT = 16;
+
+fn little(data: u8[], at: int) -> int
+    requires at >= 0 && at <= data.len - 4
+    ensures result >= 0
+{
+    return data[at] as int | (data[at + 1] as int << 8) | (data[at + 2] as int << 16) | (data[at + 3] as int << 24);
+}
+
+fn put_little(data: u8[], at: int, value: int)
+    requires at >= 0 && at <= data.len - 4
+{
+    for i in 0..4 { data[at + i] = (value >> (8 * i)) as u8; }
+}
+
+fn compress(data: u8[], level: int = 6) -> u8[] {
+    let body = deflate(data, level);
+    let out = make u8[body.len + 18];
+    let extra: u8 = if level >= 9 { 2 } else if level == 1 { 4 } else { 0 };
+    let header: u8[] = [0x1F, 0x8B, 8, 0, 0, 0, 0, 0, extra, 255];
+    for i in 0..header.len { out[i] = header[i]; }
+    for i in 0..body.len { out[10 + i] = body[i]; }
+    put_little(out, body.len + 10, new_crc().of(data));
+    put_little(out, body.len + 14, data.len);
+    return out;
+}
+
+// The position behind the header of the member that starts at `at`.
+fn skip_header(data: u8[], at: int) -> Result<int, GzipError> {
+    if at + 10 > data.len { return Err(if at == 0 { GzipError.NotGzip } else { GzipError.Truncated }); }
+    if data[at] != 0x1F || data[at + 1] != 0x8B { return Err(GzipError.NotGzip); }
+    let flags = data[at + 3] as int;
+    if data[at + 2] != 8 || flags > 31 { return Err(GzipError.Unsupported); }
+    let pos = at + 10;
+    if flags & EXTRA != 0 {
+        if pos + 2 > data.len { return Err(GzipError.Truncated); }
+        pos += 2 + (data[pos] as int | (data[pos + 1] as int << 8));
+    }
+    for text in [NAME, COMMENT] {
+        if flags & text == 0 { continue; }
+        while pos < data.len && data[pos] != 0 { pos += 1; }
+        pos += 1;
+    }
+    if flags & HEADER_CRC != 0 { pos += 2; }
+    if pos > data.len { return Err(GzipError.Truncated); }
+    return Ok(pos);
+}
+
+// A file may hold several members. Their contents follow one another.
+fn decompress(own data: u8[]) -> Result<u8[], GzipError> {
+    let crc = new_crc();
+    let size = data.len;
+    let pos = skip_header(data, 0)?;
+    let r = new_reader(data, pos);
+    loop {
+        let start = r.len;
+        match r.run() {
+            Ok => {}
+            Err(e) => { return Err(if e == InflateError.Truncated { GzipError.Truncated } else { GzipError.BadData }); }
+        }
+        if r.pos + 8 > size { return Err(GzipError.Truncated); }
+        if little(r.data, r.pos) != crc.update(0, r.out, start, r.len) { return Err(GzipError.BadChecksum); }
+        if little(r.data, r.pos + 4) != (r.len - start) & 0xFFFFFFFF { return Err(GzipError.BadSize); }
+        r.pos += 8;
+        // Zeros at the end are padding.
+        let next = r.pos;
+        while next < size && r.data[next] == 0 { next += 1; }
+        if next == size { break; }
+        r.pos = skip_header(r.data, next)?;
+    }
+    return Ok(r.out[..r.len]);
+}
+
+// The form PNG uses.
+fn zlib(data: u8[], level: int = 6) -> u8[] {
+    let body = deflate(data, level);
+    let out = make u8[body.len + 6];
+    out[0] = 0x78;
+    out[1] = 0x9C;
+    for i in 0..body.len { out[2 + i] = body[i]; }
+    let sum = adler32(data);
+    for i in 0..4 { out[body.len + 2 + i] = (sum >> (24 - 8 * i)) as u8; }
+    return out;
+}
+
+test "members and damage" {
+    let text = "one two three one two three".bytes();
+    let packed = compress(text);
+    assert(decompress(packed[..]) == Ok(text[..]), "one member");
+    let twice = make u8[packed.len * 2 + 3];
+    for i in 0..packed.len { twice[i] = packed[i]; twice[packed.len + i] = packed[i]; }
+    match decompress(twice) {
+        Ok(out) => assert(out.len == text.len * 2, "two members and padding"),
+        Err(e) => assert(false, "valid data"),
+    }
+    for cut in 0..packed.len { assert(decompress(packed[..cut]).is_err(), "cut"); }
+    for i in 0..packed.len {
+        // Time, flags and system are free, and the last bits of the data pad.
+        if i >= 4 && i < 10 || i == packed.len - 9 { continue; }
+        let bad = packed[..];
+        bad[i] ^= 64;
+        assert(decompress(bad).is_err(), "a changed bit is noticed");
+    }
+}
