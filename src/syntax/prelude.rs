@@ -44,8 +44,11 @@ impl Prelude {
                     let before = |n: usize| i.checked_sub(n).map(|at| &tokens[at].kind);
                     let declared = match before(1) {
                         Some(TokenKind::Fn | TokenKind::Const | TokenKind::Struct | TokenKind::Enum) => true,
-                        // `if let None = x` has a pattern there.
-                        Some(TokenKind::Let) => !matches!(before(2), Some(TokenKind::If | TokenKind::While)),
+                        // `if let None = x` and `let Some(y) = x else` have a pattern there.
+                        Some(TokenKind::Let) => {
+                            let opens = tokens.get(i + 1).is_some_and(|next| next.kind == TokenKind::LParen);
+                            !opens && !matches!(before(2), Some(TokenKind::If | TokenKind::While))
+                        }
                         _ => false,
                     };
                     if in_import || declared {

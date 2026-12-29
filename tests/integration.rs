@@ -5336,6 +5336,8 @@ mod clones;
 mod equality;
 #[path = "integration/loops.rs"]
 mod loops;
+#[path = "integration/let_else.rs"]
+mod let_else;
 #[path = "integration/lists.rs"]
 mod lists;
 #[path = "integration/statics.rs"]

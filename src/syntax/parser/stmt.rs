@@ -1,7 +1,8 @@
-use crate::diagnostics::CompileError;
+use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
 use crate::syntax::token::TokenKind;
 
+use super::value::leaves;
 use super::Parser;
 
 impl<'a> Parser<'a> {
@@ -56,15 +57,27 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_block(&mut self) -> Result<Block, CompileError> {
         let open_span = self.expect_kind(&TokenKind::LBrace, "E0208", "expected '{'")?.span;
-        let mut stmts = Vec::new();
-        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
-            stmts.push(self.parse_stmt()?);
-        }
+        let outer = std::mem::replace(&mut self.gives_value, false);
+        let stmts = self.parse_rest();
+        self.gives_value = outer;
+        let stmts = stmts?;
         self.expect_kind(&TokenKind::RBrace, "E0208", "expected '}'")?;
         Ok(Block {
             stmts,
             span: open_span,
         })
+    }
+
+    /// The statements up to the end of the block.
+    fn parse_rest(&mut self) -> Result<Vec<Stmt>, CompileError> {
+        if self.gives_value {
+            return self.parse_value_stmts();
+        }
+        let mut stmts = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            stmts.push(self.parse_stmt()?);
+        }
+        Ok(stmts)
     }
 
     pub(super) fn parse_stmt(&mut self) -> Result<Stmt, CompileError> {
@@ -216,6 +229,10 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_let_stmt(&mut self, require_semi: bool) -> Result<Stmt, CompileError> {
         let span = self.expect_kind(&TokenKind::Let, "E0210", "expected 'let'")?.span;
+        let next = self.peek_next_kind();
+        if require_semi && matches!(next, Some(TokenKind::LParen | TokenKind::Dot | TokenKind::Pipe)) {
+            return self.parse_let_else(span);
+        }
         let name = self.expect_ident("E0210", "expected variable name after 'let'")?;
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type()?)
@@ -237,6 +254,25 @@ impl<'a> Parser<'a> {
             init,
             span,
         })
+    }
+
+    /// `let Some(x) = find() else { return; };`: the rest of the block is the
+    /// arm of the pattern, so its variables live as long as any other.
+    fn parse_let_else(&mut self, span: Span) -> Result<Stmt, CompileError> {
+        let pattern = self.parse_pattern()?;
+        self.expect_kind(&TokenKind::Eq, "E0210", "expected '=' after the pattern")?;
+        let scrutinee = self.parse_expr()?;
+        self.expect_kind(&TokenKind::Else, "E0210", "a 'let' with a pattern needs an 'else' block")
+            .map_err(|error| error.with_hint("write `let Some(x) = value else { return; };`, or use `if let`"))?;
+        let otherwise = self.parse_block()?;
+        if !otherwise.stmts.last().is_some_and(leaves) {
+            let message = "this 'else' block has to leave: there is no value for the variables of the pattern";
+            return Err(CompileError::with_span("E0210", self.file, self.src, otherwise.span, message)
+                .with_hint("end it with 'return', 'break' or 'continue'"));
+        }
+        self.eat(&TokenKind::Semicolon);
+        let rest = Block { stmts: self.parse_rest()?, span };
+        Ok(Stmt::Match { scrutinee, arms: either(pattern, rest, otherwise), span })
     }
 
     pub(super) fn parse_assign_or_expr_stmt(&mut self, require_semi: bool) -> Result<Stmt, CompileError> {

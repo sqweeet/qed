@@ -20,6 +20,8 @@ pub struct Parser<'a> {
     pub(super) allow_struct_lit: bool,
     /// Parsing the inside of `f"{...}"`.
     pub(super) in_format: bool,
+    /// Inside of a block that ends with its value.
+    pub(super) gives_value: bool,
     /// The loops around this place, see `loops.rs`.
     loops: Vec<loops::Loop>,
     prelude: Prelude,
@@ -47,6 +49,7 @@ impl<'a> Parser<'a> {
             pending_gt: false,
             allow_struct_lit: true,
             in_format: false,
+            gives_value: false,
             loops: Vec::new(),
             prelude,
             arm: 0,

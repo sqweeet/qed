@@ -92,6 +92,19 @@ impl Parser<'_> {
     /// `{ statements; value }`
     fn parse_value_block(&mut self) -> Result<Block, CompileError> {
         let open = self.expect_kind(&TokenKind::LBrace, "E0208", "expected '{'")?.span;
+        let outer = std::mem::replace(&mut self.gives_value, true);
+        let stmts = self.parse_value_stmts();
+        self.gives_value = outer;
+        let stmts = stmts?;
+        let close = self.expect_kind(&TokenKind::RBrace, "E0208", "expected '}'")?.span;
+        if !stmts.last().is_some_and(leaves) {
+            return Err(CompileError::with_span("E0231", self.file, self.src, close, "this branch gives no value")
+                .with_hint("end it with an expression without ';', or leave with 'return', 'break' or 'continue'"));
+        }
+        Ok(Block { stmts, span: open })
+    }
+
+    pub(super) fn parse_value_stmts(&mut self) -> Result<Vec<Stmt>, CompileError> {
         let mut stmts = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.is_eof() {
             let span = self.peek().span;
@@ -110,12 +123,7 @@ impl Parser<'_> {
                 }
             }
         }
-        let close = self.expect_kind(&TokenKind::RBrace, "E0208", "expected '}'")?.span;
-        if !stmts.last().is_some_and(leaves) {
-            return Err(CompileError::with_span("E0231", self.file, self.src, close, "this branch gives no value")
-                .with_hint("end it with an expression without ';', or leave with 'return', 'break' or 'continue'"));
-        }
-        Ok(Block { stmts, span: open })
+        Ok(stmts)
     }
 
     fn starts_statement(&self) -> bool {
@@ -156,7 +164,7 @@ impl Parser<'_> {
 }
 
 /// The statement gives a value, or control never gets past it.
-fn leaves(stmt: &Stmt) -> bool {
+pub(super) fn leaves(stmt: &Stmt) -> bool {
     let block = |b: &Block| b.stmts.last().is_some_and(leaves);
     match stmt {
         Stmt::Yield { .. } | Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,

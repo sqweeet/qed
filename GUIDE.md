@@ -270,6 +270,13 @@ while let Some(job) = queue.pop() { run(job); }
 let size = if let Some(text) = word { text.len } else { 0 };
 ```
 
+`let` with a pattern and `else` takes a value apart and goes on. The `else` block has to leave with `return`, `break` or `continue`:
+
+```qed
+let Some(user) = find(name) else { return "nobody"; };
+println(user.name);          // `user` is known in the rest of the block
+```
+
 ---
 
 ## 5. Functions, Entry Points & Built-ins
