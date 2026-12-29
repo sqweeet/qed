@@ -17,7 +17,7 @@ use super::{FnVerifier, SymState, SymVal};
 impl<'a> FnVerifier<'a> {
     pub(super) fn call(
         &mut self,
-        key: &'a str,
+        (key, by_index): (&'a str, bool),
         args: &'a [TExpr],
         ret_ty: &Type,
         span: Span,
@@ -34,7 +34,11 @@ impl<'a> FnVerifier<'a> {
 
         let kind = format!("call requires {}", callee.display_name);
         for (i, goal) in self.contracts_of(&callee.requires, &mut env, state).into_iter().enumerate() {
-            let claim = Claim::Contract { code: "E0402", kind: &kind, text: &callee.requires[i].raw_text };
+            let text = &callee.requires[i].raw_text;
+            let claim = match by_index {
+                true => Claim::Element { kind: &kind, text },
+                false => Claim::Contract { code: "E0402", kind: &kind, text },
+            };
             self.oblige(state, goal, claim, span, (span, Check::Requires(i)))?;
         }
 
@@ -51,7 +55,7 @@ impl<'a> FnVerifier<'a> {
         let result = result.unwrap_or_else(|| {
             // The contract of the callee is all a caller may rely on. A closure
             // has no way to state one.
-            let origin = if is_closure_call(key) { Origin::Lost } else { Origin::Free };
+            let origin = if is_closure_call(key) { Origin::Lost } else { Origin::Result };
             self.havoc_value(&format!("__ret_{}", callee.display_name), ret_ty, origin)
         });
 
@@ -61,6 +65,7 @@ impl<'a> FnVerifier<'a> {
         for form in self.contracts_of(&callee.ensures, &mut env, state) {
             state.assume(form);
         }
+        state.skipped = true;
         Ok(result)
     }
 
@@ -150,5 +155,6 @@ impl<'a> FnVerifier<'a> {
         }
         // The callee may keep or return any of them.
         vals.iter().for_each(|val| self.expose(state, val));
+        state.skipped = true;
     }
 }

@@ -101,7 +101,7 @@ impl ClosureType {
                 }
                 None => field(var(symbol, span), &source.variant()),
             };
-            let pattern = MatchPattern::Any(vec![PatternPart { value, end: None, inclusive: false }]);
+            let pattern = MatchPattern::Any(vec![PatternPart { value, end: None, inclusive: false, inner: None }]);
             MatchArm { pattern, body: block(stmts, span), span }
         });
         let ask = Stmt::Match { scrutinee: var("__closure", span), arms: arms.collect(), span };

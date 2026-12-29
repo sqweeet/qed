@@ -29,9 +29,25 @@ pub enum Type {
     Null,
 }
 
+/// The structs of `std/tuple.qed` are called `__Tuple2` and so on.
+pub const TUPLE: &str = "__Tuple";
+
+/// Variables that hold a tuple only to take it apart. No program can write
+/// such a name.
+pub const TUPLE_VAR: &str = "__tuple ";
+
+pub fn tuple_name(count: usize) -> String {
+    format!("{TUPLE}{count}")
+}
+
 impl Type {
     pub fn is_pointer_like(&self) -> bool {
         matches!(self, Type::Ptr | Type::Pointer(_) | Type::Null)
+    }
+
+    /// What a pointer leads to, or the type itself.
+    pub fn pointee(&self) -> &Type {
+        if let Type::Pointer(inner) = self { inner } else { self }
     }
 
     pub fn is_numeric(&self) -> bool {
@@ -258,15 +274,42 @@ pub struct PatternPart {
     pub end: Option<Expr>,
     /// `..=`: the end belongs to the range.
     pub inclusive: bool,
+    /// The patterns inside of this one.
+    pub inner: Option<Inner>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Inner {
+    /// `(1, _)`. The value of the part means nothing.
+    Tuple(Vec<MatchPattern>),
+    /// `Some((a, b))`. The value of the part names the variant.
+    Payload(Box<MatchPattern>),
 }
 
 impl MatchPattern {
-    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        let parts = match self {
-            Self::Wildcard => &mut [][..],
-            Self::Any(parts) => parts.as_mut_slice(),
-        };
-        parts.iter_mut().flat_map(|p| std::iter::once(&mut p.value).chain(&mut p.end))
+    /// Every expression in the pattern.
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        let mut out = Vec::new();
+        self.collect_exprs(&mut out);
+        out
+    }
+
+    fn collect_exprs<'p>(&'p mut self, out: &mut Vec<&'p mut Expr>) {
+        let Self::Any(parts) = self else { return };
+        for PatternPart { value, end, inner, .. } in parts {
+            out.push(value);
+            out.extend(end);
+            match inner {
+                Some(Inner::Tuple(parts)) => parts.iter_mut().for_each(|p| p.collect_exprs(out)),
+                Some(Inner::Payload(payload)) => payload.collect_exprs(out),
+                None => {}
+            }
+        }
+    }
+
+    /// Does it look into tuples or payloads?
+    pub fn is_deep(&self) -> bool {
+        matches!(self, Self::Any(parts) if parts.iter().any(|p| p.inner.is_some()))
     }
 }
 

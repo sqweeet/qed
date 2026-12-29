@@ -114,6 +114,10 @@ impl FnChecker<'_> {
                 return entries(&format!("value.{field}"), "{k:?}");
             }
         }
+        if name.starts_with(TUPLE) {
+            let parts: Vec<_> = layout.fields.iter().map(|(field, ..)| format!("{{value.{field}:?}}")).collect();
+            return format!("return f\"({})\";", parts.join(", "));
+        }
         let mut before = String::new();
         let mut fields = Vec::new();
         for (field, ty, offset) in &layout.fields {

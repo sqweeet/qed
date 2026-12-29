@@ -144,7 +144,9 @@ impl Analyzer<'_> {
             let (offset, ty, source) = &field_inits[index];
             let is_owned = owned.iter().any(|(o, _)| o == offset);
             if is_enum {
-                return this.take_payload(source, part, &mut val, setup);
+                let given = this.take_payload(source, part, &mut val, setup)?;
+                val.carriers = Some(vec![types.id(ty)]);
+                return Ok(given);
             }
             let given = if borrows && !is_owned && direct_local(source).is_some() {
                 // A closure only looks at a variable that it did not take.

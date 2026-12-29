@@ -3,7 +3,7 @@
 
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind};
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{Type, TUPLE};
 
 use super::super::value::{Cause, Dead, Gone, Loan, Reach, Root, Val};
 use super::super::walk::direct_local;
@@ -45,7 +45,9 @@ impl Analyzer<'_> {
             TExprKind::FieldLoad { base, offset, .. } => {
                 let layout = self.ctx.types.pointee(&base.ty)?;
                 let (field, _, _) = layout.fields.iter().find(|(_, _, at)| at == offset)?;
-                Some(format!("{}.{}", self.place_name(base)?, field))
+                // The members of a tuple are the fields `_0`, `_1`...
+                let member = field.strip_prefix('_').filter(|_| layout.display_name.contains(TUPLE));
+                Some(format!("{}.{}", self.place_name(base)?, member.unwrap_or(field)))
             }
             TExprKind::IndexLoad { base, .. } => Some(format!("{}[..]", self.place_name(base)?)),
             _ => None,

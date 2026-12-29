@@ -267,6 +267,7 @@ impl Analyzer<'_> {
         for held in &result.held {
             self.map_held(held, args).into_iter().for_each(|entry| out.hold(entry));
         }
+        out.carriers = result.carriers.clone();
         if out.owns == Owns::Yes {
             self.parts_from_args(summary, args, ty, span).into_iter().for_each(|entry| out.hold(entry));
             if !types.has_drop(ty) {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::syntax::ast::{Param, Type};
+use crate::syntax::ast::{Param, Type, TUPLE};
 use crate::syntax::loader::LoadedModule;
 
 use super::ir::EnumDef;
@@ -158,6 +158,14 @@ pub fn resolve_type(
             }
             Ok(Type::Fn { params: rp, ret: Box::new(rt) })
         }
+        Type::Generic(_, name, _) if name.starts_with(TUPLE) => Err(CompileError::with_span(
+            "E0301",
+            &module.display_name,
+            &module.source,
+            span,
+            "a C function cannot take or return a tuple",
+        )
+        .with_hint("pass the members one by one")),
         Type::Generic(_, name, _) => Err(CompileError::with_span(
             "E0322",
             &module.display_name,

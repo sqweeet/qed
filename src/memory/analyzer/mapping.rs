@@ -39,8 +39,13 @@ impl Analyzer<'_> {
             Reach::Via => {
                 let ty = &args.sources[index].ty;
                 if self.ctx.types.is_aggregate(ty) {
-                    // The pointers of a value struct are its own loans.
-                    let fits = |l: &&Loan| !l.reach.is_tied() || self.related(l.ty, loan.ty);
+                    // The pointers of a value struct are its own loans. An enum also borrows
+                    // from the variable that owns its payload, but not its plain pointers.
+                    let types = self.ctx.types;
+                    let whole = types.is_data_enum(ty).then(|| types.id(ty));
+                    let fits = |l: &&Loan| {
+                        !l.reach.is_tied() || Some(l.ty) != whole && self.related(l.ty, loan.ty)
+                    };
                     arg.loans.iter().filter(fits).for_each(|l| out.add_loan(*l));
                 }
                 if arg.is_owned() {

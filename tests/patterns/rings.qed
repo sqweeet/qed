@@ -1,0 +1,99 @@
+// Remainders, quotients, minimum and maximum.
+struct Ring { data: int[]; head: int; count: int; }
+
+fn push(r: *Ring, v: int)
+    requires r.data.len > 0 && r.count >= 0 && r.count < r.data.len
+    requires r.head >= 0 && r.head < r.data.len
+    ensures r.count >= 1 && r.count <= r.data.len
+{
+    r.data[(r.head + r.count) % r.data.len] = v;
+    r.count += 1;
+}
+
+fn pop(r: *Ring) -> int
+    requires r.data.len > 0 && r.count > 0 && r.count <= r.data.len
+    requires r.head >= 0 && r.head < r.data.len
+    ensures r.head >= 0 && r.head < r.data.len && r.count >= 0
+{
+    let v = r.data[r.head];
+    r.head = (r.head + 1) % r.data.len;
+    r.count -= 1;
+    return v;
+}
+
+fn bucket(table: int[], key: int) -> int
+    requires table.len > 0
+{
+    let at = key % table.len;
+    if at < 0 { at += table.len; }
+    return table[at];
+}
+
+fn probe(table: int[], key: int) -> int
+    requires table.len > 0 && key >= 0
+    ensures result >= -1 && result < table.len
+{
+    let at = key % table.len;
+    for i in 0..table.len {
+        if table[at] == key { return at; }
+        at = (at + 1) % table.len;
+    }
+    return -1;
+}
+
+fn clamp(v: int, lo: int, hi: int) -> int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+{
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+fn min(a: int, b: int) -> int
+    ensures result <= a && result <= b
+    ensures result == a || result == b
+{
+    if a < b { return a; }
+    return b;
+}
+
+fn copy_some(from: int[], to: int[], n: int) {
+    let count = min(n, min(from.len, to.len));
+    for i in 0..count { to[i] = from[i]; }
+}
+
+fn at_clamped(a: int[], i: int) -> int
+    requires a.len > 0
+{
+    return a[clamp(i, 0, a.len - 1)];
+}
+
+fn chunks(a: int[], size: int) -> int
+    requires size > 0
+{
+    let count = a.len / size;
+    let sum = 0;
+    for c in 0..count { sum += a[c * size]; }
+    return sum;
+}
+
+fn split_position(at: int, w: int) -> int
+    requires at >= 0 && w > 0
+    ensures result >= 0
+{
+    let x = at % w;
+    let y = at / w;
+    prove(x >= 0 && x < w);
+    prove(y >= 0 && y <= at);
+    prove(y * w + x == at);
+    return x + y * 0;
+}
+
+fn signed_rest(a: int) -> int
+    ensures result > -10 && result < 10
+{
+    return a % 10;
+}
+
+fn main() { }

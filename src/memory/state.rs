@@ -109,9 +109,11 @@ impl State {
             let stale = |h: &Held| h.has_ids() && known.is_none_or(|k| !k.held.contains(h));
             if val.held.iter().any(stale) {
                 let val = Rc::make_mut(val);
+                let carriers = val.carriers.take();
                 for entry in std::mem::take(&mut val.held) {
                     val.hold(if stale(&entry) { entry.without_ids() } else { entry });
                 }
+                val.carriers = carriers;
             }
         }
     }
@@ -285,6 +287,7 @@ pub(super) fn end_loans_of(
         }
     }
     if held {
+        let carriers = val.carriers.take();
         for entry in std::mem::take(&mut val.held) {
             match ending.entry(place, &entry) {
                 Fate::Keep => val.hold(entry),
@@ -302,5 +305,6 @@ pub(super) fn end_loans_of(
                 }
             }
         }
+        val.carriers = carriers;
     }
 }

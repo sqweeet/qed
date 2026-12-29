@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::diagnostics::Span;
-use crate::syntax::ast::{ImportDecl, ModuleAst};
+use crate::syntax::ast::{tuple_name, ImportDecl, ModuleAst};
 use crate::syntax::token::{Token, TokenKind};
 
 const NAMES: [(&str, &str); 10] = [
@@ -20,6 +20,9 @@ const NAMES: [(&str, &str); 10] = [
     ("StrBuf", "std/strbuf"),
     ("new_strbuf", "std/strbuf"),
 ];
+
+const TUPLES: [&str; 7] =
+    ["__Tuple2", "__Tuple3", "__Tuple4", "__Tuple5", "__Tuple6", "__Tuple7", "__Tuple8"];
 
 const VARIANTS: [(&str, &str); 4] = [("Some", "Option"), ("None", "Option"), ("Ok", "Result"), ("Err", "Result")];
 
@@ -91,6 +94,14 @@ impl Prelude {
         out
     }
 
+    /// `(a, b)` needs a struct of `std/tuple`.
+    pub fn need_tuple(&mut self, count: usize, span: Span) {
+        let name = tuple_name(count);
+        if let Some(known) = TUPLES.iter().find(|known| **known == name) {
+            self.used.entry(known).or_insert(span);
+        }
+    }
+
     /// Takes over what the text between the braces of `f"{...}"` uses.
     pub fn merge(&mut self, inner: Self, span: Span) {
         for name in inner.used.into_keys() {
@@ -104,7 +115,7 @@ impl Prelude {
         for (name, span) in missing {
             let target = NAMES.iter().find(|(known, _)| *known == name).map(|(_, target)| target.to_string());
             module.imports.push(ImportDecl {
-                target: target.unwrap_or_default(),
+                target: target.unwrap_or_else(|| "std/tuple".to_string()),
                 is_string_path: false,
                 alias: None,
                 symbols: vec![(name.to_string(), span)],
