@@ -5346,6 +5346,8 @@ mod let_else;
 mod lists;
 #[path = "integration/statics.rs"]
 mod statics;
+#[path = "integration/threads.rs"]
+mod threads;
 #[path = "integration/rows.rs"]
 mod rows;
 #[path = "integration/enum_rows.rs"]
