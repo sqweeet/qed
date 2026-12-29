@@ -195,6 +195,10 @@ impl<'a> Types<'a> {
         ty.is_data_enum_with(self.layouts)
     }
 
+    pub fn is_interface(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Enum(key, _) if self.layouts.get(key).is_some_and(|l| l.is_interface))
+    }
+
     /// The object behind a pointer, or an owning struct itself.
     pub fn pointee(&self, ty: &Type) -> Option<&'a StructLayout> {
         match ty {

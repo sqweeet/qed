@@ -187,6 +187,13 @@ fn resolve_named_type(
             }
         }
     }
+    let written = mod_alias.as_ref().map_or(sname.to_string(), |alias| format!("{alias}.{sname}"));
+    if module.ast.interfaces.iter().any(|interface| interface.name == written) {
+        let written = if written.starts_with("__m") { sname } else { &written };
+        let message = format!("the interface '{written}' can only be a bound, because one of its methods uses 'Self'");
+        return Err(CompileError::with_span("E0327", &module.display_name, &module.source, span, message)
+            .with_hint(format!("use it as `fn name<T: {written}>(value: T)`")));
+    }
     Err(CompileError::with_span(
         "E0307",
         &module.display_name,

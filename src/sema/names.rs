@@ -61,7 +61,7 @@ impl Names {
         }
     }
 
-    fn shown(&self, ty: &Type) -> String {
+    pub(super) fn shown(&self, ty: &Type) -> String {
         match ty {
             Type::Pointer(inner) => format!("*{}", self.shown(inner)),
             Type::Slice(inner) => format!("{}[]", self.shown(inner)),
