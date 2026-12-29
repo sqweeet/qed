@@ -85,7 +85,11 @@ impl World<'_> {
                     created[id] = true;
                     let first = data.values.iter().enumerate();
                     let below = first.filter(|(_, value)| !matches!(value, StaticValue::Word(0..)));
-                    negative.extend(below.filter_map(|(i, _)| self.field_index(id, i * 8)));
+                    // A number here that is not at the start of a field would
+                    // be hard to place, so it counts for the whole struct.
+                    let all = || self.structs[id].fields.iter().filter_map(|f| self.field_index(id, f.2)).collect();
+                    let place = |i: usize| self.field_index(id, i * 8).map_or_else(all, |field| vec![field]);
+                    negative.extend(below.flat_map(|(i, _)| place(i)));
                 }
                 _ => {}
             })));
