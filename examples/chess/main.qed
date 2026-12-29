@@ -1,0 +1,166 @@
+// A chess engine that talks UCI. `chess perft 5 [fen]` counts moves,
+// `chess bench [depth]` searches a few fixed positions.
+import std.io;
+import std.os;
+import std.time;
+import std.math { min_i };
+import tables { Tables, new_tables };
+import position { Position, START, NO_MOVE, parse_fen, move_name };
+import moves { new_list, generate, perft };
+import search { Search, Limits, MAX_DEPTH, new_search };
+
+struct Engine {
+    own tables: *Tables;
+    own search: *Search;
+    own position: *Position;
+}
+
+fn load(text: str) -> *Position {
+    return match parse_fen(text) {
+        Ok(p) => p,
+        Err(e) => {
+            println(f"info string bad position: {e}");
+            os.exit(1);
+            null
+        }
+    };
+}
+
+fn find_move(p: *Position, t: *Tables, name: str) -> int {
+    let list = new_list();
+    generate(p, t, list);
+    for i in 0..list.len {
+        if move_name(list.moves[i]) == name { return list.moves[i]; }
+    }
+    return NO_MOVE;
+}
+
+fn number_after(words: *Vec<str>, name: str, fallback: int) -> int {
+    let at = words.index_of(name);
+    if at < 0 || at + 1 >= words.len { return fallback; }
+    return match words[at + 1].parse_int() { Ok(n) => n, Err(e) => fallback };
+}
+
+impl Engine {
+    // position [startpos | fen <fen>] [moves <m1> <m2> ...]
+    fn set_position(self, words: *Vec<str>) {
+        let split = words.index_of("moves");
+        let end = if split < 0 { words.len } else { split };
+        let text = START;
+        if words.len > 1 && words[1] == "fen" { text = words[2..end].join(" "); }
+        match parse_fen(text) {
+            Ok(p) => { self.position = p; }
+            Err(e) => {
+                println(f"info string bad position: {e}");
+                return;
+            }
+        }
+        self.search.seen_len = 0;
+        self.search.remember(self.position.hash);
+        for i in end + 1..words.len {
+            let m = find_move(self.position, self.tables, words[i]);
+            if m == NO_MOVE {
+                println(f"info string illegal move: {words[i]}");
+                return;
+            }
+            let _ = self.position.play(m);
+            self.search.remember(self.position.hash);
+        }
+    }
+
+    fn go(self, words: *Vec<str>) {
+        if words.contains("perft") {
+            let begin = time.monotonic_ms();
+            self.divide(number_after(words, "perft", 1));
+            println(f"time {time.monotonic_ms() - begin} ms");
+            return;
+        }
+        let limits = Limits {
+            depth: min_i(number_after(words, "depth", MAX_DEPTH - 1), MAX_DEPTH - 1),
+            nodes: number_after(words, "nodes", 0),
+            time_ms: number_after(words, "movetime", 0),
+        };
+        let mine = if self.position.side == 0 { "wtime" } else { "btime" };
+        let bonus = if self.position.side == 0 { "winc" } else { "binc" };
+        let left = number_after(words, mine, 0);
+        if left > 0 { limits.time_ms = left / 30 + number_after(words, bonus, 0) / 2 + 1; }
+        let found = self.search.run(self.position, self.tables, limits);
+        println(f"bestmove {if_none(found.move_)}");
+    }
+
+    fn divide(self, depth: int) {
+        let p = self.position;
+        let list = new_list();
+        generate(p, self.tables, list);
+        let total = 0;
+        for i in 0..list.len {
+            let m = list.moves[i];
+            let undo = p.play(m);
+            let n = perft(p, self.tables, depth - 1);
+            p.undo(m, undo);
+            println(f"{move_name(m)}: {n}");
+            total += n;
+        }
+        println(f"Nodes searched: {total}");
+    }
+
+    fn listen(self) {
+        while let Some(line) = io.next_line() {
+            let words = line.words();
+            if words.len == 0 { continue; }
+            match words[0] {
+                "uci" => {
+                    println("id name QED Chess");
+                    println("id author the QED examples");
+                    println("uciok");
+                }
+                "isready" => println("readyok"),
+                "ucinewgame" => self.search.clear(),
+                "position" => self.set_position(words),
+                "go" => self.go(words),
+                "fen" => println(self.position.fen()),
+                "quit" => break,
+                _ => {}
+            }
+            io.flush();
+        }
+    }
+}
+
+fn if_none(m: int) -> str {
+    if m == NO_MOVE { return "0000"; }
+    return move_name(m);
+}
+
+fn bench(e: *Engine, depth: int) {
+    let nodes = 0;
+    let begin = time.monotonic_ms();
+    for text in [START, "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+                 "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+                 "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10"] {
+        let p = load(text);
+        e.search.clear();
+        e.search.quiet = true;
+        let found = e.search.run(p, e.tables, Limits { depth: depth, nodes: 0, time_ms: 0 });
+        println(f"{move_name(found.move_)} {found.score} {found.nodes}");
+        nodes += found.nodes;
+    }
+    let ms = time.monotonic_ms() - begin;
+    println(f"{nodes} nodes");
+    eprintln(f"{ms} ms, {nodes * 1000 / (ms + 1)} nodes per second");
+}
+
+fn main() -> int {
+    let e = new Engine { tables: new_tables(), search: new_search(), position: load(START) };
+    let args = os.args();
+    if args.len >= 2 && args[0] == "perft" {
+        let depth = number_after(args, "perft", 1);
+        if args.len > 2 { e.position = load(args[2..].join(" ")); }
+        println(perft(e.position, e.tables, depth));
+    } else if args.len >= 1 && args[0] == "bench" {
+        bench(e, number_after(args, "bench", 8));
+    } else {
+        e.listen();
+    }
+    return 0;
+}

@@ -2,7 +2,7 @@
 //!
 //! - `value`: what is known about one pointer: owner, borrows, validity
 //! - `state`: these facts for all slots at one program point, and their join
-//! - `types`: what a type owns; `drops`: shared destructors
+//! - `types`: what a type owns; `drops`: shared destructors; `deep`: those of types that contain each other
 //! - `part`: borrows that stay inside one part of an object
 //! - `summary`: what a call does to its arguments; `release`: memory it frees
 //! - `callgraph`: the order of the analysis, callees first
@@ -12,6 +12,7 @@
 mod analyzer;
 mod build;
 mod callgraph;
+mod deep;
 mod drops;
 mod freed;
 mod globals;
@@ -92,7 +93,7 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(
             let result = analyze_function(&ctx, test, &summaries, &mut Plan::default());
             tests.push(result.map_err(|(error, _)| error)?);
         }
-        let helpers = ctx.glue.into_inner().functions;
+        let helpers = ctx.glue.into_inner().finish();
         for (func, outcome) in program.functions.iter_mut().zip(done) {
             install(func, outcome.expect("every function is in one group"));
         }
