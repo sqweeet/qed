@@ -7,7 +7,9 @@
 The compiler may reject a statement with E0406 to E0410. The statement is then
 removed and the rest is tried again. Every accepted program runs twice under
 tests/ownership_guard.c, with and without overwriting freed memory. It must
-print the same text both times, leak nothing and free everything only once.
+print the same text both times and free everything only once. A program that
+reaches the end of `main` must leak nothing. The others have to stop at a check
+of QED or at a null pointer of their own: any other crash is a failure.
 """
 import argparse
 import collections
@@ -21,6 +23,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ((), ('--no-opt',), ('--safe', '--safe-seed', '5'))
+
+END = 'reached the end'
 
 PRELUDE = '''import std/vec { Vec, new_vec };
 import std/option { Option };
@@ -128,7 +132,7 @@ class Program:
         if not main and rng.random() < 0.8:
             body.append(Block(f'return {self.value(result, scope, 2)};'))
         body.append(Block(f'return {DEFAULT[result]};', fixed=True))
-        name = 'main' if main else self.name('f')
+        name = 'start' if main else self.name('f')
         text = ', '.join(f'{"own " * own}{n}: {t}' for own, n, t in params)
         self.known.append((name, [t for _, _, t in params], result)) if not main else None
         return Block(f'fn {name}({text}) -> {result} {{', [(body, '}')], fixed=True)
@@ -306,7 +310,8 @@ class Program:
         lines = []
         for function in self.functions:
             function.lines(lines, 0)
-        return PRELUDE + '\n'.join(text for text, _ in lines) + '\n', [item for _, item in lines]
+        main = f'fn main() {{ let code = start(); println("{END}", code); }}'
+        return PRELUDE + '\n'.join([*(text for text, _ in lines), main, '']), [item for _, item in lines]
 
     def remove(self, gone):
         for function in self.functions:
@@ -352,15 +357,19 @@ def check(qedc, guard, folder, seed, codes):
     except subprocess.TimeoutExpired:
         raise AssertionError(f'seed {seed}: does not stop\n{source}')
     counts = re.search(rb'guard leaked=(-?\d+) double=(\d+) foreign=(\d+)', wipe.stderr)
-    stopped = keep.returncode != 0
+    fault = re.search(rb'guard fault=(\d+)', wipe.stderr)
+    ended = END.encode() in wipe.stdout
     same = (keep.stdout, keep.returncode) == (wipe.stdout, wipe.returncode)
     bad_frees = counts and counts.group(2, 3) != (b'0', b'0')
-    leaked = counts and not stopped and counts.group(1) != b'0'
-    if not same or bad_frees or leaked or (not counts and not stopped):
+    leaked = counts and ended and counts.group(1) != b'0'
+    # Without counts and without a fault nobody knows how the program ended.
+    crashed = int(fault.group(1)) >= 4096 if fault else not counts
+    silent = not fault and not ended and b'CONTRACT VIOLATION' not in wipe.stdout + wipe.stderr
+    if not same or bad_frees or leaked or crashed or silent:
         raise AssertionError(f'seed {seed}: same output {same}, {wipe.stderr[-200:]!r}, status {wipe.returncode}\n{source}')
     entry.unlink()
     binary.unlink()
-    return 'stopped by a check' if stopped else 'clean'
+    return 'null pointer' if fault else 'clean' if ended else 'stopped by a check'
 
 
 def main():
