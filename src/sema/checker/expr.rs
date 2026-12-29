@@ -561,6 +561,15 @@ impl<'a> FnChecker<'a> {
         }
     }
 
+    /// Whether a plain copy of the value would be freed a second time.
+    fn has_one_owner(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Pointer(_) | Type::Slice(_) => true,
+            Type::Enum(key, _) => self.struct_layouts.get(key).is_some_and(|l| l.is_data_enum && !l.is_copyable),
+            _ => false,
+        }
+    }
+
     fn check_map_intrinsic(
         &mut self,
         name: &str,
@@ -628,11 +637,49 @@ impl<'a> FnChecker<'a> {
                     return Err(self.err("E0318", span, "__qed_clone expects 1 argument"));
                 }
                 let a = self.check_expr(&args[0])?;
-                if a.ty == Type::Str {
-                    self.local_helper_call("clone_str_val", vec![a], Type::Str, span)
-                } else {
-                    Ok(a)
+                match &a.ty {
+                    Type::Str => self.local_helper_call("clone_str_val", vec![a], Type::Str, span),
+                    // A method returns the element itself, and the memory pass
+                    // checks that this borrow ends before its container
+                    // changes. A function that fills a second container with
+                    // elements would give each of them two owners.
+                    ty if self.has_one_owner(ty) && self.lookup_var("self").is_none() => Err(self
+                        .err("E0406", span, format!("'{ty}' has one owner and cannot be copied out of a container"))
+                        .with_hint("borrow the elements one by one instead")),
+                    _ => Ok(a),
                 }
+            }
+            // Byte arithmetic on raw pointers for the libc calls inside std.
+            // Every backend keeps pointers as 64-bit integers, so casts are enough.
+            "__qed_offset" | "__qed_address" => {
+                let want = if name == "__qed_offset" { 2 } else { 1 };
+                if args.len() != want {
+                    return Err(self.err("E0318", span, format!("{name} expects {want} argument(s)")));
+                }
+                let p = self.check_expr(&args[0])?;
+                if !matches!(p.ty, Type::Ptr | Type::Str | Type::Pointer(_)) {
+                    return Err(self.err("E0301", span, format!("{name} expects a pointer")));
+                }
+                let cast = |e: TExpr, to: Type| TExpr {
+                    ty: to.clone(),
+                    kind: TExprKind::Cast { from_ty: e.ty.clone(), to_ty: to, expr: Box::new(e) },
+                    span,
+                };
+                let address = cast(p, Type::Int);
+                if want == 1 {
+                    return Ok(address);
+                }
+                let n = self.check_expr(&args[1])?;
+                if n.ty != Type::Int {
+                    return Err(self.err("E0301", span, "__qed_offset expects an int byte count"));
+                }
+                let sum = TExprKind::Binary {
+                    op: BinOp::Add,
+                    lhs: Box::new(address),
+                    rhs: Box::new(n),
+                    check_div_zero: false,
+                };
+                Ok(cast(TExpr { kind: sum, ty: Type::Int, span }, Type::Ptr))
             }
             _ => unreachable!(),
         }
@@ -1190,7 +1237,7 @@ impl<'a> FnChecker<'a> {
             }
         }
         if module.is_none()
-            && matches!(name, "__qed_hash" | "__qed_eq" | "__qed_clone")
+            && matches!(name, "__qed_hash" | "__qed_eq" | "__qed_clone" | "__qed_offset" | "__qed_address")
         {
             return self.check_map_intrinsic(name, args, span);
         }

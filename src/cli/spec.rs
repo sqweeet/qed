@@ -32,8 +32,9 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 ## 3. Syntax (C-like, semicolons required)
 ### Imports, Packages & Standard Library
 ```
-import std/fs;                          // fs.read_file(p)->str ("" on err), fs.try_read_file(p)->Result<str,IoError>, fs.write_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite
-// fs.is_file(p), is_dir(p), mkdir(p), remove_file(p), remove_dir(p) (empty only), copy_file(src,dst) (no overwrite) -> bool
+import std/fs;                          // fs.read_file(p)->str (owned, "" on err), fs.try_read_file(p)->Result<str,IoError>, fs.write_file(p,s)->bool, fs.append_file(p,s)->bool, fs.exists(p)->bool, fopen/fclose/fread/fwrite; pipes and /dev/stdin work
+// fs.try_write_file(p,s), fs.try_append_file(p,s) -> Result<int,WriteError> (bytes); IoError = NotFound | ReadError; WriteError = NotFound | Denied | NoSpace | Failed
+// fs.is_file(p), is_dir(p), mkdir(p), rename(from,to) (replaces a file), remove_file(p), remove_dir(p) (empty only), copy_file(src,dst) (no overwrite) -> bool
 // fs.list_dir(p) -> Result<*Vec<str>,IoError> (names without . and .., filesystem order)
 import path;                            // join(base,child), basename(p), dirname(p), ext(p) (includes dot), is_absolute(p)
 import time;                            // unix(), unix_ms(), monotonic_ms(), sleep_ms(ms)->bool (0..86400000 inclusive), iso_utc(seconds)->str
@@ -46,21 +47,41 @@ import bytes;                           // binary u8[] buffers (also import std.
 // bytes.read_file(path)->Result<u8[],BytesError>, write_file(path,data)->bool (binary, overwrite)
 // BytesError = Nul | InvalidUtf8 | InvalidHex | OpenFailed | ReadFailed
 import net; import url; import json;    // short std modules -> std/net.qed, std/url.qed, std/json.qed
-import std.str as s;                    // s.len(s)->int, s.equals(a,b)->bool, s.byte_at(s,i)->u8, s.concat/slice/trim (owned), s.starts_with, s.contains, s.to_int, s.to_float, s.parse_int(str)->Result<int,ParseError>
+import std.str as s;                    // all returned text is owned; offsets are bytes, case and spaces are ASCII
+// s.len, is_empty, equals, compare(a,b)->-1/0/1, byte_at(s,i)->u8, starts_with, ends_with, contains, count(s,sub), find(s,sub)->int (-1 if absent), find_from(s,sub,at), rfind
+// s.slice(s,start,end) (clamps), concat, repeat(s,n), replace(s,old,new), trim, trim_start, trim_end, upper, lower
+// s.split(s,sep)->*Vec<str> (keeps empty pieces), lines(s) (drops \n and \r\n), words(s), join(*Vec<str>,sep), join_slice(str[],sep)
+// s.to_int, s.to_float (lenient), s.parse_int(s)->Result<int,ParseError>, s.parse_float(s)->Result<float,ParseError>
+import std.strbuf { StrBuf, new_strbuf }; // linear text building: strbuf_with_capacity(n), b.append(str), append_byte(u8), append_int, append_float (shortest), append_bytes(u8[]), append_slice(s,start,end) (clamps), slice(start,end), find(sub,from) (both go straight to the offset; str.slice and str.find_from read the text before it, so cut large texts from a StrBuf), len, clear(), truncate(n), to_str() copy, b.finish()->str (takes b, no copy)
+import std.sort as sort;                // sort<T>(T[]) for int/float/u8 (radix; NaN last), sort_by<T>(items, fn(a:T,b:T)->int) stable, reverse<T>, is_sorted<T>, min<T>/max<T> [require len>0]
+// sort.lower_bound<T>(sorted,x)->int, binary_search<T>(sorted,x)->int (-1 if absent); for a Vec: sort_vec<T>, sort_vec_by<T>, sort_strings(*Vec<str>), lower_bound_vec<T>, binary_search_vec<T>, min_vec<T>, max_vec<T>. Struct elements need *T: value structs do not fit function values
+import std.fmt as fmt;                  // number(float)->str (shortest text that reads back), fixed(x,decimals), hex(n), binary(n), thousands(n), zero_pad(n,width), pad_left(s,width,fill_byte), pad_right (width in characters)
 import std/option { Option };           // enum Option<T> { None, Some(T) }
 import std/result { Result };           // enum Result<T,E> { Ok(T), Err(E) }
-import std/map { Map, new_map };        // generic open-addressing Map<K,V>: new_map<K,V>(), len, insert(own k, own v)->bool, get(k)->Option<V>, contains(k), remove(k)->bool, clear()
-import std/set { Set, new_set };        // generic Set<T> (Map<T,bool>): new_set<T>(), len, insert(own k)->bool, contains(k), remove(k)->bool, clear()
+import std/map { Map, new_map };        // hash map in insertion order, keys int/u8/bool/str/plain enum: new_map<K,V>(), map_with_capacity<K,V>(n), len, insert(own k, own v)->bool (true if new), get(k)->Option<V>, get_or(k, fallback), at(k) (borrowed, k must exist), contains(k), remove(k)->bool, is_empty(), clear()
+// for (let i = m.first(); i >= 0; i = m.next(i)) { m.key_at(i); m.value_at(i); m.set_at(i, own v); }  m.find(k)->int position or -1, m.entry(k, own v)->int position, added if missing, m.remove_at(i)
+// map.add<K>(m, k, delta) counts into Map<K,int>; map.keys<K,V>(m), map.values<K,V>(m) -> *Vec of copies. get and get_or copy numbers, plain structs and str; *T, T[] and enums holding them or str are borrowed until the map changes, and map.values is E0406 for them
+import std/set { Set, new_set };        // hash set in insertion order: new_set<T>(), set_with_capacity<T>(n), len, insert(own k)->bool, contains(k), remove(k)->bool, is_empty(), clear(), first()/next(i)/item_at(i)/remove_at(i) as in Map, set.items<T>(s)->*Vec<T>
 import std/math { clamp_i, PI };        // selective direct imports (functions, consts, structs, enums, generics)
-import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), v.push(own x), v.get(i) [requires 0<=i<len], v.set(i, own x) [requires 0<=i<len], v.pop() [requires len>0], v.clear()
+// std/math: libm sqrt cbrt hypot pow exp log log2 log10 sin cos tan asin acos atan atan2 sinh cosh tanh floor ceil trunc round fmod fabs; min_f max_f clamp_f sign_f lerp is_nan is_inf is_finite radians degrees;
+// ints: abs_i min_i max_i clamp_i sign_i floor_div floor_mod sqrt_i gcd lcm pow_i(base, exp) (stops on overflow); PI TAU E SQRT2 MAX_INT MIN_INT MAX_FLOAT
+import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), with_capacity<T>(n), from_slice<T>(T[]) (copies strings), extend_slice<T>(v,T[])
+// v.push(own x), v.get(i)/set(i, own x)/remove(i)/swap_remove(i)/swap(i,j) [require 0<=i<len], v.insert(i, own x) [requires 0<=i<=len], v.pop()/first()/last() [require len>0]
+// v.extend(own *Vec<T>), v.reverse(), v.reserve(extra), v.truncate(n), v.is_empty(), v.clear(); vec.index_of<T>(v,x)->int (-1 if absent), vec.contains<T>(v,x)->bool
 import url;                             // encode(s)->str (%HH UTF-8 component), decode(s)->Result<str,DecodeError>, param(base,name,value)->str
 import net;                             // synchronous HTTP(S) via libcurl: Response{status,body,error,headers}, ok(), header(name), get(url), post_json(url,body), request(method,url,headers,body,timeout_ms); auto -lcurl; TLS verify on, QED_NET_CA_FILE optional CA
 // net.get_bytes(url), post_bytes(url,data,content_type), request_bytes(method,url,headers,data,timeout_ms)
 // and upload_file(url,field,path) (multipart) return *ByteResponse with body:u8[] (4 MiB), ok(), header(name)
 // net.download(url,path)->*Response streams to disk, replaces on 2xx only, empty body. File transfers time out after 60 s.
-import json;                            // parse(text)->*Document (owned copy, strict RFC 8259, 4 MiB, depth 64), doc.ok()/error, has/is_null/length/text/integer/number/boolean with JSON Pointer paths; json.quote(str)->str
-import std/io;                          // io.read_line, io.write_byte
-import std/os;                          // os.exit, os.getenv_or, os.unix_time
+import json;                            // json.parse(text)->*Document (own copy, strict RFC 8259, depth 64, exact numbers), doc.ok()/error, has/is_null/length/text/integer/number/boolean with
+// JSON Pointer paths: doc.text("/users/0/name", fallback). Fast walk by nodes (int, -1 = missing, accepted by every getter): doc.root, doc.find(path), member(node,name), item(node,i), first(node), next(node), count(node),
+// key(node), key_is(node,name), text_at/integer_at/number_at/boolean_at(node, fallback), text_is(node,s), is_object/is_array/is_text/is_number/is_boolean/is_null_at(node). for (let m = doc.first(n); m >= 0; m = doc.next(m)) {}
+// json.quote(str)->str. let w = json.new_writer(): w.begin_object/end_object/begin_array/end_array(), key(s), text(s), integer(n), number(x), boolean(b), null_value(), raw(json), to_str(); commas are placed for you
+import std/io;                          // next_line()->Option<str> (None at end of input, any length), read_all()->str, read_all_bytes()->u8[], read_line(max)->str, write(s), write_byte(b), flush()->bool, eprint(s)/eprintln(s) to stderr
+// io.open(p)->Result<*Reader,IoError>: r.next_line(), r.close(). Fast output: io.stdout()->*Writer, io.create(p)/io.append(p)->Result<*Writer,WriteError>:
+// w.write(s), write_line, write_byte, write_int, write_float, write_bytes, flush()->bool, close()->bool (call one at the end). Take w out with `let r = io.create(p); match move r { ... }`
+import std/os;                          // os.args()->*Vec<str> (without program name), os.env(name)->Option<str>, getenv_or(name, fallback), set_env/unset_env, cwd()/set_cwd(p), exit(code), unix_time()
+// os.run(["git","status"])->Result<*Output,RunError>: o.status, o.out, o.err, o.ok(). No shell. os.run_vec(*Vec<str>, stdin_text). RunError = NotFound | Denied | Failed
 import mydep;                           // package from qed.toml [dependencies] (resolves src/lib.qed)
 import mydep/submod { helper };         // submodule from dependency package
 import utils/log;                       // resolves relative to current file OR <project_root>/src/

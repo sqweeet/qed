@@ -1,25 +1,21 @@
 // QED Standard Library: URL component encoding, decoding and query parameters.
+// Every function returns an owned string. null counts as "".
 
 import std.result { Result };
+import std.str { slice };
 import std.utf8;
+
+extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
 
 enum DecodeError { Invalid, Nul, InvalidUtf8 }
 
-fn slen(s: str) -> int {
+fn length_of(s: str) -> int
+    ensures result >= 0 && result < 9223372036854775807
+{
     if s == null {
         return 0;
     }
-    let n = s.len;
-    if n < 0 {
-        return 0;
-    }
-    return n;
-}
-
-fn empty_string() -> str {
-    let buf = new u8[1];
-    buf[0] = 0 as u8;
-    return buf as str;
+    return strlen(s);
 }
 
 fn is_unreserved(b: int) -> bool {
@@ -55,165 +51,93 @@ fn hex_val(c: int) -> int {
     return -1;
 }
 
+// Everything but A-Z a-z 0-9 - . _ ~ becomes %XX.
 fn encode(s: str) -> str {
-    let n = slen(s);
-    if n > 3074457345618258602 {
-        return empty_string();
-    }
-    let cap = n * 3 + 1;
-    let buf = new u8[cap];
-    let src = s as *u8;
-    let pos = 0;
-    let i = 0;
-    while i < n {
-        let b = src[i] as int;
-        if is_unreserved(b) {
-            buf[pos] = b as u8;
-            pos += 1;
+    let n = length_of(s);
+    let p = s as *u8;
+    let size = 0;
+    for i in 0..n {
+        if is_unreserved(p[i] as int) {
+            size += 1;
         } else {
-            buf[pos] = '%' as u8;
-            buf[pos + 1] = hex_char(b / 16);
-            buf[pos + 2] = hex_char(b % 16);
-            pos += 3;
+            size += 3;
         }
-        i += 1;
     }
-    buf[pos] = 0 as u8;
+    assert(size >= 0 && size < 9223372036854775807);
+    let buf = new u8[size + 1];
+    let at = 0;
+    for i in 0..n {
+        let b = p[i] as int;
+        if is_unreserved(b) {
+            buf[at] = b as u8;
+            at += 1;
+        } else {
+            buf[at] = '%' as u8;
+            buf[at + 1] = hex_char(b >> 4);
+            buf[at + 2] = hex_char(b & 15);
+            at += 3;
+        }
+    }
     return buf as str;
 }
 
+// Resolves %XX. '+' stays as it is.
 fn decode(s: str) -> Result<str, DecodeError> {
-    let n = slen(s);
-    if n < 0 || n >= 9223372036854775807 {
-        return Result.Err(DecodeError.Invalid);
-    }
+    let n = length_of(s);
+    let p = s as *u8;
     let buf = new u8[n + 1];
-    let src = s as *u8;
-    let i = 0;
-    let o = 0;
-    while i < n
-        invariant i >= 0 && i <= n
-        invariant o >= 0 && o <= n
-    {
-        let c = src[i] as int;
+    let at = 0;
+    let out = 0;
+    while at < n {
+        let c = p[at] as int;
+        at += 1;
         if c == '%' {
-            if n - i < 3 {
+            let hi = hex_val(p[at] as int);
+            // The zero byte at the end is no digit, so this stays in the text.
+            if hi < 0 || hex_val(p[at + 1] as int) < 0 {
                 return Result.Err(DecodeError.Invalid);
             }
-            let hi = hex_val(src[i + 1] as int);
-            let lo = hex_val(src[i + 2] as int);
-            if hi < 0 || lo < 0 {
-                return Result.Err(DecodeError.Invalid);
-            }
-            let v = hi * 16 + lo;
-            if v == 0 {
+            c = hi * 16 + hex_val(p[at + 1] as int);
+            if c == 0 {
                 return Result.Err(DecodeError.Nul);
             }
-            buf[o] = v as u8;
-            o += 1;
-            i += 3;
-        } else {
-            buf[o] = c as u8;
-            o += 1;
-            i += 1;
+            at += 2;
         }
+        buf[out] = c as u8;
+        out += 1;
     }
-    buf[o] = 0 as u8;
-    if !utf8.is_valid(buf, o) {
+    assert(out >= 0);
+    if !utf8.is_valid(buf, out) {
         return Result.Err(DecodeError.InvalidUtf8);
     }
     return Result.Ok(buf as str);
 }
 
-fn add_ok(a: int, b: int) -> bool {
-    return a >= 0 && b >= 0 && a <= 9223372036854775807 - b;
-}
-
-fn copy_bytes(dst: *u8, dpos: int, src: str, spos: int, count: int) {
-    let sp = src as *u8;
-    let i = 0;
-    while i < count {
-        dst[dpos + i] = sp[spos + i];
-        i += 1;
-    }
-}
-
-fn write_bytes(dst: *u8, dpos: int, src: str, count: int) {
-    copy_bytes(dst, dpos, src, 0, count);
-}
-
+// Adds name=value to the query of a URL, before its #fragment.
 fn param(base: str, name: str, value: str) -> str {
-    let bn = slen(base);
-    let base_bytes = base as *u8;
-    let hash_pos = -1;
-    let i = 0;
-    while i < bn {
-        if base_bytes[i] as int == '#' {
-            hash_pos = i;
-            break;
+    let n = length_of(base);
+    let p = base as *u8;
+    let end = 0;
+    let has_query = false;
+    while end < n && p[end] as int != '#' {
+        if p[end] as int == '?' {
+            has_query = true;
         }
-        i += 1;
+        end += 1;
     }
-    let prefix_len = bn;
-    if hash_pos >= 0 {
-        prefix_len = hash_pos;
-    }
-    let suffix_len = bn - prefix_len;
-
-    let separator = '?';
-    let sep_len = 1;
-    if hash_pos != 0 && prefix_len > 0 {
-        let scan = 0;
-        let last = prefix_len - 1;
-        while scan < prefix_len {
-            if base_bytes[scan] as int == '?' {
-                if base_bytes[last] as int == '?' || base_bytes[last] as int == '&' {
-                    sep_len = 0;
-                } else {
-                    separator = '&';
-                }
-                scan = prefix_len;
-            } else {
-                scan += 1;
-            }
+    let joint = "?";
+    if has_query {
+        joint = "&";
+        if p[end - 1] as int == '?' || p[end - 1] as int == '&' {
+            joint = "";
         }
     }
-
-    let en = encode(name);
-    let ev = encode(value);
-    let en_len = slen(en);
-    let ev_len = slen(ev);
-    let total = prefix_len;
-    if !add_ok(total, sep_len) { return empty_string(); }
-    total += sep_len;
-    if !add_ok(total, en_len) { return empty_string(); }
-    total += en_len;
-    if !add_ok(total, 1) { return empty_string(); }
-    total += 1;
-    if !add_ok(total, ev_len) { return empty_string(); }
-    total += ev_len;
-    if !add_ok(total, suffix_len) { return empty_string(); }
-    total += suffix_len;
-    if !add_ok(total, 1) { return empty_string(); }
-    total += 1;
-
-    let buf = new u8[total];
-    write_bytes(buf, 0, base, prefix_len);
-    let pos = prefix_len;
-    if sep_len == 1 {
-        buf[pos] = separator as u8;
-        pos += 1;
+    let key = encode(name);
+    let text = encode(value);
+    if n == 0 {
+        return f"?{key}={text}";
     }
-    write_bytes(buf, pos, en, en_len);
-    pos += en_len;
-    buf[pos] = '=' as u8;
-    pos += 1;
-    write_bytes(buf, pos, ev, ev_len);
-    pos += ev_len;
-    if suffix_len > 0 {
-        copy_bytes(buf, pos, base, prefix_len, suffix_len);
-    }
-    pos += suffix_len;
-    buf[pos] = 0 as u8;
-    return buf as str;
+    let before = slice(base, 0, end);
+    let after = slice(base, end, n);
+    return f"{before}{joint}{key}={text}{after}";
 }

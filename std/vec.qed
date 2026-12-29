@@ -8,10 +8,53 @@ struct Vec<T> {
     cap: int;
 }
 
+const MIN_CAP: int = 8;
+const MAX_CAP: int = 1152921504606846975;
+
+extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
+extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
+
 fn new_vec<T>() -> *Vec<T> {
-    let cap = 8;
-    let buf = new T[cap];
-    return new Vec<T> { data: buf, len: 0, cap: cap };
+    let buf = new T[MIN_CAP];
+    return new Vec<T> { data: buf, len: 0, cap: MIN_CAP };
+}
+
+// An empty vector with room for `cap` elements.
+fn with_capacity<T>(cap: int) -> *Vec<T> {
+    let room = grown_cap(0, 0, cap);
+    let buf = new T[room];
+    return new Vec<T> { data: buf, len: 0, cap: room };
+}
+
+// Copies a slice. Strings are copied too, so the slice keeps its own.
+fn from_slice<T>(items: T[]) -> *Vec<T> {
+    let v = with_capacity<T>(items.len);
+    extend_slice<T>(v, items);
+    return v;
+}
+
+fn extend_slice<T>(v: *Vec<T>, items: T[]) {
+    v.reserve(items.len);
+    for x in items {
+        v.push(__qed_clone(x));
+    }
+}
+
+// Offset of the first element equal to x, or -1. Strings compare by content.
+fn index_of<T>(v: *Vec<T>, x: T) -> int
+    ensures result >= -1
+{
+    let data = v.data;
+    for i in 0..v.len {
+        if data[i] == x {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn contains<T>(v: *Vec<T>, x: T) -> bool {
+    return index_of<T>(v, x) >= 0;
 }
 
 // Internal ownership helpers (monomorphized for the concrete element type T).
@@ -22,33 +65,80 @@ fn take_elem<T>(own x: T) -> T {
 fn release_elem<T>(own x: T) {
 }
 
+fn clone_str_val(s: str) -> str {
+    let n = strlen(s);
+    let buf = new u8[n + 1];
+    memcpy(buf as ptr, s as ptr, n);
+    return buf as str;
+}
+
+// Capacity for `extra` more elements. Doubling keeps push O(1) on average.
+fn grown_cap(cap: int, len: int, extra: int) -> int
+    ensures result >= MIN_CAP
+{
+    assert(len >= 0 && len <= MAX_CAP && extra <= MAX_CAP - len && cap <= MAX_CAP,
+        "Vec capacity overflow");
+    let room = MIN_CAP;
+    if cap > MIN_CAP / 2 {
+        room = cap * 2;
+    }
+    if room < len + extra {
+        return len + extra;
+    }
+    return room;
+}
+
 impl<T> Vec<T> {
     fn push(self, own val: T) {
+        if self.len >= self.cap {
+            assert(self.len < MAX_CAP, "Vec capacity overflow");
+            self.grow(1);
+        }
+        self.data[self.len] = val;
+        self.len += 1;
+    }
+
+    // Makes room for `extra` more elements, so pushing them does not move data.
+    fn reserve(self, extra: int) {
+        if extra > self.cap - self.len {
+            self.grow(extra);
+        }
+    }
+
+    // Moves the elements into a larger buffer. Kept apart from push: it is rare
+    // and would only make the code of every pushing loop longer.
+    fn grow(self, extra: int) {
         let len = self.len;
-        let cap = self.cap;
-        if len < 0 || len > 4611686018427387903 || cap <= 0 {
-            assert(false, "invalid Vec header");
+        let room = grown_cap(self.cap, len, extra);
+        let buf = new T[room];
+        let old = self.data;
+        for i in 0..len {
+            buf[i] = old[i];
         }
-        if len >= cap {
-            if cap > 4611686018427387903 {
-                assert(false, "Vec capacity overflow");
-            }
-            let new_cap = cap * 2;
-            let new_buf = new T[new_cap];
-            for i in 0..len {
-                new_buf[i] = self.data[i];
-            }
-            self.data = new_buf;
-            self.cap = new_cap;
-        }
-        self.data[len] = val;
-        self.len = len + 1;
+        self.data = buf;
+        self.cap = room;
+    }
+
+    fn is_empty(self) -> bool {
+        return self.len == 0;
     }
 
     fn get(self, idx: int) -> T
         requires idx >= 0 && idx < self.len
     {
         return self.data[idx];
+    }
+
+    fn first(self) -> T
+        requires self.len > 0
+    {
+        return self.data[0];
+    }
+
+    fn last(self) -> T
+        requires self.len > 0
+    {
+        return self.data[self.len - 1];
     }
 
     fn set(self, idx: int, own val: T)
@@ -63,6 +153,92 @@ impl<T> Vec<T> {
     {
         self.len -= 1;
         return take_elem<T>(self.data[self.len]);
+    }
+
+    // Puts val before the element at idx and shifts the rest. idx == len appends.
+    fn insert(self, idx: int, own val: T)
+        requires idx >= 0 && idx <= self.len
+    {
+        self.reserve(1);
+        let len = self.len;
+        let data = self.data;
+        let i = len;
+        while i > idx {
+            data[i] = data[i - 1];
+            i -= 1;
+        }
+        self.data[idx] = val;
+        self.len = len + 1;
+    }
+
+    // Takes the element at idx out and closes the gap, keeping the order.
+    fn remove(self, idx: int) -> T
+        requires idx >= 0 && idx < self.len
+    {
+        let out = take_elem<T>(self.data[idx]);
+        let data = self.data;
+        let last = self.len - 1;
+        for i in idx..last {
+            data[i] = data[i + 1];
+        }
+        self.len = last;
+        return out;
+    }
+
+    // Takes the element at idx out in O(1) by moving the last one into its place.
+    fn swap_remove(self, idx: int) -> T
+        requires idx >= 0 && idx < self.len
+    {
+        let out = take_elem<T>(self.data[idx]);
+        let last = self.len - 1;
+        self.data[idx] = self.data[last];
+        self.len = last;
+        return out;
+    }
+
+    fn swap(self, i: int, j: int)
+        requires i >= 0 && i < self.len && j >= 0 && j < self.len
+    {
+        let held = take_elem<T>(self.data[i]);
+        self.data[i] = self.data[j];
+        self.data[j] = held;
+    }
+
+    fn reverse(self) {
+        let lo = 0;
+        let hi = self.len - 1;
+        while lo < hi {
+            let held = take_elem<T>(self.data[lo]);
+            self.data[lo] = self.data[hi];
+            self.data[hi] = held;
+            lo += 1;
+            hi -= 1;
+        }
+    }
+
+    // Moves every element of `other` to the end of this vector.
+    fn extend(self, own other: *Vec<T>) {
+        let count = other.len;
+        self.reserve(count);
+        let from = other.data;
+        let to = self.data;
+        let len = self.len;
+        for i in 0..count {
+            to[len + i] = from[i];
+        }
+        other.len = 0;
+        self.len = len + count;
+    }
+
+    // Drops the elements from `len` on. A longer or negative len changes nothing.
+    fn truncate(self, len: int) {
+        if len < 0 {
+            return;
+        }
+        while self.len > len {
+            self.len -= 1;
+            release_elem<T>(self.data[self.len]);
+        }
     }
 
     fn clear(self) {

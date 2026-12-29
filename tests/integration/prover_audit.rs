@@ -692,13 +692,10 @@ fn main() {
 
 #[test]
 fn strict_programs_can_import_the_standard_library() {
-    // These two allocate lengths that nothing in their source limits yet.
-    const UNPROVEN: [&str; 2] = ["json", "url"];
     let mut modules: Vec<String> = fs::read_dir("std")
         .unwrap()
         .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
         .filter_map(|name| name.strip_suffix(".qed").map(str::to_string))
-        .filter(|name| !UNPROVEN.contains(&name.as_str()))
         .collect();
     modules.sort_unstable();
     assert!(modules.len() >= 17, "{modules:?}");

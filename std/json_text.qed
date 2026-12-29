@@ -1,0 +1,433 @@
+// QED Standard Library: the text side of std/json. Finds where strings and
+// numbers end, decodes and compares them in place, and writes quoted text.
+// All positions index a text that ends with a zero byte. No JSON token may
+// contain one, so scans need no length.
+
+import std.fmt { parse_decimal };
+
+extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
+extern fn memchr(p: ptr, byte: i32, n: int) -> ptr;
+extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
+
+// --- Scanning ---
+
+fn skip_space(p: *u8, from: int) -> int {
+    let at = from;
+    let c = p[at] as int;
+    while c == ' ' || c == '\n' || c == '\r' || c == '\t' {
+        at += 1;
+        c = p[at] as int;
+    }
+    return at;
+}
+
+// Position after the closing quote of the string at p[from], or -1.
+fn string_end(p: *u8, from: int) -> int {
+    let at = from + 1;
+    while true {
+        let c = p[at] as int;
+        if c == '"' {
+            return at + 1;
+        }
+        if c < 0x20 {
+            return -1;
+        }
+        if c == '\\' {
+            at = escape_end(p, at);
+            if at < 0 {
+                return -1;
+            }
+        } else {
+            at += 1;
+        }
+    }
+    return -1;
+}
+
+// Position after the escape at p[at], or -1. A pair of surrogates counts as
+// one escape, and \u0000 is refused because str cannot hold it.
+fn escape_end(p: *u8, at: int) -> int {
+    let e = p[at + 1] as int;
+    if e != 'u' {
+        if simple_escape(e) < 0 {
+            return -1;
+        }
+        return at + 2;
+    }
+    let code = hex4(p, at + 2);
+    if code <= 0 || (code >= 0xDC00 && code <= 0xDFFF) {
+        return -1;
+    }
+    if code < 0xD800 || code > 0xDBFF {
+        return at + 6;
+    }
+    if p[at + 6] as int != '\\' || p[at + 7] as int != 'u' {
+        return -1;
+    }
+    let low = hex4(p, at + 8);
+    if low < 0xDC00 || low > 0xDFFF {
+        return -1;
+    }
+    return at + 12;
+}
+
+// The byte that \e stands for, or -1.
+fn simple_escape(e: int) -> int {
+    if e == 'n' { return '\n'; }
+    if e == '"' || e == '\\' || e == '/' { return e; }
+    if e == 't' { return '\t'; }
+    if e == 'r' { return '\r'; }
+    if e == 'b' { return 8; }
+    if e == 'f' { return 12; }
+    return -1;
+}
+
+fn hex_digit(c: int) -> int {
+    if c >= '0' && c <= '9' {
+        return c - '0';
+    }
+    if c >= 'a' && c <= 'f' {
+        return c - 'a' + 10;
+    }
+    if c >= 'A' && c <= 'F' {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+// Four hexadecimal digits, or -1. Stops at the first other byte.
+fn hex4(p: *u8, at: int) -> int {
+    let value = 0;
+    for i in 0..4 {
+        let d = hex_digit(p[at + i] as int);
+        if d < 0 {
+            return -1;
+        }
+        value = value * 16 + d;
+    }
+    return value;
+}
+
+fn is_digit(c: int) -> bool {
+    return c >= '0' && c <= '9';
+}
+
+fn digits_end(p: *u8, from: int) -> int {
+    let at = from;
+    while is_digit(p[at] as int) {
+        at += 1;
+    }
+    return at;
+}
+
+// Position after the number at p[from], or -1. JSON allows no leading zeros
+// and wants a digit on both sides of a dot.
+fn number_end(p: *u8, from: int) -> int {
+    let at = from;
+    if p[at] as int == '-' {
+        at += 1;
+    }
+    let whole = digits_end(p, at);
+    if whole == at || (p[at] as int == '0' && whole > at + 1) {
+        return -1;
+    }
+    at = whole;
+    if p[at] as int == '.' {
+        let end = digits_end(p, at + 1);
+        if end == at + 1 {
+            return -1;
+        }
+        at = end;
+    }
+    if p[at] as int == 'e' || p[at] as int == 'E' {
+        at += 1;
+        if p[at] as int == '+' || p[at] as int == '-' {
+            at += 1;
+        }
+        let end = digits_end(p, at);
+        if end == at {
+            return -1;
+        }
+        at = end;
+    }
+    return at;
+}
+
+// Position after `word` when p[from..] starts with it, or -1.
+fn word_end(p: *u8, from: int, word: str) -> int {
+    let w = word as *u8;
+    let i = 0;
+    while w[i] != (0 as u8) {
+        if p[from + i] != w[i] {
+            return -1;
+        }
+        i += 1;
+    }
+    return from + i;
+}
+
+// --- Values of scanned tokens ---
+
+fn put_utf8(buf: *u8, at: int, code: int) -> int {
+    if code < 0x80 {
+        buf[at] = code as u8;
+        return at + 1;
+    }
+    if code < 0x800 {
+        buf[at] = (0xC0 | (code >> 6)) as u8;
+        buf[at + 1] = (0x80 | (code & 0x3F)) as u8;
+        return at + 2;
+    }
+    if code < 0x10000 {
+        buf[at] = (0xE0 | (code >> 12)) as u8;
+        buf[at + 1] = (0x80 | ((code >> 6) & 0x3F)) as u8;
+        buf[at + 2] = (0x80 | (code & 0x3F)) as u8;
+        return at + 3;
+    }
+    buf[at] = (0xF0 | (code >> 18)) as u8;
+    buf[at + 1] = (0x80 | ((code >> 12) & 0x3F)) as u8;
+    buf[at + 2] = (0x80 | ((code >> 6) & 0x3F)) as u8;
+    buf[at + 3] = (0x80 | (code & 0x3F)) as u8;
+    return at + 4;
+}
+
+// The text between two quotes, p[from..end), with its escapes resolved.
+fn decoded(p: *u8, from: int, end: int) -> str
+    requires from >= 0 && from <= end && end < 9223372036854775807
+{
+    let n = end - from;
+    let buf = new u8[n + 1];
+    if memchr(__qed_offset(p, from), '\\', n) == null {
+        memcpy(buf as ptr, __qed_offset(p, from), n);
+        return buf as str;
+    }
+    let at = from;
+    let out = 0;
+    while at < end {
+        let c = p[at] as int;
+        if c != '\\' {
+            buf[out] = c as u8;
+            out += 1;
+            at += 1;
+            continue;
+        }
+        let e = p[at + 1] as int;
+        if e != 'u' {
+            buf[out] = simple_escape(e) as u8;
+            out += 1;
+            at += 2;
+            continue;
+        }
+        let code = hex4(p, at + 2);
+        at += 6;
+        if code >= 0xD800 && code <= 0xDBFF {
+            code = 0x10000 + ((code - 0xD800) << 10) + hex4(p, at + 2) - 0xDC00;
+            at += 6;
+        }
+        out = put_utf8(buf, out, code);
+    }
+    return buf as str;
+}
+
+// Whether p[from..end) decodes to `name`. Allocates only when it has escapes.
+fn same_text(p: *u8, from: int, end: int, name: str) -> bool
+    requires from >= 0 && from <= end && end < 9223372036854775807
+{
+    let q = name as *u8;
+    let at = from;
+    let i = 0;
+    while at < end && p[at] == q[i] && p[at] as int != '\\' {
+        at += 1;
+        i += 1;
+    }
+    if at == end {
+        return q[i] == (0 as u8);
+    }
+    if memchr(__qed_offset(p, from), '\\', end - from) == null {
+        return false;
+    }
+    let text = decoded(p, from, end);
+    return text == name;
+}
+
+// The nearest float to the number p[from..end). Infinite when it is too large.
+// Up to 18 digits and a small power of ten take one exact operation. The rest
+// goes to strtod.
+fn float_value(p: *u8, from: int, end: int) -> float {
+    let at = from;
+    if p[at] as int == '-' {
+        at += 1;
+    }
+    let digits = 0;
+    let count = 0;
+    let places = 0;
+    let after_dot = 0;
+    while at < end {
+        let c = p[at] as int;
+        if c == '.' {
+            after_dot = 1;
+        } else if is_digit(c) {
+            digits = digits * 10 + c - '0';
+            count += 1;
+            places += after_dot;
+        } else {
+            break;
+        }
+        at += 1;
+    }
+    let power = 0 - places;
+    if at < end {
+        power += exponent_value(p, at + 1, end);
+    }
+    // -0 keeps its sign only in strtod.
+    if count > 18 || digits == 0 || digits > 9007199254740992 || power > 22 || power < -22 {
+        return parse_decimal(__qed_offset(p, from) as *u8);
+    }
+    let scale = 1.0;
+    let left = power;
+    if left < 0 {
+        left = 0 - left;
+    }
+    while left > 0 {
+        scale = scale * 10.0;
+        left -= 1;
+    }
+    let x = digits as float;
+    if power < 0 {
+        x = x / scale;
+    } else {
+        x = x * scale;
+    }
+    if p[from] as int == '-' {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+// [+-]digits, held at a million, far beyond any float.
+fn exponent_value(p: *u8, from: int, end: int) -> int {
+    let at = from;
+    let negative = p[at] as int == '-';
+    if negative || p[at] as int == '+' {
+        at += 1;
+    }
+    let value = 0;
+    while at < end {
+        if value < 1000000 {
+            value = value * 10 + p[at] as int - '0';
+        }
+        at += 1;
+    }
+    if negative {
+        return 0 - value;
+    }
+    return value;
+}
+
+// The int written as p[from..end), or `fallback` when the number has a dot, an
+// exponent or too many digits.
+fn int_value(p: *u8, from: int, end: int, fallback: int) -> int {
+    let at = from;
+    let negative = p[at] as int == '-';
+    if negative {
+        at += 1;
+    }
+    // Negative values reach one further, so count below zero.
+    let value = 0;
+    while at < end {
+        let c = p[at] as int;
+        if !is_digit(c) || value < -922337203685477580 {
+            return fallback;
+        }
+        let d = c - '0';
+        if value == -922337203685477580 && d > 8 {
+            return fallback;
+        }
+        value = value * 10 - d;
+        at += 1;
+    }
+    if negative {
+        return value;
+    }
+    if value == -9223372036854775807 - 1 {
+        return fallback;
+    }
+    return 0 - value;
+}
+
+// --- Writing ---
+
+// Bytes that an escaped c takes: \u00XX, a backslash and a letter, or itself.
+fn escaped_size(c: int) -> int
+    ensures result >= 1 && result <= 6
+{
+    if c >= 0x20 {
+        if c == '"' || c == '\\' {
+            return 2;
+        }
+        return 1;
+    }
+    if c == '\n' || c == '\t' || c == '\r' || c == 8 || c == 12 {
+        return 2;
+    }
+    return 6;
+}
+
+// Bytes that put_quoted writes for s.
+fn quoted_size(s: str) -> int
+    ensures result >= 2 && result < 9223372036854775807
+{
+    let p = s as *u8;
+    let size = 2;
+    let at = 0;
+    let c = p[0] as int;
+    while c != 0 {
+        size += escaped_size(c);
+        at += 1;
+        c = p[at] as int;
+    }
+    assert(size >= 2 && size < 9223372036854775807);
+    return size;
+}
+
+// Writes s in quotes to p, which has room for quoted_size(s) bytes.
+fn put_quoted(p: *u8, s: str, size: int) {
+    let hex = "0123456789abcdef" as *u8;
+    let q = s as *u8;
+    let plain = strlen(s);
+    p[0] = '"' as u8;
+    p[size - 1] = '"' as u8;
+    if size == plain + 2 {
+        memcpy(__qed_offset(p, 1), s as ptr, plain);
+        return;
+    }
+    let out = 1;
+    for at in 0..plain {
+        let c = q[at] as int;
+        let room = escaped_size(c);
+        if room == 1 {
+            p[out] = c as u8;
+        } else {
+            p[out] = '\\' as u8;
+            p[out + 1] = escape_letter(c) as u8;
+            if room == 6 {
+                p[out + 2] = '0' as u8;
+                p[out + 3] = '0' as u8;
+                p[out + 4] = hex[c >> 4];
+                p[out + 5] = hex[c & 15];
+            }
+        }
+        out += room;
+    }
+}
+
+// The byte after the backslash.
+fn escape_letter(c: int) -> int {
+    if c == '\n' { return 'n'; }
+    if c == '\t' { return 't'; }
+    if c == '\r' { return 'r'; }
+    if c == 8 { return 'b'; }
+    if c == 12 { return 'f'; }
+    if c < 0x20 { return 'u'; }
+    return c;
+}

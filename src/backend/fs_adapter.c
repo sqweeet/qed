@@ -1,18 +1,22 @@
-/* Minimal filesystem adapter for QED std/fs. */
+/* Filesystem and stream adapter for QED std/fs, std/io and std/bytes. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* getline and getc_unlocked under -std=c99 */
+#endif
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <fcntl.h>
 #include <io.h>
 #include <sys/stat.h>
 #else
 #include <dirent.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -45,6 +49,15 @@ static int qed_fs_kind(const char *path) {
     if (S_ISDIR(st.st_mode)) return 2;
 #endif
     return 0;
+}
+
+/* Moves a file or directory and replaces an existing file, on every target. */
+int qed_fs_rename(const char *from, const char *to) {
+#ifdef _WIN32
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) ? 1 : 0;
+#else
+    return rename(from, to) == 0;
+#endif
 }
 
 int qed_fs_is_file(const char *path) {
@@ -289,4 +302,161 @@ void qed_fs_dir_free(void *p) {
     if (ctx->dir) closedir(ctx->dir);
 #endif
     free(ctx);
+}
+
+/* --- Streams --- */
+
+void *qed_io_stdin(void) { return stdin; }
+void *qed_io_stdout(void) { return stdout; }
+void *qed_io_stderr(void) { return stderr; }
+
+/* A prompt printed without a line break must show up before the program waits
+ * for the answer. Flushing for a pipe would cost a system call per line. */
+static void qed_io_show_prompt(FILE *file) {
+    static int terminal = -1;
+    if (file != stdin) return;
+    if (terminal < 0) {
+#ifdef _WIN32
+        terminal = _isatty(_fileno(stdin)) != 0;
+#else
+        terminal = isatty(fileno(stdin)) != 0;
+#endif
+    }
+    if (terminal) fflush(stdout);
+}
+
+/* A copy of the next line without its \n or \r\n for the caller to free, or
+ * NULL when nothing is left. */
+char *qed_io_line(FILE *file) {
+    static char *line;
+    static size_t room;
+    qed_io_show_prompt(file);
+#ifdef _WIN32
+    size_t length = 0;
+    int c;
+    while ((c = getc(file)) != EOF) {
+        if (length + 2 > room) {
+            size_t bigger = room ? room * 2 : 256;
+            char *moved = (char *)realloc(line, bigger);
+            if (!moved) abort();
+            line = moved;
+            room = bigger;
+        }
+        line[length++] = (char)c;
+        if (c == '\n') break;
+    }
+    if (length == 0) return NULL;
+#else
+    errno = 0;
+    ssize_t got = getline(&line, &room, file);
+    if (got < 0) {
+        if (errno == ENOMEM) abort();
+        return NULL;
+    }
+    size_t length = (size_t)got;
+#endif
+    if (length && line[length - 1] == '\n') {
+        length--;
+        if (length && line[length - 1] == '\r') length--;
+    }
+    char *copy = (char *)malloc(length + 1);
+    if (!copy) abort();
+    memcpy(copy, line, length);
+    copy[length] = 0;
+    return copy;
+}
+
+/* At most `most` bytes of the next line for the caller to free. The line break
+ * is taken from the stream when it fits and is not part of the text. */
+char *qed_io_line_part(FILE *file, int64_t most) {
+    int64_t length = 0, room = most < 120 ? most : 120;
+    char *text = (char *)malloc((size_t)room + 1);
+    if (!text) abort();
+    qed_io_show_prompt(file);
+#ifndef _WIN32
+    flockfile(file);
+#endif
+    while (length < most) {
+#ifdef _WIN32
+        int c = getc(file);
+#else
+        int c = getc_unlocked(file);
+#endif
+        if (c == EOF || c == '\n') break;
+        if (length == room) {
+            room = room > most / 2 ? most : room * 2;
+            text = (char *)realloc(text, (size_t)room + 1);
+            if (!text) abort();
+        }
+        text[length++] = (char)c;
+    }
+#ifndef _WIN32
+    funlockfile(file);
+#endif
+    text[length] = 0;
+    return text;
+}
+
+/* Everything left in the stream with a terminator, for the caller to free, or
+ * NULL when reading failed. The size of a regular file is only a first guess:
+ * pipes have none, and files under /proc report zero. */
+char *qed_io_read_all(FILE *file, int64_t *length) {
+    int64_t guess = qed_fs_read_size(file);
+    size_t room = guess > 0 && (uint64_t)guess < SIZE_MAX / 2 ? (size_t)guess + 2 : 65536;
+    size_t used = 0;
+    char *text = (char *)malloc(room);
+    if (!text) return NULL;
+    for (;;) {
+        size_t got = fread(text + used, 1, room - used - 1, file);
+        used += got;
+        if (got == 0) break;
+        if (room - used < 2) {
+            char *moved = room > SIZE_MAX / 2 ? NULL : (char *)realloc(text, room * 2);
+            if (!moved) { free(text); return NULL; }
+            text = moved;
+            room *= 2;
+        }
+    }
+    if (ferror(file)) { free(text); return NULL; }
+    text[used] = 0;
+    *length = (int64_t)used;
+    return text;
+}
+
+/* The same for a path. On failure *length is -1 when the file cannot be opened
+ * and -2 when it cannot be read. */
+char *qed_fs_read(const char *path, int64_t *length) {
+    *length = -1;
+    FILE *file = path ? fopen(path, "rb") : NULL;
+    if (!file) return NULL;
+    char *text = qed_io_read_all(file, length);
+    fclose(file);
+    if (!text) *length = -2;
+    return text;
+}
+
+/* Windows changes line ends in text mode, which would damage binary data. */
+void qed_io_binary_stdin(void) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+}
+
+/* Writes a whole file. Returns 0, or 1 no such directory, 2 not permitted,
+ * 3 no space left, 4 anything else. A full disk may only show at close. */
+int64_t qed_fs_write(const char *path, const char *mode, const char *data, int64_t length) {
+    errno = 0;
+    FILE *file = path ? fopen(path, mode) : NULL;
+    int failed = 0;
+    if (file) {
+        if (length > 0 && fwrite(data, 1, (size_t)length, file) != (size_t)length) failed = errno ? errno : -1;
+        if (fclose(file) != 0 && !failed) failed = errno ? errno : -1;
+    } else {
+        failed = errno ? errno : -1;
+    }
+    if (!failed) return 0;
+    if (failed == ENOENT || failed == ENOTDIR) return 1;
+    if (failed == EACCES || failed == EPERM || failed == EROFS || failed == EISDIR) return 2;
+    if (failed == ENOSPC || failed == EFBIG) return 3;
+    return 4;
 }

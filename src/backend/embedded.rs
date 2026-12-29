@@ -26,6 +26,8 @@ pub(super) fn units(modules: NativeModules, runtime: bool) -> Vec<Unit> {
         (modules.fs, "fs", include_str!("fs_adapter.c")),
         (modules.time, "time", include_str!("time_adapter.c")),
         (modules.random, "random", include_str!("random_adapter.c")),
+        (modules.fmt, "fmt", include_str!("fmt_adapter.c")),
+        (modules.os, "os", include_str!("os_adapter.c")),
     ]
     .into_iter()
     .filter(|(enabled, ..)| *enabled)

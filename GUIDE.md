@@ -649,28 +649,123 @@ fn ascending(a: ptr, b: ptr) -> int {
 
 | Module | Exact Signatures & Constants |
 | :--- | :--- |
-| **`std/math`** | `PI: float`, `E: float`, `sqrt(x: float) -> float`, `sin`, `cos`, `exp`, `log`, `pow(x, y)`, `fabs`, `floor`, `ceil`, `abs_i(x: int) -> int`, `min_i(a: int, b: int) -> int`, `max_i(a: int, b: int) -> int`, `clamp_i(x: int, lo: int, hi: int) -> int` |
+| **`std/math`** | Constants `PI`, `TAU`, `E`, `SQRT2`, `MAX_INT`, `MIN_INT`, `MAX_FLOAT`. From libm: `sqrt`, `cbrt`, `hypot(x, y)`, `pow(x, y)`, `exp`, `exp2`, `expm1`, `log`, `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `fabs`, `floor`, `ceil`, `trunc`, `round`, `fmod(x, y)`, `copysign(x, sign)`. Floats: `min_f`, `max_f`, `clamp_f(x, lo, hi)`, `sign_f`, `lerp(a, b, t)`, `is_nan`, `is_inf`, `is_finite`, `radians`, `degrees`. Integers: `abs_i`, `min_i`, `max_i`, `clamp_i(x, lo, hi)`, `sign_i`, `floor_div(a, b)` and `floor_mod(a, b)` *(round down, `b > 0`)*, `sqrt_i(n)`, `gcd(a, b)`, `lcm(a, b)`, `pow_i(base, exponent)`. `lcm` and `pow_i` stop the program on overflow. |
 | **`std/option`** | `enum Option<T> { None, Some(T) }` |
 | **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` |
 | **`std/bytes`** | [Binary data](#binary-data) on `u8[]` with `from_str`, `to_str`, `from_hex`, `to_hex`, `slice`, `concat`, `equals`, `read_file` and `write_file`. |
-| **`std/map`** | `Map<K, V>`, `new_map<K, V>() -> *Map<K,V>` with `len`, `insert(own k, own v) -> bool`, `get(k) -> Option<V>`, `contains(k) -> bool`, `remove(k) -> bool`, `clear()`. Open addressing (power-of-two capacity, empty/live/deleted states, 70–75% growth rehashing only live entries); keys supported: `int`, `u8`, `bool`, ordinary enum, `str` (content-hashed/compared, copied on insert, independent copies returned for string values); float and data-enum keys are rejected (`E0301`). |
-| **`std/set`** | `Set<T>`, `new_set<T>() -> *Set<T>` backed by `Map<T, bool>` with `len`, `insert(own k) -> bool`, `contains(k) -> bool`, `remove(k) -> bool`, `clear()`. |
-| **`std/str`** | `len(s: str) -> int`, `equals(a: str, b: str) -> bool`, `byte_at(s: str, i: int) -> u8`, `concat(a: str, b: str) -> str` *(owned)*, `slice(s: str, start: int, end: int) -> str` *(owned)*, `trim(s: str) -> str` *(owned)*, `starts_with(s: str, prefix: str) -> bool`, `contains(s: str, needle: str) -> bool`, `to_int(s: str) -> int`, `to_float(s: str) -> float`, `parse_int(s: str) -> Result<int, ParseError>` *(Empty/Invalid/Overflow, strict-checked bounds before multiplication)* |
+| **`std/map`** | [Hash maps](#hash-maps) `Map<K, V>` in insertion order: `new_map<K, V>()`, `map_with_capacity<K, V>(n)`, `insert`, `get`, `get_or`, `at`, `contains`, `remove`, `remove_at`, `find`, `entry`, `first`, `next`, `key_at`, `value_at`, `set_at`, `len`, `is_empty`, `clear`, and `add<K>`, `keys<K, V>`, `values<K, V>`. |
+| **`std/set`** | `Set<T>` in insertion order, backed by `Map<T, bool>`: `new_set<T>()`, `set_with_capacity<T>(n)`, `insert(own k) -> bool`, `contains(k)`, `remove(k) -> bool`, `len`, `is_empty()`, `clear()`, `first()`, `next(i)`, `item_at(i)`, `remove_at(i)` *(borrowed)*, `items<T>(s) -> *Vec<T>` *(copies)*. |
+| **`std/str`** | [Text functions](#text) on UTF-8 bytes: `len`, `is_empty`, `equals`, `compare`, `byte_at`, `starts_with`, `ends_with`, `contains`, `count`, `find`, `find_from`, `rfind`, `slice`, `concat`, `repeat`, `replace`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `split`, `lines`, `words`, `join`, `join_slice`, `to_int`, `to_float`, `parse_int`, `parse_float` |
+| **`std/strbuf`** | `StrBuf`, `new_strbuf()`, `strbuf_with_capacity(bytes)` build text in linear time: `append(s)`, `append_byte(b)`, `append_int(n)`, `append_float(x)` *(shortest exact text)*, `append_bytes(u8[])`, `append_slice(s, start, end)` *(clamped like `str.slice`)*, `slice(start, end) -> str` *(clamped copy)*, `find(needle, from) -> int` *(or `-1`)*, `len`, `is_empty()`, `reserve(extra)`, `truncate(n)`, `clear()`, `to_str()` *(copy)*, `finish() -> str` *(takes the builder, copies nothing)*. Prefer it to `s = s + piece` in a loop. |
+| **`std/sort`** | `sort<T>(items: T[])` for `int`, `float` and `u8` *(linear time, `NaN` last)*, `sort_by<T>(items, compare: fn(T, T) -> int)` *(stable, O(n log n) at worst)*, `reverse<T>`, `is_sorted<T>`, `min<T>`, `max<T>` *(skip `NaN`)*, `lower_bound<T>(sorted, x)`, `binary_search<T>(sorted, x)` *(first match or `-1`)*. For a `Vec`: `sort_vec<T>`, `sort_vec_by<T>`, `sort_strings(*Vec<str>)`, `lower_bound_vec<T>`, `binary_search_vec<T>`, `min_vec<T>`, `max_vec<T>`. The comparator returns a negative, zero or positive `int`. Value structs do not fit function values, so sort `*T` elements. Sorting allocates a buffer of the same length. |
+| **`std/fmt`** | `number(x: float)` *(shortest text that reads back to the same value: `0.1`, `1e+300`)*, `fixed(x, decimals)` *(correctly rounded)*, `hex(n)`, `binary(n)` *(64-bit pattern)*, `thousands(n)`, `zero_pad(n, width)`, `pad_left(s, width, fill)`, `pad_right(s, width, fill)`. Widths count characters, `fill` is a byte such as `' '`. All return owned strings. |
 | **`std/path`** | `join(base, child)`, `basename(p)`, `dirname(p)`, `ext(p)` return owned strings. `is_absolute(p)` returns a boolean. |
 | **`std/time`** | `unix()`, `unix_ms()`, `monotonic_ms()`, `sleep_ms(ms)`, `iso_utc(seconds)`. |
 | **`std/random`** | `range(start, end)`, `unit()`, `choice<T>(items)`. |
-| **`std/fs`** | [Directory operations and copying](#files-paths-time-and-random-selection), `exists(path: str) -> bool`, `read_file(path: str) -> str` *(returns `""` on error)*, `try_read_file(path: str) -> Result<str, IoError>`, `write_file(path: str, content: str) -> bool`, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int` |
-| **`std/os`** | `exit(code: int)`, `getenv_or(name: str, fallback: str) -> str`, `unix_time() -> int` |
-| **`std/io`** | `read_line(max_len: int) -> str`, `write_byte(b: u8)` |
+| **`std/fs`** | [Directory operations and copying](#files-paths-time-and-random-selection), `exists(path: str) -> bool`, `read_file(path: str) -> str` *(owned, `""` on error)*, `try_read_file(path: str) -> Result<str, IoError>`, `write_file(path: str, content: str) -> bool`, `append_file(path: str, content: str) -> bool`, `try_write_file` and `try_append_file` `-> Result<int, WriteError>` *(bytes written, or `NotFound`, `Denied`, `NoSpace`, `Failed`)*, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int`. The read functions accept pipes and devices such as `/dev/stdin`. |
+| **`std/os`** | [Programs and environment](#programs-and-environment): `args() -> *Vec<str>`, `env(name: str) -> Option<str>`, `getenv_or(name: str, fallback: str) -> str` *(borrowed)*, `set_env(name: str, value: str) -> bool`, `unset_env(name: str) -> bool`, `cwd() -> str`, `set_cwd(path: str) -> bool`, `run(command: str[]) -> Result<*Output, RunError>`, `run_vec(command: *Vec<str>, input: str) -> Result<*Output, RunError>`, `exit(code: int)`, `unix_time() -> int` |
+| **`std/io`** | [Streams](#streams): `next_line() -> Option<str>`, `read_all() -> str`, `read_all_bytes() -> u8[]`, `read_line(max_len: int) -> str`, `write(s)`, `write_byte(b: u8)`, `flush() -> bool`, `eprint(s)`, `eprintln(s)`, `Reader` from `open(path)`, `Writer` from `stdout()`, `create(path)` and `append(path)`. |
 | **`std/url`** | `encode(s: str) -> str` (component encoding, uppercase `%HH` over UTF-8 bytes, unreserved `A-Za-z0-9-._~`), `decode(s: str) -> Result<str, DecodeError>` (strict percent/UTF-8/NUL/NUL-free checks, `+` stays plus), `param(base: str, name: str, value: str) -> str` (appends `name=value` before `#`, respecting existing `?`/`&`) |
 | **`std/utf8`** | internal shared validator: `is_valid(p: *u8, n: int) -> bool` (strict RFC 3629 UTF-8 validation) |
-| **`std/json`** | `parse(text: str) -> *Document` (borrows input and stores an owned copy; strict RFC 8259, one root value, max 4 MiB, max 64 open containers, duplicate decoded object keys rejected in linear expected time via `Set<str>`, optional `\u0000` rejected, strict UTF-8); `Document` methods `ok() -> bool`, fields `error: str`, `has(path) -> bool`, `is_null(path) -> bool`, `length(path) -> int`, `text(path, fallback) -> str` (owned independent string on both paths), `integer(path, fallback) -> int` (i64 decimal integer tokens only), `number(path, fallback) -> float` (finite numbers incl. exponent: long mantissas are normalized, normalized exponent is combined before scaling, f64 max boundaries round correctly including equivalent mantissa/exponent forms while true overflow returns fallback, subnormals/underflow handled, locale-independent pure arithmetic), `boolean(path, fallback) -> bool`. Paths use RFC 6901 JSON Pointer (`""` root, `~0` `~`, `~1` `/`, array indexes without leading zeros); invalid/missing/mismatched paths give false/-1/fallback. `quote(text: str) -> str` returns a valid quoted JSON string escaping control characters while keeping UTF-8 readable. Invalid documents keep error state and all getters safely fall back. |
+| **`std/json`** | [Reading and writing JSON](#json): `parse(text: str) -> *Document`, getters by JSON Pointer path or by node, `quote(text: str) -> str`, and `new_writer() -> *Writer`. |
 | **`std/net`** | [Binary HTTP and file transfers](#binary-http) plus text requests with `Response { status: int; own body: str; error: str; own headers: str; }` with `ok() -> bool` and `header(name: str) -> str` (case-insensitive, last value trimmed, missing => empty owned string); `get(url: str) -> *Response`, `post_json(url: str, body: str) -> *Response` (10 s timeout, `Content-Type: application/json`), `request(method: str, url: str, headers: str[], body: str, timeout_ms: int) -> *Response`. Methods: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`; HTTP/HTTPS only; no redirect following; 4 MiB in-memory response and 64 KiB header limits; stable error strings `invalid_argument`, `invalid_url`, `invalid_header`, `timeout`, `tls`, `too_large`, `invalid_text`, `network`. `invalid_url` covers malformed schemes/hosts/brackets and invalid ports (including libcurl `CURLE_URL_MALFORMAT`); TLS error classification uses named libcurl `CURLE_SSL*`/`CURLE_PEER_FAILED_VERIFICATION` constants. Uses the system libcurl through a small built-in C adapter; programs resolving the canonical `std/net` are linked with `-lcurl` automatically (no manual C file/flag). `QED_NET_CA_FILE` optionally selects a local CA file for TLS; certificate and hostname verification stay enabled. |
-| **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>() -> *Vec<T>`, `v.push(own val: T)`, `v.get(idx: int) -> T`, `v.set(idx: int, own val: T)`, `v.pop() -> T`, `v.clear()` |
+| **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>()`, `with_capacity<T>(n)`, `from_slice<T>(items: T[])` *(copies strings)*, `extend_slice<T>(v, items)`, `index_of<T>(v, x) -> int`, `contains<T>(v, x) -> bool`. Methods: `push(own x)`, `get(i)`, `set(i, own x)`, `first()`, `last()`, `pop()`, `insert(i, own x)`, `remove(i)` *(keeps the order)*, `swap_remove(i)` *(O(1))*, `swap(i, j)`, `reverse()`, `extend(own other: *Vec<T>)`, `reserve(extra)`, `truncate(n)`, `is_empty()`, `clear()` |
 
 Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqrt`, `sin`, etc.), pass `-lm` or add `libs = ["m"]` in `qed.toml`.
 
 **libcurl dependency for `std/net`:** linking a program that resolves the standard `std/net` module requires system libcurl development headers (`curl/curl.h`) and library (`-lcurl`): supplied by the macOS SDK/Xcode Command Line Tools on macOS, `libcurl4-openssl-dev` / `libcurl-devel` on Linux, and the matching MinGW-w64 libcurl package on Windows. `qedc verify`/`qedc asm` and programs that do not use `std/net` never require libcurl. Missing headers/library produce `E0502` with a platform hint. DNS resolution and TLS trust use the platform libcurl backend; certificate and hostname verification are always enabled (no insecure/downgrade switch, no localhost exception). `QED_NET_CA_FILE` may point at an explicit CA file via `CURLOPT_CAINFO`; an explicitly set but unreadable file reports `tls`. The system trust store is never modified. DNS behavior/timeouts follow the linked libcurl build and system resolver.
+
+### Text
+
+`std/str` works on byte offsets. Case and whitespace rules cover ASCII and leave other UTF-8 bytes unchanged. Every returned string is an owned copy.
+
+- `find`, `find_from(s, needle, from)` and `rfind` return an offset or `-1`. `compare(a, b)` returns `-1`, `0` or `1` in byte order.
+- `slice(s, start, end)` clamps its offsets, and a `start` past the end gives `""`. A `str` has no stored length, so `slice` and `find_from` read the text from its beginning up to the offset. In a loop over a large text use `split`, `lines` or `words`, or load the text into a `StrBuf`: its `slice(start, end)` and `find(needle, from)` know the length and go straight to the offset.
+- `split(s, sep)` keeps empty pieces, and an empty `sep` gives the whole text. `lines(s)` drops `\n` and `\r\n` and adds no empty line after a final line break. `words(s)` splits at runs of whitespace. All three return `*Vec<str>`.
+- `join(parts, sep)` takes a `*Vec<str>`, `join_slice(parts, sep)` takes a `str[]`.
+- `parse_int` and `parse_float` accept a whole decimal number or return `ParseError.Empty`, `Invalid` or `Overflow`. `to_int` and `to_float` stop at the first unexpected byte, like C.
+
+### Hash maps
+
+Keys can be `int`, `u8`, `bool`, `str` and ordinary enums. Float and data-enum keys are rejected (`E0301`). String keys are compared by content.
+
+```qed
+import std.map as map;
+import std.map { Map, new_map };
+
+let counts = new_map<str, int>();
+for w in words { map.add<str>(counts, w, 1); }
+
+for (let i = counts.first(); i >= 0; i = counts.next(i)) {
+    println(counts.key_at(i), counts.value_at(i));
+}
+```
+
+- `insert(own k, own v)` returns `true` for a new key. `entry(k, own v)` returns the position of `k` and adds `v` first when the key is missing.
+- `get(k) -> Option<V>` and `get_or(k, fallback)` return a copy of numbers, plain structs and `str`. A `*T`, a `T[]` and an enum that holds one or a `str` keep one owner, the map: both calls lend the value, and using it after the map has changed is `E0406`. `map.values` cannot copy such values and is `E0406`.
+- `at(k)`, `key_at(i)` and `value_at(i)` borrow from the map. `at` stops the program when the key is missing. `set_at(i, own v)` replaces a value.
+- `find(k)`, `first()` and `next(i)` return a position or `-1`. Iteration follows insertion order. `remove_at(i)` removes the entry at a position, also inside the loop, and `m.remove_at(m.first())` drops the oldest entry in constant time. An insert may move entries, so take new positions after it.
+- Lookups, inserts and removals take constant time on average. Removed entries are reclaimed without growing the table. The hash has no secret seed, so do not index untrusted input that can be chosen to collide.
+
+### JSON
+
+`json.parse(text)` returns a `*Document` with its own copy of the text. It accepts strict RFC 8259 text of any size in UTF-8, with at most 64 open containers. When the text is not valid, `ok()` is `false`, `error` is `invalid_json`, `invalid_utf8`, `duplicate_key`, `too_deep` or `too_large` (4 GiB), and every getter returns its fallback.
+
+```qed
+import std.json;
+
+let doc = json.parse(text);
+let first_name = doc.text("/users/0/name", "?");
+
+let users = doc.member(doc.root, "users");
+for (let u = doc.first(users); u >= 0; u = doc.next(u)) {
+    total += doc.number_at(doc.member(u, "score"), 0.0);
+}
+
+let w = json.new_writer();
+w.begin_object();
+w.key("total");
+w.number(total);
+w.end_object();
+println(w.to_str());
+```
+
+- Path getters: `has(path)`, `is_null(path)`, `length(path) -> int` (`-1` for scalars), `text`, `integer`, `number` and `boolean` with `(path, fallback)`. Paths follow RFC 6901: `""` is the root, `~1` is `/` and `~0` is `~`. A loop over `f"/{i}/name"` with growing `i` takes one step per item, also as an inner loop such as `f"/{y}/{x}"`.
+- A node is an `int` that names one value of the document. `-1` means missing, and every method accepts it. `root`, `find(path)`, `member(node, name)`, `item(node, index)`, `first(node)` and `next(node)` return nodes. `count(node)` is the number of children or `-1`.
+- Node getters: `text_at`, `integer_at`, `number_at` and `boolean_at` with `(node, fallback)`, `is_null_at(node)`, `key(node)`, `is_object`, `is_array`, `is_text`, `is_number` and `is_boolean`. `key_is(node, name)` and `text_is(node, text)` compare without building a string.
+- `text`, `text_at` and `key` return owned strings. `integer` accepts whole numbers that fit in `int`. `number` returns the nearest `float`, and the fallback when the value is too large. `\u0000` is refused, because `str` cannot hold it.
+- A `Writer` has `begin_object`, `end_object`, `begin_array`, `end_array`, `key(name)`, `text(s)`, `integer(n)`, `number(x)`, `boolean(b)`, `null_value()`, `raw(json)` and `to_str()`. It places the commas and escapes strings. Infinity and NaN become `null`. Closing what was opened is up to you.
+- `quote(text)` returns one string in quotes.
+
+### Streams
+
+`std/io` shares the buffers of C stdio, so it mixes with `println` and C code. Lines may have any length and come without `\n` or `\r\n`.
+
+```qed
+import std.io;
+import std.option { Option };
+
+while true {
+    match io.next_line() {
+        Option.Some(line) => { println(line.len); }
+        Option.None => { break; } // end of the input
+    }
+}
+
+let made = io.create("table.txt");
+match move made {
+    Result.Ok(out) => {
+        for i in 0..1000 { out.write_int(i); out.write("\n"); }
+        if !out.close() { io.eprintln("cannot write table.txt"); }
+    }
+    Result.Err(e) => { io.eprintln("cannot create table.txt"); }
+}
+```
+
+- `next_line()` returns `None` at the end of the input. `read_line(max_len)` cuts longer lines and returns an empty string at the end.
+- A `Writer` has `write`, `write_line`, `write_byte`, `write_int`, `write_float`, `write_bytes`, `flush() -> bool` and `close() -> bool`. It collects 64 KiB before writing, so call `flush` or `close` at the end. Both return `false` when anything since the start failed to arrive.
+- `io.open(path) -> Result<*Reader, IoError>` reads a file with `next_line()` and `close()`.
+- A string from `read_all` or `fs.read_file` ends at the first NUL byte. Use `read_all_bytes` or `bytes.read_file` for binary data.
 
 ### Binary HTTP
 
@@ -697,11 +792,27 @@ fn upload(endpoint: str, filename: str) -> bool {
 
 ### Files, paths, time and random selection
 
-- `fs.is_file(p)` and `fs.is_dir(p)` check the entry type. `fs.mkdir(p)` creates one directory and accepts an existing directory. `fs.remove_file(p)` removes a file or link. `fs.remove_dir(p)` removes only an empty directory. `fs.copy_file(src, dst)` preserves binary contents and refuses an existing destination. Each returns `bool`.
+- `fs.is_file(p)` and `fs.is_dir(p)` check the entry type. `fs.mkdir(p)` creates one directory and accepts an existing directory. `fs.remove_file(p)` removes a file or link. `fs.remove_dir(p)` removes only an empty directory. `fs.copy_file(src, dst)` preserves binary contents and refuses an existing destination. Each returns `bool`. `fs.rename(from, to)` moves a file or directory and replaces an existing file.
 - `fs.list_dir(p)` returns `Result<*Vec<str>, fs.IoError>` with owned names in filesystem order, excluding `.` and `..`. An empty directory succeeds. Errors are `NotFound` and `ReadError`. Use `for name in entries` in the `Result.Ok` branch.
 - `path` works on strings, accepts both slash styles and preserves roots including `C:/`. Trailing separators are ignored when extracting a component. An absolute child replaces the base in `path.join`, which inserts `/` when needed. No filesystem access or resolution of `..` occurs. `path.dirname("name")` is empty. `path.ext("a.tar.gz")` is `".gz"`. Both `.env` and `file.` have empty extensions.
 - `time.unix()` and `time.unix_ms()` give seconds and milliseconds since the Unix epoch. Use differences of `time.monotonic_ms()` for durations. `time.sleep_ms(ms)` returns `false` on failure or outside 0–86,400,000 ms. `time.iso_utc(seconds)` produces an owned UTC string such as `1970-01-01T00:00:00Z`, or an empty string outside 1970–9999.
 - `random.range(start, end)` requires `start < end` and excludes `end`. `random.unit()` returns a float in `[0, 1)`. For a nonempty slice, call `random.choice<int>(numbers)` or `random.choice<str>(names)`. Keep the owner alive when borrowing a string or pointer. These helpers are for simulation and selection.
+
+### Programs and environment
+
+```qed
+import std.os;
+import std.result { Result };
+
+match os.run(["git", "status", "--short"]) {
+    Result.Ok(done) => { println(done.status, done.out); }
+    Result.Err(e) => { println("git cannot be started"); }
+}
+```
+
+- `os.run(command)` starts the program named by the first string with the others as its arguments, waits for it and returns an `Output` with `status`, `out`, `err` and `ok()`. There is no shell, so spaces and quotes in arguments need no care. Use `["sh", "-c", text]` when you want one. `os.run_vec(command, input)` takes a `*Vec<str>` and passes `input` to the program's stdin, which is empty otherwise.
+- `status` is the exit code, or 128 plus the signal number when a signal ended the program. `ok()` means 0. A failed start gives `NotFound`, `Denied` or `Failed`. `out` and `err` end at the first NUL byte. On Windows `.bat` and `.cmd` files give `Denied`, because `cmd.exe` would read the arguments as commands.
+- `os.args()` returns the arguments without the program name. `os.env(name)` copies a variable. `os.getenv_or(name, fallback)` borrows it, so do not keep the result after `set_env`.
 
 ### Binary data
 
@@ -734,7 +845,7 @@ fn main() -> int {
 | `bytes.slice(data, start, end)` | A copy of the bytes from `start` up to but excluding `end`. Requires `0 <= start <= end <= data.len`. |
 | `bytes.concat(a, b)` | A new buffer containing all bytes of `a` followed by all bytes of `b`. |
 | `bytes.equals(a, b)` | `true` if the lengths and all bytes match. |
-| `bytes.read_file(path)` | `Result<u8[], BytesError>`. Reads a seekable file into memory in binary mode. Errors are `OpenFailed` or `ReadFailed`. |
+| `bytes.read_file(path)` | `Result<u8[], BytesError>`. Reads a file, pipe or device to its end in binary mode. Errors are `OpenFailed` or `ReadFailed`. |
 | `bytes.write_file(path, data)` | Creates or truncates the file in binary mode and returns `true` on success. A failed write can leave a partial file. |
 
 Empty buffers, empty strings and empty files are valid. Use `data.len` for the byte count, including any zeros.

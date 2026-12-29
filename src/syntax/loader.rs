@@ -27,15 +27,19 @@ pub struct NativeModules {
     pub fs: bool,
     pub time: bool,
     pub random: bool,
+    pub fmt: bool,
+    pub os: bool,
 }
 
 impl NativeModules {
     fn include(&mut self, target: &str) {
         match target.strip_prefix("std/").unwrap_or(target) {
             "net" => self.net = true,
-            "fs" => self.fs = true,
+            "fs" | "io" => self.fs = true,
             "time" => self.time = true,
             "random" => self.random = true,
+            "fmt" => self.fmt = true,
+            "os" => self.os = true,
             _ => {}
         }
     }
