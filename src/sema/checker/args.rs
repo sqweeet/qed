@@ -1,11 +1,11 @@
 //! Arguments of direct calls: their number, their types and default values.
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::defaults::at_call;
-use crate::sema::externs::as_value;
 use crate::sema::ir::*;
 use crate::sema::FuncSig;
 use crate::syntax::ast::{Expr, Type};
 
+use super::narrow::{convert, I32};
 use super::FnChecker;
 
 impl FnChecker<'_> {
@@ -24,8 +24,14 @@ impl FnChecker<'_> {
         self.check_arg_count(&format!("{what} '{name}'"), args.len(), params.len(), defaults.len(), sig.variadic, span)?;
         let mut values: Vec<TExpr> = object.into_iter().collect();
         for (i, (arg, (_, declared))) in args.iter().zip(params).enumerate() {
-            let expected = as_value(declared);
+            let expected = sig.value_type(declared);
             let mut value = self.check_expr_expected(arg, Some(&expected))?;
+            if sig.is_extern && *declared == I32 && value.ty == I32 {
+                value = convert(value, &Type::Int);
+            }
+            if sig.is_extern && matches!(value.kind, TExprKind::FuncRef { .. }) && serves(declared, &value.ty) {
+                value.ty = expected.clone();
+            }
             let no_callback = sig.is_extern && value.ty == Type::Null && matches!(expected, Type::Fn { .. });
             if !no_callback && !self.types_compatible(&expected, &value.ty) {
                 let message = format!("argument {} of '{name}' expects '{expected}', found '{}'", i + 1, value.ty);
@@ -73,5 +79,17 @@ impl FnChecker<'_> {
             _ => format!("{least} to {params}"),
         };
         Err(self.err("E0318", span, format!("{what} expects {wanted} argument(s), got {got}")))
+    }
+}
+
+/// Can C call a function of the type `actual` as `declared`? For an `i32` of C
+/// it may use `int` as well as `i32`.
+fn serves(declared: &Type, actual: &Type) -> bool {
+    let same = |c: &Type, qed: &Type| c == qed || *c == I32 && *qed == Type::Int;
+    match (declared, actual) {
+        (Type::Fn { params, ret }, Type::Fn { params: given, ret: gives }) => {
+            params.len() == given.len() && params.iter().zip(given).all(|(c, qed)| same(c, qed)) && same(ret, gives)
+        }
+        _ => false,
     }
 }

@@ -5402,3 +5402,5 @@ mod terminal_images;
 mod backend_audit;
 #[path = "integration/tuples.rs"]
 mod tuples;
+#[path = "integration/narrow.rs"]
+mod narrow;

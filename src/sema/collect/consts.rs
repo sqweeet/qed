@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::checker::literal::{fit_f32, fit_whole, range_hint};
 use crate::sema::ir::{ConstVal, EnumDef, Static, StaticValue, StructLayout};
 use crate::sema::types::{canonical_struct_key, resolve_type};
 use crate::syntax::ast::{BinOp, ConstDecl, Expr, ExprKind, Type, UnaryOp};
@@ -114,9 +115,36 @@ fn plain(value: &ConstVal) -> StaticValue {
         ConstVal::Int(n) | ConstVal::Enum(_, n) => StaticValue::Word(*n),
         ConstVal::U8(b) => StaticValue::Word(i64::from(*b)),
         ConstVal::Bool(b) => StaticValue::Word(i64::from(*b)),
+        ConstVal::Narrow(_, n) => StaticValue::Word(*n),
         ConstVal::Float(x) => StaticValue::Word(x.to_bits() as i64),
+        ConstVal::F32(x) => StaticValue::Word(i64::from((*x as f32).to_bits())),
         ConstVal::Str(text) => StaticValue::Text(text.clone()),
         ConstVal::Array { .. } | ConstVal::Var { .. } => unreachable!("not a plain value"),
+    }
+}
+
+/// The integer type's constant with the lowest bits of `n`.
+fn whole(ty: &Type, n: i64) -> ConstVal {
+    match ty {
+        Type::U8 => ConstVal::U8(n as u8),
+        Type::Narrow(narrow) => ConstVal::Narrow(*narrow, narrow.wrap(n)),
+        _ => ConstVal::Int(n),
+    }
+}
+
+fn number(value: &ConstVal) -> Option<i64> {
+    match value {
+        ConstVal::Int(n) | ConstVal::Narrow(_, n) | ConstVal::Enum(_, n) => Some(*n),
+        ConstVal::U8(b) => Some(i64::from(*b)),
+        _ => None,
+    }
+}
+
+fn widen(value: ConstVal) -> ConstVal {
+    match value {
+        ConstVal::Narrow(_, n) => ConstVal::Int(n),
+        ConstVal::F32(x) => ConstVal::Float(x),
+        other => other,
     }
 }
 
@@ -151,12 +179,11 @@ impl Eval<'_> {
     /// As in ordinary code, a written number takes the type of its place.
     fn fit(&self, value: ConstVal, want: &Type, expr: &Expr) -> Result<ConstVal, CompileError> {
         Ok(match (want, value) {
-            (Type::U8, ConstVal::Int(n)) if (0..=255).contains(&n) => ConstVal::U8(n as u8),
-            (Type::U8, ConstVal::Int(n)) => {
-                return Err(self
-                    .err("E0301", expr.span, format!("{n} does not fit in 'u8'"))
-                    .with_hint("a 'u8' holds 0 to 255; `as u8` keeps the lowest 8 bits"));
+            (Type::U8 | Type::Narrow(_), ConstVal::Int(n)) => {
+                whole(want, fit_whole(n, want).map_err(|text| self.unfit(text, want, expr))?)
             }
+            (Type::F32, ConstVal::Int(n)) if n.unsigned_abs() <= 1 << 24 => ConstVal::F32(n as f64),
+            (Type::F32, ConstVal::Float(x)) => ConstVal::F32(fit_f32(x).map_err(|text| self.unfit(text, want, expr))?),
             (Type::Float, ConstVal::Int(n)) if n.unsigned_abs() <= 1 << 53 => ConstVal::Float(n as f64),
             (Type::Slice(elem), ConstVal::Array { items, sym: None, .. }) => {
                 let parts = match &expr.kind {
@@ -177,6 +204,10 @@ impl Eval<'_> {
             }
             (_, value) => value,
         })
+    }
+
+    fn unfit(&self, text: String, want: &Type, expr: &Expr) -> CompileError {
+        self.err("E0301", expr.span, text).with_hint(range_hint(want))
     }
 
     fn known(&self, module: usize, name: &str, span: Span) -> Result<Option<ConstVal>, CompileError> {
@@ -218,6 +249,9 @@ impl Eval<'_> {
                 _ => Err(self.not_constant(expr.span)),
             },
             ExprKind::Unary { op, expr: inner } => match (op, self.expr(inner)?) {
+                (UnaryOp::Neg, ConstVal::Narrow(n, v)) if n.is_signed() => Ok(ConstVal::Narrow(n, n.wrap(-v))),
+                (UnaryOp::BitNot, ConstVal::Narrow(n, v)) => Ok(ConstVal::Narrow(n, n.wrap(!v))),
+                (UnaryOp::Neg, ConstVal::F32(x)) => Ok(ConstVal::F32(-x)),
                 (UnaryOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(n.wrapping_neg())),
                 (UnaryOp::Neg, ConstVal::Float(f)) => Ok(ConstVal::Float(-f)),
                 (UnaryOp::BitNot, ConstVal::Int(n)) => Ok(ConstVal::Int(!n)),
@@ -227,11 +261,18 @@ impl Eval<'_> {
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, self.expr(lhs)?, self.expr(rhs)?, expr.span, rhs.span),
             ExprKind::Cast { expr: inner, target_ty } => match (self.expr(inner)?, target_ty) {
                 (val, ty) if val.ty() == *ty => Ok(val),
-                (ConstVal::Int(n), Type::U8) => Ok(ConstVal::U8(n as u8)),
-                (ConstVal::Int(n), Type::Float) => Ok(ConstVal::Float(n as f64)),
-                (ConstVal::U8(b), Type::Int) => Ok(ConstVal::Int(b as i64)),
-                (ConstVal::U8(b), Type::Float) => Ok(ConstVal::Float(b as f64)),
-                (ConstVal::Enum(_, n), Type::Int) => Ok(ConstVal::Int(n)),
+                (ConstVal::Float(x) | ConstVal::F32(x), ty) if ty.is_integer() => Ok(whole(ty, x as i64)),
+                (ConstVal::Float(x) | ConstVal::F32(x), Type::F32) => Ok(ConstVal::F32(f64::from(x as f32))),
+                (ConstVal::F32(x), Type::Float) => Ok(ConstVal::Float(x)),
+                (ConstVal::Bool(b), ty) if ty.is_integer() => Ok(whole(ty, i64::from(b))),
+                (value, ty) if ty.is_numeric() && number(&value).is_some() => {
+                    let n = number(&value).unwrap_or_default();
+                    Ok(match ty {
+                        Type::Float => ConstVal::Float(n as f64),
+                        Type::F32 => ConstVal::F32(f64::from(n as f32)),
+                        _ => whole(ty, n),
+                    })
+                }
                 _ => Err(self.err("E0320", expr.span, format!("a const expression cannot cast to '{target_ty}'"))),
             },
             _ => Err(self.not_constant(expr.span)),
@@ -241,7 +282,7 @@ impl Eval<'_> {
     /// The first element gives the type, unless a later number is a float.
     fn array(&self, elems: &[Expr], expr: &Expr) -> Result<ConstVal, CompileError> {
         let items = elems.iter().map(|e| self.expr(e)).collect::<Result<Vec<_>, _>>()?;
-        let elem = match items.iter().find(|item| matches!(item, ConstVal::Float(_))).or(items.first()) {
+        let elem = match items.iter().find(|item| matches!(item, ConstVal::Float(_) | ConstVal::F32(_) | ConstVal::Narrow(..))).or(items.first()) {
             Some(item) => item.ty(),
             None => Type::Int,
         };
@@ -292,8 +333,26 @@ impl Eval<'_> {
             (Float(a), Int(b)) => (Float(a), Float(b as f64)),
             (U8(a), Int(b @ 0..=255)) => (U8(a), U8(b as u8)),
             (Int(a @ 0..=255), U8(b)) => (U8(a as u8), U8(b)),
+            (value @ (ConstVal::Narrow(..) | ConstVal::F32(_)), other) => {
+                let ty = value.ty();
+                let other = self.fit(other, &ty, &Expr { kind: ExprKind::IntLit(0), span: right })?;
+                (value, other)
+            }
+            (other, value @ (ConstVal::Narrow(..) | ConstVal::F32(_))) => {
+                let ty = value.ty();
+                (self.fit(other, &ty, &Expr { kind: ExprKind::IntLit(0), span })?, value)
+            }
             other => other,
         };
+        let packed = a.ty();
+        if packed == b.ty() && matches!(packed, Type::Narrow(_) | Type::F32) {
+            let result = self.binary(op, widen(a), widen(b), span, right)?;
+            return Ok(match result {
+                Int(n) => whole(&packed, n),
+                Float(x) => ConstVal::F32(f64::from(x as f32)),
+                other => other,
+            });
+        }
         let order = match (&a, &b) {
             (Int(a), Int(b)) => a.partial_cmp(b),
             (U8(a), U8(b)) => a.partial_cmp(b),

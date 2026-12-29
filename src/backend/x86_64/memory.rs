@@ -1,4 +1,5 @@
 use crate::opt::regalloc::SlotLoc;
+use crate::syntax::ast::{Narrow, Type};
 
 use super::Codegen;
 
@@ -225,5 +226,56 @@ impl Codegen {
         self.ins("pop rbp");
         self.ins("ret");
         self.line("");
+    }
+}
+
+/// Loads and stores of single values, each at its size in memory.
+impl Codegen {
+    /// Loads from `[place]` into `rax` or `xmm0`.
+    pub(super) fn emit_load_at(&mut self, ty: &Type, place: &str) {
+        let load = match ty {
+            Type::Float => "movsd xmm0, qword ptr",
+            Type::F32 => "movss xmm0, dword ptr",
+            Type::U8 => "movzx rax, byte ptr",
+            Type::Narrow(Narrow::I8) => "movsx rax, byte ptr",
+            Type::Narrow(Narrow::I16) => "movsx rax, word ptr",
+            Type::Narrow(Narrow::U16) => "movzx eax, word ptr",
+            Type::Narrow(Narrow::I32) => "movsxd rax, dword ptr",
+            Type::Narrow(Narrow::U32) => "mov eax, dword ptr",
+            _ => "mov rax, qword ptr",
+        };
+        self.ins(&format!("{load} [{place}]"));
+    }
+
+    /// Stores `rax` or `xmm0` at `[place]`.
+    pub(super) fn emit_store_at(&mut self, ty: &Type, place: &str) {
+        let (mov, reg) = match (ty, ty.elem_size_bytes()) {
+            (Type::Float, _) => ("movsd qword ptr", "xmm0"),
+            (Type::F32, _) => ("movss dword ptr", "xmm0"),
+            (_, 1) => ("mov byte ptr", "al"),
+            (_, 2) => ("mov word ptr", "ax"),
+            (_, 4) => ("mov dword ptr", "eax"),
+            _ => ("mov qword ptr", "rax"),
+        };
+        self.ins(&format!("{mov} [{place}], {reg}"));
+    }
+
+    pub(super) fn emit_load_elem(&mut self, ty: &Type, base: &str, index: &str) {
+        self.emit_load_at(ty, &format!("{base} + {index} * {}", ty.elem_size_bytes()));
+    }
+
+    pub(super) fn emit_store_elem(&mut self, ty: &Type, base: &str, index: &str) {
+        self.emit_store_at(ty, &format!("{base} + {index} * {}", ty.elem_size_bytes()));
+    }
+
+    /// Extends the lowest bits of `rax`.
+    pub(super) fn emit_narrow(&mut self, n: Narrow) {
+        self.ins(match n {
+            Narrow::I8 => "movsx rax, al",
+            Narrow::I16 => "movsx rax, ax",
+            Narrow::U16 => "movzx eax, ax",
+            Narrow::I32 => "movsxd rax, eax",
+            Narrow::U32 => "mov eax, eax",
+        });
     }
 }

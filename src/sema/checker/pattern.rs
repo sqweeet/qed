@@ -225,7 +225,7 @@ impl FnChecker<'_> {
                 return Err(self.err("E0319", span, format!("the pattern of a variant cannot match '{ty}'")));
             }
             Some(_) => {}
-            None if matches!(ty, Type::Int | Type::U8 | Type::Bool | Type::Str) => {}
+            None if ty.is_integer() || matches!(ty, Type::Bool | Type::Str) => {}
             None => {
                 return Err(self
                     .err("E0319", span, format!("a value of type '{ty}' has no pattern"))

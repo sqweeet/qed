@@ -1,0 +1,24 @@
+import std.set;
+fn total<T>(v: *Vec<T>) -> int { let n = 0; for x in v { n += x as int; } return n; }
+struct Pt { x: i16, y: f32 }
+enum Msg { Move(i32), Scale(f32), Stop }
+impl Pt { fn len2(self) -> f32 { return self.x as f32 * self.x as f32 + self.y * self.y; } }
+fn half(x: f32) -> Option<f32> { if x < 0 { return None; } return Some(x / 2); }
+fn chain(x: f32) -> Option<f32> { let y = half(x)?; return Some(y + 1); }
+fn def(a: i32 = -4, b: f32 = 0.5) -> f32 { return a as f32 * b; }
+fn main() {
+ let a: i32[] = [3, -1, 2]; a.sort(); println(a, a.min(), a.max(), a.contains(2), a.index_of(3));
+ let b: f32[] = [3, -1.5, 2]; b.sort(); println(b, b.min(), b.binary_search(2));
+ let s = new_set<i32>(); s.insert(-5); s.insert(-5); s.insert(7); println(s.is_empty(), s.contains(-5));
+ let v = new_vec<i8>(); v.push(-1); v.push(5); println(total(v), v);
+ let m = new_map<u32, i16>(); m[4000000000] = -3; m[1] = 2; m[1] += 5; println(m);
+ for k, x in m { print(k, x, ""); } println("");
+ let p = Pt { x: -3, y: 1.5 }; println(p, p.len2()); let q = p; q.x += 1; println(p == q, q.x, p.x);
+ let ps = [p, q]; ps[1].y *= 3; println(ps);
+ let gs = [Msg.Move(-7), Msg.Scale(0.1), Msg.Stop]; for g in gs { match g { Msg.Move(d) => println(d), Msg.Scale(f) => println(f), Msg.Stop => println("stop") } }
+ println(chain(3), chain(-1), def(), def(2, 0.1));
+ let r = make i16[2][3]; r[1][2] = -9; println(r);
+ let x: u16 = 65535; x += 1; println(x); let y: i32 = if x == 0 { 5 } else { 6 }; println(y);
+ let t: f32 = if y > 5 { 1.5 } else { 2.5 }; println(t, -t, t as int);
+ let raw = new i32[3]; raw[1] = -8; println(raw[1], (raw as ptr as *u8)[4]); let one = new i16[1]; one[0] = 5; println(one[0]);
+}
