@@ -168,6 +168,14 @@ impl<'a> Types<'a> {
         })
     }
 
+    /// The module of the handles that other threads share. It takes values out
+    /// of memory that only C code knows.
+    pub fn is_handle_module(&self, func_key: &str) -> bool {
+        let module = |key: &str| key.split("::").next().unwrap_or("").to_string();
+        let home = module(func_key);
+        self.layouts.iter().any(|(key, l)| l.release.is_some() && module(key) == home)
+    }
+
     /// A value whose parts belong to somebody else, or an enum. A struct that
     /// owns something is an object of its own instead.
     pub fn is_aggregate(&self, ty: &Type) -> bool {

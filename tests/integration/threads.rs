@@ -4,7 +4,7 @@ use backend_audit::check_all;
 use qed::diagnostics::CompileError;
 
 const HEAD: &str = r#"
-import std.thread { spawn, start, new_mutex, new_atomic, new_channel, parallel_map, parallel_for, cpu_count, Mutex, Channel, AtomicInt, Task, Guard };
+import std.thread { spawn, start, new_mutex, new_atomic, new_channel, parallel_map, parallel_for, cpu_count, Thread, Mutex, Channel, AtomicInt, Task, Guard };
 import std.vec { Vec, new_vec };
 import std.map { Map, new_map };
 import std.option { Option };
@@ -155,6 +155,43 @@ fn main() {
 "#, "332833500 20 0\n1-19\n4950 100\n6\n9\n12\n1\n1\n");
 }
 
+/// Text, structs by value and enums go through every handle once.
+#[test]
+fn handles_lose_nothing() {
+    let source = format!("{HEAD}{}", r#"
+struct S { own a: str; n: int; }
+struct R { v: str[]; }
+enum E { T(str), P(str[]), N(int), V(S) }
+fn id(n: int) -> str { return f"r{n}"; }
+fn es(s: int, n: int) -> E { if n % 4 == 0 { return E.T(f"r{n}"); } if n % 4 == 1 { return E.N(n); } if n % 4 == 2 { return E.V(S { a: f"s{n}", n: n }); } let v = make str[2]; v[0] = f"v{n}"; return E.P(v); }
+fn sv(s: S) -> S { return S { a: s.a + "!", n: s.n }; }
+fn show(e: E) { match e { E.T(t) => { println(t); } E.P(p) => { println(p); } E.N(n) => { println(n); } E.V(s) => { println(s.a); } } }
+fn rd(s: str, i: int) { println(s, i); }
+fn say(s: str) { println(s); }
+fn main() {
+    let c: *Channel<str> = new_channel(4);
+    c.send("a" + "b"); c.send("c" + "d"); c.send("lit");
+    match c.recv() { Some(s) => { println(s); } None => {} }
+    println(spawn(id, 3).join());
+    start(say, "x" + "y").join();
+    let q: *Channel<E> = new_channel(9);
+    for i in 0..8 { q.send(es(0, i)); }
+    for i in 0..5 { match q.recv() { Some(e) => { show(e); } None => {} } }
+    let m = new_mutex("q" + "r"); { let g = m.lock(); g.value = g.value + "z"; }
+    println(m.lock().value);
+    let me = new_mutex(es(0, 2)); { let g = me.lock(); g.value = es(0, 3); } show(me.lock().value);
+    println(spawn(sv, S { a: "k" + "l", n: 2 }).join().a);
+    let ms = new_mutex(S { a: "k" + "l", n: 2 }); { let g = ms.lock(); g.value.a = "new" + "er"; g.value.n = 4; } println(ms.lock().value.a);
+}
+"#);
+    check_all("thread_leaks", &source, "ab\nr3\nxy\nr0\n1\ns2\n[\"v3\", null]\nr4\nqrz\n[\"v3\", null]\nkl!\nnewer\n");
+    let dir = TestDir(temp_test_dir("thread_leaks"));
+    fs::write(dir.0.join("main.qed"), &source).unwrap();
+    let bin = bin_path(&dir.0, "app");
+    qed::compile_to_binary(&dir.0.join("main.qed"), &bin, &BuildOptions::default()).unwrap();
+    leaks::assert_no_leaks("thread_leaks", &bin);
+}
+
 #[test]
 fn whole_lines_and_a_trap() {
     let dir = TestDir(temp_test_dir("thread_lines"));
@@ -288,6 +325,21 @@ fn main(){ let t=spawn(f,new Holder{big:new Big{name:"a",n:1},n:1}); println(t.j
         r#"fn f(v: *Holder) -> str { return v.big.name; }
 fn main(){ let t=spawn(f,new Holder{big:new Big{name:"a"+"q",n:1},n:1}); println(t.join()); }"#,
     ]);
+}
+
+#[test]
+fn a_struct_by_value_inside_of_shared_memory_is_shared() {
+    let head = "struct Q { a: int; b: int; }\nimpl Q { fn set(self) { self.a = 4; } fn sum(self) -> int { return self.a + self.b; } }\nstruct O { q: Q; own s: *Vec<Q>; }\nfn make_o() -> *O { return new O { q: Q { a: 1, b: 2 }, s: new_vec() }; }\n";
+    for body in [
+        "fn f(v: Q[], i: int) { if v.len > 0 { v[0].b = i; } }\nfn main() { parallel_for(2, make Q[4], f); }",
+        "fn f(v: *O, i: int) { v.q.a = i; }\nfn main() { parallel_for(2, make_o(), f); }",
+        "fn f(v: *O, i: int) { v.q.set(); }\nfn main() { parallel_for(2, make_o(), f); }",
+        "fn f(v: *O, i: int) { if v.s.len > 0 { v.s[0].b = 3; } }\nfn main() { parallel_for(2, make_o(), f); }",
+    ] {
+        rejects("E0422", &[&format!("{head}{body}")]);
+    }
+    let copies = "fn f(v: *O, i: int) -> int { let q = v.q; q.a = i; q.set(); return q.a + v.q.sum(); }\nfn main() { println(parallel_map(2, make_o(), f)[0]); }";
+    verify(&format!("{head}{copies}"), VerifyMode::Hybrid).unwrap();
 }
 
 #[test]

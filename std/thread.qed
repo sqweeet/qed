@@ -132,8 +132,10 @@ impl<R> Thread<R> {
     fn join(own self) -> R {
         let core = self.core;
         self.core = null;
-        let out = taken<*Outcome<R>>(c_join(core) as *Outcome<R>);
-        return move out.value;
+        let out = c_join(core);
+        let value = taken<R>((out as *R)[0]);
+        c_free(out);
+        return value;
     }
 }
 
@@ -209,14 +211,10 @@ fn new_mutex<T>(own value: T) -> *Mutex<T> {
 
 fn leave_mutex<T>(core: ptr) {
     if c_mutex_leave(core) {
-        let guard = (c_mutex_place(core) as **Guard<T>)[0];
-        end_value<T>(guard);
+        // The value is the first field of the guard.
+        let value = taken<T>((c_mutex_place(core) as **T)[0][0]);
         c_mutex_free(core);
     }
-}
-
-fn end_value<T>(guard: *Guard<T>) {
-    let value = move guard.value;
 }
 
 fn release_guard<T>(raw: ptr) {

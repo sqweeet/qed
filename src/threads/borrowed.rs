@@ -121,7 +121,7 @@ impl<'t, 'a> Borrows<'t, 'a> {
             // The text is new; pointer arithmetic is not.
             TExprKind::Binary { .. } if e.ty == Type::Str => false,
             TExprKind::Call { callee_key, args, .. } => {
-                let given: Vec<bool> = args.iter().map(|a| self.marked(a, marks)).collect();
+                let given = self.given(args, marks);
                 if !given.contains(&true) || module(callee_key) == self.threads.home && !callee_key.ends_with("lent") {
                     return false;
                 }
@@ -131,7 +131,7 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 }
             }
             TExprKind::CallIndirect { callee, args } if e.taken_place().is_none() => {
-                let given: Vec<bool> = args.iter().map(|a| self.marked(a, marks)).collect();
+                let given = self.given(args, marks);
                 let targets = self.threads.targets(&callee.ty).to_vec();
                 given.contains(&true) && targets.into_iter().any(|f| self.uses(f, &given).result.is_some())
             }
@@ -141,6 +141,25 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 found
             }
         }
+    }
+
+    /// Is this place itself, or the object it points to, part of the memory in
+    /// question? A struct by value may hold only numbers and still lie there.
+    fn place_marked(&mut self, e: &'a TExpr, marks: &Marks) -> bool {
+        let mut place = e;
+        while place.ty.is_value_struct() {
+            match &place.kind {
+                TExprKind::FieldLoad { base, .. } | TExprKind::IndexLoad { base, .. } => place = base,
+                _ => break,
+            }
+        }
+        self.marked(place, marks) || self.marked(e, marks)
+    }
+
+    /// Which arguments lead to the memory in question. A method gets the
+    /// address of a struct that is stored by value.
+    fn given(&mut self, args: &'a [TExpr], marks: &Marks) -> Vec<bool> {
+        args.iter().map(|a| self.place_marked(a, marks)).collect()
     }
 
     fn judge(&mut self, func: &'a TFunction, marks: &Marks, out: &mut Use<'a>) {
@@ -157,7 +176,7 @@ impl<'t, 'a> Borrows<'t, 'a> {
                     }
                 }
                 TStmt::StoreField { base, value, field_ty, span, .. } if own_part(base).is_none() => {
-                    if self.marked(base, marks) {
+                    if self.place_marked(base, marks) {
                         note(*span, "changes");
                     } else if *field_ty != Type::Str && self.marked(value, marks) {
                         note(*span, "stores a part of");
@@ -183,7 +202,7 @@ impl<'t, 'a> Borrows<'t, 'a> {
             let (TExprKind::FieldLoad { base, .. } | TExprKind::IndexLoad { base, .. }) = &place.kind else {
                 return None;
             };
-            return if self.marked(base, marks) { here("takes a part of") } else { None };
+            return if self.place_marked(base, marks) { here("takes a part of") } else { None };
         }
         match &e.kind {
             TExprKind::BuiltinFree { ptr_expr, .. } if self.marked(ptr_expr, marks) => here("frees a part of"),
@@ -197,7 +216,7 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 if inits.any(|(_, _, value)| self.marked(value, marks)) { here("gives away a part of") } else { None }
             }
             TExprKind::Call { callee_key, args, .. } => {
-                let given: Vec<bool> = args.iter().map(|a| self.marked(a, marks)).collect();
+                let given = self.given(args, marks);
                 if !given.contains(&true) {
                     return None;
                 }
@@ -220,7 +239,7 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 self.uses(callee, &given).change
             }
             TExprKind::CallIndirect { callee, args } => {
-                let given: Vec<bool> = args.iter().map(|a| self.marked(a, marks)).collect();
+                let given = self.given(args, marks);
                 if !given.contains(&true) {
                     return None;
                 }
