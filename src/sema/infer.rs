@@ -70,6 +70,16 @@ pub(crate) struct Generics {
 }
 
 impl Generics {
+    /// `Box<int>` for example. Its symbol has the arguments in it.
+    pub fn is_generic_type(&self, ty: &Type) -> bool {
+        let owner = match ty {
+            Type::Struct(Some(module), name) => module_id(module).map(|id| (id, name.clone())),
+            Type::Enum(key, _) => key.split_once("::").and_then(|(module, name)| Some((module_id(module)?, name.to_string()))),
+            _ => None,
+        };
+        owner.is_some_and(|owner| self.instances.contains_key(&owner))
+    }
+
     /// Was the function written for any type?
     pub fn is_instance(&self, module: usize, function: &str) -> bool {
         let of_type = |method: &str| {

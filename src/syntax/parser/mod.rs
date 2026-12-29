@@ -1,5 +1,6 @@
 mod expr;
 mod format;
+mod interface;
 mod loops;
 mod stmt;
 mod tuple;
@@ -90,6 +91,7 @@ impl<'a> Parser<'a> {
         let mut imports = Vec::new();
         let mut consts = Vec::new();
         let mut enums = Vec::new();
+        let mut interfaces = Vec::new();
         let mut structs = Vec::new();
         let mut impls = Vec::new();
         let mut externs = Vec::new();
@@ -110,20 +112,21 @@ impl<'a> Parser<'a> {
                 TokenKind::Extern => externs.push(self.parse_extern_fn()?),
                 TokenKind::Fn => functions.push(self.parse_function(None)?),
                 TokenKind::Test => tests.push(self.parse_test()?),
+                _ if self.at_interface() => interfaces.push(self.parse_interface()?),
                 _ => {
                     return Err(self
                         .error_here(
                             "E0200",
-                            "expected 'import', 'const', 'let', 'enum', 'struct', 'impl', 'extern', 'fn', or 'test' at top level",
+                            "expected 'import', 'const', 'let', 'enum', 'struct', 'interface', 'impl', 'extern', 'fn', or 'test' at top level",
                         )
                         .with_hint(
-                            "top-level items must start with import, const, let, enum, struct, impl, extern fn, extern struct, fn, or test",
+                            "top-level items must start with import, const, let, enum, struct, interface, impl, extern fn, extern struct, fn, or test",
                         ));
                 }
             }
         }
 
-        let mut module = ModuleAst { imports, consts, enums, structs, impls, externs, functions, tests };
+        let mut module = ModuleAst { imports, consts, enums, interfaces, structs, impls, externs, functions, tests };
         self.prelude.import(&mut module);
         Ok(module)
     }
@@ -153,7 +156,7 @@ impl<'a> Parser<'a> {
     fn parse_enum(&mut self) -> Result<EnumDecl, CompileError> {
         let span = self.expect_kind(&TokenKind::Enum, "E0223", "expected 'enum'")?.span;
         let name = self.expect_ident("E0223", "expected enum name")?;
-        let type_params = self.parse_type_params()?;
+        let (type_params, bounds) = self.parse_type_params()?;
         self.expect_kind(&TokenKind::LBrace, "E0223", "expected '{' after enum name")?;
 
         let mut variants = Vec::new();
@@ -205,6 +208,8 @@ impl<'a> Parser<'a> {
             name,
             display_name: None,
             type_params,
+            bounds,
+            is_interface: false,
             variants,
             span,
         })
@@ -298,7 +303,7 @@ impl<'a> Parser<'a> {
     fn parse_struct(&mut self, is_extern: bool) -> Result<StructDecl, CompileError> {
         let span = self.expect_kind(&TokenKind::Struct, "E0203", "expected 'struct'")?.span;
         let name = self.expect_ident("E0203", "expected struct name")?;
-        let type_params = self.parse_type_params()?;
+        let (type_params, bounds) = self.parse_type_params()?;
         self.expect_kind(&TokenKind::LBrace, "E0203", "expected '{' after struct name")?;
 
         let mut fields = Vec::new();
@@ -328,6 +333,7 @@ impl<'a> Parser<'a> {
         Ok(StructDecl {
             name,
             type_params,
+            bounds,
             fields,
             is_extern,
             span,
@@ -337,8 +343,14 @@ impl<'a> Parser<'a> {
 
     fn parse_impl(&mut self) -> Result<ImplDecl, CompileError> {
         let span = self.expect_kind(&TokenKind::Impl, "E0227", "expected 'impl'")?.span;
-        let type_params = self.parse_type_params()?;
-        let struct_name = self.expect_ident("E0227", "expected struct name after 'impl'")?;
+        let (type_params, bounds) = self.parse_type_params()?;
+        if let Some(bound) = bounds.first() {
+            let span = bound.interface.span;
+            return Err(CompileError::with_span("E0233", self.file, self.src, span, "an 'impl' takes its bounds from the type")
+                .with_hint("write the bound where the type is declared: `struct Box<T: Shape> { ... }`"));
+        }
+        let mut struct_name = self.expect_ident("E0227", "expected struct name after 'impl'")?;
+        let interface = self.parse_impl_interface(&mut struct_name, span)?;
         let struct_type_args = if self.check(&TokenKind::Lt) {
             self.parse_type_args()?
         } else {
@@ -361,6 +373,7 @@ impl<'a> Parser<'a> {
         }
         self.expect_kind(&TokenKind::RBrace, "E0227", "expected '}' after impl block")?;
         Ok(ImplDecl {
+            interface,
             type_params,
             struct_name,
             struct_type_args,
@@ -369,19 +382,22 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_type_params(&mut self) -> Result<Vec<String>, CompileError> {
+    fn parse_type_params(&mut self) -> Result<(Vec<String>, Vec<Bound>), CompileError> {
         if !self.eat(&TokenKind::Lt) {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let mut params = Vec::new();
+        let mut bounds = Vec::new();
         loop {
-            params.push(self.expect_ident("E0228", "expected generic type parameter name")?);
+            let param = self.expect_ident("E0228", "expected generic type parameter name")?;
+            self.parse_bounds(&param, &mut bounds)?;
+            params.push(param);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
         self.expect_type_gt()?;
-        Ok(params)
+        Ok((params, bounds))
     }
 
     pub(super) fn parse_type_args(&mut self) -> Result<Vec<Type>, CompileError> {
@@ -453,7 +469,7 @@ impl<'a> Parser<'a> {
             Some(_) => self.expect_member("E0205", "expected method name")?,
             None => self.expect_ident("E0205", "expected function name")?,
         };
-        let type_params = self.parse_type_params()?;
+        let (type_params, bounds) = self.parse_type_params()?;
         let params = self.parse_params(self_ty)?;
         let return_type = if self.eat(&TokenKind::Arrow) {
             self.parse_type()?
@@ -466,6 +482,7 @@ impl<'a> Parser<'a> {
         Ok(FunctionDecl {
             name,
             type_params,
+            bounds,
             params,
             return_type,
             requires,

@@ -24,10 +24,15 @@ pub struct StructLayout {
     pub is_copyable: bool,
     /// Synthetic layout entry for a data-carrying enum (tag at 0, payload at 8).
     pub is_data_enum: bool,
+    /// Such an enum that holds the values of an interface.
+    pub is_interface: bool,
     /// For synthetic data-enum layouts: `(tag, payload_type)` per variant.
     pub enum_variants: Vec<(i64, Option<Type>)>,
     /// For canonical `std/map.qed` Map: (keys_off, vals_off, states_off, cap_off, key_ty, val_ty).
     pub map_drop: Option<(usize, usize, usize, usize, Type, Type)>,
+    /// For the handles of canonical `std/thread.qed`: the field with the function
+    /// that ends the object, instead of the usual destructor.
+    pub release: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +42,8 @@ pub struct EnumDef {
     pub variants: Vec<(String, i64)>,
     pub payloads: Vec<Option<Type>>,
     pub is_data: bool,
+    /// Holds the values of an interface, see `interface.rs`.
+    pub is_interface: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -105,7 +112,9 @@ impl Type {
         match self {
             Type::Str | Type::Slice(_) => true,
             Type::Enum(key, _) => layouts.get(key).is_some_and(|l| {
-                l.enum_variants.iter().any(|(_, payload)| payload.as_ref().is_some_and(|ty| ty.belongs_to_slice(layouts)))
+                // A value of an interface owns its object everywhere.
+                l.is_interface && !l.is_copyable
+                    || l.enum_variants.iter().any(|(_, payload)| payload.as_ref().is_some_and(|ty| ty.belongs_to_slice(layouts)))
             }),
             _ => self.is_owning_struct(layouts),
         }

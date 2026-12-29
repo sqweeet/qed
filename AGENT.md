@@ -57,11 +57,14 @@ src/
 │       ├── mod.rs             # Верхний уровень (import, struct, extern fn, fn, test) + хелперы
 │       ├── stmt.rs            # Инструкции, блоки, контракты (requires/ensures/invariant/prove)
 │       ├── tuple.rs           # Кортежи: типы, значения, разбор на части в let, for и присваивании (структуры `std/tuple.qed`)
+│       ├── interface.rs       # Интерфейсы: `interface`, `impl ... for`, границы `<T: Shape>`
 │       ├── value.rs           # if и match как значения: ветки заканчиваются Stmt::Yield
 │       └── expr.rs            # Выражения, приоритеты, постфиксы, new, касты
 ├── sema/
 │   ├── mod.rs                 # check_program: мономорфизация, оркестрация и проверка тел
 │   ├── mono.rs                # Мономорфизация дженериков (`Vec<T>`, `fn f<T>`) и lowering `impl` методов
+│   ├── interface.rs           # Проверка `impl Shape for Circle`; тип `Shape` становится enum из всех типов с этим интерфейсом
+│   ├── interface/             # `contract.rs`: контракты интерфейса в реализациях; `dispatch.rs`: enum и его методы
 │   ├── infer.rs               # Пропущенные type-аргументы: `max(a, b)`; чекер находит, mono подставляет
 │   ├── defaults.rs            # Значения параметров по умолчанию: проверка в модуле функции
 │   ├── names.rs               # Имена в сообщениях: `Vec<str>` вместо `m1.Vec__str`
@@ -87,6 +90,7 @@ src/
 │       ├── typecall.rs        # Вызовы на имени типа: варианты enum, методы без `self`
 │       ├── matching.rs        # `match`: образцы, полнота, цепочка `if`
 │       ├── pattern.rs         # Кортежи и вложенные образцы: условия, переменные, полнота
+│       ├── dynamic.rs         # Значения интерфейсов: `let s: Shape = circle`, заём объекта при вызове
 │       ├── range.rs           # `a[start..end]`: копия части среза, `Vec` или строки
 │       ├── show.rs            # Печать struct, enum и контейнеров: функции `__show_*`, которые пишет компилятор
 │       ├── clone.rs, key.rs   # `x.clone()` и хеш ключей `Map`: функции `__clone_*` и `__hash_*`, устроены так же
@@ -140,6 +144,12 @@ src/
 │           ├── mod.rs         # Сценарии совпадения аргументов и неподвижная точка
 │           ├── extract.rs     # Построение сводки по выходам функции
 │           └── apply.rs       # Применение сводки в вызывающей функции
+├── threads/                   # Проверки для `std/thread` (до prover): только если программа использует модуль
+│   ├── mod.rs                 # Threads: вызовы модуля, функции-значения, коды ошибок
+│   ├── crossing.rs            # E0420: какие значения можно отдать другому потоку
+│   ├── variables.rs           # E0421: переменные модулей недоступны из потоков
+│   ├── sharing.rs             # E0422: тело параллельного цикла только читает общее
+│   └── borrowed.rs            # Какие значения функции ведут в память её параметров
 ├── memory/
 │   ├── mod.rs                 # MemoryConfig (zeroize) и analyze_and_lower() (после prover, до opt)
 │   ├── value.rs               # Val: владение (No/Yes/Maybe), займы (Loan: корень, досягаемость, тип, поле), причина смерти
@@ -186,7 +196,7 @@ src/
 │   └── flatten.rs             # Control Flow Flattening (диспетчер, decoy-блоки, перемешивание)
 └── backend/
     ├── mod.rs                 # Target, Codegen (выбор C или asm), emit_asm
-    ├── clayout.rs             # `extern struct`: поля `u8` и `bool` занимают 1 байт (`Narrow::U8`), отказ asm-бэкендов от передачи по значению (E0326)
+    ├── clayout.rs             # `extern struct`: поля `u8` и `bool` занимают 1 байт (`Narrow::U8`), отказ asm-бэкендов от передачи по значению (E0328)
     ├── adapters.rs            # Переходники между значениями-функциями QED и C (узкие параметры и результаты)
     ├── statics.rs             # Массивы-константы и переменные модулей для asm (для C — `c/statics.rs`)
     ├── frame.rs               # Общее для asm: scratch-слоты структур, вид результата вызова
@@ -321,7 +331,7 @@ src/
 ### Коды ошибок (`src/diagnostics/error.rs`)
 - `E01xx` — лексер
 - `E02xx` — парсер, загрузчик модулей и пакетный менеджер (`import`, `E0253` selective symbol, `E026x` `qed.toml`/deps)
-- `E03xx` — тайпчекер и семантика (`E0319` non-exhaustive match, `E0320` const eval, `E0326` `extern struct` по значению в asm)
+- `E03xx` — тайпчекер и семантика (`E0319` non-exhaustive match, `E0320` const eval, `E0328` `extern struct` по значению в asm)
 - `E04xx` — формальный верификатор и анализ памяти (`E0400` prove, `E0401` ensures, `E0402` requires, `E0403` invariant, `E0404` division by zero, `E0405` array bounds / `len >= 0`, `E0406` use-after-free/move/escaping borrow, `E0407` double-free/arena-free, `E0408` arena escape, `E0409` null pointer dereference)
 - `E05xx` — C-компилятор и линковка (`clang` / `cc` / `gcc`)
 

@@ -199,6 +199,9 @@ impl FnChecker<'_> {
     /// The tag of a variant and the type of its payload.
     pub(super) fn find_variant(&self, def: &EnumDef, name: &str, span: Span) -> Result<(i64, Option<Type>), CompileError> {
         let Some(at) = def.variants.iter().position(|(n, _)| n == name) else {
+            if def.is_interface {
+                return Err(self.no_variants_error(def, span));
+            }
             let known: Vec<&str> = def.variants.iter().map(|(n, _)| n.as_str()).collect();
             return Err(self
                 .err("E0319", span, format!("enum '{}' has no variant '{name}'", def.display_name))

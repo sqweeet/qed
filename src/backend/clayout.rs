@@ -101,7 +101,7 @@ pub fn reject_by_value(program: &mut CheckedProgram) -> Result<(), CompileError>
         });
         if let Some((span, ty)) = problem {
             let message = format!("the assembly backends cannot pass '{ty}' to or from C by value");
-            return Err(CompileError::with_span("E0326", &f.file, &f.source, span, message)
+            return Err(CompileError::with_span("E0328", &f.file, &f.source, span, message)
                 .with_hint(format!("pass a '*{ty}', or build with the C backend: without `--safe`, `--backend asm` and `--target`")));
         }
     }

@@ -504,6 +504,36 @@ let v = pick_second<int>(10, 99);
 - Types are always written in full: `*Vec<int>`, `Pair<int, float>`.
 - Generics are monomorphized at compile time with zero runtime overhead.
 
+### Interfaces
+
+An interface is a set of methods. A struct or an enum gets it with `impl ... for`:
+
+```qed
+interface Shape {
+    fn area(self, scale: int) -> int requires scale > 0 ensures result >= 0;
+    fn name(self) -> str;
+}
+struct Circle { own tag: str; r: int; }
+impl Shape for Circle {
+    fn area(self, scale: int) -> int { if self.r < 0 { return 0; } return self.r; }
+    fn name(self) -> str { return self.tag; }
+}
+
+fn twice<T: Shape>(s: T) -> int { return s.area(2); }    // compiled for each type, a direct call
+fn show(s: Shape) { println(s.name(), s.area(1)); }      // one function, the object decides
+let shapes = new_vec<Shape>();                           // objects of different types
+shapes.push(new Circle { tag: "c", r: 1 });
+```
+
+- Every method has `self` or `own self`, ends with `;` and has no body, no default arguments and no type parameters. An interface has no type parameters either (`E0233`). `interface` is still an ordinary name elsewhere.
+- **Implementing:** the block stands in the module of the type; the interface may come from another one: `impl shapes.Shape for Circle`. Parameter names may differ, but their types, `own` and the result have to be the same. Missing, extra and different methods are `E0326`. A method that the type already has in a plain `impl` counts, so two interfaces can share one. `int`, `str`, slices and other built-in types cannot have interfaces.
+- **Bounds:** `fn f<T: Shape + Named>(x: T)`, also on structs and enums. They are checked where the type arguments are known (`E0326`). As with every generic function, the body is checked for each type it is used with, so a method outside of the bound is found only then. In a bound a generic type works too: `impl<T> Shape for Box<T> { ... }`.
+- **`Self`** is the type that has the interface: `fn before(self, other: *Self) -> bool;`. Such an interface can only be a bound (`E0327`).
+- **Values:** `Shape` is a type for variables, parameters, fields, `Vec<Shape>`, `Shape[]`, `Map<str, Shape>`, `Option<Shape>` and tuples. `let s: Shape = circle;`, a field, an element and an `own` parameter take the object; dropping the value drops the object. An ordinary parameter borrows it: after `show(circle)` you still have `circle`. If the function keeps the value, declare the parameter `own`. A field of this type is always `own`.
+- A value is never `null` or empty, use `Option<Shape>`. It is written without `*`. Printing shows the object, `clone()` copies it, `==` tells if both are the same object (enums compare their content). There is no way back to the concrete type: declare a method for what you need.
+- **How it works:** a value of an interface is not a pointer with a table of methods, as in Go. The compiler makes an enum of all types in the program that have the interface (16 bytes: a number and the object), and a call selects the method by the number. So the prover and the memory checks see every call. The costs: all types have to be known at compile time, and **a generic type works only through a bound**: `let s: Shape = new Box<int> { ... };` is `E0301`. Put it into a plain struct that has the interface. An enum that has an interface cannot hold a value of the same interface directly, only in a struct behind a pointer.
+- **Contracts:** each implementation is checked against `requires` and `ensures` of the interface, and gets them as its own. It may add an `ensures`, but not a `requires` (`E0326`). Whoever calls through `Shape` knows only the contract of the interface. It can use the parameters, `result`, literals and operators, but not `self`, constants or calls (`E0327`).
+
 ---
 
 ## 7. Strings & Format Strings
@@ -639,7 +669,7 @@ struct Holder {
 - **A `ptr` that comes from C code is a handle.** The compiler does not know what it points to and does not check its lifetime. A `ptr` cast from a QED value is followed like that value.
 - **Strings are copied when an owner needs one:** a literal or a borrowed string stored in an `own str` field, an `own` parameter, an enum payload or an element of `str[]` becomes a new owned string, so a literal is never passed to `free`. Use `move` to hand over a string without the copy. Slices and `*T` are never copied silently: storing a borrowed one where ownership is needed is `E0406`.
 - **`str[]` owns its strings and `T[][]` its rows.** Storing a new element frees the old one. A row is never copied behind your back: `rows[0] = r;` moves `r`, `rows[0] = r[..];` stores a copy, and `move rows[0]` takes the row out and leaves an empty one there. To swap two rows write `let t = move g[0]; g[0] = move g[1]; g[1] = t;`. Other slices of pointers (`make *T[n]`, `[a, b]`) only refer to their elements.
-- **A slice owns the enums in it** if a payload has memory of its own: a string, a slice, a struct with owning fields, or such an enum again. So `Option<str>[]` and `Result<Row, str>[]` free their payloads, a new element frees the old one, and `move items[0]` leaves the empty variant there. An enum whose payloads hold nothing but strings is copied where a string would be: `items[1] = items[0];`. Any other borrowed enum needs `items[1] = items[0].clone();`, else it is `E0406`. If the only memory behind an enum are plain pointers (`Option<*Node>[]`), the slice just refers to them, as a slice of pointers does.
+- **A slice owns the enums in it** if a payload has memory of its own: a string, a slice, a struct with owning fields, or such an enum again. So `Option<str>[]` and `Result<Row, str>[]` free their payloads, a new element frees the old one, and `move items[0]` leaves the empty variant there. An enum whose payloads hold nothing but strings is copied where a string would be: `items[1] = items[0];`. Any other borrowed enum needs `items[1] = items[0].clone();`, else it is `E0406`. If the only memory behind an enum are plain pointers (`Option<*Node>[]`), the slice just refers to them, as a slice of pointers does. A slice of an interface always owns its objects.
 - **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. This includes a struct that a function builds from its own strings and returns: `fn label(k: int) -> Tag { return Tag { text: f"{k}" }; }` loses the text when `text` is a plain field, and frees it when it is `own text: str`. Mark the field `own`, or keep the owner somewhere else.
 
 ### Structs That Own Memory, Stored by Value
@@ -731,6 +761,7 @@ There is one case the compiler does not check. If you take single nodes out of a
 | `E0407` | Double free, freeing a borrowed value or a literal, freeing a value of an `arena` |
 | `E0408` | Returning an arena-allocated value or storing it into a variable declared outside the `arena` |
 | `E0410` | Changing or releasing a container while a `for` loop goes over it, also through a call |
+| `E0420` | A value that another part of the program may reach crosses to a [thread](#threads) |
 
 ### `str` Ownership & Returning `str`
 
@@ -929,7 +960,7 @@ fn send(vertices: Vertex[]) {
 - Fields: `u8`, `i8`, `i16`, `u16`, `i32`, `u32`, `int` (`int64_t`), `f32`, `float` (`double`), `bool` (C `bool`, 1 byte), `str` (`const char *`), `ptr`, `*T` and other `extern struct`s. Write a C enum as `i32` and a C function pointer as `ptr` (only C can fill it: a QED function cannot be cast to `ptr`). `own` fields, slices, QED enums and ordinary structs are an error (`E0301`).
 - There are no inline arrays, bit fields, unions or packed structs. Replace `float m[4]` by four fields, or by a nested struct.
 - In QED it is a struct like any other: `new`, `Vec<Color>`, `Color[]`, generics (`extern struct Pair<T> { a: T; b: T; }`), printing and `==`. `Color[]` is one block of 4-byte elements.
-- An `extern fn` or a C callback takes and returns it by pointer or by value. By value needs the C backend, which is the default; `--safe` and `--backend asm` report `E0326`. Pass a pointer there.
+- An `extern fn` or a C callback takes and returns it by pointer or by value. By value needs the C backend, which is the default; `--safe` and `--backend asm` report `E0328`. Pass a pointer there.
 - `size_of<T>()` is the size of one element of a `T[]`, and C's `sizeof` for an `extern struct`. It is an `int` known at compile time. A `bool` outside of an `extern struct` takes 8 bytes.
 
 **Variadic C functions** end their parameter list with `...`:
@@ -961,7 +992,7 @@ fn ascending(a: ptr, b: ptr) -> int {
 - Where a callback has `i32`, the QED function may use `i32` or `int`.
 - For a callback with `i32`, `u8`, `bool` or other narrow parameters, pass the function by its name. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
 - `null` is a valid argument for a callback parameter. Slices, structs and functions cannot be parameters of a callback.
-- A callback may run on another thread. QED does not check data races.
+- A callback may run on another thread. The compiler checks threads that `std/thread` starts, not those that C code starts: a callback that C calls from another thread needs its own protection.
 
 ---
 
@@ -981,9 +1012,10 @@ fn ascending(a: ptr, b: ptr) -> int {
 | **`std/fmt`** | `number(x: float)` *(shortest text that reads back to the same value: `0.1`, `1e+300`)*, `fixed(x, decimals)` *(correctly rounded)*, `hex(n)`, `binary(n)` *(64-bit pattern)*, `thousands(n)`, `zero_pad(n, width)`, `pad_left(s, width, fill)`, `pad_right(s, width, fill)`. Widths count characters, `fill` is a byte such as `' '`. All return owned strings. |
 | **`std/path`** | `join(base, child)`, `basename(p)`, `dirname(p)`, `ext(p)` return owned strings. `is_absolute(p)` returns a boolean. |
 | **`std/time`** | `unix()`, `unix_ms()`, `monotonic_ms()`, `sleep_ms(ms)`, `iso_utc(seconds)`. |
+| **`std/thread`** | [Threads](#threads): `spawn`, `start`, `join`, `*Mutex<T>`, `*Channel<T>`, `*AtomicInt`, `parallel_for`, `parallel_map`, `cpu_count() -> int` |
 | **`std/random`** | `range(start, end)`, `unit()`, `choice<T>(items)`. |
 | **`std/fs`** | [Directory operations and copying](#files-paths-time-and-random-selection), `exists(path: str) -> bool`, `read_file(path: str) -> str` *(owned, `""` on error)*, `try_read_file(path: str) -> Result<str, IoError>`, `write_file(path: str, content: str) -> bool`, `append_file(path: str, content: str) -> bool`, `try_write_file` and `try_append_file` `-> Result<int, WriteError>` *(bytes written, or `NotFound`, `Denied`, `NoSpace`, `Failed`)*, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int`. The read functions accept pipes and devices such as `/dev/stdin`. |
-| **`std/os`** | [Programs and environment](#programs-and-environment): `args() -> *Vec<str>`, `env(name: str) -> Option<str>`, `getenv_or(name: str, fallback: str) -> str` *(borrowed)*, `set_env(name: str, value: str) -> bool`, `unset_env(name: str) -> bool`, `cwd() -> str`, `set_cwd(path: str) -> bool`, `run(command: str[]) -> Result<*Output, RunError>`, `run_vec(command: *Vec<str>, input: str) -> Result<*Output, RunError>`, `exit(code: int)`, `unix_time() -> int` |
+| **`std/os`** | [Programs and environment](#programs-and-environment): `args() -> *Vec<str>`, `env(name: str) -> Option<str>`, `getenv_or(name: str, fallback: str) -> str`, `set_env(name: str, value: str) -> bool`, `unset_env(name: str) -> bool`, `cwd() -> str`, `set_cwd(path: str) -> bool`, `run(command: str[]) -> Result<*Output, RunError>`, `run_vec(command: *Vec<str>, input: str) -> Result<*Output, RunError>`, `exit(code: int)`, `unix_time() -> int` |
 | **`std/io`** | [Streams](#streams): `next_line() -> Option<str>`, `read_all() -> str`, `read_all_bytes() -> u8[]`, `read_line(max_len: int) -> str`, `write(s)`, `write_byte(b: u8)`, `flush() -> bool`, `eprint(s)`, `eprintln(s)`, `Reader` from `open(path)`, `Writer` from `stdout()`, `create(path)` and `append(path)`. |
 | **`std/url`** | `encode(s: str) -> str` (component encoding, uppercase `%HH` over UTF-8 bytes, unreserved `A-Za-z0-9-._~`), `decode(s: str) -> Result<str, DecodeError>` (strict percent/UTF-8/NUL/NUL-free checks, `+` stays plus), `param(base: str, name: str, value: str) -> str` (appends `name=value` before `#`, respecting existing `?`/`&`) |
 | **`std/utf8`** | internal shared validator: `is_valid(p: *u8, n: int) -> bool` (strict RFC 3629 UTF-8 validation) |
@@ -1137,7 +1169,57 @@ match os.run(["git", "status", "--short"]) {
 
 - `os.run(command)` starts the program named by the first string with the others as its arguments, waits for it and returns an `Output` with `status`, `out`, `err` and `ok()`. There is no shell, so spaces and quotes in arguments need no care. Use `["sh", "-c", text]` when you want one. `os.run_vec(command, input)` takes a `*Vec<str>` and passes `input` to the program's stdin, which is empty otherwise.
 - `status` is the exit code, or 128 plus the signal number when a signal ended the program. `ok()` means 0. A failed start gives `NotFound`, `Denied` or `Failed`. `out` and `err` end at the first NUL byte. On Windows `.bat` and `.cmd` files give `Denied`, because `cmd.exe` would read the arguments as commands.
-- `os.args()` returns the arguments without the program name. `os.env(name)` copies a variable. `os.getenv_or(name, fallback)` borrows it, so do not keep the result after `set_env`.
+- `os.args()` returns the arguments without the program name. `os.env(name)` copies a variable. `os.getenv_or(name, fallback)` does the same with a value for a missing one.
+
+### Threads
+
+```qed
+import std.thread { spawn, start, new_mutex, new_channel, parallel_map, Mutex, Channel };
+import std.option { Option };
+
+struct Job { own out: *Channel<str>; own total: *Mutex<int>; id: int; }
+
+fn work(job: *Job) {
+    let guard = job.total.lock();
+    guard.value += job.id;
+    guard.unlock();
+    job.out.send(f"job {job.id}");
+}
+
+fn square(numbers: int[], i: int) -> int {
+    return if 0 <= i && i < numbers.len { numbers[i] * numbers[i] } else { 0 };
+}
+
+fn length(text: str) -> int { return text.len; }
+
+fn main() {
+    let out: *Channel<str> = new_channel(8);
+    let total = new_mutex(0);
+    let task = start(work, new Job { out: out.clone(), total: total.clone(), id: 7 });
+    task.join();
+    match out.recv() { Some(text) => { println(text, total.lock().value); } None => {} }
+    println(spawn(length, "four").join());
+    println(parallel_map(3, [1, 2, 3], square).len);
+}
+```
+
+- `spawn(f, value)` runs `f(value)` in a new thread and returns a `*Thread<R>`. `join()` waits, returns the result and ends the handle. `start` does the same for a function without a result and returns a `*Task`. The value is given to the thread: using it afterwards is `E0406`.
+- A handle that ends without `join()` lets its thread go on alone. The program ends when `main` returns, whatever its threads are doing, so join those whose work matters.
+- A failed check in any thread (`assert`, division by zero, a bound) prints its message and ends the whole program with code 1. There is no result to hand to `join`.
+- `new_mutex(value)` takes a value. `lock()` waits and returns a guard; read and change `guard.value`. The lock opens at `guard.unlock()` or when the guard goes out of scope, also on an early `return`. A guard without a name (`m.lock().value`) lives until the end of the function. Locking twice in one thread ends the program with a message instead of waiting forever. Two threads that wait for each other's lock are not detected.
+- `move guard.value` takes the value out and leaves `null` for the next holder of the lock, so store a new value before the lock opens.
+- `new_atomic(n)` is an `*AtomicInt` with `load()`, `store(n)`, `add(n)` *(returns the new value)*, `swap(n)` *(returns the old value)* and `compare_swap(old, n) -> bool`.
+- `new_channel(capacity)` is a queue. `send(value) -> bool` waits for room and gives `false` once the channel is closed; `recv() -> Option<T>` waits for a value and gives `None` when the channel is closed and empty; `try_recv()` never waits; `close()` and `len()`. A channel does not close by itself when its senders end, so call `close()`, or `recv()` waits forever.
+- `clone()` on a mutex, a channel or an atomic number makes a second handle for the same thing. The value inside ends with the last handle.
+- `parallel_for(count, shared, body)` calls `body(shared, i)` for every `i` from 0 to `count` on all processors and returns when all are done. `parallel_map` also collects the results in order in a `*Vec<R>`. `shared` is only borrowed. The prover does not know the range of `i` inside `body`, so check it there.
+- Each `print` call of a thread comes out as a whole. The working directory and the environment belong to the whole program; `std/os` may be used from any thread, but C libraries that read the environment themselves may not expect a change.
+
+**What the compiler checks.** A program that it accepts has no data race between threads of this module, as long as raw `ptr` casts and C code keep their promises.
+
+- `E0420`: a value that crosses to another thread owns all it leads to: numbers, `str`, slices, `Vec`, `Map`, structs with `own` fields, enums of these, and handles. A plain `*T` or `str` field, a `ptr`, a raw array of owners (`own *S` from `new`) or a guard cannot cross.
+- `E0421`: a function that may run in a thread does not use the variables of a module, also not through other functions, contracts or a function that C calls back. A call through a function value counts as a call of every function used as a value. Give the thread a copy, or a `clone()` of a handle that the variable holds; a parallel loop may borrow the variable as `shared`.
+- `E0422`: the body of a parallel loop only reads `shared`. It may use the handles in it. The result of `parallel_map` or `spawn` cannot be a part of the argument; return a copy.
+- The prover knows nothing about a value after `lock()`, `load()`, `recv()` or `len()` beyond its type, because another thread may have changed it.
 
 ### Binary data
 
@@ -1256,7 +1338,7 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | Range | Category | Key Codes |
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
-| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
-| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at; `E0326` an `extern struct` passed by value in an assembly backend |
-| `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it |
+| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0233` wrong declaration of an interface; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
+| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at; `E0326` a type does not have an interface, or a method does not fit it; `E0327` an interface used as something it is not, or a contract in it that names more than the parameters; `E0328` an `extern struct` passed by value in an assembly backend |
+| `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it; `E0420` value that cannot cross to another thread; `E0421` module variable used in a thread; `E0422` parallel loop that changes what it shares, or a thread that returns a part of its argument |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |

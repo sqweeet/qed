@@ -46,11 +46,15 @@ impl Uses {
         // in a C function once C knows a callback.
         let taken: Vec<&str> =
             direct.iter().flat_map(|(_, d)| &d.taken).filter_map(|sym| by_symbol.get(sym).copied()).collect();
-        let is_extern = |key: &&str| program.func_registry.get(*key).is_some_and(|f| f.is_extern);
-        let has_callbacks = program.func_registry.values().filter(|f| f.is_extern).any(|f| {
+        // `std/thread` runs only what the program gives to it, and nothing of
+        // that may use a variable (`E0421`, see `threads/variables.rs`).
+        let threads = thread_module(program);
+        let is_threads = |key: &str| key.split_once("::").is_some_and(|(module, _)| Some(module) == threads);
+        let is_extern = |key: &&str| !is_threads(key) && program.func_registry.get(*key).is_some_and(|f| f.is_extern);
+        let has_callbacks = program.func_registry.iter().filter(|(key, _)| is_extern(&key.as_str())).any(|(_, f)| {
             f.param_types.iter().chain([&f.return_type]).any(|ty| holds_function(ty, &program.struct_layouts))
         });
-        for (_, function) in &mut direct {
+        for (_, function) in direct.iter_mut().filter(|(key, _)| !is_threads(key)) {
             if function.calls_unknown || has_callbacks && function.calls.iter().any(is_extern) {
                 function.calls.extend(&taken);
             }
@@ -82,6 +86,11 @@ impl Uses {
         static NOTHING: Used = Used::new();
         self.functions.get(key).unwrap_or(&NOTHING)
     }
+}
+
+/// The module `std/thread`, if the program uses it: `m3`.
+pub fn thread_module(program: &CheckedProgram) -> Option<&str> {
+    program.struct_layouts.iter().find(|(_, l)| l.release.is_some()).and_then(|(key, _)| Some(key.split_once("::")?.0))
 }
 
 fn add(used: &mut Used, place: Place, access: Access) {

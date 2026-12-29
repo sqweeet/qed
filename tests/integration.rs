@@ -5346,6 +5346,8 @@ mod let_else;
 mod lists;
 #[path = "integration/statics.rs"]
 mod statics;
+#[path = "integration/threads.rs"]
+mod threads;
 #[path = "integration/rows.rs"]
 mod rows;
 #[path = "integration/enum_rows.rs"]
@@ -5414,6 +5416,8 @@ mod aliasing;
 
 #[path = "integration/c_codegen.rs"]
 mod c_codegen;
+#[path = "integration/interfaces.rs"]
+mod interfaces;
 #[path = "integration/tuples.rs"]
 mod tuples;
 #[path = "integration/narrow.rs"]

@@ -120,8 +120,10 @@ impl Variables {
             live_elems: None,
             is_copyable: true,
             is_data_enum: false,
+            is_interface: false,
             enum_variants: Vec::new(),
             map_drop: None,
+            release: None,
         };
         let data = Static { sym: format!("_{}__{suffix}", module.sym_prefix), elem: None, values: Vec::new() };
         Self { data, layout, ty: Type::Struct(Some(format!("m{}", module.id)), name.to_string()) }

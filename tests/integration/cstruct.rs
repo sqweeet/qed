@@ -42,7 +42,7 @@ fn structs_cross_by_value_with_the_c_backend_only() {
             } else {
                 let out = dir.join("refused");
                 let error = qed::compile_to_binary(&dir.join(&main), &out, &opts).expect_err(mode);
-                assert_eq!(error.code, "E0326", "{name}, {mode}: {error}");
+                assert_eq!(error.code, "E0328", "{name}, {mode}: {error}");
             }
         }
     }
