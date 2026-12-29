@@ -5,7 +5,7 @@ mod print;
 mod protect;
 mod stmt;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::backend::frame::{call_sigs, collect_struct_scratch, CallSig};
@@ -22,11 +22,16 @@ use self::asm::{coff_sym, escape_asm_string};
 const WIN_INT_REGS: [&str; 4] = ["rcx", "rdx", "r8", "r9"];
 
 pub fn emit_x86_64_windows(program: &CheckedProgram, test_mode: bool, opt_enabled: bool) -> String {
+    let mut defined_syms: HashSet<String> = program.functions.iter().map(|f| coff_sym(&f.sym_name)).collect();
+    if test_mode {
+        defined_syms.extend(program.tests.iter().map(|t| coff_sym(&t.sym_name)));
+    }
     let mut cg = Codegen {
         text: String::new(),
         strings: Vec::new(),
         string_map: HashMap::new(),
         encrypted_strings: Vec::new(),
+        defined_syms,
         label_counter: 0,
         opt_enabled,
         cur_plan: RegPlan::all_stack(0),
@@ -86,6 +91,8 @@ pub(super) struct Codegen {
     pub(super) strings: Vec<String>,
     pub(super) string_map: HashMap<String, usize>,
     pub(super) encrypted_strings: Vec<Vec<u8>>,
+    /// Functions of this program. All other names belong to C.
+    pub(super) defined_syms: HashSet<String>,
     pub(super) label_counter: usize,
     pub(super) opt_enabled: bool,
     pub(super) cur_plan: RegPlan,

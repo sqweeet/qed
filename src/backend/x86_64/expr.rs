@@ -90,7 +90,11 @@ impl Codegen {
             }
             TExprKind::FuncRef { target_sym } => {
                 let clean = elf_sym(target_sym);
-                self.ins(&format!("lea rax, [rip + {}]", clean));
+                if self.defined_syms.contains(&clean) {
+                    self.ins(&format!("lea rax, [rip + {clean}]"));
+                } else {
+                    self.foreign(&format!("leaq {clean}(%rip), %rax"));
+                }
             }
             TExprKind::CallIndirect { callee, args } => {
                 let sret_rel = if expr.ty.is_value_aggregate(&self.layouts) {
@@ -550,7 +554,7 @@ impl Codegen {
         if self.defined_syms.contains(&clean_sym) {
             self.ins(&format!("call {}", clean_sym));
         } else {
-            self.ins(&format!("call {}@PLT", clean_sym));
+            self.foreign(&format!("call {clean_sym}@PLT"));
         }
     }
 

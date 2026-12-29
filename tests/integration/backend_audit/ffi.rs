@@ -90,6 +90,22 @@ fn main() {
     "9 7 3 1\n-2 5 false 1.5 1099511627776\n-3\ncalled\ntrue false\n-5\n");
 }
 
+/// Assemblers take these names for registers and operators.
+#[test]
+fn c_functions_may_be_named_like_registers() {
+    check_ffi("ffi_names", r#"
+extern fn far(x: int) -> int; extern fn near(x: int) -> int; extern fn offset(x: int) -> int;
+extern fn rax(x: int) -> int; extern fn eq(x: int) -> int; extern fn sp(x: int) -> int;
+fn apply(f: fn(int) -> int, x: int) -> int { return f(x); }
+fn main() {
+    println(far(1), near(1), offset(1), rax(1), eq(1), sp(1));
+    println(apply(far, 2), apply(near, 2), apply(offset, 2), apply(rax, 2), apply(eq, 2), apply(sp, 2));
+}
+"#, "#define F(name, k) long long name(long long x) { return x * 10 + k; }\n\
+     F(far, 1) F(near, 2) F(offset, 3) F(rax, 4) F(eq, 5) F(sp, 6)\n",
+    "11 12 13 14 15 16\n21 22 23 24 25 26\n");
+}
+
 /// Each module gets the result width that it declared, in every build: the
 /// choice once followed the random order of a hash map.
 #[test]

@@ -83,7 +83,11 @@ impl Codegen {
             }
             TExprKind::FuncRef { target_sym } => {
                 let clean = coff_sym(target_sym);
-                self.ins(&format!("lea rax, [rip + {}]", clean));
+                if self.defined_syms.contains(&clean) {
+                    self.ins(&format!("lea rax, [rip + {clean}]"));
+                } else {
+                    self.foreign(&format!("leaq {clean}(%rip), %rax"));
+                }
             }
             TExprKind::CallIndirect { callee, args } => {
                 let sret_rel = if expr.ty.is_value_aggregate(&self.layouts) {
@@ -545,7 +549,11 @@ impl Codegen {
         // PE/COFF: direct `call` both for internal functions and CRT imports
         // (the linker resolves externals through the import thunk automatically).
         let clean_sym = coff_sym(target_sym);
-        self.ins(&format!("call {}", clean_sym));
+        if self.defined_syms.contains(&clean_sym) {
+            self.ins(&format!("call {clean_sym}"));
+        } else {
+            self.foreign(&format!("call {clean_sym}"));
+        }
     }
 
     /// Extends a narrow C result to a QED value.

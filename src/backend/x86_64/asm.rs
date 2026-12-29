@@ -15,6 +15,14 @@ pub(super) fn elf_sym(sym: &str) -> String {
 }
 
 impl Codegen {
+    /// An instruction that names a C symbol, in AT&T syntax. In Intel syntax
+    /// `call far` is another instruction, and `rax` or `offset` are not names.
+    pub(super) fn foreign(&mut self, ins: &str) {
+        self.line(".att_syntax prefix");
+        self.ins(ins);
+        self.line(".intel_syntax noprefix");
+    }
+
     pub(super) fn line(&mut self, s: &str) {
         self.text.push_str(s);
         self.text.push('\n');
