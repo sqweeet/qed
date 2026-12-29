@@ -11,7 +11,6 @@ import std.vec { Vec };
 
 enum ParseError { Empty, Invalid, Overflow }
 
-extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
 extern fn strcmp(a: str, b: str) -> i32;
 extern fn strncmp(a: str, b: str, n: int) -> i32;
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
@@ -63,6 +62,9 @@ fn next_match(s: str, from: int, n: int, needle: str, needle_len: int) -> int
     if needle_len == 1 {
         return next_byte(s, from, n, byte_at(needle, 0) as int);
     }
+    if needle_len > n - from {
+        return n;
+    }
     let hit = strstr(__qed_offset(s, from) as str, needle);
     if hit == null {
         return n;
@@ -100,13 +102,14 @@ fn is_space(c: int) -> bool {
 fn len(s: str) -> int
     ensures result >= 0
 {
-    return strlen(s);
+    return s.len;
 }
 
 fn is_empty(s: str) -> bool {
-    return byte_at(s, 0) as int == 0;
+    return s == null || byte_at(s, 0) as int == 0;
 }
 
+// Unlike `a == b` this tells null from "".
 fn equals(a: str, b: str) -> bool {
     if a == null || b == null {
         return (a as ptr) == (b as ptr);
@@ -116,6 +119,8 @@ fn equals(a: str, b: str) -> bool {
 
 // Byte order: -1, 0 or 1. Can be passed as a comparator to std/sort.
 fn compare(a: str, b: str) -> int {
+    if a == null { a = ""; }
+    if b == null { b = ""; }
     let c = strcmp(a, b);
     if c < 0 {
         return -1;
@@ -132,12 +137,13 @@ fn byte_at(s: str, i: int) -> u8 {
 }
 
 fn starts_with(s: str, prefix: str) -> bool {
-    return strncmp(s, prefix, strlen(prefix)) == 0;
+    if s == null { s = ""; }
+    return strncmp(s, prefix, prefix.len) == 0;
 }
 
 fn ends_with(s: str, suffix: str) -> bool {
-    let n = strlen(s);
-    let m = strlen(suffix);
+    let n = s.len;
+    let m = suffix.len;
     return m <= n && memcmp(__qed_offset(s, n - m), suffix as ptr, m) == 0;
 }
 
@@ -145,6 +151,8 @@ fn ends_with(s: str, suffix: str) -> bool {
 fn search(s: str, from: int, needle: str) -> int
     ensures result >= -1
 {
+    if s == null { s = ""; }
+    if needle == null { needle = ""; }
     let rest = __qed_offset(s, from) as str;
     let first = byte_at(needle, 0) as int;
     let hit: ptr = null;
@@ -183,6 +191,7 @@ fn find_from(s: str, needle: str, from: int) -> int
     if start < 0 {
         start = 0;
     }
+    if s == null { s = ""; }
     if next_byte(s, 0, start, 0) < start {
         return -1;
     }
@@ -193,10 +202,11 @@ fn find_from(s: str, needle: str, from: int) -> int
 fn rfind(s: str, needle: str) -> int
     ensures result >= -1
 {
-    let m = strlen(needle);
+    if needle == null { needle = ""; }
+    let m = needle.len;
     let first = byte_at(needle, 0);
     let p = s as *u8;
-    let i = strlen(s) - m;
+    let i = s.len - m;
     while i >= 0
         invariant i >= -9223372036854775807
     {
@@ -212,8 +222,8 @@ fn rfind(s: str, needle: str) -> int
 fn count(s: str, needle: str) -> int
     ensures result >= 0
 {
-    let n = strlen(s);
-    let m = strlen(needle);
+    let n = s.len;
+    let m = needle.len;
     let total = 0;
     if m == 0 {
         return 0;
@@ -232,8 +242,8 @@ fn count(s: str, needle: str) -> int
 // --- Copies ---
 
 fn concat(a: str, b: str) -> str {
-    let la = strlen(a);
-    let lb = strlen(b);
+    let la = a.len;
+    let lb = b.len;
     assert(la <= MAX_LEN - lb, "string length overflow");
     let buf = new u8[la + lb + 1];
     memcpy(buf as ptr, a as ptr, la);
@@ -255,7 +265,7 @@ fn slice(s: str, start: int, end: int) -> str {
     if hi > MAX_LEN {
         hi = MAX_LEN;
     }
-    if hi <= lo {
+    if s == null || hi <= lo {
         return copy_bytes(s, 0, 0);
     }
     let stop = next_byte(s, 0, hi, 0);
@@ -295,23 +305,23 @@ fn drop_space(s: str, lo: int, n: int) -> int
 }
 
 fn trim(s: str) -> str {
-    let n = strlen(s);
+    let n = s.len;
     let lo = skip_space(s, n);
     return copy_bytes(s, lo, drop_space(s, lo, n) - lo);
 }
 
 fn trim_start(s: str) -> str {
-    let n = strlen(s);
+    let n = s.len;
     let lo = skip_space(s, n);
     return copy_bytes(s, lo, n - lo);
 }
 
 fn trim_end(s: str) -> str {
-    return copy_bytes(s, 0, drop_space(s, 0, strlen(s)));
+    return copy_bytes(s, 0, drop_space(s, 0, s.len));
 }
 
 fn upper(s: str) -> str {
-    let n = strlen(s);
+    let n = s.len;
     let buf = new u8[n + 1];
     let p = s as *u8;
     for i in 0..n {
@@ -325,7 +335,7 @@ fn upper(s: str) -> str {
 }
 
 fn lower(s: str) -> str {
-    let n = strlen(s);
+    let n = s.len;
     let buf = new u8[n + 1];
     let p = s as *u8;
     for i in 0..n {
@@ -340,7 +350,7 @@ fn lower(s: str) -> str {
 
 // `times` copies of s in a row. Zero or fewer gives "".
 fn repeat(s: str, times: int) -> str {
-    let n = strlen(s);
+    let n = s.len;
     if n == 0 || times <= 0 {
         return copy_bytes(s, 0, 0);
     }
@@ -363,9 +373,9 @@ fn repeat(s: str, times: int) -> str {
 
 // Replaces every match of `old`, left to right. An empty `old` changes nothing.
 fn replace(s: str, old: str, with: str) -> str {
-    let n = strlen(s);
-    let m = strlen(old);
-    let w = strlen(with);
+    let n = s.len;
+    let m = old.len;
+    let w = with.len;
     let hits = count(s, old);
     assert(w <= m || hits <= (MAX_LEN - n) / (w - m), "string length overflow");
     let total = checked_len(n + hits * (w - m));
@@ -409,8 +419,8 @@ fn regrown(items: *str, len: int, room: int) -> *str
 // The pieces between separators, including empty ones: "a,,b" gives 3 and ""
 // gives 1. An empty separator returns the whole string as one piece.
 fn split(s: str, sep: str) -> *Vec<str> {
-    let n = strlen(s);
-    let m = strlen(sep);
+    let n = s.len;
+    let m = sep.len;
     let room = 16;
     let items = new str[room];
     let len = 0;
@@ -454,7 +464,7 @@ fn without_cr(s: str, from: int, at: int, n: int) -> int
 // Lines without their "\n" or "\r\n". A final line break does not add an
 // empty line, so "" gives no lines.
 fn lines(s: str) -> *Vec<str> {
-    let n = strlen(s);
+    let n = s.len;
     let room = 16;
     let items = new str[room];
     let len = 0;
@@ -480,7 +490,7 @@ fn lines(s: str) -> *Vec<str> {
 
 // Words separated by any run of spaces, tabs or line breaks.
 fn words(s: str) -> *Vec<str> {
-    let n = strlen(s);
+    let n = s.len;
     let p = s as *u8;
     let total = 0;
     let inside = false;
@@ -521,10 +531,10 @@ fn join_slice(parts: str[], sep: str) -> str {
 }
 
 fn join_raw(items: *str, n: int, sep: str) -> str {
-    let gap = strlen(sep);
+    let gap = sep.len;
     let total = 0;
     for i in 0..n {
-        let size = strlen(items[i]);
+        let size = items[i].len;
         assert(gap <= MAX_LEN - total && size <= MAX_LEN - total - gap, "string length overflow");
         total += gap + size;
     }
@@ -535,7 +545,7 @@ fn join_raw(items: *str, n: int, sep: str) -> str {
             memcpy(__qed_offset(buf, out), sep as ptr, gap);
             out += gap;
         }
-        let size = strlen(items[i]);
+        let size = items[i].len;
         memcpy(__qed_offset(buf, out), items[i] as ptr, size);
         out += size;
     }
@@ -545,10 +555,12 @@ fn join_raw(items: *str, n: int, sep: str) -> str {
 // --- Numbers ---
 
 fn to_int(s: str) -> int {
+    if s == null { s = ""; }
     return atoll(s);
 }
 
 fn to_float(s: str) -> float {
+    if s == null { s = ""; }
     return atof(s);
 }
 
@@ -605,7 +617,7 @@ fn parse_neg_digits(p: *u8, n: int, start: int) -> Result<int, ParseError>
 }
 
 fn parse_int(s: str) -> Result<int, ParseError> {
-    let n = strlen(s);
+    let n = s.len;
     if n <= 0 {
         return Result.Err(ParseError.Empty);
     }
@@ -672,7 +684,7 @@ fn is_decimal(p: *u8, n: int, at: int) -> bool
 // The nearest float to a decimal number like -1.5e3. Unlike to_float it accepts
 // nothing before or after the number, and no inf, nan or hexadecimal digits.
 fn parse_float(s: str) -> Result<float, ParseError> {
-    let n = strlen(s);
+    let n = s.len;
     if n == 0 {
         return Result.Err(ParseError.Empty);
     }

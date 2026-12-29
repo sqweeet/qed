@@ -3,7 +3,7 @@
  * A value stands at %[<|>][0][width][.precision]kind, where kind is
  *   i integer   f float   s string   b bool   p pointer
  *   x, X, B     an integer in hexadecimal or binary digits
- *   q           a string in quotes
+ *   q           a string in quotes, or null; as s a null string is empty
  *   [ and the kind of its elements (u is a byte) for a slice,
  *   , instead of [ leaves out the brackets and the quotes. */
 typedef union { i64 i; double f; const void *p; } Value;
@@ -11,15 +11,13 @@ typedef union { i64 i; double f; const void *p; } Value;
 typedef struct {
     char *p;
     size_t n, cap;
-    const char *null; /* what a null string prints; an f-string faults instead */
     char small[512];
 } Text;
 
-static void start(Text *t, const char *null) {
+static void start(Text *t) {
     t->p = t->small;
     t->n = 0;
     t->cap = sizeof t->small;
-    t->null = null;
 }
 
 static void reserve(Text *t, size_t more) {
@@ -135,12 +133,11 @@ static void put_quoted(Text *t, const char *s) {
 }
 
 static void put_value(Text *t, char kind, Value v, int precision) {
-    const char *s = kind == 's' && !v.p ? t->null : v.p;
     switch (kind) {
     case 'i': put_int(t, v.i); break;
     case 'f': put_float(t, v.f, precision); break;
     case 'b': put(t, v.i ? "true" : "false", v.i ? 4 : 5); break;
-    case 's': put(t, s, strlen(s)); break;
+    case 's': if (v.p) put(t, v.p, strlen(v.p)); break;
     case 'q': put_quoted(t, v.p); break;
     case 'x': put_unsigned(t, (u64)v.i, 16); break;
     case 'X': put_digits(t, (u64)v.i, 16, "0123456789ABCDEF"); break;
@@ -158,7 +155,7 @@ static void put_slice(Text *t, char kind, const Sl *slice, int joined) {
         if (i) put(t, ", ", 2);
         if (kind == 'u') v.i = ((const unsigned char *)slice->p)[i];
         else memcpy(&v, (const char *)slice->p + 8 * i, 8);
-        if (kind == 's' && !(joined && v.p)) put_quoted(t, v.p);
+        if (kind == 's' && !joined) put_quoted(t, v.p);
         else put_value(t, kind == 'u' ? 'i' : kind, v, -1);
     }
     if (!joined) put_char(t, ']');
@@ -209,7 +206,7 @@ static void expand(Text *t, const char *f, const Value *v) {
 /* One write per call keeps lines whole and in order with C printf. */
 void qed_rt_print(const char *f, const Value *v, i64 to_stderr) {
     Text t;
-    start(&t, "(null)");
+    start(&t);
     expand(&t, f, v);
     fwrite(t.p, 1, t.n, to_stderr ? stderr : stdout);
     if (t.p != t.small) free(t.p);
@@ -218,7 +215,7 @@ void qed_rt_print(const char *f, const Value *v, i64 to_stderr) {
 /* A new string from the arena in `slot`, or from calloc without one. */
 char *qed_rt_format(const char *f, const Value *v, void **slot) {
     Text t;
-    start(&t, 0);
+    start(&t);
     expand(&t, f, v);
     char *s = slot ? qed_arena_alloc(slot, (i64)t.n + 1) : qed_calloc(t.n + 1, 1);
     memcpy(s, t.p, t.n);

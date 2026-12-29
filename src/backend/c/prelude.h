@@ -1,5 +1,8 @@
 
 /* Operations of generated C. */
+/* A null string is an empty text. */
+static inline i64 qed_len(const char *s) { return (i64)strlen(s ? s : ""); }
+static inline int qed_strcmp(const char *a, const char *b) { return strcmp(a ? a : "", b ? b : ""); }
 static inline i64 qed_div(i64 a, i64 b) { return b == -1 ? (i64)(0 - (u64)a) : a / b; }
 static inline i64 qed_mod(i64 a, i64 b) { return b == -1 ? 0 : a % b; }
 static inline i64 qed_shl(i64 a, i64 b) { return (i64)((u64)a << (b & 63)); }
@@ -37,7 +40,7 @@ static __attribute__((noinline)) void *qed_join(void **slot, i64 k, const char *
         if ((i64)total < 0) qed_die("RUNTIME CONTRACT VIOLATION: allocation size overflow\n");
     }
     char *r = slot ? qed_arena_alloc(slot, total) : qed_calloc(1, total), *w = r;
-    for (i64 i = 0; i < k; i++) { memcpy(w, p[i], n[i]); w += n[i]; }
+    for (i64 i = 0; i < k; i++) { if (n[i]) memcpy(w, p[i], n[i]); w += n[i]; }
     *w = 0;
     return r;
 }

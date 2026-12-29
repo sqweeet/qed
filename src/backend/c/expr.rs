@@ -85,7 +85,7 @@ impl CGen<'_> {
             }
             TExprKind::StrLen { expr } => {
                 let v = self.expr(expr);
-                Val::text(format!("((i64)strlen({}))", v.s), true)
+                Val::text(format!("qed_len({})", v.s), true)
             }
             TExprKind::StrBuild { parts, specs, arena_slot } => self.str_build(parts, specs, *arena_slot),
             TExprKind::NewArray { elem_ty, len, check_non_neg, arena_slot } => {

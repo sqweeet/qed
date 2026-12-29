@@ -203,5 +203,30 @@ fn main() {
     let none: str = null;
     println(none, 1);
 }
-"#, &format!("2560 2561 1800\n{} 1\n(null) 1\n", "0123456789".repeat(256)));
+"#, &format!("2560 2561 1800\n{} 1\n 1\n", "0123456789".repeat(256)));
+}
+
+/// `make str[n]` and C functions give null strings.
+#[test]
+fn a_null_string_is_an_empty_text() {
+    check_all("null_text", r#"
+struct P { name: str; }
+fn pick(n: int, a: str, b: str) -> str { if n > 1 { return a; } return b; }
+fn kind(s: str) -> str { return match s { "" => "empty", "x" => "x", _ => "other" }; }
+fn main(argc: int, argv: *str) {
+    let names = make str[2];
+    names[1] = "x";
+    println(names, names[0].len, names[1].len, f"{names:,}");
+    let s = pick(argc, "y", names[0]);
+    println("[", s, "]", f"[{s}] [{s:?}] [{s:3}] {s.len}", s + "a" + s + "b");
+    println(s == null, s == "", s != "", s == names[0], s == names[1], names[1] == s, "" == s, kind(s), kind(names[1]));
+    println(new P { name: s }, s.trim() == s, s.contains("x"), s.contains(""), s.starts_with(""), s.starts_with("x"));
+    println("x".contains(s), "xy".rfind(s), s.rfind("x"), "x".starts_with(s), "x".ends_with(s), s.find("x"));
+    println(s.upper().len, s.split(",").len, s.split("--").len, s.lines().len, s.words().len, s.is_empty(), s.to_int());
+    println(s.replace("a", "b") == "", "a-b".replace("-", s), s.repeat(3) == "", s.count("ab"), s.compare("a"), s[0..0] == "");
+    println(s.parse_int(), s.slice(0, 5) == "", ["a", "b"][..].len, s.to_float());
+}
+"#, "[null, \"x\"] 0 1 , x\n[  ] [] [null] [   ] 0 ab\ntrue true false true false false true empty x\n\
+        P { name: null } true false true true false\ntrue 2 -1 true true -1\n0 1 1 0 0 true 0\n\
+        true ab true 0 -1 true\nErr(Empty) true 2 0\n");
 }

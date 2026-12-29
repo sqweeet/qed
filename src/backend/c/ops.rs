@@ -70,7 +70,7 @@ impl CGen<'_> {
         let (l, r) = (l.s, r.s);
         if lhs.ty == Type::Str && rhs.ty == Type::Str && matches!(op, BinOp::Eq | BinOp::Neq) {
             let c = if op == BinOp::Eq { "==" } else { "!=" };
-            return Val::text(format!("(strcmp({l}, {r}) {c} 0)"), true);
+            return Val::text(format!("(qed_strcmp({l}, {r}) {c} 0)"), true);
         }
         let byte = lhs.ty == Type::U8;
         // Only a divisor of -1 can overflow, and zero is checked above.

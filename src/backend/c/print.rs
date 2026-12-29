@@ -64,7 +64,7 @@ impl CGen<'_> {
         self.line(&format!("const char *s{id}[{k}]; i64 n{id}[{k}];"));
         for (i, part) in parts.iter().enumerate() {
             let v = self.expr(part);
-            self.line(&format!("s{id}[{i}] = {}; n{id}[{i}] = strlen(s{id}[{i}]);", v.s));
+            self.line(&format!("s{id}[{i}] = {}; n{id}[{i}] = qed_len(s{id}[{i}]);", v.s));
         }
         self.line(&format!("void *t{id} = qed_join({slot}, {k}, s{id}, n{id});"));
         Val::atom(format!("t{id}"))

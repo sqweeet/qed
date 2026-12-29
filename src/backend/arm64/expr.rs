@@ -296,7 +296,11 @@ impl Codegen {
             }
             TExprKind::StrLen { expr: inner } => {
                 self.emit_expr(inner, slot_types);
+                // A null string is an empty text.
+                let done = self.next_label("text_len");
+                self.ins(&format!("cbz x0, {done}"));
                 self.ins("bl _strlen");
+                self.line(&format!("{done}:"));
             }
             TExprKind::StrBuild { parts, specs, arena_slot } => {
                 self.emit_str_build(parts, specs, *arena_slot, slot_types);
@@ -947,7 +951,15 @@ impl Codegen {
         self.ins("ldr x1, [sp], #16");
 
         if lhs.ty == Type::Str && rhs.ty == Type::Str && matches!(op, BinOp::Eq | BinOp::Neq) {
+            // An empty text on the stack stands in for null.
+            self.ins("str xzr, [sp, #-16]!");
+            self.ins("mov x9, sp");
+            for reg in ["x0", "x1"] {
+                self.ins(&format!("cmp {reg}, #0"));
+                self.ins(&format!("csel {reg}, x9, {reg}, eq"));
+            }
             self.ins("bl _strcmp");
+            self.ins("add sp, sp, #16");
             self.ins("cmp w0, #0");
             self.ins(if op == BinOp::Eq {
                 "cset x0, eq"

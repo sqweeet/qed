@@ -32,7 +32,8 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 - **Character literals (`int`):** `'a'`, `'\n'`, `'\r'`, `'\t'`, `'\\'`, `'\''`, `'\0'` (evaluates to ASCII byte value as `int`).
 - **Boolean literals (`bool`):** `true`, `false`.
 - **Null literal (`null`):** compatible with `ptr`, `*T`, and `str`.
-- **String literals (`str`):** `"hello\n"` (supports `\n`, `\r`, `\t`, `\\`, `\"`, `\0`). `str == str` compares string contents (`strcmp`); `str == null` and `str != null` compare pointers safely (use `str.equals(a, b)` for null-safe content equality).
+- **String literals (`str`):** `"hello\n"` (supports `\n`, `\r`, `\t`, `\\`, `\"`, `\0`). `str == str` compares string contents; `str == null` and `str != null` compare the pointer.
+- **A null string is an empty text:** its `len` is 0, `null == ""` holds for two `str` values, it prints and joins as nothing, and the functions of `std/str` accept it. `make str[n]` starts with null strings, and C functions may return them. `s == null`, `str.equals(a, b)` and `f"{s:?}"`, which shows `null`, tell it from `""`.
 - **Format strings (`str`):** `f"x={x}, sum={a + b}"` (use `{{` and `}}` for literal braces). A layout may follow the value: `f"{price:.2}"`, see [Format Strings](#7-strings--format-strings).
 
 ---
