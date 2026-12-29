@@ -82,6 +82,11 @@ impl Analyzer<'_> {
             }
             return Ok(Res { expr: res.expr, val });
         }
+        // What a handle of `std/thread` keeps has no other owner.
+        let kept = res.val.raw && res.val.tied().next().is_none();
+        if kept && (ty == Type::Str || self.ctx.types.is_owner(&ty)) && self.ctx.types.is_handle_module(&self.func.key) {
+            return Ok(Res { expr: res.expr, val: Val::owned() });
+        }
         if ty == Type::Str {
             let expr = self.copy_string(res.expr);
             return Ok(Res { expr, val: Val::owned() });

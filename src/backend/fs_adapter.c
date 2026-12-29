@@ -13,6 +13,7 @@
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -312,25 +313,34 @@ void *qed_io_stderr(void) { return stderr; }
 
 /* A prompt printed without a line break must show up before the program waits
  * for the answer. Flushing for a pipe would cost a system call per line. */
-static void qed_io_show_prompt(FILE *file) {
-    static int terminal = -1;
+static void qed_io_before_wait(FILE *file) {
+    static int known = -1;
     if (file != stdin) return;
+    int terminal = __atomic_load_n(&known, __ATOMIC_RELAXED);
     if (terminal < 0) {
 #ifdef _WIN32
         terminal = _isatty(_fileno(stdin)) != 0;
 #else
         terminal = isatty(fileno(stdin)) != 0;
 #endif
+        __atomic_store_n(&known, terminal, __ATOMIC_RELAXED);
     }
     if (terminal) fflush(stdout);
+#ifdef __GLIBC__
+    /* A thread that waits inside of the stream would keep its lock, and the
+     * end of the program needs that. */
+    flockfile(file);
+    int empty = file->_IO_read_ptr == file->_IO_read_end && !feof_unlocked(file);
+    funlockfile(file);
+    struct pollfd wait = {fileno(file), POLLIN, 0};
+    if (empty) while (poll(&wait, 1, -1) < 0 && errno == EINTR) {}
+#endif
 }
 
-/* A copy of the next line without its \n or \r\n for the caller to free, or
- * NULL when nothing is left. */
-char *qed_io_line(FILE *file) {
-    static char *line;
-    static size_t room;
-    qed_io_show_prompt(file);
+static char *qed_io_line_in(FILE *file, char **buffer, size_t *size) {
+    char *line = *buffer;
+    size_t room = *size;
+    qed_io_before_wait(file);
 #ifdef _WIN32
     size_t length = 0;
     int c;
@@ -345,10 +355,14 @@ char *qed_io_line(FILE *file) {
         line[length++] = (char)c;
         if (c == '\n') break;
     }
+    *buffer = line;
+    *size = room;
     if (length == 0) return NULL;
 #else
     errno = 0;
     ssize_t got = getline(&line, &room, file);
+    *buffer = line;
+    *size = room;
     if (got < 0) {
         if (errno == ENOMEM) abort();
         return NULL;
@@ -366,13 +380,32 @@ char *qed_io_line(FILE *file) {
     return copy;
 }
 
+/* A copy of the next line without its \n or \r\n for the caller to free, or
+ * NULL when nothing is left. The buffer stays for the next line; a second
+ * thread that reads at the same time brings its own. */
+char *qed_io_line(FILE *file) {
+    static char *line;
+    static size_t room;
+    static char busy;
+    if (!__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) {
+        char *copy = qed_io_line_in(file, &line, &room);
+        __atomic_clear(&busy, __ATOMIC_RELEASE);
+        return copy;
+    }
+    char *own = NULL;
+    size_t own_room = 0;
+    char *copy = qed_io_line_in(file, &own, &own_room);
+    free(own);
+    return copy;
+}
+
 /* At most `most` bytes of the next line for the caller to free. The line break
  * is taken from the stream when it fits and is not part of the text. */
 char *qed_io_line_part(FILE *file, int64_t most) {
     int64_t length = 0, room = most < 120 ? most : 120;
     char *text = (char *)malloc((size_t)room + 1);
     if (!text) abort();
-    qed_io_show_prompt(file);
+    qed_io_before_wait(file);
 #ifndef _WIN32
     flockfile(file);
 #endif

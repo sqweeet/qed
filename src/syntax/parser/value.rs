@@ -54,7 +54,7 @@ impl Parser<'_> {
                 p.parse_block()?
             };
             let name = String::new();
-            Ok(FunctionDecl { name, type_params: Vec::new(), params, return_type, requires, ensures, body, span })
+            Ok(FunctionDecl { name, type_params: Vec::new(), bounds: Vec::new(), params, return_type, requires, ensures, body, span })
         });
         self.loops = loops;
         self.allow_struct_lit = saved;
