@@ -9,6 +9,7 @@ mod value;
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
 use crate::syntax::prelude::Prelude;
+use crate::syntax::reserved;
 use crate::syntax::token::{Token, TokenKind};
 
 const MAX_DEPTH: usize = 256;
@@ -22,6 +23,8 @@ pub struct Parser<'a> {
     pub(super) allow_struct_lit: bool,
     /// Parsing the inside of `f"{...}"`.
     pub(super) in_format: bool,
+    /// See `refuse_reserved_names`.
+    refuses_reserved: bool,
     /// Inside of a block that ends with its value.
     pub(super) gives_value: bool,
     /// The loops around this place, see `loops.rs`.
@@ -51,6 +54,7 @@ impl<'a> Parser<'a> {
             pending_gt: false,
             allow_struct_lit: true,
             in_format: false,
+            refuses_reserved: false,
             gives_value: false,
             loops: Vec::new(),
             prelude,
@@ -58,6 +62,12 @@ impl<'a> Parser<'a> {
             depth: 0,
             height: 0,
         }
+    }
+
+    /// The text comes from a program, which may not write names of the compiler.
+    pub fn refuse_reserved_names(&mut self) -> Result<(), CompileError> {
+        self.refuses_reserved = true;
+        reserved::check(self.file, self.src, &self.tokens)
     }
 
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, CompileError>)

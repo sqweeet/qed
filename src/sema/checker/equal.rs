@@ -16,7 +16,7 @@ use super::typecall::call;
 use super::FnChecker;
 
 /// Starts the name of such a function.
-pub(crate) const SAME: &str = "__same_";
+pub(crate) const SAME: &str = "__qed_same_";
 
 impl FnChecker<'_> {
     /// Does `==` look into values of this type?

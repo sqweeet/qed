@@ -114,7 +114,7 @@ impl FnChecker<'_> {
 
     fn save(&mut self, value: TExpr, setup: &mut Vec<TStmt>) -> TExpr {
         let (ty, span) = (value.ty.clone(), value.span);
-        let slot = self.alloc_anon_slot("__assign", ty.clone());
+        let slot = self.alloc_anon_slot("__qed_assign", ty.clone());
         setup.push(TStmt::StoreLocal { slot, value, span });
         TExpr { kind: TExprKind::LoadLocal(slot), ty, span }
     }

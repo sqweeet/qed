@@ -3,7 +3,7 @@
 //! `closure(int) -> int` is an enum in the entry module, written here. Its
 //! variants are the functions that become such a value anywhere in the
 //! program: a closure holds a pointer to a struct with its captures, a named
-//! function holds nothing. `__call_<type>` looks at the variant and calls the
+//! function holds nothing. `__qed_call_<type>` looks at the variant and calls the
 //! function. So the memory analyzer, the prover and the backends see enums,
 //! structs and direct calls.
 //!
@@ -28,11 +28,11 @@ use super::infer::{to_source, Place};
 use super::mono::{mangle_type, test_name, Monomorphizer};
 
 /// The struct with the captures of one closure.
-pub(crate) const ENV: &str = "__Env_";
+pub(crate) const ENV: &str = "__qed_Env_";
 /// A variable that a closure and the code around it both change.
-const CELL: &str = "__Cell_";
-pub(crate) const CLOSURE: &str = "__Closure_";
-pub(super) const CALL: &str = "__call_";
+const CELL: &str = "__qed_Cell_";
+pub(crate) const CLOSURE: &str = "__qed_Closure_";
+pub(super) const CALL: &str = "__qed_call_";
 /// What a moved closure leaves behind. Its payload means nothing: with it the
 /// type is an enum with payloads even before the first closure is made.
 const EMPTY: &str = "Empty";
@@ -279,7 +279,7 @@ impl Monomorphizer {
         let Closure { place: Place { module, function: holder, start }, span, captures, own_name } = closure;
         let id = place_name(span, &holder);
         let (name, env) = (format!("{FN_VALUE}{id}"), format!("{ENV}{id}"));
-        let env_var = format!("__env_{start}");
+        let env_var = format!("__qed_env_{start}");
         let mut take = Take { start, depth: 0, taken: None, new: None };
         find_function(program, module, &holder).walk(&mut take);
         let Some(mut function) = take.taken else { return };
@@ -294,6 +294,7 @@ impl Monomorphizer {
             function: name.clone(),
             env: has_env.then(|| env_var.clone()),
             whole: variant(&symbol, source.variant(), vec![var(&env_var, span)], span),
+            open: Vec::new(),
         };
         Walker::new(&mut inside).function(&mut function);
         let new = if has_env {
