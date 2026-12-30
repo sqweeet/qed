@@ -9,8 +9,10 @@ use super::FnChecker;
 /// parameter `at: str = __qed_caller` got from the caller.
 const AT: &str = "__qed_panic";
 const CALLER: &str = "__qed_caller";
-/// The value of that default until `check_args` knows the call.
-const MARK: &str = "\0caller";
+/// The same as plain `file:line`.
+const PLACE: &str = "__qed_place";
+/// The values of these defaults until `check_args` knows the call.
+const MARKS: [(&str, &str); 2] = [(CALLER, "\0caller"), (PLACE, "\0place")];
 
 impl FnChecker<'_> {
     /// The statement for a call of `panic`. None if it is something else, like
@@ -55,19 +57,28 @@ impl FnChecker<'_> {
     }
 
     pub(crate) fn caller_default(&self, default: &Expr) -> Option<TExpr> {
-        matches!(&default.kind, ExprKind::Var(name) if name == CALLER)
-            .then(|| TExpr { kind: TExprKind::StrLit(MARK.to_string()), ty: Type::Str, span: default.span })
+        let ExprKind::Var(name) = &default.kind else { return None };
+        let (_, mark) = MARKS.iter().find(|(known, _)| known == name)?;
+        Some(TExpr { kind: TExprKind::StrLit(mark.to_string()), ty: Type::Str, span: default.span })
     }
 
     /// Puts the place of the call into the default of `caller_default`.
     pub(super) fn fill_caller(&self, value: &mut TExpr) {
-        if matches!(&value.kind, TExprKind::StrLit(text) if text == MARK) {
-            value.kind = TExprKind::StrLit(self.panic_place(value.span));
-        }
+        let TExprKind::StrLit(text) = &value.kind else { return };
+        let place = match MARKS.iter().find(|(_, mark)| mark == text) {
+            Some((CALLER, _)) => self.panic_place(value.span),
+            Some(_) => self.place(value.span),
+            None => return,
+        };
+        value.kind = TExprKind::StrLit(place);
     }
 
     fn panic_place(&self, span: Span) -> String {
-        format!("PANIC ({}:{}):", self.module.display_name, span.line)
+        format!("PANIC ({}):", self.place(span))
+    }
+
+    fn place(&self, span: Span) -> String {
+        format!("{}:{}", self.module.display_name, span.line)
     }
 
     /// Does the name mean something of the program here?

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4 (Unreleased)
+
+### New features
+
+**Deadlocks end the program with a message** that names the places, instead of waiting forever: threads that wait for each other's Mutex or `join`, and programs in which every thread waits. There is no false alarm for threads that sleep, compute, read or run C code. [Guide](GUIDE.md#deadlocks)
+
+**`attempt` of `std/thread` contains a failure**, for example to one request of a server. A failed check or `panic` in the work gives an `Err`, and the program goes on. A Mutex that the work held is poisoned: `lock()` fails until `reset(value)`, and `is_poisoned()` asks. Without `attempt` a failure ends the whole program as before. [Guide](GUIDE.md#work-that-may-fail)
+
+```qed
+match attempt(move fn() -> int { return answer(request); }) {
+    Ok(n) => { println(n); }
+    Err(why) => { println("failed:", why); }
+}
+```
+
+### Changes
+
+- The message of a Mutex that is locked twice by one thread names the place: `this thread already holds the lock of the Mutex (main.qed:9)`.
+
 ## 0.3 (Unreleased)
 
 All changes since version 0.2.0. Read [breaking changes](#breaking-changes) first if you have programs for 0.2.0: some of them keep compiling and print something else.

@@ -11,6 +11,7 @@ use crate::sema::global_use::Uses;
 use crate::sema::ir::{TExprKind, TFunction};
 
 use super::closures::{bodies, is_callable};
+use super::failures::ATTEMPT;
 use super::{error, exprs_of, Threads};
 
 pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
@@ -23,21 +24,22 @@ pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
     for entry in &threads.entries {
         for arg in entry.args.iter().filter(|a| is_callable(&a.ty)) {
             let Some(first) = bodies(threads, arg).into_iter().map(|b| b.func).find(|f| !uses.of(&f.key).is_empty()) else { continue };
-            let (func, span) = place(threads, first, &uses, &variables);
+            let (func, span) = find(threads, first, &uses, &variables);
+            let place = if entry.name == ATTEMPT { "in `attempt`" } else { "in another thread" };
             let reached = match func.key == first.key {
-                true => format!("'{}' runs in another thread", first.name),
-                false => format!("'{}' runs in another thread, started with '{}'", func.name, first.name),
+                true => format!("'{}' runs {place}", first.name),
+                false => format!("'{}' runs {place}, started with '{}'", func.name, first.name),
             };
             let message = format!("{reached}, so it cannot use a variable of the module");
             return Err(error(func, "E0421", span, message,
-                "pass the value to the thread, or share a `*Mutex<T>` or an `*AtomicInt`; a `const` is fine"));
+                "pass the value to the work, or share a `*Mutex<T>` or an `*AtomicInt`; a `const` is fine"));
         }
     }
     Ok(())
 }
 
 /// Where the function uses a variable, itself or in a function that it calls.
-fn place<'a>(threads: &Threads<'a>, first: &'a TFunction, uses: &Uses, variables: &HashSet<&str>) -> (&'a TFunction, Span) {
+fn find<'a>(threads: &Threads<'a>, first: &'a TFunction, uses: &Uses, variables: &HashSet<&str>) -> (&'a TFunction, Span) {
     let mut seen: HashSet<&str> = HashSet::new();
     let mut work = vec![first];
     // The last function on the way whose own text does not show the use.

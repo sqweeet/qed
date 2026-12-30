@@ -1305,16 +1305,65 @@ fn main() {
 - `spawn(move fn() -> R { ... })` runs a [closure](#closures) in a new thread and returns a `*Thread<R>`. `join()` waits, returns the result and ends the handle. `start` does the same for a closure without a result and returns a `*Task`. The thread takes what the closure uses: using it afterwards is `E0406`, so `clone()` a handle first.
 - `spawn_with(f, value)` and `start_with(f, value)` run `f(value)` instead. The value is given to the thread.
 - A handle that ends without `join()` lets its thread go on alone. The program ends when `main` returns, whatever its threads are doing, so join those whose work matters.
-- A failed check in any thread (`assert`, division by zero, a bound) prints its message and ends the whole program with code 1. There is no result to hand to `join`.
-- `new_mutex(value)` takes a value. `lock()` waits and returns a guard; read and change `guard.value`. The lock opens at `guard.unlock()` or when the guard goes out of scope, also on an early `return`. A guard without a name (`m.lock().value += 1`) lives until the end of its statement, or as long as a variable points into the value: after `let s = m.lock().value;` with a text the lock stays closed, so write `m.lock().value.clone()`. Two such guards in one statement lock twice. Locking twice in one thread ends the program with a message instead of waiting forever. Two threads that wait for each other's lock are not detected.
+- A failed check in any thread (`assert`, division by zero, a bound) prints its message and ends the whole program with code 1. There is no result to hand to `join`. [`attempt`](#work-that-may-fail) contains a failure instead.
+- `new_mutex(value)` takes a value. `lock()` waits and returns a guard; read and change `guard.value`. The lock opens at `guard.unlock()` or when the guard goes out of scope, also on an early `return`. A guard without a name (`m.lock().value += 1`) lives until the end of its statement, or as long as a variable points into the value: after `let s = m.lock().value;` with a text the lock stays closed, so write `m.lock().value.clone()`. Two such guards in one statement lock twice. Locking twice in one thread is a failed check instead of waiting forever.
 - `move guard.value` takes the value out and leaves `null` for the next holder of the lock, so store a new value before the lock opens.
 - `new_atomic(n)` is an `*AtomicInt` with `load()`, `store(n)`, `add(n)` *(returns the new value)*, `swap(n)` *(returns the old value)* and `compare_swap(old, n) -> bool`.
-- `new_channel(capacity)` is a queue. `send(value) -> bool` waits for room and gives `false` once the channel is closed; `recv() -> Option<T>` waits for a value and gives `None` when the channel is closed and empty; `try_recv()` never waits; `close()` and `len()`. A channel does not close by itself when its senders end, so call `close()`, or `recv()` waits forever.
+- `new_channel(capacity)` is a queue. `send(value) -> bool` waits for room and gives `false` once the channel is closed; `recv() -> Option<T>` waits for a value and gives `None` when the channel is closed and empty; `try_recv()` never waits; `close()` and `len()`. A channel does not close by itself when its senders end, so call `close()`, or `recv()` waits until the program ends as a [deadlock](#deadlocks).
 - `clone()` on a mutex, a channel or an atomic number makes a second handle for the same thing. The value inside ends with the last handle.
 - `parallel_for(count, shared, body)` calls `body(shared, i)` for every `i` from 0 to `count` on all processors and returns when all are done. `parallel_map` also collects the results in order in a `*Vec<R>`. `shared` is only borrowed, and `body` may be a closure that reads variables around it. The prover does not know the range of `i` inside `body`, so check it there.
 - Each `print` call of a thread comes out as a whole. The working directory and the environment belong to the whole program; `std/os` may be used from any thread, but C libraries that read the environment themselves may not expect a change.
 
-**What the compiler checks.** A program that it accepts has no data race between threads of this module, as long as raw `ptr` casts and C code keep their promises.
+#### Deadlocks
+
+Threads that can never go on end the program with code 1 and a message that names the places:
+
+```text
+RUNTIME CONTRACT VIOLATION: deadlock: these wait for each other
+  main.qed:21: lock() waits for the Mutex locked at main.qed:13
+  main.qed:16: lock() waits for the Mutex locked at main.qed:18
+```
+
+- A circle of `lock()`, `join()` and parallel loops is found while other threads go on. A channel is never part of a circle, because anybody with a handle could use it.
+- `every thread waits` means that all threads of the program are in `lock()`, `send()`, `recv()`, `join()` or at the end of a parallel loop, and none of them can go on.
+- There is no false alarm. A thread that sleeps, computes, reads a file, waits for a socket or runs C code counts as one that may still help. For the same reason only circles are found in a program that declares its own `extern` functions or links C files: C code may have threads that nobody counted.
+
+#### Work that may fail
+
+`attempt(work)` runs a closure on the same thread and returns a `Result<R, str>`. A failed check or a `panic` in it prints its message as always, but ends only the work:
+
+```qed
+import std.thread { attempt, new_mutex };
+import std.result { Result };
+
+fn answer(request: int) -> int { return 100 / request; }
+
+fn main() {
+    let served = new_mutex(0);
+    for request in 0..3 {
+        let count = served.clone();
+        match attempt(move fn() -> int { count.lock().value += 1; return answer(request); }) {
+            Ok(n) => { println("answer", n); }
+            Err(why) => { println("failed:", why); } // failed: division by zero
+        }
+    }
+    println(served.lock().value); // 3
+}
+```
+
+- The text of the `Err` is the message of the check, or `panic`. The work has to return a value; `return true;` will do.
+- Nothing is unwound. What the work owned when it failed stays allocated, a file or socket it held stays open, and no `defer` runs. The clones of handles that it held count as still in use. So `attempt` is for failures that are rare, not for control flow: return a `Result` where you expect one.
+- The work gets only what nobody else can reach, like a thread: `E0420`, `E0421` and `E0422` apply to its captures, the variables of modules and its result. So nobody can meet a half changed value.
+- A Mutex that the failed work held is poisoned. Its lock opens, but `lock()` is a failed check from then on. `is_poisoned()` asks, and `reset(value)` puts a new value in. The old value is lost without being looked at.
+- A failure in the body of a parallel loop is a failure of the work that runs the loop, once all its threads are done.
+- An `attempt` inside of another one ends alone. A deadlock is a failed check of the work that would have waited last.
+- `os.exit`, a stack overflow, memory that runs out inside of the library and crashes in C code still end the program.
+- `E0423`: a program with `attempt` cannot give functions to its own C code, because a failure in a callback would skip the C code that called it.
+- A call costs about 50 ns.
+
+#### What the compiler checks
+
+A program that it accepts has no data race between threads of this module, as long as raw `ptr` casts and C code keep their promises.
 
 - `E0420`: a value that crosses to another thread owns all it leads to: numbers, `str`, slices, `Vec`, `Map`, structs with `own` fields, enums of these, and handles. A plain `*T` or `str` field, a `ptr`, a raw array of owners (`own *S` from `new`) or a guard cannot cross. A closure crosses if everything it captured does, so it needs `move`; a variable that it shares with the code around it cannot cross, not even inside another closure. A closure that is not written directly in the call counts as every closure of its type in the program.
 - `E0421`: a function that may run in a thread does not use the variables of a module, also not through other functions, contracts or a function that C calls back. A call through a function value counts as a call of every function used as a value. Give the thread a copy, or a `clone()` of a handle that the variable holds; a parallel loop may borrow the variable as `shared`.
@@ -1443,5 +1492,5 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
 | `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0233` wrong declaration of an interface; `E0234` a name that belongs to the compiler; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
 | `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0313` unknown field, or a write to a field that belongs to the standard library; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at; `E0326` a type does not have an interface, or a method does not fit it; `E0327` an interface used as something it is not, or a contract in it that names more than the parameters; `E0328` an `extern struct` passed by value in an assembly backend |
-| `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it; `E0420` value that cannot cross to another thread; `E0421` module variable used in a thread; `E0422` parallel loop that changes what it shares, or a thread that returns a part of its argument |
+| `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it; `E0420` value that cannot cross to another thread; `E0421` module variable used in a thread; `E0422` parallel loop that changes what it shares, or a thread that returns a part of its argument; `E0423` `attempt` in a program that gives functions to C |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |
