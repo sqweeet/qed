@@ -64,11 +64,12 @@ Complete reference for the **QED** programming language (`.qed`, compiler `qedc`
 | `void` | — | No return value | Functions only |
 | `i8`, `i16`, `i32` | — | Signed 8, 16 and 32-bit integers | True element size in arrays; `i32` is C `int` |
 | `u16`, `u32` | — | Unsigned 16 and 32-bit integers | True element size in arrays |
+| `u64` | — | Unsigned 64-bit integer (0..18446744073709551615) | C `uint64_t`; for hashes, bit sets, file formats and C libraries |
 | `f32` | — | IEEE 754 32-bit float | C `float`; every operation rounds to 32 bits |
 
 ### Narrow Numbers
 
-`i8`, `i16`, `u16`, `i32`, `u32` and `f32` work everywhere `int` and `float` do: variables, parameters, fields, arrays, `Vec<i32>`, `Map<u16, f32>`, enums, constants, `match`, `print`, C functions and callbacks. Use them for graphics data, file formats and C libraries. Counts and indexes stay `int`.
+`i8`, `i16`, `u16`, `i32`, `u32`, `u64` and `f32` work everywhere `int` and `float` do: variables, parameters, fields, arrays, `Vec<i32>`, `Map<u16, f32>`, enums, constants, `match`, `print`, C functions and callbacks. Use them for graphics data, file formats and C libraries. Counts and indexes stay `int`.
 
 ```qed
 let vertices: f32[] = [0.0, 0.5, -0.5, -0.5];    // 16 bytes
@@ -79,15 +80,16 @@ let i = indices[1] as int;                       // an index is an int
 ```
 
 - **Overflow** wraps around at the width of the type, as `int` does at 64 bits. This is defined behaviour in every backend.
-- **Conversions** need `as`. To a narrower integer it keeps the low bits: `300 as i8` is `44`. From `float` or `f32` it converts to `int` first (toward zero, the nearest `int` if out of range, NaN to `0`) and keeps the low bits of that. `x as f32` rounds to the nearest `f32`.
+- **Conversions** need `as`. To a narrower integer it keeps the low bits: `300 as i8` is `44`. From `float` or `f32` it converts to `int` first (toward zero, the nearest `int` if out of range, NaN to `0`) and keeps the low bits of that. A `u64` takes the nearest `u64` instead: `-1.5 as u64` is `0`, `1e30 as u64` the largest one. `x as f32` rounds to the nearest `f32`.
+- **`u64`** holds what `int` cannot: it divides, compares, shifts right, converts to `float` and prints without a sign. `x as int` and `n as u64` keep the bits, so `-1 as u64` is `18446744073709551615`. A decimal literal above `9223372036854775807` is a `u64`; `0xFFFFFFFFFFFFFFFF` is one only where a `u64` is expected, elsewhere it is the `int` with these bits, `-1`. `text.parse_u64()` reads the whole range.
 - **Shifts** use the low 6 bits of the count, like `int`: an `i32` shifted left by 40 is `0`.
 - **`f32`** arithmetic gives what C `float` gives. A literal takes the nearest `f32` of its `float` value. Printing writes the shortest text that reads back to the same `f32`; `x as float` shows the exact value: `0.1` becomes `0.10000000149011612`.
-- **The prover** knows the range of each integer type and that it wraps, so `x + 1 > x` is not proven for an `i32` that may be the largest one. About the value of an `f32` it proves nothing, as for `float`; such conditions are checked at run time.
+- **The prover** knows the range of each integer type and that it wraps, so `x + 1 > x` is not proven for an `i32` that may be the largest one. For a `u64` that may be above `9223372036854775807` it does not reason about products and divisors that are not constants; such conditions are checked at run time. About the value of an `f32` it proves nothing, as for `float`; such conditions are checked at run time.
 - A struct, enum or import of the module called like one of these types keeps its meaning there.
 
 ### Compound Types
 
-- **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` steps by the size of the element: 1 byte for `*u8` and `*i8`, 2 for `*i16` and `*u16`, 4 for `*i32`, `*u32` and `*f32`, the size of the struct for `*MyStruct`, and 8 for everything else. There are no runtime bounds checks on raw pointers. Where the allocation is visible in the same function (`let p = new T[n]`), the prover checks accesses like those of a slice and rejects a definite violation (`E0405`); all others are counted as `unchecked raw accesses` in reports.
+- **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` steps by the size of the element: 1 byte for `*u8` and `*i8`, 2 for `*i16` and `*u16`, 4 for `*i32`, `*u32` and `*f32`, the size of the struct for `*MyStruct`, and 8 for everything else, such as `*int` and `*u64`. There are no runtime bounds checks on raw pointers. Where the allocation is visible in the same function (`let p = new T[n]`), the prover checks accesses like those of a slice and rejects a definite violation (`E0405`); all others are counted as `unchecked raw accesses` in reports.
 - **Safe slices (`T[]`):** e.g. `int[]`, `float[]`, `u8[]`. Length-tracked heap buffers created with `[a, b, c]` or `make T[n]`. `make T[h][w]` makes `h` rows of `w` elements each, `make T[h][w][d]` one level more, and `make T[][n]` makes `n` empty rows.
   - `arr.len` → `int` (always `>= 0`)
   - `arr.ptr` → `*T` (direct pointer for C FFI)
@@ -1017,7 +1019,7 @@ fn send(vertices: Vertex[]) {
 }
 ```
 
-- Fields: `u8`, `i8`, `i16`, `u16`, `i32`, `u32`, `int` (`int64_t`), `f32`, `float` (`double`), `bool` (C `bool`, 1 byte), `str` (`const char *`), `ptr`, `*T` and other `extern struct`s. Write a C enum as `i32` and a C function pointer as `ptr` (only C can fill it: a QED function cannot be cast to `ptr`). `own` fields, slices, QED enums and ordinary structs are an error (`E0301`).
+- Fields: `u8`, `i8`, `i16`, `u16`, `i32`, `u32`, `int` (`int64_t`), `u64` (`uint64_t`), `f32`, `float` (`double`), `bool` (C `bool`, 1 byte), `str` (`const char *`), `ptr`, `*T` and other `extern struct`s. Write a C enum as `i32` and a C function pointer as `ptr` (only C can fill it: a QED function cannot be cast to `ptr`). `own` fields, slices, QED enums and ordinary structs are an error (`E0301`).
 - There are no inline arrays, bit fields, unions or packed structs. Replace `float m[4]` by four fields, or by a nested struct.
 - In QED it is a struct like any other: `new`, `Vec<Color>`, `Color[]`, generics (`extern struct Pair<T> { a: T; b: T; }`), printing and `==`. `Color[]` is one block of 4-byte elements.
 - An `extern fn` or a C callback takes and returns it by pointer or by value. By value needs the C backend, which is the default; `--safe` and `--backend asm` report `E0328`. Pass a pointer there.
@@ -1066,7 +1068,7 @@ fn ascending(a: ptr, b: ptr) -> int {
 | **`std/bytes`** | [Binary data](#binary-data) on `u8[]` with `from_str`, `to_str`, `from_hex`, `to_hex`, `slice`, `concat`, `equals`, `compare`, `compare_range`, `copy_range`, `read_file` and `write_file`. |
 | **`std/map`** | [Hash maps](#hash-maps) `Map<K, V>` in insertion order: `new_map<K, V>()`, `map_with_capacity<K, V>(n)`, `insert`, `get`, `get_or`, `at`, `contains`, `remove`, `take`, `remove_at`, `find`, `entry`, `first`, `next`, `key_at`, `value_at`, `set_at`, `len`, `is_empty`, `clear`, and `add<K>`, `keys<K, V>`, `values<K, V>`. |
 | **`std/set`** | `Set<T>` in insertion order, backed by `Map<T, bool>`: `new_set<T>()`, `set_with_capacity<T>(n)`, `insert(own k) -> bool`, `contains(k)`, `remove(k) -> bool`, `len`, `is_empty()`, `clear()`, `first()`, `next(i)`, `item_at(i)`, `remove_at(i)` *(borrowed)*, `items<T>(s) -> *Vec<T>` *(copies)*. |
-| **`std/str`** | [Text functions](#text) on UTF-8 bytes: `len`, `is_empty`, `equals`, `compare`, `bytes`, `byte_at`, `starts_with`, `ends_with`, `contains`, `count`, `find`, `find_from`, `rfind`, `slice`, `concat`, `repeat`, `replace`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `split`, `lines`, `words`, `join`, `join_slice`, `to_int`, `to_float`, `parse_int`, `parse_float` |
+| **`std/str`** | [Text functions](#text) on UTF-8 bytes: `len`, `is_empty`, `equals`, `compare`, `bytes`, `byte_at`, `starts_with`, `ends_with`, `contains`, `count`, `find`, `find_from`, `rfind`, `slice`, `concat`, `repeat`, `replace`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `split`, `lines`, `words`, `join`, `join_slice`, `to_int`, `to_float`, `parse_int`, `parse_u64`, `parse_float` |
 | **`std/strbuf`** | `StrBuf`, `new_strbuf()`, `strbuf_with_capacity(bytes)` build text in linear time: `append(s)`, `append_byte(b)`, `append_int(n)`, `append_float(x)` *(shortest exact text)*, `append_bytes(u8[])`, `append_slice(s, start, end)` *(clamped like `str.slice`)*, `slice(start, end) -> str` *(clamped copy)*, `find(needle, from) -> int` *(or `-1`)*, `len`, `is_empty()`, `reserve(extra)`, `truncate(n)`, `clear()`, `to_str()` *(copy)*, `finish() -> str` *(takes the builder, copies nothing)*. Prefer it to `s = s + piece` in a loop. |
 | **`std/list`** | For a slice: `each<T>(items, f: closure(T) -> void)`, `map<T, U>(items, f: closure(T) -> U) -> *Vec<U>`, `filter<T>(items, f: closure(T) -> bool) -> *Vec<T>` *(copies of the elements)*, `fold<T, U>(items, start: U, f: closure(U, T) -> U) -> U`, `find_index<T>` *(or `-1`)*, `any<T>`, `all<T>`, `count<T>`. The same for a `Vec` with the ending `_vec`. As methods they need no import. The function must not change the length of the list. |
 | **`std/sort`** | `sort<T>(items: T[])` for numbers of every type *(linear time, `NaN` last)*, `sort_by<T>(items, compare: closure(T, T) -> int)` *(stable, O(n log n) at worst)*, `sort_by_key<T, K>(items, key: closure(T) -> K)` *(by a number of each element)*, `reverse<T>`, `is_sorted<T>`, `min<T>`, `max<T>` *(skip `NaN`)*, `lower_bound<T>(sorted, x)`, `binary_search<T>(sorted, x)` *(first match or `-1`)*. For a `Vec`: `sort_vec<T>`, `sort_vec_by<T>`, `sort_vec_by_key<T, K>`, `sort_strings(*Vec<str>)`, `lower_bound_vec<T>`, `binary_search_vec<T>`, `min_vec<T>`, `max_vec<T>`. The comparator returns a negative, zero or positive `int`. Sorting allocates a buffer of the same length. |
@@ -1098,7 +1100,7 @@ Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqr
 - `slice(s, start, end)` clamps its offsets, and a `start` past the end gives `""`. A `str` has no stored length, so `slice` and `find_from` read the text from its beginning up to the offset. In a loop over a large text use `split`, `lines` or `words`, or load the text into a `StrBuf`: its `slice(start, end)` and `find(needle, from)` know the length and go straight to the offset.
 - `split(s, sep)` keeps empty pieces, and an empty `sep` gives the whole text. `lines(s)` drops `\n` and `\r\n` and adds no empty line after a final line break. `words(s)` splits at runs of whitespace. All three return `*Vec<str>`.
 - `join(parts, sep)` takes a `*Vec<str>`, `join_slice(parts, sep)` takes a `str[]`.
-- `parse_int` and `parse_float` accept a whole decimal number or return `ParseError.Empty`, `Invalid` or `Overflow`. `to_int` and `to_float` stop at the first unexpected byte, like C.
+- `parse_int`, `parse_u64` and `parse_float` accept a whole decimal number or return `ParseError.Empty`, `Invalid` or `Overflow`. `to_int` and `to_float` stop at the first unexpected byte, like C.
 
 ### TCP connections
 

@@ -2,14 +2,15 @@
 //!
 //! A register holds a narrow integer in 64 bits, as it holds an `int`. So
 //! outside of memory accesses, casts and signatures the two are one type
-//! here. An `f32` stays what C calls a `float`: a single in a vector
-//! register, a slot or an argument. Whatever computes with it reads it
-//! through a cast to `float`, and the checker rounds results back.
+//! here. Only a printed `u64` keeps its own, which picks the digits. An `f32`
+//! stays what C calls a `float`: a single in a vector register, a slot or an
+//! argument. Whatever computes with it reads it through a cast to `float`, and
+//! the checker rounds results back.
 use std::collections::HashMap;
 
 use crate::sema::ir::{CheckedProgram, TExpr, TExprKind};
 use crate::sema::visit::exprs_mut;
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{Narrow, Type};
 
 pub fn widen_numbers(program: &mut CheckedProgram) {
     let named: HashMap<String, usize> = program
@@ -22,6 +23,7 @@ pub fn widen_numbers(program: &mut CheckedProgram) {
         let params = f.params.iter_mut().map(|(_, _, ty)| ty);
         params.chain(&mut f.slot_types).chain([&mut f.return_type]).for_each(widen_type);
         exprs_mut(&mut f.body, &mut |e| expr(e, &named));
+        exprs_mut(&mut f.body, &mut printed_u64);
     }
 }
 
@@ -49,6 +51,9 @@ fn expr(e: &mut TExpr, named: &HashMap<String, usize>) {
             }
         }
         TExprKind::BuiltinPrint { args: values, .. } | TExprKind::StrBuild { parts: values, .. } => {
+            for value in values.iter_mut().filter(|v| v.ty.is_u64()) {
+                cast(value, value.ty.clone());
+            }
             for value in values.iter_mut().filter(|v| v.ty == Type::F32) {
                 to_double(value);
                 // The runtime reads a double, but prints the digits of an f32.
@@ -56,6 +61,17 @@ fn expr(e: &mut TExpr, named: &HashMap<String, usize>) {
             }
         }
         _ => {}
+    }
+}
+
+/// The values to print were widened with everything else. Their casts still know.
+fn printed_u64(e: &mut TExpr) {
+    if let TExprKind::BuiltinPrint { args: values, .. } | TExprKind::StrBuild { parts: values, .. } = &mut e.kind {
+        for value in values {
+            if matches!(&value.kind, TExprKind::Cast { to_ty, .. } if to_ty.is_u64()) {
+                value.ty = Type::Narrow(Narrow::U64);
+            }
+        }
     }
 }
 

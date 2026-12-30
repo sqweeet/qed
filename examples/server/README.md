@@ -79,7 +79,7 @@ With TLS:
 
 Median of five runs of 3 seconds with keep-alive connections. 8 workers, Go 1.27.5, OpenSSL 3.5.5, a virtual Linux machine with 4 processors (Xeon, 2.9 GHz) that also ran the load generator `wrk`. A p99 belongs to the median run and changes a lot between runs. A run with TLS includes its handshakes, which weigh more the more connections there are. With TLS and many connections Go needs a little less memory and has the better p50.
 
-The server before had one worker for each connection. It was up to 12% faster with 4 connections (202,421) and 6% with 64 (231,426), but with 1,500 it fell to 43,352 requests/s and closed connections early.
+The server before had one worker for each connection. It was about 12% faster with 4 connections (202,421) and 6% with 64 (231,426), but with 1,500 it fell to 43,352 requests/s and closed connections early.
 
 `bench/run.py` measures again, `bench/server.go` is the server it compares with. It has the same routes, limits, mutex and counters. `net/http` does more than ours:
 

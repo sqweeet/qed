@@ -47,11 +47,18 @@ impl<'a> FnChecker<'a> {
                     UnaryOp::Neg => {
                         let signed = matches!(tinner.ty.int_range(), Some((min, _)) if min < 0);
                         if !signed && !tinner.ty.is_float() {
-                            return Err(self.err(
+                            let error = self.err(
                                 "E0301",
                                 span,
                                 format!("unary '-' requires a signed number, found '{}'", tinner.ty),
-                            ));
+                            );
+                            // A decimal above the largest `int` is a `u64`.
+                            return Err(match &tinner.kind {
+                                TExprKind::IntLit(i64::MIN) => {
+                                    error.with_hint("write the smallest 'int' as `-9223372036854775807 - 1`")
+                                }
+                                _ => error,
+                            });
                         }
                         Ok(narrow::unary(UnaryOp::Neg, tinner, span))
                     }
@@ -948,6 +955,9 @@ impl<'a> FnChecker<'a> {
                     });
                 }
                 Type::Bool
+            }
+            BinOp::UDiv | BinOp::UMod | BinOp::UShr | BinOp::ULt | BinOp::ULte | BinOp::UGt | BinOp::UGte => {
+                unreachable!("no program writes these")
             }
             BinOp::And | BinOp::Or => {
                 if tlhs.ty != Type::Bool || trhs.ty != Type::Bool {

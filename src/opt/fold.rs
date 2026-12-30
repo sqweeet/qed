@@ -65,7 +65,7 @@ pub fn is_pure_expr(expr: &TExpr) -> bool {
             rhs,
             check_div_zero,
         } => {
-            if matches!(op, BinOp::Div | BinOp::Mod) {
+            if op.divides() {
                 if *check_div_zero {
                     return false;
                 }
@@ -224,6 +224,10 @@ pub fn fold_expr(expr: &mut TExpr) {
                         BinOp::Lte => Some(BinOp::Gt),
                         BinOp::Gt => Some(BinOp::Lte),
                         BinOp::Gte => Some(BinOp::Lt),
+                        BinOp::ULt => Some(BinOp::UGte),
+                        BinOp::ULte => Some(BinOp::UGt),
+                        BinOp::UGt => Some(BinOp::ULte),
+                        BinOp::UGte => Some(BinOp::ULt),
                         _ => None,
                     };
                     if let Some(new_op) = inv {
@@ -278,6 +282,10 @@ pub fn fold_expr(expr: &mut TExpr) {
                     BinOp::Lte if !lhs.ty.is_float() => Some(BinOp::Gte),
                     BinOp::Gt if !lhs.ty.is_float() => Some(BinOp::Lt),
                     BinOp::Gte if !lhs.ty.is_float() => Some(BinOp::Lte),
+                    BinOp::ULt => Some(BinOp::UGt),
+                    BinOp::ULte => Some(BinOp::UGte),
+                    BinOp::UGt => Some(BinOp::ULt),
+                    BinOp::UGte => Some(BinOp::ULte),
                     _ => None,
                 };
                 if let Some(new_op) = flipped {
@@ -442,6 +450,19 @@ pub fn fold_expr(expr: &mut TExpr) {
                 }
             }
 
+            // The same for `u64`, whose divisor 1 << 63 is a negative constant here.
+            if let (BinOp::UDiv | BinOp::UMod, TExprKind::IntLit(k)) = (op_copy, &rhs.kind) {
+                let k = *k as u64;
+                if k.is_power_of_two() {
+                    *check_div_zero = false;
+                    (*op, rhs.kind) = match op_copy {
+                        BinOp::UDiv => (BinOp::UShr, TExprKind::IntLit(k.trailing_zeros().into())),
+                        _ => (BinOp::BitAnd, TExprKind::IntLit((k - 1) as i64)),
+                    };
+                    return;
+                }
+            }
+
             // Unsigned u8 strength reductions (safe because u8 is always non-negative 0..255)
             if ty_copy == Type::U8 {
                 if let TExprKind::IntLit(k) = rhs.kind {
@@ -496,7 +517,7 @@ pub fn fold_expr(expr: &mut TExpr) {
                 expr.kind = kept;
                 return;
             }
-            match (&inner.kind, from_ty, to_ty) {
+            match (&inner.kind, &*from_ty, &*to_ty) {
                 (TExprKind::IntLit(v), Type::Int, Type::Float) => {
                     expr.kind = TExprKind::FloatLit(*v as f64);
                 }
@@ -519,7 +540,13 @@ pub fn fold_expr(expr: &mut TExpr) {
                     expr.kind = TExprKind::IntLit(*v);
                 }
                 (TExprKind::IntLit(v), Type::Int | Type::U8 | Type::Narrow(_), Type::F32) => {
-                    expr.kind = TExprKind::FloatLit(f64::from(*v as f32));
+                    expr.kind = TExprKind::FloatLit(f64::from(from_ty.number(*v) as f32));
+                }
+                (TExprKind::IntLit(v), Type::Narrow(_), Type::Float) => {
+                    expr.kind = TExprKind::FloatLit(from_ty.number(*v) as f64);
+                }
+                (TExprKind::FloatLit(v), Type::Float, Type::Narrow(_)) if to_ty.is_u64() => {
+                    expr.kind = TExprKind::IntLit(*v as u64 as i64);
                 }
                 (TExprKind::FloatLit(v), Type::Float, Type::F32) => {
                     expr.kind = TExprKind::FloatLit(f64::from(*v as f32));
@@ -629,6 +656,13 @@ fn fold_int_bin(op: BinOp, a: i64, b: i64, res_ty: &Type) -> Option<TExprKind> {
             };
             Some(TExprKind::IntLit(mask(v)))
         }
+        BinOp::UDiv if b != 0 => Some(TExprKind::IntLit((a as u64 / b as u64) as i64)),
+        BinOp::UMod if b != 0 => Some(TExprKind::IntLit((a as u64 % b as u64) as i64)),
+        BinOp::UShr => Some(TExprKind::IntLit((a as u64).wrapping_shr(b as u32) as i64)),
+        BinOp::ULt => Some(TExprKind::BoolLit((a as u64) < b as u64)),
+        BinOp::ULte => Some(TExprKind::BoolLit(a as u64 <= b as u64)),
+        BinOp::UGt => Some(TExprKind::BoolLit(a as u64 > b as u64)),
+        BinOp::UGte => Some(TExprKind::BoolLit(a as u64 >= b as u64)),
         BinOp::Eq => Some(TExprKind::BoolLit(a == b)),
         BinOp::Neq => Some(TExprKind::BoolLit(a != b)),
         BinOp::Lt => Some(TExprKind::BoolLit(a < b)),

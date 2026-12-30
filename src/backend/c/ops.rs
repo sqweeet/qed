@@ -27,6 +27,8 @@ impl CGen<'_> {
         let s = match (from, to) {
             _ if from == to => return v,
             (Type::Float, Type::Int) => format!("qed_f2i({})", v.s),
+            (Type::Float, _) if to.is_u64() => format!("qed_f2u({})", v.s),
+            (_, Type::Float | Type::F32) if from.is_u64() => format!("(({})(u64){})", self.ctype(to), v.s),
             (Type::Float, Type::U8) => format!("((u8)qed_f2i({}))", v.s),
             (_, Type::Float | Type::F32 | Type::Narrow(_)) => format!("(({}){})", self.ctype(to), v.s),
             (_, Type::Bool) => format!("({} != 0)", v.s),
@@ -63,7 +65,7 @@ impl CGen<'_> {
         let mut v = self.seq(&[lhs, rhs]);
         let (mut r, l) = (v.pop().unwrap(), v.pop().unwrap());
         let volatile = l.volatile || r.volatile;
-        if check_zero && matches!(op, BinOp::Div | BinOp::Mod) && !lhs.ty.is_float() {
+        if check_zero && op.divides() && !lhs.ty.is_float() {
             r = self.to_atom(r, &rhs.ty);
             self.violation_unless(&format!("{} != 0", r.s), "division by zero");
         }
@@ -78,12 +80,14 @@ impl CGen<'_> {
         let s = match op {
             BinOp::Div if !safe_divisor && !lhs.ty.is_float() => format!("qed_div({l}, {r})"),
             BinOp::Mod if !safe_divisor => format!("qed_mod({l}, {r})"),
+            BinOp::UShr => format!("((i64)((u64){l} >> ({r} & 63)))"),
+            BinOp::UDiv | BinOp::UMod => format!("((i64)((u64){l} {} (u64){r}))", operator(op)),
+            BinOp::ULt | BinOp::ULte | BinOp::UGt | BinOp::UGte => format!("((u64){l} {} (u64){r})", operator(op)),
             BinOp::Shl => format!("qed_shl({l}, {r})"),
             BinOp::Shr => format!("qed_shr({l}, {r})"),
             _ => format!("({l} {} {r})", operator(op)),
         };
-        let comparison = matches!(op, BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte);
-        Val::text(if byte && !comparison { format!("((u8){s})") } else { s }, volatile)
+        Val::text(if byte && !op.compares() { format!("((u8){s})") } else { s }, volatile)
     }
 }
 
@@ -92,19 +96,19 @@ fn operator(op: BinOp) -> &'static str {
         BinOp::Add => "+",
         BinOp::Sub => "-",
         BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Mod => "%",
+        BinOp::Div | BinOp::UDiv => "/",
+        BinOp::Mod | BinOp::UMod => "%",
         BinOp::BitAnd => "&",
         BinOp::BitOr => "|",
         BinOp::BitXor => "^",
         BinOp::Shl => "<<",
-        BinOp::Shr => ">>",
+        BinOp::Shr | BinOp::UShr => ">>",
         BinOp::Eq => "==",
         BinOp::Neq => "!=",
-        BinOp::Lt => "<",
-        BinOp::Lte => "<=",
-        BinOp::Gt => ">",
-        BinOp::Gte => ">=",
+        BinOp::Lt | BinOp::ULt => "<",
+        BinOp::Lte | BinOp::ULte => "<=",
+        BinOp::Gt | BinOp::UGt => ">",
+        BinOp::Gte | BinOp::UGte => ">=",
         BinOp::And => "&&",
         BinOp::Or => "||",
     }

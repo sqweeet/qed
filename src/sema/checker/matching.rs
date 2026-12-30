@@ -122,6 +122,7 @@ impl FnChecker<'_> {
                     let end = self.check_pattern_value(end, &matched.ty)?;
                     let last = if part.inclusive { BinOp::Lte } else { BinOp::Lt };
                     if let (TExprKind::IntLit(first), TExprKind::IntLit(end)) = (&value.kind, &end.kind) {
+                        let (first, end) = (matched.ty.number(*first), matched.ty.number(*end));
                         if first > end || first == end && !part.inclusive {
                             return Err(self.err("E0319", span, "this range is empty"));
                         }

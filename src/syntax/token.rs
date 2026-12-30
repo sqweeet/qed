@@ -4,6 +4,8 @@ use crate::diagnostics::Span;
 pub enum TokenKind {
     // Literals & identifiers
     Int(i64),
+    /// A decimal number that only a `u64` holds.
+    BigInt(u64),
     Float(f64),
     Str(String),
     FStr(String),

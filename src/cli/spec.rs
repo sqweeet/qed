@@ -22,7 +22,7 @@ Tip for LLMs: pass `--json` to get structured diagnostics (`code`, `file`, `line
 
 ## 2. Types
 - Primitives: `int` (i64), `u8` / `byte` (0..255), `float` (f64), `bool`, `str` (C `const char*`), `ptr` (C `void*`), `void`.
-- Narrow numbers: `i8`, `i16`, `u16`, `i32`, `u32`, `f32` work everywhere (locals, fields, `f32[]`, `Vec<i32>`, `extern fn`) with their true size in arrays. Overflow wraps at the width. No implicit conversion (`x as int`, `y as f32`), indexes, counts and range bounds are `int`: `a[i as int]`. Only `i32` in an `extern fn` signature also takes and gives an `int`.
+- Other numbers: `i8`, `i16`, `u16`, `i32`, `u32`, `u64`, `f32` work everywhere (locals, fields, `f32[]`, `Vec<i32>`, `extern fn`) with their true size in arrays. Overflow wraps at the width. No implicit conversion (`x as int`, `y as f32`), indexes, counts and range bounds are `int`: `a[i as int]`. Only `i32` in an `extern fn` signature also takes and gives an `int`. `u64` divides, compares, shifts right and prints without a sign; `x as int` keeps the bits; decimal literals above 9223372036854775807 are `u64`; hex ones are where a `u64` is expected.
 - `f32` rounds after every operation like C `float`. The prover knows integer ranges and wrapping and proves nothing about float values.
 - Raw C pointers: `*int`, `*float`, `*u8` (1-byte stride!), `*str`, `*MyStruct`.
 - Functions without a name: `sort_by(a, fn(x: int, y: int) -> int { return y - x; })` or `fn(x: int) -> int => x + 1`. Array of functions: `(fn(int) -> int)[]`.

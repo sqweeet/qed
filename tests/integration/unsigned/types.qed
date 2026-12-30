@@ -1,0 +1,98 @@
+import std.vec { Vec, new_vec };
+import std.map { new_map };
+import std.set { new_set };
+import std.sort { sort_vec };
+
+extern struct Header { tag: u8; id: u64; count: u16; size: u64; next: *Header; }
+extern fn c_mix(a: u64, b: u8, c: u64) -> u64;
+extern fn c_most() -> u64;
+extern fn c_apply(f: fn(u64, u16) -> u64, x: u64) -> u64;
+extern fn c_header(h: *Header) -> u64;
+extern fn c_total(items: *u64, n: int) -> u64;
+extern fn c_size() -> int;
+extern fn c_float(x: u64) -> float;
+
+let counter: u64 = 18446744073709551614;
+const MASK: u64 = 0xFFFFFFFF00000000;
+const LIMITS: u64[] = [9223372036854775808, 18446744073709551615, 1];
+
+enum Id { None, One(u64), Two((u64, u64)) }
+struct Box<T> { value: T; }
+struct Key { id: u64; part: u8; }
+
+interface Hash { fn hash(self) -> u64; }
+impl Hash for Key {
+    fn hash(self) -> u64 {
+        let h: u64 = 14695981039346656037;
+        h ^= self.id;
+        h *= 1099511628211;
+        h ^= self.part as u64;
+        return h * 1099511628211;
+    }
+}
+
+fn step(x: u64, y: u16) -> u64 { return x / 3 + y as u64; }
+fn describe(id: Id) -> str {
+    return match id {
+        Id.None => "none",
+        Id.One(18446744073709551615) => "most",
+        Id.One(9223372036854775808..=18446744073709551614) => "big",
+        Id.One(n) => f"small {n}",
+        Id.Two((low, high)) => f"{low}..{high}",
+    };
+}
+fn with_default(x: u64 = 18446744073709551615) -> u64 { return x >> 60; }
+fn show<T>(x: T) { println(x); }
+fn split(x: u64) -> (u64, u32) { return (x >> 32, x as u32); }
+fn factorial(n: u64) -> u64 { return if n <= 1 { 1 } else { n * factorial(n - 1) }; }
+fn count_down(n: u64, total: u64) -> u64 { if n == 0 { return total; } return count_down(n - 1, total + 6148914691236517205); }
+
+fn main() -> int {
+    counter += 3;
+    println(counter, MASK, LIMITS[1], LIMITS);
+    println(c_mix(18446744073709551615, 7, 9223372036854775808), c_most(), c_most() > 5, c_most() / 2);
+    println(c_apply(step, 18446744073709551615), c_float(18446744073709551615));
+    let h = new Header { tag: 255, id: 18446744073709551615, count: 65535, size: 9223372036854775809, next: null };
+    println(c_header(h), h.id, h.size, h.count, size_of<Header>() == c_size(), size_of<u64>());
+    h.size -= 2;
+    println(h.size, h.size > h.id, h.id % 10);
+    println(c_total(LIMITS.ptr, LIMITS.len));
+    println(describe(Id.None), describe(Id.One(18446744073709551615)), describe(Id.One(9223372036854775808)),
+            describe(Id.One(5)), describe(Id.Two((1, 18446744073709551615))));
+    println(Id.One(18446744073709551615), Box<u64> { value: 9223372036854775808 }, with_default(), with_default(1152921504606846976));
+    show(9223372036854775808);
+    let (high, low) = split(0xDEADBEEFCAFEBABE);
+    println(high, low, split(18446744073709551615));
+    println(factorial(20), factorial(21), count_down(4, 0));
+    let v = new_vec<u64>();
+    for x in LIMITS { v.push(x); }
+    v.push(0);
+    sort_vec(v);
+    println(v.len, v[0], v[1], v[2], v[3]);
+    let keys = new_map<Key, u64>();
+    keys.insert(Key { id: 18446744073709551615, part: 1 }, 9223372036854775808);
+    println(keys.get_or(Key { id: 18446744073709551615, part: 1 }, 0), keys.get_or(Key { id: 1, part: 1 }, 7));
+    let seen = new_set<u64>();
+    seen.insert(9223372036854775808);
+    println(seen.contains(9223372036854775808), seen.contains(0));
+    println(Key { id: 9223372036854775808, part: 9 }.hash());
+    let far = 9223372036854775810;
+    let near = fn(x: u64) -> u64 { return if x > far { x - far } else { far - x }; };
+    println(near(0), near(18446744073709551615));
+    let most: Option<u64> = Some(18446744073709551615);
+    if let Some(n) = most { println(n, most); }
+    let bits = 0;
+    let rest: u64 = 0xF0F0F0F0F0F0F0F0;
+    while rest > 0 { bits += (rest & 1) as int; rest >>= 1; }
+    println(bits);
+    let data: u64[] = [9223372036854775808, 3, 18446744073709551615, 9223372036854775807];
+    println(data.min(), data.max(), data.contains(3), data.index_of(18446744073709551615));
+    data.sort();
+    println(data, data.binary_search(9223372036854775808), data.lower_bound(9223372036854775809));
+    println(data.map(fn(x: u64) -> u64 => x / 2));
+    let grid = make u64[4];
+    grid[3] = 18446744073709551615;
+    grid[2] += grid[3] / 2;
+    println(grid);
+    return 0;
+}

@@ -175,7 +175,7 @@ fn solve(rows: &[LinExpr], depth: usize, left: &mut usize) -> Option<Verdict> {
     }
 
     // Back-substitution to build an integer witness.
-    let mut model: BTreeMap<usize, i64> = BTreeMap::new();
+    let mut model: BTreeMap<usize, i128> = BTreeMap::new();
     for (v, pos, neg) in eliminated.into_iter().rev() {
         let hi = bound(&pos, v, &model, Ordering::Less)?.map(Rat::floor_i128);
         let lo = bound(&neg, v, &model, Ordering::Greater)?.map(Rat::ceil_i128);
@@ -208,7 +208,7 @@ fn with_row(rows: &[LinExpr], extra: LinExpr) -> Vec<LinExpr> {
 fn bound(
     rows: &[Row],
     var: usize,
-    model: &BTreeMap<usize, i64>,
+    model: &BTreeMap<usize, i128>,
     keep: Ordering,
 ) -> Option<Option<Rat>> {
     let mut best: Option<Rat> = None;
@@ -217,7 +217,7 @@ fn bound(
         for &(other, coef) in &row.terms {
             if other != var {
                 let value = *model.get(&other).unwrap_or(&0);
-                rest = rest.add(coef.mul(Rat::from_int(value.into()))?)?;
+                rest = rest.add(coef.mul(Rat::from_int(value))?)?;
             }
         }
         let limit = rest.neg()?.div(row.coef(var)?)?;
@@ -229,17 +229,16 @@ fn bound(
     Some(best)
 }
 
-fn pick_clean_int(lo: Option<i128>, hi: Option<i128>) -> i64 {
+fn pick_clean_int(lo: Option<i128>, hi: Option<i128>) -> i128 {
     let fits = |x: i128| lo.is_none_or(|l| x >= l) && hi.is_none_or(|h| x <= h);
     for cand in [0i128, 1, -1, 2, -2, 10] {
         if fits(cand) {
-            return cand as i64;
+            return cand;
         }
     }
-    let nearest = match (lo, hi) {
+    match (lo, hi) {
         (Some(l), _) if l > 0 => l,
         (_, Some(h)) if h < 0 => h,
         _ => 0,
-    };
-    nearest.clamp(i64::MIN.into(), i64::MAX.into()) as i64
+    }
 }

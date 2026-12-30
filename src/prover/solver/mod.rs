@@ -31,7 +31,7 @@ pub enum ProveOutcome {
 
 #[derive(Debug)]
 pub struct Counterexample {
-    pub values: BTreeMap<usize, i64>,
+    pub values: BTreeMap<usize, i128>,
     /// The model picks a value for a field of a borrowed object that the goal
     /// depends on.
     pub uses_fields: bool,

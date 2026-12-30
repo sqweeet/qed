@@ -161,10 +161,10 @@ impl LinExpr {
         self.terms.is_empty().then_some(self.constant)
     }
 
-    pub fn eval(&self, model: &BTreeMap<usize, i64>) -> Option<i128> {
+    pub fn eval(&self, model: &BTreeMap<usize, i128>) -> Option<i128> {
         self.terms.iter().try_fold(self.constant, |sum, &(v, c)| {
             let value = *model.get(&v).unwrap_or(&0);
-            sum.checked_add(c.checked_mul(value.into())?)
+            sum.checked_add(c.checked_mul(value)?)
         })
     }
 }

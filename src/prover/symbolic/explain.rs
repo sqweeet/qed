@@ -102,8 +102,9 @@ impl FnVerifier<'_> {
             [] => Some(format!("{name} == {}", value.constant)),
             [(var, 1)] if value.constant == 0 && names.get(&var).is_some_and(|(known, _)| known == name) => {
                 let (lo, hi) = self.solver.symbol(var).range;
-                let (wide_lo, wide_hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
-                match (lo > wide_lo, hi < wide_hi && !name.ends_with(".len")) {
+                // The largest `int` and `u64` say nothing.
+                let is_widest = [i64::MAX.into(), u64::MAX.into()].contains(&hi);
+                match (lo > i64::MIN.into(), !is_widest && !name.ends_with(".len")) {
                     (true, true) => Some(format!("{lo} <= {name} <= {hi}")),
                     (true, false) => Some(format!("{name} >= {lo}")),
                     (false, true) => Some(format!("{name} <= {hi}")),

@@ -56,7 +56,7 @@ impl<'a> Adapters<'a> {
             }
             TExprKind::FuncRef { target_sym } => {
                 let ret = self.target(target_sym).filter(|(_, f)| f.is_extern).map(|(_, f)| (f.ret_is_i32, &f.return_type));
-                if matches!(ret, Some((true, _) | (_, Type::Bool | Type::U8 | Type::Narrow(_)))) {
+                if ret.is_some_and(|(is_i32, ty)| is_i32 || is_narrow(ty)) {
                     *target_sym = self.adapter(target_sym, &[]);
                 }
             }

@@ -274,12 +274,13 @@ impl Codegen {
                         | BinOp::BitXor
                         | BinOp::Shl
                         | BinOp::Shr
+                        | BinOp::UShr
                 );
                 if !op_ok {
                     return false;
                 }
                 let rhs_ok = match op {
-                    BinOp::Shl | BinOp::Shr => matches!(rhs.kind, TExprKind::IntLit(v) if (0..64).contains(&v)),
+                    BinOp::Shl | BinOp::Shr | BinOp::UShr => matches!(rhs.kind, TExprKind::IntLit(v) if (0..64).contains(&v)),
                     _ => Self::is_simple_int_atom(rhs),
                 };
                 if !rhs_ok {
@@ -357,6 +358,7 @@ impl Codegen {
                             BinOp::BitXor => { self.ins(&format!("xor {}, {}", dst, imm)); return Some(dst.to_string()); }
                             BinOp::Shl if (0..64).contains(&imm) => { self.ins(&format!("shl {}, {}", dst, imm)); return Some(dst.to_string()); }
                             BinOp::Shr if (0..64).contains(&imm) => { self.ins(&format!("sar {}, {}", dst, imm)); return Some(dst.to_string()); }
+                            BinOp::UShr if (0..64).contains(&imm) => { self.ins(&format!("shr {}, {}", dst, imm)); return Some(dst.to_string()); }
                             _ => {}
                         }
                     }

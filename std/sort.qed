@@ -27,9 +27,17 @@ fn sort_vec<T>(v: *Vec<T>) {
     sort_numbers<T>(v.data, v.len);
 }
 
+// Maps the order of u64 to the order of int, and back.
+fn flip_signs(keys: *int, n: int) {
+    for i in 0..n {
+        keys[i] = keys[i] ^ (1 << 63);
+    }
+}
+
 // The casts tell the element types apart and fold to constants: only float and
 // f32 keep the half, and of those only f32 rounds the tenth. A u8 loses the 256
-// and keeps the 255, and every narrow integer loses the 2^40.
+// and keeps the 255, and every narrow integer loses the 2^40. Of the two that
+// are left, only u64 has no negative numbers.
 fn sort_numbers<T>(p: *T, n: int) {
     if (0.5 as T) as float > 0.0 && (0.1 as T) as float != 0.1 { // for other types use sort_by or sort_strings
         assert(n >= 0 && n < MAX_ITEMS);
@@ -59,6 +67,11 @@ fn sort_numbers<T>(p: *T, n: int) {
         for i in 0..n {
             p[i] = wide[i] as T;
         }
+    } else if (-1 as T) as float > 0.0 {
+        let keys = p as ptr as *int;
+        flip_signs(keys, n);
+        sort_ints(keys, n);
+        flip_signs(keys, n);
     } else {
         sort_ints(p as ptr as *int, n);
     }
