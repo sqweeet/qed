@@ -70,6 +70,7 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(
             types: &types,
             registry: &program.func_registry,
             indirect: &indirect,
+            arrays: &program.raw_arrays,
             glue: RefCell::new(drops::DropGlue::new(cfg.zeroize)),
             zeroize: cfg.zeroize,
             literals: Default::default(),
