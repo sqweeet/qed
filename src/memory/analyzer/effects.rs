@@ -227,8 +227,16 @@ impl Analyzer<'_> {
                 out.held.clear();
             }
             if !types.has_drop(ty) {
+                // It owns nothing, so what it borrows are its own pointers.
                 out.owns = Owns::No;
                 out.raw = true;
+                for entry in std::mem::take(&mut out.held) {
+                    match entry.loan.filter(|l| l.root != Root::Holder) {
+                        Some(loan) => out.add_loan(loan),
+                        None if entry.dead.is_some() => out.dead = entry.dead,
+                        None => out.hold(entry),
+                    }
+                }
             }
         }
         out = self.copied(out, ty);

@@ -681,7 +681,11 @@ impl Monomorphizer {
             concrete.struct_name = mangled.to_string();
             concrete.struct_type_args.clear();
             for method in &mut concrete.methods {
+                let generic = method.return_type != Type::Void;
                 subst_fn(method, &subst);
+                if generic && method.return_type == Type::Void {
+                    super::no_value::return_nothing(&mut method.body);
+                }
                 for param in &mut method.params {
                     replace_self_generic(&mut param.ty, name, mangled);
                 }

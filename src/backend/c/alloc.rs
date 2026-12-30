@@ -1,4 +1,6 @@
 //! Heap and arena values: arrays, slices, structs and built strings.
+use std::collections::BTreeMap;
+
 use crate::sema::ir::TExpr;
 use crate::syntax::ast::Type;
 
@@ -29,14 +31,16 @@ impl CGen<'_> {
 
     pub(super) fn slice(&mut self, data: String, len: String, arena: Option<usize>) -> Val {
         let t = self.temp();
-        let header = self.object_storage(16, arena);
+        let header = self.object_storage(16, true, arena);
         self.line(&format!("Sl *{t} = {header};"));
         self.line(&format!("{t}->p = {data}; {t}->n = {len};"));
         Val { parts: Some((data, len)), ..Val::atom(t) }
     }
 
-    fn object_storage(&self, size: usize, arena: Option<usize>) -> String {
+    /// Memory for one object: zeroed unless every byte is about to be written.
+    fn object_storage(&self, size: usize, filled: bool, arena: Option<usize>) -> String {
         match arena {
+            None if filled => format!("qed_malloc({size})"),
             Some(s) => format!("qed_arena_alloc(&{}, {size})", self.slot_names[s]),
             None => format!("qed_calloc(1, {size})"),
         }
@@ -47,7 +51,7 @@ impl CGen<'_> {
         let data = self.array(&int_lit(elems.len().max(1) as i64), stride, arena);
         for (i, elem) in elems.iter().enumerate() {
             let v = self.expr(elem);
-            let place = self.element(&data, &i.to_string(), elem_ty);
+            let place = self.slice_element(&data, &i.to_string(), elem_ty);
             self.line(&format!("{place} = {};", v.s));
         }
         self.slice(data, int_lit(elems.len() as i64), arena)
@@ -62,7 +66,7 @@ impl CGen<'_> {
             self.line(&format!("{c} {t} = {{{{0}}}};"));
             format!("&{t}")
         } else {
-            let storage = self.object_storage(size, arena);
+            let storage = self.object_storage(size, self.fills(ty, size, inits), arena);
             self.line(&format!("void *{t} = {storage};"));
             t.clone()
         };
@@ -72,5 +76,20 @@ impl CGen<'_> {
             self.line(&format!("{place} = {};", v.s));
         }
         Val::atom(t)
+    }
+
+    /// Whether storing the fields writes every byte of an object. The rest of a
+    /// word stays free behind a narrow number, and C may read the padding of
+    /// an `extern struct`, so that memory has to be zero.
+    fn fills(&self, ty: &Type, size: usize, inits: &[(usize, Type, TExpr)]) -> bool {
+        let is_c = |ty: &Type| ty.struct_layout(self.layouts).is_some_and(|l| l.c_align.is_some());
+        if is_c(ty) || inits.iter().any(|(_, ty, _)| self.is_agg(ty) && is_c(ty)) {
+            return false;
+        }
+        let written: BTreeMap<usize, usize> = inits.iter().map(|(at, ty, _)| (*at, match ty {
+            Type::U8 | Type::Bool => 8,
+            _ => ty.size_bytes_with(self.layouts),
+        })).collect();
+        written.values().sum::<usize>() == size
     }
 }

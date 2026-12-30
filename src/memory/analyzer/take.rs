@@ -254,8 +254,9 @@ impl Analyzer<'_> {
         replace_inside_casts(&mut expr, &taken);
         let nothing = self.nothing(source, &field_ty, span)?;
         out.push(store_field(object, offset, nothing));
-        if shared {
-            // The field of an arena object only refers to its value.
+        if shared || !self.ctx.types.owns_field(&source_object.ty, offset) {
+            // The field of an arena object only refers to its value, and so
+            // does one whose type owns nothing.
             return Ok(Res { expr, val: Val { id: self.fresh_id(), ..res.val } });
         }
 

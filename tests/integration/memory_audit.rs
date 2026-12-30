@@ -33,8 +33,12 @@ mod evaluation;
 mod inline;
 #[path = "memory_audit/moves.rs"]
 mod moves;
+#[path = "memory_audit/objects.rs"]
+mod objects;
 #[path = "memory_audit/own_fields.rs"]
 mod own_fields;
+#[path = "memory_audit/own_plain.rs"]
+mod own_plain;
 #[path = "memory_audit/parts.rs"]
 mod parts;
 #[path = "memory_audit/payloads.rs"]
@@ -62,6 +66,13 @@ pub(super) fn runs(name: &str, source: &str, expected: &str) {
     for optimize in [true, false] {
         let mut opts = BuildOptions::default();
         opts.opt.enabled = optimize;
+        runs_with(name, source, expected, opts);
+    }
+}
+
+/// The same in every code generation mode.
+pub(super) fn runs_everywhere(name: &str, source: &str, expected: &str) {
+    for (_, opts) in super::backend_audit::modes() {
         runs_with(name, source, expected, opts);
     }
 }

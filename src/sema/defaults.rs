@@ -17,7 +17,10 @@ pub(super) fn check_defaults(program: &Program, tables: &Tables) -> Result<(), C
             for (param, (_, ty)) in func.params.iter().zip(&sig.params) {
                 let Some(default) = &param.default else { continue };
                 let mut checker = FnChecker::new(module, tables, &func.name, Type::Void);
-                let mut value = checker.check_expr_expected(default, Some(ty))?;
+                let mut value = match checker.caller_default(default) {
+                    Some(value) => value,
+                    None => checker.check_expr_expected(default, Some(ty))?,
+                };
                 if value.ty != Type::Null && value.ty != *ty {
                     let message = format!("'{}' has the type '{ty}', but its default value is '{}'", param.name, value.ty);
                     return Err(checker.err("E0301", default.span, message));

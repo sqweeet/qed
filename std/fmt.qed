@@ -1,7 +1,8 @@
 // QED Standard Library: text of numbers, padding and columns.
 // Every function returns an owned string. Numbers use a dot in any locale.
 
-extern "qed_fmt_number" fn c_number(x: float, out: *u8) -> int
+// Shortest text that reads back to x, with a zero byte at the end.
+extern "qed_fmt_number" fn put_number(x: float, out: *u8) -> int
     ensures result > 0 && result < NUMBER_ROOM;
 extern "qed_fmt_fixed" fn c_fixed(x: float, digits: int, out: *u8, room: int) -> int
     ensures result > 0 && result < room;
@@ -69,73 +70,6 @@ fn put_int(p: *u8, n: int) -> int
     return sign + count;
 }
 
-// Shortest text that reads back to x. Most numbers have at most 15 digits.
-// For them scaling to an integer is exact, which a division confirms, so they
-// skip the slower search in C. The rest go there.
-fn put_number(p: *u8, x: float) -> int
-    ensures result > 0 && result < NUMBER_ROOM
-{
-    let size = x;
-    if x < 0.0 {
-        size = 0.0 - x;
-    }
-    if !(size >= 0.0001 && size < 1000000000000000.0) {
-        return c_number(x, p);
-    }
-    let scale = 1.0;
-    let places = 0;
-    while places < 18 && size * scale < 100000000000000.0 invariant places >= 0 && places <= 18 {
-        scale = scale * 10.0;
-        places += 1;
-    }
-    let whole = (size * scale + 0.5) as int;
-    if whole as float / scale != size {
-        return c_number(x, p);
-    }
-    return put_scaled(p, x < 0.0, whole, places);
-}
-
-fn power_of_ten(n: int) -> int
-    ensures result >= 1
-{
-    let unit = 1;
-    for i in 0..n invariant unit >= 1 {
-        if unit <= 100000000000000000 {
-            unit = unit * 10;
-        }
-    }
-    return unit;
-}
-
-// Writes whole / 10^places without trailing zeros.
-fn put_scaled(p: *u8, negative: bool, whole: int, places: int) -> int
-    requires places >= 0 && places <= 18
-    ensures result > 0 && result < NUMBER_ROOM
-{
-    let left = places;
-    let m = whole;
-    while left > 0 && m % 10 == 0 invariant left >= 0 && left <= 18 {
-        m = m / 10;
-        left -= 1;
-    }
-    let at = 0;
-    if negative {
-        p[0] = '-' as u8;
-        at = 1;
-    }
-    let unit = power_of_ten(left);
-    let below = 0 - m / unit;
-    let count = digit_count(below);
-    put_digits(p, at + count, count, below);
-    at += count;
-    if left == 0 {
-        return at;
-    }
-    p[at] = '.' as u8;
-    put_digits(p, at + 1 + left, left, 0 - m % unit);
-    return at + 1 + left;
-}
-
 fn finish(own p: *u8, n: int) -> str {
     p[n] = 0 as u8;
     return p as str;
@@ -146,7 +80,7 @@ fn finish(own p: *u8, n: int) -> str {
 // Shortest decimal text that reads back to the same float: 0.1, 1e+300, nan.
 fn number(x: float) -> str {
     let buf = new u8[NUMBER_ROOM];
-    let n = put_number(buf, x);
+    let n = put_number(x, buf);
     return finish(buf, n);
 }
 

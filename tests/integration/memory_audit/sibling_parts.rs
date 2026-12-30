@@ -63,6 +63,25 @@ fn outlives(name: &str, body: &str) {
     rejected(&format!("sibling_{name}"), &source, "E0406", &["'s'"]);
 }
 
+/// The journal goes away and comes back. In a function that gets the outer
+/// object, the compiler cannot tell this from a move to another `Db`.
+#[test]
+fn a_journal_that_comes_back_keeps_its_entries() {
+    let main = "
+        fn turn(db: *Db) {
+            let j = move db.journal;
+            j.entries.push(new Entry { pager: db.pager, k: 9 });
+            db.journal = j;
+        }
+        fn main() {
+            let s = shell();
+            turn(s.db);
+            turn(s.db);
+            println(s.db.journal.entries.len, s.db.journal.entries[3].pager.n);
+        }";
+    runs("sibling_turn", &format!("{SHELL}{main}"), "4 7\n");
+}
+
 #[test]
 fn an_entry_must_not_outlive_its_pager() {
     outlives("call", "let e = pop(s); s.db.pager = new Pager { n: 9 }; println(e.pager.n);");

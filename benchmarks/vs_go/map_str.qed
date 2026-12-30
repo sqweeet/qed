@@ -1,0 +1,22 @@
+// Hash map with string keys: counts words that repeat, then looks them up.
+import std.map as map;
+
+const WORDS = 200000;
+
+fn main() {
+    let words: *Vec<str> = new_vec();
+    for i in 0..WORDS { words.push(f"word-{i * 7919 % 1000003}"); }
+    let counts = new_map<str, int>();
+    let at = 1;
+    for i in 0..3000000 {
+        at = (at * 48271) % 2147483647;
+        map.add<str>(counts, words[at % WORDS], 1);
+    }
+    let sum = 0;
+    for round in 0..5 {
+        for w in words { sum += counts.get_or(w, 0); }
+    }
+    let most = 0;
+    for word, n in counts { if n > most { most = n; } }
+    println(counts.len, sum, most);
+}

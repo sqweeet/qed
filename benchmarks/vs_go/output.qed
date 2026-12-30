@@ -1,0 +1,15 @@
+// Prints a million lines with ints and floats through a buffered writer.
+import std.io;
+
+fn main() {
+    let out = io.stdout();
+    let x = 0.5;
+    for i in 0..1000000 {
+        out.write_int(i);
+        out.write(" ");
+        out.write_float(x);
+        out.write("\n");
+        x = x * 1.0000123 + 0.1;
+    }
+    out.flush();
+}
