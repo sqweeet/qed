@@ -1,0 +1,223 @@
+// Chooses how to read each table: by row number, through an index, with a hash table or by a
+// scan. Tables are joined in the order in which they are written.
+//
+// The chosen path only has to return every row that can match. All conditions are tested again.
+import ast { Expr, Select, Op };
+import binder { Scope, Source, last_slot };
+import catalog { Index };
+
+struct Condition {
+    own value: Expr;
+    last: int;      // the largest place it reads
+}
+
+struct Bound { own value: Expr; }
+
+enum Access { Scan, RowId, RowRange, IndexEqual, IndexRange, Hash }
+
+struct Level {
+    source: *Source;
+    outer: bool;
+    access: Access;
+    index: *Index;                      // null without an index
+    own keys: *Vec<Bound>;              // values of the row number, the index columns or the hash
+    own columns: *Vec<int>;             // the columns compared with `keys`, only for a hash table
+    own low: *Vec<Bound>;               // at most one
+    own high: *Vec<Bound>;
+    own on: *Vec<Condition>;            // decide if a row matches
+    own filters: *Vec<Condition>;       // decide if a matching or missing row is kept
+}
+
+struct Plan {
+    own levels: *Vec<*Level>;
+    own constant: *Vec<Condition>;      // conditions without any column
+}
+
+fn split(e: Expr, out: *Vec<Condition>) {
+    if let Expr.Binary(b) = e {
+        if b.op == Op.And {
+            split(b.left, out);
+            split(b.right, out);
+            return;
+        }
+    }
+    if let Expr.Literal(v) = e {
+        if v.is_true() { return; }
+    }
+    out.push(Condition { value: e.clone(), last: last_slot(e) });
+}
+
+fn new_level(source: *Source, outer: bool) -> *Level {
+    return new Level {
+        source: source, outer: outer, access: Access.Scan, index: null,
+        keys: new_vec<Bound>(), columns: new_vec<int>(), low: new_vec<Bound>(), high: new_vec<Bound>(),
+        on: new_vec<Condition>(), filters: new_vec<Condition>(),
+    };
+}
+
+fn plan_select(q: *Select, scope: *Scope) -> *Plan {
+    let plan = new Plan { levels: new_vec<*Level>(), constant: new_vec<Condition>() };
+    for i, s in scope.sources {
+        let level = new_level(s, q.tables[i].outer);
+        split(q.tables[i].on, level.on);
+        plan.levels.push(level);
+    }
+    place_filter(q.filter, plan);
+    for level in plan.levels { choose(level); }
+    return plan;
+}
+
+// UPDATE and DELETE read a single table.
+fn plan_table(filter: Expr, scope: *Scope) -> *Plan {
+    let plan = new Plan { levels: new_vec<*Level>(), constant: new_vec<Condition>() };
+    plan.levels.push(new_level(scope.sources[0], false));
+    place_filter(filter, plan);
+    choose(plan.levels[0]);
+    return plan;
+}
+
+// Every condition is tested as soon as its columns are known.
+fn place_filter(filter: Expr, plan: *Plan) {
+    let conditions: *Vec<Condition> = new_vec();
+    split(filter, conditions);
+    for c in conditions {
+        if c.last < 0 { plan.constant.push(c.clone()); continue; }
+        for level in plan.levels {
+            if c.last < level.source.first + level.source.table.width() {
+                level.filters.push(c.clone());
+                break;
+            }
+        }
+    }
+}
+
+// --- the path to one table ---
+
+struct Match { op: Op; own value: Expr; }
+
+// The comparison of `slot` with something known before this table is read.
+fn match_column(c: Condition, slot: int, first: int) -> Option<Match> {
+    if let Expr.Binary(b) = c.value {
+        if !b.op.is_comparison() || b.op == Op.Ne { return None; }
+        if is_slot(b.left, slot) && last_slot(b.right) < first { return Some(Match { op: b.op, value: b.right.clone() }); }
+        if is_slot(b.right, slot) && last_slot(b.left) < first {
+            return Some(Match { op: b.op.swapped(), value: b.left.clone() });
+        }
+    }
+    return None;
+}
+
+fn is_slot(e: Expr, slot: int) -> bool {
+    return match e { Expr.Column(c) => c.slot == slot, _ => false };
+}
+
+// The conditions that may restrict the rows. Those of WHERE say nothing about the
+// matching rows of an outer join.
+fn usable(level: *Level) -> *Vec<Condition> {
+    let out: *Vec<Condition> = new_vec();
+    for c in level.on { out.push(c.clone()); }
+    if !level.outer { for c in level.filters { out.push(c.clone()); } }
+    return out;
+}
+
+fn find_equal(conditions: *Vec<Condition>, slot: int, first: int, keys: *Vec<Bound>) -> bool {
+    for c in conditions {
+        if let Some(m) = match_column(c, slot, first) {
+            if m.op == Op.Eq { keys.push(Bound { value: m.value.clone() }); return true; }
+        }
+    }
+    return false;
+}
+
+fn find_range(conditions: *Vec<Condition>, slot: int, first: int, low: *Vec<Bound>, high: *Vec<Bound>) -> bool {
+    for c in conditions {
+        if let Some(m) = match_column(c, slot, first) {
+            let is_low = m.op == Op.Gt || m.op == Op.Ge;
+            if is_low && low.is_empty() { low.push(Bound { value: m.value.clone() }); }
+            if !is_low && high.is_empty() { high.push(Bound { value: m.value.clone() }); }
+        }
+    }
+    return !low.is_empty() || !high.is_empty();
+}
+
+fn choose(level: *Level) {
+    let table = level.source.table;
+    let first = level.source.first;
+    let conditions = usable(level);
+    let rowid = first + table.columns.len;
+    let named = if table.rowid_column >= 0 { first + table.rowid_column } else { rowid };
+
+    if find_equal(conditions, named, first, level.keys) || find_equal(conditions, rowid, first, level.keys) {
+        level.access = Access.RowId;
+        return;
+    }
+    if choose_index(level, conditions) { return; }
+    for i in 0..table.columns.len {
+        if find_equal(conditions, first + i, first, level.keys) { level.columns.push(i); }
+    }
+    // A constant alone does not pay for a hash table.
+    for key in level.keys {
+        if last_slot(key.value) >= 0 { level.access = Access.Hash; return; }
+    }
+    level.keys.clear();
+    level.columns.clear();
+    if find_range(conditions, named, first, level.low, level.high) { level.access = Access.RowRange; return; }
+    for index in table.indexes {
+        if find_range(conditions, first + index.columns[0], first, level.low, level.high) {
+            level.access = Access.IndexRange;
+            level.index = index;
+            return;
+        }
+    }
+}
+
+// Takes the index with the most columns that are compared with `=`.
+fn choose_index(level: *Level, conditions: *Vec<Condition>) -> bool {
+    let first = level.source.first;
+    let best = 0;
+    for index in level.source.table.indexes {
+        let keys: *Vec<Bound> = new_vec();
+        for column in index.columns {
+            if !find_equal(conditions, first + column, first, keys) { break; }
+        }
+        let score = keys.len * 2 + (index.unique && keys.len == index.columns.len) as int;
+        if keys.is_empty() || score <= best { continue; }
+        best = score;
+        level.index = index;
+        level.keys = keys;
+    }
+    if best == 0 { return false; }
+    level.access = Access.IndexEqual;
+    let next = level.keys.len;
+    if next < level.index.columns.len {
+        find_range(conditions, first + level.index.columns[next], first, level.low, level.high);
+    }
+    return true;
+}
+
+// --- EXPLAIN ---
+
+impl Level {
+    fn show(self) -> str {
+        let s = self.source;
+        let name = if s.alias == s.table.name { s.alias.clone() } else { f"{s.table.name} AS {s.alias}" };
+        let how = match self.access {
+            Access.Scan => f"SCAN {name}",
+            Access.RowId => f"SEARCH {name} BY ROW NUMBER ({show_bounds(self.keys)})",
+            Access.RowRange => f"SEARCH {name} BY ROW NUMBER (range)",
+            Access.IndexEqual => f"SEARCH {name} BY INDEX {self.index.name} ({show_bounds(self.keys)})",
+            Access.IndexRange => f"SEARCH {name} BY INDEX {self.index.name} (range)",
+            Access.Hash => f"HASH {name} ({show_bounds(self.keys)})",
+        };
+        return how + if self.outer { " LEFT JOIN" } else { "" };
+    }
+}
+
+fn show_bounds(items: *Vec<Bound>) -> str {
+    let out = new_strbuf();
+    for i, b in items {
+        if i > 0 { out.append(", "); }
+        out.append("= " + b.value.show());
+    }
+    return out.finish();
+}

@@ -1,0 +1,112 @@
+// Walks over a tree in key order. The tree must not change while a cursor is in use.
+import binary;
+import btree { Tree };
+import error { DbError };
+import node;
+
+struct Step {
+    page: int;
+    index: int;
+}
+
+struct Cursor {
+    tree: Tree;
+    own path: *Vec<Step>;   // from the root to a leaf, empty at the end
+}
+
+// Starts at the first key that is not below `key`.
+fn seek(tree: Tree, key: u8[]) -> Result<*Cursor, DbError> {
+    let cursor = new Cursor { tree: tree, path: new_vec<Step>() };
+    let number = tree.root;
+    loop {
+        let page = tree.pager.fetch(number)?;
+        defer page.release();
+        if node.is_leaf(page.data) {
+            let index = node.lower_bound(page.data, key);
+            cursor.path.push(Step { page: number, index: index });
+            if index == node.count(page.data) { cursor.leave_page()?; }
+            return Ok(cursor);
+        }
+        let index = node.child_index(page.data, key);
+        cursor.path.push(Step { page: number, index: index });
+        number = node.child(page.data, index);
+    }
+}
+
+fn first(tree: Tree) -> Result<*Cursor, DbError> {
+    let start: u8[] = [];
+    return seek(tree, start);
+}
+
+impl Cursor {
+    fn at_end(self) -> bool { return self.path.is_empty(); }
+
+    fn key(self) -> Result<u8[], DbError> {
+        let at = self.path.last();
+        let page = self.tree.pager.fetch(at.page)?;
+        defer page.release();
+        return Ok(node.key_at(page.data, at.index));
+    }
+
+    fn value(self) -> Result<u8[], DbError> {
+        let at = self.path.last();
+        let page = self.tree.pager.fetch(at.page)?;
+        defer page.release();
+        return self.tree.value_at(page.data, at.index);
+    }
+
+    fn next(self) -> Result<void, DbError> {
+        let last = self.path.len - 1;
+        self.path[last].index += 1;
+        let at = self.path[last];
+        let page = self.tree.pager.fetch(at.page)?;
+        let is_over = at.index >= node.count(page.data);
+        page.release();
+        if is_over { return self.leave_page(); }
+        return Ok;
+    }
+
+    // Goes to the first key of the next leaf.
+    fn leave_page(self) -> Result<void, DbError> {
+        self.path.pop();
+        while !self.path.is_empty() {
+            let last = self.path.len - 1;
+            self.path[last].index += 1;
+            let at = self.path[last];
+            let page = self.tree.pager.fetch(at.page)?;
+            defer page.release();
+            if at.index <= node.count(page.data) { return self.go_down(node.child(page.data, at.index)); }
+            self.path.pop();
+        }
+        return Ok;
+    }
+
+    fn go_down(self, start: int) -> Result<void, DbError> {
+        let number = start;
+        loop {
+            let page = self.tree.pager.fetch(number)?;
+            defer page.release();
+            self.path.push(Step { page: number, index: 0 });
+            if node.is_leaf(page.data) {
+                if node.count(page.data) == 0 { return self.leave_page(); }
+                return Ok;
+            }
+            number = node.child(page.data, 0);
+        }
+    }
+}
+
+// The largest key of the tree, empty if there is none.
+fn last_key(tree: Tree) -> Result<u8[], DbError> {
+    let number = tree.root;
+    loop {
+        let page = tree.pager.fetch(number)?;
+        defer page.release();
+        let count = node.count(page.data);
+        if node.is_leaf(page.data) {
+            if count == 0 { let none: u8[] = []; return Ok(none); }
+            return Ok(node.key_at(page.data, count - 1));
+        }
+        number = node.child(page.data, count);
+    }
+}

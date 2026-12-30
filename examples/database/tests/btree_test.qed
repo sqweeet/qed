@@ -1,0 +1,106 @@
+// Random operations on a tree, compared with a map in memory.
+import std.bytes as bytes;
+import std.fs as fs;
+import btree { Tree, tree, create_tree };
+import cursor;
+import error { DbError };
+import pager { Pager, open_pager, remove_database };
+
+struct Lcg { state: int; }
+
+impl Lcg {
+    fn below(self, n: int) -> int requires n > 0 {
+        self.state = self.state * 6364136223846793005 + 1442695040888963407;
+        return ((self.state >> 33) & 0x3FFFFFFF) % n;
+    }
+}
+
+fn random_key(rng: *Lcg, spread: int) -> str requires spread > 0 {
+    let n = rng.below(spread);
+    // Some keys are long, so that branches split as well.
+    return if n % 7 == 0 { f"{n:06}" + "k".repeat(n % 500) } else { f"{n:06}" };
+}
+
+fn random_value(rng: *Lcg) -> str {
+    let size = if rng.below(50) == 0 { rng.below(20000) } else { rng.below(200) };
+    return f"{rng.below(1000)}:" + "v".repeat(size);
+}
+
+fn compare_all(t: Tree, model: *Map<str, str>) -> Result<void, DbError> {
+    assert(t.check()? == model.len, "number of keys");
+    let names = keys_of(model);
+    names.sort();
+    let c = cursor.first(t)?;
+    for name in names {
+        assert(!c.at_end(), "the cursor ends too early");
+        assert(bytes.equals(c.key()?, name.bytes()), "key order");
+        assert(bytes.equals(c.value()?, model[name].bytes()), "value");
+        c.next()?;
+    }
+    assert(c.at_end(), "the cursor ends");
+    return Ok;
+}
+
+fn keys_of(model: *Map<str, str>) -> *Vec<str> {
+    let out: *Vec<str> = new_vec();
+    for name in model { out.push(name); }
+    return out;
+}
+
+fn exercise(path: str, seed: int, steps: int, spread: int) -> Result<void, DbError>
+    requires spread > 0
+{
+    remove_database(path);
+    let pager = open_pager(path, 40, false)?;
+    let rng = new Lcg { state: seed };
+    pager.begin()?;
+    let root = create_tree(pager)?;
+    pager.commit()?;
+    let t = tree(pager, root);
+    let model: *Map<str, str> = new_map();
+    for round in 0..8 {
+        let before = model.clone();
+        pager.begin()?;
+        // Rounds grow and shrink the tree in turn.
+        let inserts = if round % 2 == 0 { 80 } else { 25 };
+        for step in 0..steps {
+            let key = random_key(rng, spread);
+            if rng.below(100) < inserts {
+                let value = random_value(rng);
+                t.put(key.bytes(), value.bytes())?;
+                model[key] = value;
+            } else {
+                assert(t.delete(key.bytes())? == model.remove(key), "delete");
+            }
+            let probe = random_key(rng, spread);
+            match t.get(probe.bytes())? {
+                Some(found) => assert(model.contains(probe) && bytes.equals(found, model[probe].bytes()), "get"),
+                None => assert(!model.contains(probe), "missing"),
+            }
+        }
+        if round % 3 == 2 {
+            pager.rollback();
+            model = move before;
+        } else {
+            pager.commit()?;
+        }
+        compare_all(t, model)?;
+    }
+    pager.begin()?;
+    t.drop()?;
+    pager.commit()?;
+    let used = pager.page_count()? - pager.header_field(16)?;
+    assert(used == 1, "every page except the header is free");
+    pager.close()?;
+    remove_database(path);
+    return Ok;
+}
+
+test "a tree behaves like a map" {
+    for seed in 1..=6 {
+        if let Err(e) = exercise(f"/tmp/qedb_btree_{seed}", seed, 1500, 300 * seed * seed) {
+            println(e);
+            assert(false, "tree");
+        }
+    }
+}

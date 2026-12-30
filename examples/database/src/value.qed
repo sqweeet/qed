@@ -1,0 +1,253 @@
+// SQL values: comparison, arithmetic helpers and the text that a user sees.
+import std.fmt as fmt;
+import std.math { MAX_INT, MIN_INT };
+
+enum Value {
+    Null,
+    Int(int),
+    Real(float),
+    Text(str),
+}
+
+// Type of a column. A column holds only values of its type and NULL.
+enum Kind { Integer, Real, Text }
+
+impl Kind {
+    fn name(self) -> str {
+        return match self {
+            Kind.Integer => "INTEGER",
+            Kind.Real => "REAL",
+            Kind.Text => "TEXT",
+        };
+    }
+}
+
+fn from_bool(b: bool) -> Value { return Value.Int(b as int); }
+
+impl Value {
+    fn is_null(self) -> bool {
+        return match self { Value.Null => true, _ => false };
+    }
+
+    // NULL, 0 and text without a number in front do not pass WHERE.
+    fn is_true(self) -> bool {
+        return match self {
+            Value.Null => false,
+            Value.Int(n) => n != 0,
+            Value.Real(x) => x != 0.0,
+            Value.Text(text) => text.to_float() != 0.0,
+        };
+    }
+
+    fn type_name(self) -> str {
+        return match self {
+            Value.Null => "null",
+            Value.Int(_) => "integer",
+            Value.Real(_) => "real",
+            Value.Text(_) => "text",
+        };
+    }
+
+    // The text for a table on the screen.
+    fn show(self) -> str {
+        return match self {
+            Value.Null => "NULL",
+            Value.Int(n) => f"{n}",
+            Value.Real(x) => show_real(x),
+            Value.Text(text) => text.clone(),
+        };
+    }
+
+    fn as_real(self) -> float {
+        return match self {
+            Value.Null => 0.0,
+            Value.Int(n) => n as float,
+            Value.Real(x) => x,
+            Value.Text(text) => text.to_float(),
+        };
+    }
+
+    // The value in a column of the type `kind`, or None if it does not fit.
+    fn fit(own self, kind: Kind) -> Option<Value> {
+        match move self {
+            Value.Null => { return Some(Value.Null); }
+            Value.Int(n) => {
+                if kind == Kind.Integer { return Some(Value.Int(n)); }
+                if kind == Kind.Real { return Some(Value.Real(n as float)); }
+                return None;
+            }
+            Value.Real(x) => {
+                if kind == Kind.Real { return Some(Value.Real(x)); }
+                if kind == Kind.Integer && is_whole(x) { return Some(Value.Int(x as int)); }
+                return None;
+            }
+            Value.Text(text) => {
+                if kind == Kind.Text { return Some(Value.Text(text)); }
+                return None;
+            }
+        }
+    }
+}
+
+// `1.0`, not `1`: the reader should see that the value is a REAL.
+fn show_real(x: float) -> str {
+    let text = fmt.number(x);
+    for b in text {
+        if b == '.' || b == 'e' || b == 'n' { return text; }
+    }
+    return text + ".0";
+}
+
+// Numbers up to 2^53 have an exact float.
+const EXACT: float = 9007199254740992.0;
+
+fn is_whole(x: float) -> bool {
+    return x >= -EXACT && x <= EXACT && (x as int) as float == x;
+}
+
+fn rank(v: Value) -> int {
+    return match v {
+        Value.Null => 0,
+        Value.Int(_) | Value.Real(_) => 1,
+        Value.Text(_) => 2,
+    };
+}
+
+fn order(less: bool, greater: bool) -> int {
+    if less { return -1; }
+    return greater as int;
+}
+
+// Compares a whole number with a float without loss of digits.
+fn compare_int_real(n: int, x: float) -> int {
+    if x != x { return 1; }
+    if x >= 9223372036854775808.0 { return -1; }
+    if x < -9223372036854775808.0 { return 1; }
+    let whole = x as int;
+    if n != whole { return order(n < whole, n > whole); }
+    let rest = x - whole as float;
+    return order(rest > 0.0, rest < 0.0);
+}
+
+// A total order: NULL, then numbers, then text by bytes.
+fn compare(a: Value, b: Value) -> int {
+    match a {
+        Value.Int(x) => {
+            if let Value.Int(y) = b { return order(x < y, x > y); }
+            if let Value.Real(y) = b { return compare_int_real(x, y); }
+        }
+        Value.Real(x) => {
+            if let Value.Real(y) = b { return order(x < y, x > y); }
+            if let Value.Int(y) = b { return -compare_int_real(y, x); }
+        }
+        Value.Text(x) => {
+            if let Value.Text(y) = b { return x.compare(y); }
+        }
+        Value.Null => {}
+    }
+    return order(rank(a) < rank(b), rank(a) > rank(b));
+}
+
+// Compares two rows column by column.
+fn compare_rows(a: *Vec<Value>, b: *Vec<Value>) -> int
+    requires a.len <= b.len
+{
+    for i in 0..a.len {
+        let c = compare(a[i], b[i]);
+        if c != 0 { return c; }
+    }
+    return 0;
+}
+
+// The same text for values that are equal, different text for all others. Keys of hash tables.
+fn hash_key(values: *Vec<Value>) -> str {
+    let out = new_strbuf();
+    for v in values {
+        match v {
+            Value.Null => out.append("n"),
+            Value.Int(n) => { out.append("i"); out.append_int(n); }
+            Value.Real(x) => {
+                if is_whole(x) { out.append("i"); out.append_int(x as int); }
+                else { out.append("r"); out.append_float(x); }
+            }
+            Value.Text(text) => { out.append("t"); out.append_int(text.len); out.append(":"); out.append(text); }
+        }
+        out.append(",");
+    }
+    return out.finish();
+}
+
+// --- integer arithmetic that notices overflow ---
+
+fn add_ints(a: int, b: int) -> Option<int> {
+    let sum = a + b;
+    if (a ^ sum) & (b ^ sum) < 0 { return None; }
+    return Some(sum);
+}
+
+fn sub_ints(a: int, b: int) -> Option<int> {
+    let rest = a - b;
+    if (a ^ b) & (a ^ rest) < 0 { return None; }
+    return Some(rest);
+}
+
+fn mul_ints(a: int, b: int) -> Option<int> {
+    if a == 0 || b == 0 { return Some(0); }
+    if a == -1 { if b == MIN_INT { return None; } return Some(-b); }
+    if b == -1 { if a == MIN_INT { return None; } return Some(-a); }
+    let product = a * b;
+    if product / b != a { return None; }
+    return Some(product);
+}
+
+test "values have a total order" {
+    let sorted: *Vec<Value> = new_vec();
+    sorted.push(Value.Null);
+    sorted.push(Value.Real(-1e300));
+    sorted.push(Value.Int(MIN_INT));
+    sorted.push(Value.Int(-3));
+    sorted.push(Value.Real(-2.5));
+    sorted.push(Value.Int(-2));
+    sorted.push(Value.Int(9007199254740993));
+    sorted.push(Value.Int(MAX_INT));
+    sorted.push(Value.Real(9223372036854775808.0));
+    sorted.push(Value.Text(""));
+    sorted.push(Value.Text("B"));
+    sorted.push(Value.Text("a"));
+    for i, a in sorted {
+        for j, b in sorted {
+            assert(compare(a, b) == order(i < j, i > j), "order of two values");
+        }
+    }
+    assert(compare(Value.Int(2), Value.Real(2.0)) == 0);
+}
+
+test "keys of equal values are equal" {
+    let a: *Vec<Value> = new_vec();
+    a.push(Value.Int(2));
+    a.push(Value.Text("i2,"));
+    let b: *Vec<Value> = new_vec();
+    b.push(Value.Real(2.0));
+    b.push(Value.Text("i2,"));
+    assert(hash_key(a) == hash_key(b));
+    b[1] = Value.Text("i3,");
+    assert(hash_key(a) != hash_key(b));
+}
+
+test "overflow is noticed" {
+    assert(add_ints(MAX_INT, 1) == None);
+    assert(add_ints(MAX_INT, MIN_INT) == Some(-1));
+    assert(sub_ints(MIN_INT, 1) == None);
+    assert(sub_ints(0, MIN_INT) == None);
+    assert(mul_ints(MIN_INT, -1) == None);
+    assert(mul_ints(3037000500, 3037000500) == None);
+    assert(mul_ints(-3, 7) == Some(-21));
+}
+
+test "a value takes the type of its column" {
+    assert(Value.Int(2).fit(Kind.Real) == Some(Value.Real(2.0)));
+    assert(Value.Real(2.5).fit(Kind.Integer) == None);
+    assert(Value.Text("x").fit(Kind.Text) == Some(Value.Text("x")));
+    assert(Value.Text("1").fit(Kind.Integer) == None);
+    assert(show_real(3.0) == "3.0" && show_real(0.5) == "0.5" && show_real(1e300) == "1e+300");
+}

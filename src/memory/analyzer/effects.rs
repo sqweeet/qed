@@ -277,6 +277,10 @@ impl Analyzer<'_> {
         out.carriers = result.carriers.clone();
         if out.owns == Owns::Yes {
             self.parts_from_args(summary, args, ty, span).into_iter().for_each(|entry| out.hold(entry));
+            if !types.can_borrow(ty) {
+                // It came out of an object that borrows something in another part.
+                out.held.clear();
+            }
             if !types.has_drop(ty) {
                 out.owns = Owns::No;
                 out.raw = true;

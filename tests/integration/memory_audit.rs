@@ -41,10 +41,14 @@ mod payloads;
 mod plain_fields;
 #[path = "memory_audit/queues.rs"]
 mod queues;
+#[path = "memory_audit/sibling_parts.rs"]
+mod sibling_parts;
 #[path = "memory_audit/spots.rs"]
 mod spots;
 #[path = "memory_audit/structures.rs"]
 mod structures;
+#[path = "memory_audit/taken_parts.rs"]
+mod taken_parts;
 #[path = "memory_audit/value_exprs.rs"]
 mod value_exprs;
 #[path = "memory_audit/values.rs"]

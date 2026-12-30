@@ -1,0 +1,169 @@
+// The command-line shell.
+//
+//   qedb [--cache PAGES] [--fast] FILE [SQL]
+//
+// Without SQL it reads statements from standard input. A row is a line with `|` between the values.
+import std.io as io;
+import std.os as os;
+import database { Database, Answer, open_database };
+import error { DbError };
+import parser { parse };
+
+const HELP: str = """usage: qedb [--cache PAGES] [--fast] FILE [SQL]
+  --cache PAGES   memory for the page cache, in pages of 4 KiB (2000)
+  --fast          do not wait for the disk at every commit
+
+Commands inside the shell:
+  .tables   names of the tables
+  .schema   tables with their columns
+  .stats    counters of the page cache
+  .check    test all trees and indexes
+  .quit     leave""";
+
+struct Shell {
+    own db: *Database;
+    failed: bool;
+}
+
+fn main() {
+    let path = "";
+    let source: Option<str> = None;
+    let cache = 2000;
+    let durable = true;
+    let args = os.args();
+    let at = 0;
+    while at < args.len {
+        let arg = args[at];
+        at += 1;
+        if arg == "--fast" { durable = false; }
+        else if arg == "--cache" && at < args.len { cache = args[at].to_int(); at += 1; }
+        else if arg.starts_with("-") || source.is_some() { stop(HELP); }
+        else if path == "" { path = arg; }
+        else { source = Some(arg.clone()); }
+    }
+    if path == "" { stop(HELP); }
+    match open_database(path, cache, durable) {
+        Ok(db) => {
+            let shell = new Shell { db: db, failed: false };
+            match source {
+                Some(text) => shell.execute(text),
+                None => shell.read_statements(),
+            }
+            if let Err(e) = shell.db.close() { shell.report(e); }
+            if shell.failed { os.exit(1); }
+        }
+        Err(e) => stop(e.to_str()),
+    }
+}
+
+fn stop(text: str) {
+    io.eprintln(text);
+    os.exit(2);
+}
+
+// True if a statement ends at the end of the text, false inside of a string or a comment.
+fn is_complete(text: str) -> bool {
+    let quote: u8 = 0;
+    let ended = false;
+    let i = 0;
+    while i < text.len {
+        let c = text[i];
+        if quote != 0 {
+            if c == quote { quote = 0; }
+        } else if c == '\'' || c == '"' {
+            quote = c;
+            ended = false;
+        } else if c == '-' && i + 1 < text.len && text[i + 1] == '-' {
+            while i < text.len && text[i] != '\n' { i += 1; }
+            continue;
+        } else if c == ';' {
+            ended = true;
+        } else if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+            ended = false;
+        }
+        i += 1;
+    }
+    return quote == 0 && ended;
+}
+
+impl Shell {
+    fn read_statements(self) {
+        let waiting = "";
+        while let Some(line) = io.next_line() {
+            if waiting == "" && line.starts_with(".") {
+                if line.trim() == ".quit" { return; }
+                self.command(line.trim());
+                continue;
+            }
+            waiting = if waiting == "" { move line } else { waiting + "\n" + line };
+            if is_complete(waiting) {
+                self.execute(waiting);
+                waiting = "";
+            }
+        }
+        if waiting.trim() != "" { self.execute(waiting); }
+    }
+
+    // Stops at the first statement that fails.
+    fn execute(self, source: str) {
+        if let Err(e) = self.execute_all(source) { self.report(e); }
+    }
+
+    fn execute_all(self, source: str) -> Result<void, DbError> {
+        for s in parse(source)? { self.show(self.db.run(s)?); }
+        return Ok;
+    }
+
+    fn show(self, answer: *Answer) {
+        let out = new_strbuf();
+        for row in answer.rows {
+            for i, v in row {
+                if i > 0 { out.append("|"); }
+                out.append(v.show());
+            }
+            out.append("\n");
+        }
+        io.write(out.finish());
+        // Whoever reads this knows that the statement is finished.
+        io.flush();
+    }
+
+    fn report(self, e: DbError) {
+        io.flush();
+        io.eprintln("error: " + e.to_str());
+        self.failed = true;
+    }
+
+    fn command(self, name: str) {
+        if name == ".tables" {
+            for t in self.db.catalog.tables { println(t.name); }
+        } else if name == ".schema" {
+            for t in self.db.catalog.tables {
+                let columns: *Vec<str> = new_vec();
+                for c in t.columns { columns.push(c.name + " " + c.kind.name()); }
+                println(f"{t.name} ({columns.join(\", \")})");
+                for i in t.indexes { println(f"  index {i.name}"); }
+            }
+        } else if name == ".stats" {
+            let s = self.db.pager.stats;
+            println(f"hits {s.hits}, misses {s.misses}, evictions {s.evictions}, checkpoints {s.checkpoints}");
+        } else if name == ".check" {
+            match self.db.check() {
+                Ok(rows) => println(f"ok, {rows} rows"),
+                Err(e) => self.report(e),
+            }
+        } else {
+            io.eprintln("unknown command, try --help");
+            self.failed = true;
+        }
+        io.flush();
+    }
+}
+
+test "a statement can span lines" {
+    assert(is_complete("select 1;"));
+    assert(is_complete("select 'it''s'; -- done"));
+    assert(!is_complete("select ';"));
+    assert(!is_complete("select 1 -- ;"));
+    assert(!is_complete("select 1; select 2"));
+}
