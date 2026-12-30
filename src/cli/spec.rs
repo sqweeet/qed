@@ -49,6 +49,8 @@ import bytes;                           // binary u8[] buffers (also import std.
 // bytes.from_str(s)->u8[], to_str(data)->Result<str,BytesError> (rejects NUL and invalid UTF-8)
 // bytes.to_hex(data)->str (lowercase), from_hex(s)->Result<u8[],BytesError> (hex pairs only)
 // bytes.slice(data,start,end)->u8[] (copy, 0 <= start <= end <= data.len), concat(a,b)->u8[], equals(a,b)->bool
+// bytes.compare(a,b)->int (like memcmp), compare_range(a,b,at,count)->int (count bytes of b from at)
+// bytes.copy_range(to,to_at,from,from_at,count) (in place, ranges may overlap)
 // bytes.read_file(path)->Result<u8[],BytesError>, write_file(path,data)->bool (binary, overwrite)
 // BytesError = Nul | InvalidUtf8 | InvalidHex | OpenFailed | ReadFailed
 import net; import url; import json;    // short std modules -> std/net.qed, std/url.qed, std/json.qed
