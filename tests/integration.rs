@@ -5399,6 +5399,8 @@ mod solver_stability;
 
 #[path = "integration/prover_audit.rs"]
 mod prover_audit;
+#[path = "integration/prover_attacks.rs"]
+mod prover_attacks;
 #[path = "integration/assert_report.rs"]
 mod assert_report;
 #[path = "integration/prover_replay.rs"]
