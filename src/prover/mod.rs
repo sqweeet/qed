@@ -83,6 +83,7 @@ fn verify(
     let mut report = VerificationReport::new();
     let mut checks = Vec::with_capacity(functions.len() + tests.len());
     let mut facts = Vec::new();
+    let mut spare = symbolic::SPARE;
     for func in functions.iter().chain(tests.iter()) {
         let skip = asked.as_ref().is_some_and(|(file, line)| func.file != *file || !symbolic::has_statement(func, *line));
         if skip {
@@ -106,7 +107,12 @@ fn verify(
         if open(&best) && has_loop(&func.body) {
             // So does the search for invariants that nobody wrote.
             let asks = best.0.is_err() || asked.is_some() || mode == VerifyMode::Strict || best.1.leaves_a_claim();
-            let next = verify(if asks { symbolic::WORK } else { symbolic::QUICK }, &mut solver);
+            let work = if asks { symbolic::WORK } else { spare.clamp(symbolic::QUICK, symbolic::WORK) };
+            let before = solver.left();
+            let next = verify(work, &mut solver);
+            if !asks {
+                spare = spare.saturating_sub(before.saturating_sub(solver.left()));
+            }
             let better = match (&best.0, &next.0) {
                 // Of two errors, the one that knows more names what is missing.
                 (Err(_), _) => true,

@@ -35,7 +35,7 @@ use super::VerifyMode;
 
 use arith::Term;
 use difference::MachineInt;
-pub(super) use infer::{QUICK, WORK};
+pub(super) use infer::{QUICK, SPARE, WORK};
 use infer::{Inference, Known};
 use loops::Loop;
 use objects::Object;

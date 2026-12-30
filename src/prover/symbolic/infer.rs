@@ -13,10 +13,12 @@ use super::loops::Loop;
 use super::{FnVerifier, SymState, SymVal};
 
 /// Solver work for the guesses of one function, see `Solver::left`. After that
-/// its other loops get none. The first is for a function that has to be proven
-/// or states something unproven, the second for one that only lacks proofs of
-/// checks nobody wrote: a build should not wait long to remove a few of them.
+/// its other loops get none.
 pub(in crate::prover) const WORK: usize = 400_000;
+/// All functions share this if they only lack proofs of checks nobody wrote: a
+/// build should not wait long to remove a few of those. After that each gets
+/// `QUICK`.
+pub(in crate::prover) const SPARE: usize = 1_000_000;
 pub(in crate::prover) const QUICK: usize = 20_000;
 /// Tries for one loop. Real ones settle in three.
 const ROUNDS: usize = 8;
