@@ -277,15 +277,43 @@ fn work(job: Job) -> int { job.run(); return job.cost(); }
 fn price(job: Job, i: int) -> int { return job.cost() * i; }
 fn task(n: int) -> Job { return new Task { name: f"task {n}", left: n }; }
 "#;
-    let body = "fn main() { let job = task(4); println(parallel_map(3, job, price)); println(spawn(work, job).join(), spawn(task, 7).join()); }";
+    let body = "fn main() { let job = task(4); println(parallel_map(3, job, price)); println(spawn(move fn() -> int => work(job)).join(), spawn(fn() -> Job => task(7)).join()); }";
     runs("interface_threads", &format!("{head}{body}"), "[0, 4, 8]\n3 Task { name: \"task 7\", left: 7 }\n");
-    let start = "fn main() { let job = task(4); let t = spawn(work, job); println(t.join()); }";
+    let start = "fn main() { let job = task(4); let t = spawn(move fn() -> int => work(job)); println(t.join()); }";
     for (name, body, code, part) in [
-        ("moved", "fn main() { let job = task(4); let t = spawn(work, job); job.run(); println(t.join()); }".to_string(), "E0406", "use of moved value 'job'"),
+        ("moved", "fn main() { let job = task(4); let t = spawn(move fn() -> int => work(job)); job.run(); println(t.join()); }".to_string(), "E0406", "use of moved value 'job'"),
         ("plain", format!("struct Cell {{ n: int; }} struct View {{ at: *Cell; }} impl Job for View {{ fn cost(self) -> int {{ return self.at.n; }} fn run(self) {{}} }} {start}"), "E0420", "the field 'at' of 'View'"),
         ("variable", format!("let runs = 0; struct Count {{ n: int; }} impl Job for Count {{ fn cost(self) -> int {{ return 0; }} fn run(self) {{ runs += 1; }} }} {start}"), "E0421", "'Count.run' runs in another thread"),
         ("shared", "fn both(job: Job, i: int) -> int { job.run(); return i; } fn main() { println(parallel_map(3, task(4), both)); }".to_string(), "E0422", "'Task.run' changes what the threads"),
     ] {
         rejected(&format!("interface_thread_{name}"), &format!("{head}{body}"), code, &[part]);
     }
+}
+
+#[test]
+fn closures_take_give_and_capture_values() {
+    let head = r#"
+fn counter() -> closure() -> str { let s: Shape = circle(5); return move fn() -> str { s.grow(); return f"{s}"; }; }
+struct Rule { own size: closure(int) -> int; }
+impl Shape for Rule {
+    fn area(self, scale: int) -> int { let f = self.size; let n = f(scale); if n < 0 { return 0; } return n; }
+    fn name(self) -> str { return "rule"; }
+    fn grow(self) {}
+    fn finish(own self) -> str { return "ruled"; }
+}
+"#;
+    let body = r#"
+fn main() {
+    let more = 3;
+    let size = fn(s: Shape) -> int => s.area(1) + more;
+    let c = circle(4);
+    println(size(c), c.tag, size(build(1)));
+    println(counter()());
+    let shapes = new_vec<Shape>();
+    shapes.push(new Rule { size: fn(n: int) -> int => n + more });
+    shapes.push(c);
+    println(shapes.map(fn(s: Shape) -> int => s.area(2)));
+}
+"#;
+    all("interface_closures", &format!("{head}{body}"), "7 c4 7\nCircle { tag: \"c5\", r: 8 }\n[5, 4]\n");
 }
