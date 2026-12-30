@@ -108,14 +108,11 @@ impl FnChecker<'_> {
 
     /// Calls a method of a `Vec` or a `Map`, which is the first argument.
     pub(super) fn container_call(&self, method: &str, args: Vec<TExpr>, span: Span) -> Result<TExpr, CompileError> {
-        let sig = match &args[0].ty {
-            Type::Pointer(object) => match object.as_ref() {
-                Type::Struct(Some(module), name) => module[1..]
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|id| self.sigs[id].get(&format!("__impl_{name}__{method}"))),
-                _ => None,
-            },
+        let sig = match args[0].ty.pointee() {
+            Type::Struct(Some(module), name) => module[1..]
+                .parse::<usize>()
+                .ok()
+                .and_then(|id| self.sigs[id].get(&format!("__impl_{name}__{method}"))),
             _ => None,
         };
         let Some(sig) = sig else {
