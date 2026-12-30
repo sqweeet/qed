@@ -2,7 +2,7 @@
 
 ## 0.3 (Unreleased)
 
-This draft covers the commits after `d0bb39a`. Commits between the tag `v0.2.0` and `d0bb39a` are not listed yet.
+All changes since version 0.2.0. Read [breaking changes](#breaking-changes) first if you have programs for 0.2.0: some of them keep compiling and print something else.
 
 ### New features
 
@@ -86,20 +86,102 @@ let names: *Vec<str> = new_vec<str>();
 fn main() { names.push("a"); println(names); }   // ["a"]
 ```
 
+**Errors and missing values**: `?` passes an error on, `else` gives a default, and `if` and `match` are values. `Option`, `Result`, `Vec`, `Map` and `Set` need no import. [Guide](GUIDE.md#-for-result-and-option)
+
+```qed
+import std.str { parse_int, ParseError };
+
+fn sum(a: str, b: str) -> Result<int, ParseError> { return Ok(parse_int(a)? + parse_int(b)?); }
+
+fn main() {
+    let Ok(n) = sum("4", "5") else { return; };
+    let size = if n > 5 { "big" } else { "small" };
+    println(n, size);               // 9 big
+    if let Err(e) = sum("4", "x") { println(e); }    // Invalid
+}
+```
+
+**Loops and patterns**: `for key, value`, `for i, x`, `0..=n`, `step`, `loop`, `while let`, and labels for `break` and `continue`. A pattern can have alternatives and ranges. [Guide](GUIDE.md#loops)
+
+```qed
+fn main() {
+    let ages = new_map<str, int>();
+    ages["Ann"] = 31;
+    ages["Bob"] = 12;
+    for name, age in ages {
+        let group = match age { 0..=12 | 65..=120 => "half price", _ => "full price" };
+        println(name, group);       // Ann full price, then Bob half price
+    }
+    outer: for i in 0..=9 step 3 {
+        for j in 0..3 { if i * j == 6 { break outer; } }
+        println(i);                 // 0
+    }                               // 3 is not printed: 3 * 2 is 6
+}
+```
+
+**Less to write**
+
+- Number literals take the type of their place, and type arguments are inferred.
+- Parameters can have default values. Enums can have methods, and `impl` can have functions without `self`.
+- `v[i]`, `m[key]`, `s[i]`, `a[1..3]`, `text += "x"`, `%=`, and text blocks with `"""`.
+- Strings, slices and `Vec` have methods such as `split`, `trim`, `sort`, `reverse`, `contains` and `join`.
+- Functions without a name: `sort_by(a, fn(x: int, y: int) -> int => y - x)`.
+- `x & 1 == 0` means `(x & 1) == 0`. In 0.2.0 it was a type error, so no program changes its meaning.
+- The compiler reports one error per function, not only the first one.
+
+**Printing and comparing**: `println` and f-strings print structs, enums, slices, `Vec` and `Map`. `==` compares structs, enums and slices, `clone()` copies any value that can have a second owner, and f-strings have layouts. [Guide](GUIDE.md#printing-values)
+
+```qed
+struct Point { x: int; y: int; }
+
+fn main() {
+    let a = [Point { x: 1, y: 2 }];
+    let b = a.clone();
+    println(a, a == b);                       // [Point { x: 1, y: 2 }] true
+    let word = "hi";
+    println(f"{3.14159:.2} {255:x} {[1, 2]:,} {word:>5}|");   // 3.14 ff 1,2    hi|
+}
+```
+
+**Memory**: slices can own their rows (`make int[h][w]`), structs that own memory can be stored by value, owned fields can hold enums, `move a.b` takes a value out of a field, and values of a `Map` can be changed in place. [Guide](GUIDE.md#8-memory-management-zero-gc-raii-move-defer-arena)
+
+**Standard library**
+
+- New modules: `std/fmt`, `std/sort`, `std/strbuf`, `std/list` and `std/thread`.
+- `Map` and `Set` are faster and keep the order of insertion.
+- `std/str` has `split`, `lines`, `replace`, `join`, `parse_int` and more, without quadratic paths.
+- `std/json` walks a document by nodes and writes JSON. `std/io` and `std/fs` read and write in bulk and report errors. `std/os` runs programs and reads arguments and the environment.
+
+**C and native code**
+
+- `build`, `run` and `test` compile through C at `-O3`. `--backend asm` selects the generator of qedc, `-g` adds debug data, and compiled C files are cached. [Guide](GUIDE.md#code-generation)
+- `extern fn` can take a variable number of arguments (`...`), and C can call QED functions. [Guide](GUIDE.md#11-c-interoperability-ffi)
+
+**Command line**: `qedc test` goes on after a failed or crashed test, and `--filter` picks tests by name. `eprint` and `eprintln` write to standard error. `qedc run` says why a program crashed.
+
 **Prover**
 
+- The report counts what can still stop the program: every `assert` that does not always hold, also those of the standard library. `Q.E.D.` appears only if no check is left. Raw pointer accesses that nothing checks are counted next to it. `--strict` still accepts `assert`. [Guide](GUIDE.md#hybrid-vs---strict-mode)
+- The number in a cast to an enum has to be a variant.
+- Proofs are found faster, and shifts by a constant and more counters are understood.
 - `--keep-checks` leaves the runtime checks of proven facts in the program, to test the prover.
 - An `int` field that no statement can make negative, such as `Vec.len`, is known to be at least 0.
 
-**Examples**: [chess](examples/chess/README.md), [gzip](examples/gzip/README.md), a [path tracer](examples/raytracer/README.md), an [SQL database](examples/database/README.md) and [Rill](examples/rill/README.md), a scripting language.
+**Examples**: [chess](examples/chess/README.md), [gzip](examples/gzip/README.md), a [path tracer](examples/raytracer/README.md), an [SQL database](examples/database/README.md) and [Rill](examples/rill/README.md), a scripting language, a [word indexer](examples/indexer/README.md) with threads, and [Lemma](examples/terminal/README.md), a terminal for macOS.
 
 ### Fixed
 
+- Memory: the ownership analysis is new. It accepts more valid programs, and it finds uses of freed memory and double frees that 0.2.0 compiled. Some valid programs of 0.2.0 ended with a double free; they work now.
 - Memory: enums that hold memory leaked when they lay in an ordinary slice.
 - Memory: some uses of freed memory were accepted. They are listed under breaking changes.
 - Memory: deep trees whose nodes lead through several types overflowed the stack when they were freed.
 - Memory: valid programs were rejected with `E0406` when they passed on the error of a `Result<*T, E>`, took one entry out of a container and went on using the others, or moved an owned variable into a call whose later argument contains `?`, `if` or `match`.
 - Prover: a counterexample could describe a state that never comes up, and a correct program was refused. The compiler now runs the function on the values before it reports them. If it cannot confirm the failure, the check runs in the program, or `--strict` reports it as not proven.
+- Prover: proofs that ignored a second name for an object, a `defer`, or a copy of a struct were wrong.
+- Prover: a method with a runtime-checked `requires` changed a copy of its struct.
+- Calls in tail position could use a parameter after it got its new value, or free it twice. A call such as `f(t, n + s.len)`, where `t` becomes the new `s`, gave wrong numbers.
+- Comparisons with NaN were wrong on x86.
+- Pattern errors name both types: `let Ok(text) = f()` for a function that returns `str` said "undefined variable".
 - Prover: a typed pointer from C may lead inside a known object. Proofs that ignored this were wrong.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - Type inference now finds the same enum type that the program writes out.
@@ -107,7 +189,18 @@ fn main() { names.push("a"); println(names); }   // ["a"]
 
 ### Breaking changes
 
-These programs compiled before and do not compile now.
+#### Programs that behave differently
+
+These programs still compile. Check them for the following places.
+
+1. `|` in a pattern separates alternatives. `1 | 2` took the value 3 in 0.2.0, and takes 1 and 2 now.
+2. `==` on slices compares the elements. It compared the addresses.
+3. Printing has changed. Floats have as many digits as they need (`0.1 + 0.2` is `0.30000000000000004`, `1e8` is `100000000`). An enum without payloads prints its name; `E.A as int` gives the number. A `Vec` or a slice prints its elements, not an address.
+4. `println(a, f())` calls `f` before it writes anything. Output of `f` came after `a`.
+5. A struct that is passed by value is copied before later arguments run, so `two(p, p.bump())` gets the old `p`. The order for `get(c).v += f(c)` is now: first `f(c)`, then `get(c)` and the read of `v`.
+6. Casts from `float` to `int` saturate, and NaN gives 0. On x86, NaN and too large numbers gave the smallest `int`.
+
+#### Programs that do not compile any more
 
 1. A slice owns the enums in it that have a string, a slice or an owning struct in a payload, also `Option<str>`. `[s]` and `a[0] = s` move an owned variable `s`. A borrowed value, such as a parameter or another element, needs `clone()`; if its payloads hold only strings, it is still copied without it. Nothing changes for enums that hold only numbers or plain pointers.
 
@@ -124,13 +217,25 @@ These programs compiled before and do not compile now.
 
    A variable that borrows an element of such a slice can no longer be used after the element is replaced: `let s = a[0]; a[0] = Shape.Dot; println(s);` is `E0406`.
 
-2. Under `--strict`, a contract may no longer be proven (`E0401`) when it relies on a field after a write through another typed pointer, in a program where C functions take or return typed pointers. Check the value again with `if`, or read it before the write.
+2. Programs cannot write the fields of `Vec`, `Map`, `Set` and `StrBuf`, or build them from a literal (`E0313`). Use `new_vec`, `with_capacity`, `reserve`, `truncate`, `clear` and `pop`. `v.len = n` still works, but only to make the `Vec` or `StrBuf` shorter, and not for a `Vec` whose elements own memory. A larger `n` is refused or stopped at run time.
 
-3. More uses of freed memory are found (`E0406`): an element read through `v.data` after `v.clear()` in the same function, and an entry that was moved to another container and outlives what it points to. These programs read freed memory.
+3. More uses of freed memory, double frees and values that outlive their `arena` are found (`E0406`, `E0407`, `E0408`). Examples are an element read through `v.data` after `v.clear()`, `[r, r]` with an owned `r`, and an object that is freed while another variable still points into it.
 
-`sort_by` and `sort_vec_by` take a `closure(T, T) -> int` now. Plain functions still fit.
+4. A `Result` that nothing looks at is an error (`E0325`). Write `let _ = f();` to ignore it.
 
-How this was checked: 1,987 programs that the test suite compiles, and 1,033 more from the old tests, examples, libraries and documents, were given to both compilers. Other programs may be affected in ways that these do not show.
+5. A C function with variable arguments needs `...` in its declaration (`E0323`): `extern fn printf(fmt: str, ...) -> i32;`.
+
+6. A number that is no variant cannot be cast to an enum (`77 as Op`, `E0314`), and a constant has to fit its type (`const B: u8 = 300;`, `E0301`).
+
+7. Assigning to a field of a temporary copy is an error (`E0301`): `p().x = 5;` had no effect.
+
+8. More false claims are found: a counterexample, an index outside of `new T[n]`, or a wrong invariant that 0.2.0 left to a runtime check is an error now. Under `--strict`, some claims are no longer proven (`E0400`, `E0401`, `E0405`) because 0.2.0 ignored a second pointer to the same object. This includes a field after a write through another typed pointer, in a program where C functions take or return typed pointers. Check the value again with `if`, or read it before the write.
+
+9. Under `--strict`, a cast to an enum needs a proof that the number is a variant (`E0314`, `E0319`).
+
+`sort_by` and `sort_vec_by` take a `closure(T, T) -> int` now. Plain functions still fit. Tools that read the output of `qedc` should use `--json`: the text of the reports has changed, and `runtime_checked` now includes `asserts`.
+
+How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs that the test suite compiles and 348 more from the tests, examples, libraries and documents of 0.2.0. We compared which programs they accept and what 500 of them print, and read the differences in output. We also compared 468 combinations of operators, and 850 programs that use words such as `loop`, `step` or `Vec` as their own names. Other programs may be affected in ways that these do not show.
 
 ### Known limits
 
@@ -139,5 +244,5 @@ How this was checked: 1,987 programs that the test suite compiles, and 1,033 mor
 - **Closures:** they cannot be compared or cloned, and C callbacks take only functions without captures. The prover does not know what a closure returns.
 - **Threads:** two threads that wait for each other are not detected. A failed check in any thread ends the whole program. The prover knows only the type of a value that comes from `lock()`, `load()` or `recv()`.
 - **`extern struct`:** no inline arrays, unions, bit fields or packed structs. Passing one by value needs the C backend; `--safe` and `--backend asm` report `E0328`.
-- **`--strict`:** `assert` stays a runtime check and is not counted in the report. A range with a `step` contains such a check for ends close to the largest or smallest `int`. Raw pointer accesses that are not proven are only counted.
+- **`--strict`:** `assert` stays a runtime check; the report counts it. A range with a `step` contains such a check for ends close to the largest or smallest `int`, and so does every closure that uses variables around it. Raw pointer accesses that are not proven are only counted.
 - **`f32`:** the prover treats its values as unknown.
