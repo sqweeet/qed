@@ -1036,7 +1036,7 @@ fn ascending(a: ptr, b: ptr) -> int {
 | **`std/math`** | Constants `PI`, `TAU`, `E`, `SQRT2`, `MAX_INT`, `MIN_INT`, `MAX_FLOAT`. From libm: `sqrt`, `cbrt`, `hypot(x, y)`, `pow(x, y)`, `exp`, `exp2`, `expm1`, `log`, `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `fabs`, `floor`, `ceil`, `trunc`, `round`, `fmod(x, y)`, `copysign(x, sign)`. Floats: `min_f`, `max_f`, `clamp_f(x, lo, hi)`, `sign_f`, `lerp(a, b, t)`, `is_nan`, `is_inf`, `is_finite`, `radians`, `degrees`. Integers: `abs_i`, `min_i`, `max_i`, `clamp_i(x, lo, hi)`, `sign_i`, `floor_div(a, b)` and `floor_mod(a, b)` *(round down, `b > 0`)*, `sqrt_i(n)`, `gcd(a, b)`, `lcm(a, b)`, `pow_i(base, exponent)`. `lcm` and `pow_i` stop the program on overflow. |
 | **`std/option`** | `enum Option<T> { None, Some(T) }` with `is_some()`, `is_none()`, `get_or(fallback)` *(reads the payload)* and `unwrap_or(own fallback)` *(gives it away)* |
 | **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` with `is_ok()`, `is_err()`, `get_or(fallback)` and `unwrap_or(own fallback)` |
-| **`std/bytes`** | [Binary data](#binary-data) on `u8[]` with `from_str`, `to_str`, `from_hex`, `to_hex`, `slice`, `concat`, `equals`, `read_file` and `write_file`. |
+| **`std/bytes`** | [Binary data](#binary-data) on `u8[]` with `from_str`, `to_str`, `from_hex`, `to_hex`, `slice`, `concat`, `equals`, `compare`, `compare_range`, `copy_range`, `read_file` and `write_file`. |
 | **`std/map`** | [Hash maps](#hash-maps) `Map<K, V>` in insertion order: `new_map<K, V>()`, `map_with_capacity<K, V>(n)`, `insert`, `get`, `get_or`, `at`, `contains`, `remove`, `take`, `remove_at`, `find`, `entry`, `first`, `next`, `key_at`, `value_at`, `set_at`, `len`, `is_empty`, `clear`, and `add<K>`, `keys<K, V>`, `values<K, V>`. |
 | **`std/set`** | `Set<T>` in insertion order, backed by `Map<T, bool>`: `new_set<T>()`, `set_with_capacity<T>(n)`, `insert(own k) -> bool`, `contains(k)`, `remove(k) -> bool`, `len`, `is_empty()`, `clear()`, `first()`, `next(i)`, `item_at(i)`, `remove_at(i)` *(borrowed)*, `items<T>(s) -> *Vec<T>` *(copies)*. |
 | **`std/str`** | [Text functions](#text) on UTF-8 bytes: `len`, `is_empty`, `equals`, `compare`, `bytes`, `byte_at`, `starts_with`, `ends_with`, `contains`, `count`, `find`, `find_from`, `rfind`, `slice`, `concat`, `repeat`, `replace`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `split`, `lines`, `words`, `join`, `join_slice`, `to_int`, `to_float`, `parse_int`, `parse_float` |
@@ -1280,6 +1280,9 @@ fn main() -> int {
 | `bytes.slice(data, start, end)` | A copy of the bytes from `start` up to but excluding `end`. Requires `0 <= start <= end <= data.len`. |
 | `bytes.concat(a, b)` | A new buffer containing all bytes of `a` followed by all bytes of `b`. |
 | `bytes.equals(a, b)` | `true` if the lengths and all bytes match. |
+| `bytes.compare(a, b)` | Negative, zero or positive, as `memcmp`: bytes are unsigned, and a buffer comes before a longer one that starts with it. |
+| `bytes.compare_range(a, b, at, count)` | Compares `a` with `count` bytes of `b` from `at` on, without a copy. Requires `0 <= at` and `at + count <= b.len`. |
+| `bytes.copy_range(to, to_at, from, from_at, count)` | Copies `count` bytes between two buffers, or inside of one, also when the ranges overlap. Both ranges must lie inside. |
 | `bytes.read_file(path)` | `Result<u8[], BytesError>`. Reads a file, pipe or device to its end in binary mode. Errors are `OpenFailed` or `ReadFailed`. |
 | `bytes.write_file(path, data)` | Creates or truncates the file in binary mode and returns `true` on success. A failed write can leave a partial file. |
 
