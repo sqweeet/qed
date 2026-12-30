@@ -49,11 +49,11 @@ Every read and write has a deadline for the whole head, body or answer, so a cli
 
 | Request | QED, requests/s | Go, requests/s | QED p99 | Go p99 | QED memory | Go memory |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `GET /health` | 218,660 | 145,671 | 2.6 ms | 7.4 ms | 4.3 MB | 15.4 MB |
-| `GET /api/notes`, 20 notes | 160,899 | 99,875 | 16.0 ms | 7.3 ms | 4.3 MB | 15.6 MB |
-| `GET /style.css` | 151,357 | 83,877 | 3.2 ms | 10.5 ms | 4.3 MB | 15.0 MB |
-| `PATCH /api/notes/1` | 178,563 | 113,636 | 15.5 ms | 7.8 ms | 4.3 MB | 15.2 MB |
-| `GET /health`, 512 connections | 188,279 | 140,190 | 10.2 ms | 20.2 ms | 4.4 MB | 33.5 MB |
+| `GET /health` | 228,930 | 139,826 | 2.1 ms | 6.8 ms | 4.3 MB | 15.2 MB |
+| `GET /api/notes`, 20 notes | 159,818 | 100,362 | 14.5 ms | 7.3 ms | 4.3 MB | 15.4 MB |
+| `GET /style.css` | 152,705 | 84,007 | 8.4 ms | 10.1 ms | 4.3 MB | 14.8 MB |
+| `PATCH /api/notes/1` | 181,085 | 114,725 | 8.2 ms | 7.5 ms | 4.3 MB | 15.1 MB |
+| `GET /health`, 512 connections | 195,854 | 142,822 | 6.2 ms | 24.5 ms | 4.3 MB | 28.1 MB |
 
 Median of five runs of 4 seconds with 64 keep-alive connections, unless noted. Go 1.27.5, 512 workers, a virtual Linux machine with 4 processors (Xeon, 2.9 GHz) that also ran the load generator `wrk`. Where requests wait for the mutex, the slowest 1% take longer than in Go. With more connections than workers, QED closes connections early and falls behind.
 
