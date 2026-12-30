@@ -34,6 +34,18 @@ pub(super) struct Clash {
     pub nodes: bool,
 }
 
+/// A clash inside an object that a parameter leads to. The function cannot tell
+/// the parts of that object apart, but its caller may.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Later {
+    /// Where the object is. There may be many: the clash is about each of them
+    /// alone.
+    pub object: Loan,
+    /// Both sides refer to the object as parameter 0.
+    pub clash: Clash,
+    pub types: Vec<TyId>,
+}
+
 /// An object lost what one of its fields owned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Loss {

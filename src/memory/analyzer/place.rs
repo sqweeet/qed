@@ -234,7 +234,7 @@ impl Analyzer<'_> {
         trusted: Option<&Trusted>,
         out: &mut Val,
     ) -> bool {
-        let place = Place { offset: field_in(object, offset), at: self.plain_field(object.ty, offset) };
+        let place = Place { offset: self.field_in(object, offset), at: self.plain_field(object.ty, offset) };
         let holder = self.state.root(object.root);
         let mut known = self.load_entries(&holder.held, object.root, place, id, trusted, out);
         let own = self.holder_root(object.root);
@@ -250,6 +250,27 @@ impl Analyzer<'_> {
             }
         }
         known
+    }
+
+    /// The field of the root's object that leads to `offset` of the object at
+    /// `object`. The holder of a payload is the enum, but it knows the fields
+    /// of the payload.
+    pub(super) fn field_in(&self, object: &Loan, offset: Option<usize>) -> Option<usize> {
+        match object.reach {
+            Reach::Whole => offset,
+            Reach::Inside if object.field.is_none() && self.is_only_payload(object) => offset,
+            Reach::Inside | Reach::Cells => object.field,
+            Reach::Via | Reach::Beyond => Some(BEYOND),
+        }
+    }
+
+    /// The root is an enum, and nothing in it but its payload has this type.
+    fn is_only_payload(&self, object: &Loan) -> bool {
+        let types = self.ctx.types;
+        self.type_of(object.root).is_some_and(|holder| {
+            types.payloads(holder).any(|p| types.id(p) == object.ty)
+                && !types.payloads(holder).any(|p| types.contains(types.id(p), object.ty))
+        })
     }
 
     /// None if the field owns its value: what is read lies somewhere behind it.
@@ -347,16 +368,6 @@ pub(super) fn with_object(base: &TExpr, source: &TExpr, object: TExpr) -> TExpr 
             TExpr { kind, ..base.clone() }
         }
         _ => object,
-    }
-}
-
-/// The field of the root's object that leads to `offset` of the object at
-/// `object`.
-pub(super) fn field_in(object: &Loan, offset: Option<usize>) -> Option<usize> {
-    match object.reach {
-        Reach::Whole => offset,
-        Reach::Inside | Reach::Cells => object.field,
-        Reach::Via | Reach::Beyond => Some(BEYOND),
     }
 }
 

@@ -21,6 +21,8 @@ mod behind;
 mod borrows;
 #[path = "memory_audit/calls.rs"]
 mod calls;
+#[path = "memory_audit/clashes.rs"]
+mod clashes;
 #[path = "memory_audit/control_flow.rs"]
 mod control_flow;
 #[path = "memory_audit/elements.rs"]

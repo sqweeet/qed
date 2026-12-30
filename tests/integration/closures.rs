@@ -3,6 +3,8 @@
 use super::backend_audit;
 use super::memory_audit::runs;
 
+#[path = "closures/inner.rs"]
+mod inner;
 #[path = "closures/rules.rs"]
 mod rules;
 #[path = "closures/operands.rs"]

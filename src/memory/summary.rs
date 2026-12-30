@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::sema::ir::{CheckedProgram, TFunction};
 use crate::syntax::ast::Type;
 
-use super::release::{Clash, Loss, Losses, Move, Release};
+use super::release::{Clash, Later, Loss, Losses, Move, Release};
 use super::spot::{Fresh, Inner, Spot};
 use super::state::add_drop;
 use super::types::TyId;
@@ -99,6 +99,8 @@ pub(super) struct Summary {
     pub takes: BTreeSet<Loan>,
     /// Memory that must not be shared between arguments.
     pub clashes: BTreeSet<Clash>,
+    /// The same inside one object that an argument leads to.
+    pub later: BTreeSet<Later>,
     /// Parts of parameters that other parameters own now, with the borrows that
     /// they brought along.
     pub moves: BTreeSet<Move>,
@@ -121,6 +123,7 @@ impl Summary {
             reads: BTreeSet::new(),
             takes: BTreeSet::new(),
             clashes: BTreeSet::new(),
+            later: BTreeSet::new(),
             moves: BTreeSet::new(),
         }
     }
@@ -160,6 +163,7 @@ impl Summary {
         self.reads.extend(&other.reads);
         self.takes.extend(&other.takes);
         self.clashes.extend(&other.clashes);
+        self.later.extend(other.later.iter().cloned());
         self.moves.extend(&other.moves);
     }
 

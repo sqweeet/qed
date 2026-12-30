@@ -8,6 +8,7 @@
 mod address;
 mod borrow;
 mod call;
+mod clash;
 mod constant;
 mod create;
 mod diag;
@@ -36,7 +37,7 @@ mod take;
 mod within;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
@@ -121,6 +122,8 @@ struct Analyzer<'a> {
     /// Releases of memory that belongs to parameters. `Loan::doubt` counts
     /// from one.
     doubts: Vec<Release>,
+    /// Who made the releases of these numbers.
+    releasers: BTreeMap<u16, clash::Releasers>,
     returns: Vec<ret::Returned>,
     /// Where locals were moved into plain fields.
     plain_moves: Vec<Span>,
@@ -187,6 +190,7 @@ impl<'a> Analyzer<'a> {
             replaced_field: None,
             summary: Summary::bottom(func),
             doubts: Vec::new(),
+            releasers: BTreeMap::new(),
             returns: Vec::new(),
             plain_moves: Vec::new(),
             broken_copy: None,
