@@ -262,6 +262,8 @@ pub struct TFunction {
     pub file: String,
     pub source: String,
     pub span: Span,
+    /// Declared `strict fn`.
+    pub strict: bool,
     pub is_entry_main: bool,
     pub main_has_args: bool,
     pub zero_stack: bool,

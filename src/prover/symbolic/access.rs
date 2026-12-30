@@ -49,7 +49,7 @@ impl FnVerifier<'_> {
         elem: &Type,
         site: (Span, Check),
     ) -> Result<(), CompileError> {
-        if self.exits.is_some() {
+        if !self.is_recording() {
             return Ok(());
         }
         let span = site.0;

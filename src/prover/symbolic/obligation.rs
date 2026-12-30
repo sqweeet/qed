@@ -9,6 +9,7 @@ use crate::prover::VerifyMode;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::sema::names::is_written;
 use crate::syntax::ast::{BinOp, Type};
+use crate::syntax::reserved::is_made_up;
 
 use super::{FnVerifier, SymState, SymVal};
 
@@ -86,6 +87,14 @@ impl Claim<'_> {
                 "add `requires divisor != 0` or guard with `if divisor != 0`",
             ),
             Claim::Cast { .. } | Claim::Match { .. } => self.unproven(),
+        }
+    }
+
+    /// The claim as the program states it.
+    fn text(&self) -> Option<&str> {
+        match self {
+            Claim::Prove { text, .. } | Claim::Contract { text, .. } | Claim::Element { text, .. } => Some(text),
+            _ => None,
         }
     }
 
@@ -170,7 +179,7 @@ impl<'a> FnVerifier<'a> {
     ) -> Result<bool, CompileError> {
         // Nothing stops the program right after a cast that is wrong.
         let holds_after = !matches!(claim, Claim::Cast { .. });
-        if self.exits.is_some() {
+        if !self.is_recording() {
             if holds_after {
                 state.assume(goal);
             }
@@ -196,15 +205,20 @@ impl<'a> FnVerifier<'a> {
             }
             allowed = self.format_model(model, state);
         }
+        let missing = self.missing(state, &goal).filter(|part| Some(part.as_str()) != claim.text());
         if self.mode == VerifyMode::Strict {
             let (message, hint) = claim.unproven();
-            let hint = match describe(&allowed) {
-                Some(values) => format!("what is known here still allows {values}; {hint}"),
-                None => hint.to_string(),
-            };
+            let mut hints: Vec<String> = Vec::new();
+            hints.extend(missing.map(|part| format!("not known here: {part}")));
+            hints.extend(describe(&allowed).map(|values| format!("what is known here still allows {values}")));
+            hints.push(hint.to_string());
+            let hint = hints.join("; ");
             return Err(self.error(claim.code(), span, message).with_hint(hint));
         }
         self.record(&claim, span, ObligationStatus::RuntimeChecked, None);
+        if let Some(last) = self.report.obligations.last_mut() {
+            last.missing = missing;
+        }
         if holds_after {
             state.assume(goal);
         }
@@ -282,7 +296,7 @@ impl<'a> FnVerifier<'a> {
         span: Span,
         site: Site,
     ) {
-        if self.exits.is_none() {
+        if self.is_recording() {
             self.checks.visit(site.0, site.1, true);
             self.record(&claim, span, ObligationStatus::Proven, None);
         }
@@ -347,6 +361,7 @@ impl<'a> FnVerifier<'a> {
             line: span.line,
             status,
             counterexample,
+            missing: None,
         });
     }
 
@@ -392,6 +407,6 @@ fn describe(values: &[(String, i64)]) -> Option<String> {
 }
 
 /// A program can use the name. The compiler makes others up.
-fn is_visible(name: &str) -> bool {
-    !name.starts_with("__") && !name.contains(' ')
+pub(super) fn is_visible(name: &str) -> bool {
+    !is_made_up(name) && !name.contains(' ')
 }

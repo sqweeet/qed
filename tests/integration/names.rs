@@ -115,3 +115,23 @@ test "first" { assert(test_0() == 100); assert(variables() == 5); }
         assert!(output.status.success(), "{mode:?} {output:?}");
     }
 }
+
+/// The compiler calls methods with these names to reach `v[i].x` in place.
+#[test]
+fn methods_named_like_helpers_of_containers_find_an_index() {
+    let source = r#"
+import std.vec;
+struct C { at: int; }
+struct T { x: int; y: int; }
+impl C { fn position(self) -> int { self.at += 1; return self.at; } fn check_index(self, i: int) -> int { self.at += i; return self.at; } }
+fn my__position() -> int { println("p"); return 1; }
+fn main() {
+  let c = new C { at: 0 }; let a = make T[9];
+  a[c.position()].x += 5; a[my__position()].y = 2; a[c.check_index(3)].x += c.position(); println(a[1].x, a[1].y, a[4].x, c.at);
+  let v = new_vec<T>(); v.push(T { x: 1, y: 1 }); v.push(T { x: 2, y: 2 });
+  c.at = 0; v[c.position()].x += 3; v[my__position()].y = c.position(); println(v[1].x, v[1].y);
+  c.at = 0; v.data[c.position()].x += 3; v.data[c.check_index(0)].x += c.position(); println(v[1].x);
+}
+"#;
+    check_all("own_position", source, "p\n5 2 5 5\np\n5 2\n10\n");
+}

@@ -176,7 +176,7 @@ impl<'a> FnVerifier<'a> {
             Some(v) if targets.iter().all(|&t| {
                 state.fields.get(&(t, offset)).is_some_and(|other| other.same(&v))
             }) => v,
-            _ => self.fresh_field(format!("__lost_{offset}"), obj, offset, ty, Origin::Lost),
+            _ => self.fresh_field(format!("__qed_lost_{offset}"), obj, offset, ty, Origin::Lost),
         };
         // Naming the value lets later reads agree with this one.
         if !matches!(val, SymVal::Opaque | SymVal::Bool(_)) {

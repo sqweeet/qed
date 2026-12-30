@@ -131,6 +131,7 @@ impl<'a> Adapters<'a> {
             file: String::new(),
             source: String::new(),
             span,
+            strict: false,
             is_entry_main: false,
             main_has_args: false,
             zero_stack: false,

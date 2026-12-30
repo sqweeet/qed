@@ -106,7 +106,12 @@ fn main() { names.push("a"); println(names); }   // ["a"]
 **Prover**
 
 - `--keep-checks` leaves the runtime checks of proven facts in the program, to test the prover.
+- Many loops need no `invariant` any more: QED finds bounds of variables and differences between them (`kept <= i`, `k == i + j`) itself. Products and quotients of two unknowns have bounds, so `cells[y * w + x]` proves from the bounds of its parts.
+- `strict fn` requires proofs for everything in one function, in every mode.
+- An unproven check says which fact is missing, reports list unproven `assert`s, and `qedc verify file.qed --facts <line>` shows what is known in front of a line.
+- The work of the prover for one function has a fixed limit. Checks beyond it run in the program.
 - An `int` field that no statement can make negative, such as `Vec.len`, is known to be at least 0.
+- An enum value is known to be one of its variants, so `table[color as int]` proves.
 
 **Examples**: [chess](examples/chess/README.md), [gzip](examples/gzip/README.md), a [path tracer](examples/raytracer/README.md), an [SQL database](examples/database/README.md), [Rill](examples/rill/README.md), a scripting language, and an [HTTP server](examples/server/README.md).
 
@@ -119,6 +124,8 @@ fn main() { names.push("a"); println(names); }   // ["a"]
 - Prover: after a proven `prove(...)` whose condition called a function that never returns, or divided by a value that may be 0, a later false `prove` could count as proven.
 - Prover: a counterexample could describe a state that never comes up, and a correct program was refused. The compiler now runs the function on the values before it reports them. If it cannot confirm the failure, the check runs in the program, or `--strict` reports it as not proven.
 - Prover: a typed pointer from C may lead inside a known object. Proofs that ignored this were wrong.
+- The compiler crashed on `a[c.position()].x = 1` if the program had a method named `position` or `check_index`.
+- Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - Type inference now finds the same enum type that the program writes out.
 - Function values work in shared libraries and in `test` blocks.
@@ -158,5 +165,5 @@ How this was checked: 1,987 programs that the test suite compiles, and 1,033 mor
 - **Threads:** two threads that wait for each other are not detected. A failed check in any thread ends the whole program. The prover knows only the type of a value that comes from `lock()`, `load()` or `recv()`.
 - **TCP:** no TLS and no waiting for many connections at once: a server needs a thread for each open connection. The timeout of `connect` does not cover the name lookup.
 - **`extern struct`:** no inline arrays, unions, bit fields or packed structs. Passing one by value needs the C backend; `--safe` and `--backend asm` report `E0328`.
-- **`--strict`:** `assert` stays a runtime check and is not counted in the report. A range with a `step` contains such a check for ends close to the largest or smallest `int`. Raw pointer accesses that are not proven are only counted.
+- **`--strict`:** `assert` stays a runtime check. The summary does not count it, an unproven one is listed as `[ASSERT]`. A range with a `step` contains such a check for ends close to the largest or smallest `int`. Raw pointer accesses that are not proven are only counted.
 - **`f32`:** the prover treats its values as unknown.

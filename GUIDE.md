@@ -864,7 +864,7 @@ Even without writing contracts, the prover automatically checks:
 - **Slice bounds (`E0405`):** `0 <= i && i < arr.len` on `arr[i]`, `0 <= start && start <= end && end <= arr.len` on `arr[start..end]`.
 - **Non-negative allocation size (`E0405`):** `n >= 0` on `make T[n]` and `new T[n]`.
 - **Raw pointer bounds (`E0405`):** `0 <= i && i < n` on `p[i]` after `let p = new T[n]` in the same function (also through a cast, `arr.ptr` or `s as *u8`). The rest is not an obligation: a raw pointer carries no length, so there is nothing to prove or to check at run time. Reports count these places (`22 proven, 0 runtime-checked, 0 disproven, 3 unchecked raw accesses — Q.E.D.`, JSON `unchecked_raw_accesses`), once per instantiation of a generic function. `Q.E.D.` never covers them; use slices where you can.
-- **Enum values (`E0314`, `E0319`):** `n as Mode` has to be a variant of `Mode`, so that a `match` without `_` can rely on it. In hybrid mode an unproven cast is checked by the `match`es on that enum. The same check stays, and is an error under `--strict`, for an enum whose storage can be filled without a cast: by `make Mode[n]` if no variant is `0`, by an `extern fn`, or through a pointer cast. A `_` arm needs no proof.
+- **Enum values (`E0314`, `E0319`):** `n as Mode` has to be a variant of `Mode`, so that a `match` without `_` can rely on it. In hybrid mode an unproven cast is checked by the `match`es on that enum. The same check stays, and is an error under `--strict`, for an enum whose storage can be filled without a cast: by `make Mode[n]` if no variant is `0`, by an `extern fn`, or through a pointer cast. The same goes for a place that `move` emptied if no variant is `0`, the parameters of a function that C calls, an unproven cast in a contract, and elements read through `v.data` of a `Vec`. A `_` arm needs no proof. For every other enum the prover knows that a value is one of the variants: with `enum E { A = 5, B = 9 }`, `e as int` is 5 or 9, and `table[color as int]` needs no check if the table has an element for each color.
 - **Null pointer dereference (`E0409`):** indexing or accessing fields on a statically known `null` pointer.
 
 ### What the Prover Knows About Memory
@@ -884,9 +884,16 @@ Even without writing contracts, the prover automatically checks:
 - **Hybrid mode (default):**
   - `Proven` → zero runtime overhead.
   - `Disproven` (with concrete counterexample) → **compile error**. The compiler runs the function on the values before it reports them, so the check really fails for them. A state that no input leads to is not a counterexample: a value that a loop, a call or a write through another pointer left unknown makes the obligation `Unknown`. If the function cannot be run here (it calls C code), it is an error only if the check fails for every value.
-  - `Unknown` (e.g. nonlinear math, floats, unannotated loops) → emits a fast runtime check.
+  - `Unknown` (e.g. the contents of slices, floats, products of three unknowns) → emits a fast runtime check. The work for one function has a fixed limit, counted in steps and not in time, so no program keeps the compiler busy forever and each machine gives the same verdicts. Checks beyond it are `Unknown`; split a very large function if you hit it.
 - **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
-- **What stays at run time in both modes:** `assert` is a check of the running program, not an obligation. The prover relies on it in the code that follows, but does not try to prove it, and the reports do not count it: a program with `assert(x == 2);` is `Q.E.D.` and may still stop there. Use `prove` for what has to hold statically. A range with a `step` contains such a check: it stops if the end is so close to the largest or smallest `int` that the counter would overflow.
+- **`strict fn`:** the same rule for one function or method and the closures in it, in every mode: `strict fn at(a: int[], i: int) -> int requires 0 <= i && i < a.len { ... }`. Callers in the default mode still get a runtime check of a `requires` that they do not prove. `strict` is an ordinary name everywhere else.
+- **What stays at run time in both modes:** `assert` is a check of the running program, not an obligation. The prover relies on it in the code that follows, but does not try to prove it, and the summary does not count it (an unproven one is listed as `[ASSERT]`): a program with `assert(x == 2);` is `Q.E.D.` and may still stop there. Use `prove` for what has to hold statically. A range with a `step` contains such a check: it stops if the end is so close to the largest or smallest `int` that the counter would overflow.
+
+### Reading the Report
+
+- A check that is not proven says which part is missing: `not known here: i < a.len` (JSON `missing`). Strict errors carry the same text in their hint. It is left out when the fact has no short form in the names of the program.
+- `[ASSERT]` lines list each `assert` of a function that is not proven (JSON `asserts`). The program checks it, and proofs after it rely on it, also with `--strict`. There is no unchecked `assume`: a wrong one would turn into a false proof. The asserts of tests are not listed.
+- `qedc verify file.qed --facts 12` prints what is known in front of the statement at line 12, also if the program has an error: ranges, equations and the conditions on the way there. `--facts vec.qed:40` asks about another file, by its name in the report. A generic function has an answer for each type it is used with. A fact with no short form in the names of the program is left out.
 
 ### Tips for `--strict` Proofs
 
@@ -897,7 +904,9 @@ Even without writing contracts, the prover automatically checks:
 - `ensures result.len == arr.len + 1` works on slice-returning functions and propagates to callers (`let ps = prefix_sums(data);`).
 - `assert(cond, "msg");` injects `cond` into subsequent path facts for the prover.
 - An `int` field that no statement of the program can make negative counts as `>= 0` everywhere, such as `v.len` of a `Vec` or a counter that starts at 0 and only goes down behind `if self.used > 0`. QED finds these fields itself by checking every write. One write that may store a negative number (or overflow, as `self.n += 1` without a bound), C code or a cast pointer that reaches the struct turns it off. Other facts about struct fields (`self.cap`) do not cross method boundaries; read into a local (`let cap = self.cap; if cap > 0 { ... }`) to refine with branch guards.
-- For manual `while` / `for` loops, any variable modified inside the loop loses its prior facts unless you state them in `invariant` clauses (`invariant` preservation is checked on both loop fallthrough and `continue;`).
+- Many loops need no `invariant`. Where a check would stay unproven, QED looks for bounds of the `int` variables that the loop changes, and for differences between them: `i <= j`, `kept <= i`, `k == i + j`, a variable that stays between 0 and a limit from a condition or a `%`. It uses only what it proves for the first iteration and for every way to the next one or out through `break`. So `partition`, `merge`, a two-pointer scan or insertion sort prove as written.
+- Everything else about a variable that a loop changes is forgotten, and so are struct fields and slice elements. State these facts in `invariant` clauses, checked before the loop, at the end of the body and at `continue;`.
+- A product of two unknowns has bounds when both factors do: `cells[y * w + x]` proves from `cells.len == w * h`, `x < w`, `y < h` and upper bounds of `w` and `h` (without them `w * h` may overflow). `a / b` and `a % b` with an unknown `b > 0` are related by `a == b * (a / b) + a % b`, and `x & mask` with a non-negative `mask` is in `0..=mask`.
 - You can attach contracts to `extern fn` declarations (e.g. `extern fn strlen(s: str) -> int ensures result >= 0;`) so the prover knows their postconditions.
 - Note: `qedc verify file.qed` only verifies generic `struct`/`impl`/`fn` templates once instantiated from a caller or `test` block.
 
@@ -1385,7 +1394,7 @@ Tests: 1 passed, 1 failed.
 | `qedc run [file.qed] ... [-- <args...>]` | Verify, compile to a temp binary, execute with optional program args. The exit code is that of the program, or 128 plus the signal number when a signal stopped it |
 | `qedc build [file.qed] ... [-o <out>]` | Verify, compile, and link a native binary (`build/<name>` in projects) |
 | `qedc test [file.qed] ...` | Verify and run all `test "..."` blocks |
-| `qedc verify [file.qed] [--strict] [--json]` | Run type checker, formal prover, and memory analyzer without linking |
+| `qedc verify [file.qed] [--strict] [--json] [--facts [file:]line]` | Run type checker, formal prover, and memory analyzer without linking. `--facts` shows what the prover knows in front of a line |
 | `qedc asm [file.qed] [--target <t>]` | Print generated native assembly to stdout |
 | `qedc runtime` | Print the C file that assembly from `qedc asm` links with when it prints values or formats strings |
 | `qedc spec` | Print compact LLM reference specification |

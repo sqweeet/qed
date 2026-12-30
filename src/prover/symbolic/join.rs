@@ -62,7 +62,7 @@ impl FnVerifier<'_> {
             );
             let ty = self.world.field_type(self.objects[key.0].ty, key.1);
             if let (true, Some(ty)) = (measured && merged.0.len() < MAX_MERGED, ty) {
-                let val = self.join_values(&mut out, "__merged", ty, (a, &then), (b, &other), &mut merged);
+                let val = self.join_values(&mut out, "__qed_merged", ty, (a, &then), (b, &other), &mut merged);
                 out.fields.insert(key, val);
             }
         }

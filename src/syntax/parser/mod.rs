@@ -27,6 +27,8 @@ pub struct Parser<'a> {
     refuses_reserved: bool,
     /// Inside of a block that ends with its value.
     pub(super) gives_value: bool,
+    /// Inside of a `strict fn`.
+    pub(super) strict: bool,
     /// The loops around this place, see `loops.rs`.
     loops: Vec<loops::Loop>,
     prelude: Prelude,
@@ -56,6 +58,7 @@ impl<'a> Parser<'a> {
             in_format: false,
             refuses_reserved: false,
             gives_value: false,
+            strict: false,
             loops: Vec::new(),
             prelude,
             arm: 0,
@@ -122,6 +125,7 @@ impl<'a> Parser<'a> {
                 TokenKind::Extern => externs.push(self.parse_extern_fn()?),
                 TokenKind::Fn => functions.push(self.parse_function(None)?),
                 TokenKind::Test => tests.push(self.parse_test()?),
+                _ if self.at_strict_function() => functions.push(self.parse_function(None)?),
                 _ if self.at_interface() => interfaces.push(self.parse_interface()?),
                 _ => {
                     return Err(self
@@ -473,7 +477,17 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// `strict` is a name like any other everywhere else.
+    fn at_strict_function(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(word) if word == "strict")
+            && self.peek_next_kind() == Some(&TokenKind::Fn)
+    }
+
     fn parse_function(&mut self, self_ty: Option<&Type>) -> Result<FunctionDecl, CompileError> {
+        let strict = self.at_strict_function();
+        if strict {
+            self.advance();
+        }
         let fn_span = self.expect_kind(&TokenKind::Fn, "E0205", "expected 'fn'")?.span;
         let name = match self_ty {
             Some(_) => self.expect_member("E0205", "expected method name")?,
@@ -487,9 +501,12 @@ impl<'a> Parser<'a> {
             Type::Void
         };
         let (requires, ensures) = self.parse_fn_contracts()?;
+        self.strict = strict;
         let body = self.parse_block()?;
+        self.strict = false;
 
         Ok(FunctionDecl {
+            strict,
             name,
             type_params,
             bounds,
