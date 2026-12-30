@@ -60,6 +60,12 @@ pub(super) struct ParamEffect {
     pub fills: bool,
     /// Elements of the argument may be assigned, so it cannot be a constant.
     pub writes: bool,
+    /// The fields that lead to them, None if one is not known. It tells which
+    /// captures of a closure cannot be constants.
+    pub writes_behind: BTreeSet<Option<usize>>,
+    /// A raw pointer to the elements of the argument is taken, or C gets it.
+    /// Nobody knows what is written there.
+    pub raw: bool,
 }
 
 impl ParamEffect {
@@ -135,6 +141,8 @@ impl Summary {
             mine.leaks |= theirs.leaks;
             mine.fills |= theirs.fills;
             mine.writes |= theirs.writes;
+            mine.writes_behind.extend(&theirs.writes_behind);
+            mine.raw |= theirs.raw;
             mine.hides |= theirs.hides;
             mine.links |= theirs.links;
             mine.releases.extend(&theirs.releases);

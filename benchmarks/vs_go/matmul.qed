@@ -1,0 +1,25 @@
+// Product of two square matrices stored as rows.
+fn matrix(n: int, seed: float) -> float[][] {
+    let m = make float[n][n];
+    for y in 0..n { for x in 0..n { m[y][x] = seed * ((y - x) as float) * ((y + x) as float); } }
+    return m;
+}
+
+fn multiply(a: float[][], b: float[][]) -> float[][] {
+    let n = a.len;
+    let c = make float[n][n];
+    for i in 0..n {
+        for k in 0..n {
+            let x = a[i][k];
+            for j in 0..n { c[i][j] += x * b[k][j]; }
+        }
+    }
+    return c;
+}
+
+fn main() {
+    let n = 700;
+    let seed = 1.0 / (n as float) / (n as float);
+    let c = multiply(matrix(n, seed), matrix(n, seed));
+    println(f"{c[n / 2][n / 2]:.6} {c[1][n - 1]:.6}");
+}

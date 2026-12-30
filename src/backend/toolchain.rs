@@ -13,8 +13,9 @@ const C_SEMANTICS: &[&str] = &[
     // Integers and pointers wrap.
     "-fwrapv",
     "-fno-strict-overflow",
-    // A raw pointer may view memory as any type.
-    "-fno-strict-aliasing",
+    // A raw pointer may view memory as any type: such accesses have types of
+    // their own (`may_alias`, see `c/alias.rs`).
+    "-fstrict-aliasing",
     // No fused multiply-add: results equal the assembly backends.
     "-ffp-contract=off",
     "-fno-math-errno",

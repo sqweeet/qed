@@ -2,6 +2,8 @@
  * Raffaele Giulietti, in the form published by Alexander Bolz.
  * Needs a 128-bit approximation of 10^k for every k in -292..324. Every 27th
  * one is stored and the rest are products with a power of five. */
+#include <string.h>
+
 __extension__ typedef unsigned __int128 u128;
 
 /* 10^(27 * i - 292), rounded up and scaled to use all 128 bits. */

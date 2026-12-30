@@ -74,6 +74,7 @@ impl Analyzer<'_> {
     /// An `extern` function may store any pointer in the objects it gets.
     pub(super) fn call_unknown(&mut self, sources: &[&TExpr], vals: &[Val]) {
         for (source, val) in sources.iter().zip(vals) {
+            self.note_raw(val);
             if source.ty != Type::Str {
                 self.forget_origins(val);
             }

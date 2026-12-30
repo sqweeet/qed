@@ -1,0 +1,20 @@
+// Parses a document of 13 MB and walks all of it.
+import std.fs;
+import std.json;
+
+fn main() {
+    let text = fs.read_file("data.json");
+    let ids = 0; let score = 0.0; let tags = 0; let active = 0;
+    for round in 0..3 {
+        let doc = json.parse(text);
+        for (let u = doc.first(doc.member(doc.root, "users")); u >= 0; u = doc.next(u)) {
+            ids += doc.integer_at(doc.member(u, "id"), 0);
+            score += doc.number_at(doc.member(u, "score"), 0.0);
+            if doc.boolean_at(doc.member(u, "active"), false) { active += 1; }
+            tags += doc.text_at(doc.member(u, "name"), "").len;
+            let list = doc.member(u, "tags");
+            for (let t = doc.first(list); t >= 0; t = doc.next(t)) { tags += doc.text_at(t, "").len; }
+        }
+    }
+    println(f"{ids} {score:.3} {tags} {active}");
+}
