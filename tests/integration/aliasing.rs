@@ -165,3 +165,51 @@ fn spin(a: *A, b: *B) -> int {
 fn main() { let a = new A { s: make int[4], n: 1 }; println(spin(a, view(a))); }
 "#, "void *view(void *p) { return p; }\n", "4092\n");
 }
+
+/// Array literals as arguments of functions that read, write, keep, return or
+/// free them. Every call gets the elements as they are written in the program.
+#[test]
+fn array_literals_as_arguments_are_always_fresh() {
+    let (source, expected) = (include_str!("aliasing/literals.qed"), lines(include_str!("aliasing/literals.txt")));
+    check_all("alias_literals", source, &expected);
+}
+
+/// A literal that is only read allocates nothing. All others do.
+#[test]
+fn only_literals_that_nobody_changes_are_static() {
+    let dir = TestDir(temp_test_dir("alias_static_literal"));
+    let entry = dir.0.join("main.qed");
+    let text = |body: &str| {
+        fs::write(&entry, format!("extern fn fill(p: ptr);\n{body}\nfn main() {{ println(f([5, 6, 7])); }}\n")).unwrap();
+        qed::compile_to_c(&entry, &BuildOptions::default()).unwrap().0
+    };
+    let fixed = |body: &str| text(body).contains("_qed_literal_0_data[]");
+    assert!(fixed("fn f(a: int[]) -> int { let n = 0; for x in a { n += x; } return n; }"));
+    for body in [
+        "fn f(a: int[]) -> int { a[1] = 2; return a[1]; }",
+        "fn f(a: int[]) -> int { let b = a; let set = fn() { b[1] = 2; }; set(); return a[1]; }",
+        "fn f(a: int[]) -> int { fill(a.ptr as ptr); return a[1]; }",
+        "fn g(a: int[]) { let p = a.ptr; p[0] = 1; }\nfn f(a: int[]) -> int { g(a); return a[0]; }",
+        "fn f(a: int[]) -> int[] { return a; }",
+        "fn f(own a: int[]) -> int { return a[0]; }",
+    ] {
+        assert!(!fixed(body), "{body}");
+    }
+}
+
+/// The write happens in another function than the one that captures the slice.
+#[test]
+fn a_closure_cannot_write_to_a_constant() {
+    let dir = TestDir(temp_test_dir("alias_closure_constant"));
+    let entry = dir.0.join("main.qed");
+    for (body, ok) in [
+        ("fn main() { let w = W; let add = fn(n: int) { w[0] += n; }; add(3); }", false),
+        ("fn run(f: closure(int) -> void) { f(3); }\nfn g(w: int[]) { run(fn(n: int) { w[0] += n; }); }\nfn main() { g(W); }", false),
+        ("fn g(w: int[]) { let f = fn() { let h = fn(k: int) { w[0] += k; }; h(1); }; f(); }\nfn main() { g(W); }", false),
+        ("fn main() { let w = W; let out = [0, 0]; let f = fn(n: int) { out[0] += w[n]; }; f(1); println(out); }", true),
+    ] {
+        fs::write(&entry, format!("const W = [1, 2, 3];\n{body}\n")).unwrap();
+        let result = qed::compile_to_c(&entry, &BuildOptions::default()).map(|_| ()).map_err(|e| e.code.to_string());
+        assert_eq!(result, if ok { Ok(()) } else { Err("E0320".into()) }, "{body}");
+    }
+}

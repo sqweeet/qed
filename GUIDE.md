@@ -176,7 +176,7 @@ const DAYS = ["mon", "tue"];     // str[]
 const GRID = [[1, 2], [3]];      // int[][]
 ```
 
-A constant array is part of the program file: using it allocates nothing, `PRIMES.len` is known to the prover, and `PRIMES[7]` is a compile error. Its elements are numbers, `bool`, strings, enums without payload, or such arrays. Nobody can change, free or own it (`E0320`), also not through a function that writes to its parameter. `PRIMES[..]` makes a copy that you own. Constants may use each other in any order.
+A constant array is part of the program file: using it allocates nothing, `PRIMES.len` is known to the prover, and `PRIMES[7]` is a compile error. Its elements are numbers, `bool`, strings, enums without payload, or such arrays. Nobody can change, free or own it (`E0320`), also not through a function that writes to its parameter or a closure that captured it. C code that gets such an array must not write to it. `PRIMES[..]` makes a copy that you own. An array literal that a call only reads costs as little: `["in", "like"].contains(word)` allocates nothing. Constants may use each other in any order.
 
 `let` outside of a function declares a variable of the module:
 

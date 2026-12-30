@@ -1,0 +1,77 @@
+// Array literals as arguments. Those that are only read may live in static
+// memory. All others must stay arrays of their own: fresh each time.
+import std.sort;
+import std.list;
+extern fn memset(p: ptr, value: i32, n: int) -> ptr;
+
+enum Tone { Low, Mid, High }
+struct Holder { items: int[]; }
+struct Names { all: str[]; }
+
+fn sum(items: int[]) -> int {
+    let total = 0;
+    for x in items { total += x; }
+    return total;
+}
+fn bump(items: int[]) -> int { items[0] += 1; return items[0]; }
+fn bump_later(items: int[], depth: int) -> int {
+    if depth == 0 { return bump(items); }
+    return bump_later(items, depth - 1);
+}
+fn even(items: int[], n: int) -> int { return if n == 0 { items[0] } else { odd(items, n - 1) }; }
+fn odd(items: int[], n: int) -> int {
+    if n == 1 { items[0] = items[0] * 2; }
+    return if n == 0 { items[1] } else { even(items, n - 1) };
+}
+fn through_raw(items: int[]) -> int { let p = items.ptr; p[1] += 5; return items[1]; }
+fn through_c(items: u8[]) -> int { memset(items.ptr as ptr, 7, 1); return items[0] as int + items[1] as int; }
+fn through_alias(items: int[]) -> int { let same = items; same[2] += 1; return items[2]; }
+fn through_closure(items: int[]) -> int {
+    let add = fn(n: int) { items[0] += n; };
+    add(3);
+    add(4);
+    return items[0];
+}
+fn keep(own items: int[]) -> *Holder { return new Holder { items: items }; }
+fn lend(h: *Holder, own items: int[]) { h.items = items; }
+fn last(items: str[]) -> str { return items[items.len - 1]; }
+fn swap_text(items: str[]) -> str { items[0] = f"{items[1]}!"; return items[0].clone(); }
+fn names(own all: str[]) -> *Names { return new Names { all: all }; }
+fn floats(items: float[], single: f32[]) -> float { return items[0] + items[1] + single[0] as float + single[1] as float; }
+fn small(a: i8[], b: u16[], c: i32[], d: u32[]) -> int {
+    return a[0] as int + a[1] as int + b[1] as int + c[0] as int + d[1] as int;
+}
+fn tones(items: Tone[], flags: bool[]) -> int {
+    let n = 0;
+    for i in 0..items.len { if items[i] == Tone.High && flags[i] { n += 1; } }
+    return n;
+}
+fn copy(items: int[]) -> int[] { return items[..]; }
+fn grow(items: int[]) -> int { let more = items[1..]; more[0] = 50; return more[0] + items[1]; }
+fn word(s: str) -> bool { return ["in", "like", "between", "", "ü\t\"q\""].contains(s); }
+fn applied(f: fn(int[]) -> int) -> int { return f([1, 2, 3]); }
+fn deferred(items: int[]) -> int { defer items[0] = 0; return items[0]; }
+
+fn main() {
+    let h = keep([9, 9]);
+    for round in 0..3 {
+        println(sum([1, 2, 3]), bump([1, 2, 3]), bump_later([1, 2, 3], 3), even([5, 6], 4), even([5, 6], 2));
+        println(through_raw([1, 2, 3]), through_c([1, 2]), through_alias([1, 2, 3]), through_closure([1, 2, 3]));
+        lend(h, [round, 2]);
+        h.items[1] += 1;
+        println(sum(h.items), last(["a", "b"]), swap_text(["a", "b"]), deferred([4, 5]));
+        let n = names(["x", "y"]);
+        n.all[0] = n.all[1] + "z";
+        println(n.all);
+        println(floats([1.5, -0.25], [0.5, 2.0]), small([-1, 127], [1, 65535], [-5, 1], [0, 4294967295]));
+        println(tones([Tone.High, Tone.Low, Tone.High], [true, true, false]));
+        let mine = copy([1, 2, 3]);
+        mine[0] = 8;
+        println(mine, copy([1, 2, 3]), grow([1, 2, 3]));
+        println(word("like"), word(""), word("lik"), word("ü\t\"q\""));
+        println(applied(sum), applied(bump), applied(through_raw));
+        let sorted = [3, 1, 2];
+        sorted.sort();
+        println(sorted, [3, 1, 2].contains(3), [3, 1, 2].map(fn(x: int) -> int { return x * 2; }));
+    }
+}
