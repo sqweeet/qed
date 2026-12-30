@@ -55,6 +55,7 @@ impl FnChecker<'_> {
         }
         let left_out = params.len().saturating_sub(args.len());
         values.extend(defaults[defaults.len() - left_out..].iter().map(|value| at_call(value, span)));
+        values.iter_mut().rev().take(left_out).for_each(|value| self.fill_caller(value));
         if args.len() > 100 {
             return Err(self.err("E0306", span, format!("'{name}' cannot take more than 100 arguments")));
         }
