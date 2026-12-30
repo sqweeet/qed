@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4 (Unreleased)
+
+### New features
+
+**Many TCP connections with few threads.** `Waiter<T>` of `std/tcp` keeps connections that wait, each with a value, and gives them back when they can go on, their deadline is over, or the waiter is closed. It uses `epoll`, `kqueue` or `WSAPoll`. `Conn` has `try_read` and `try_write_buf`, which never wait. [Guide](GUIDE.md#many-connections)
+
+`examples/server` uses it: idle and slow clients hold no worker, `--workers` is now twice the number of processors, and `--connections` limits the open connections.
+
+### Known limits
+
+- **`Waiter`:** on Windows each round of waiting looks at every connection, so it slows down with their number.
+
 ## 0.3 (Unreleased)
 
 All changes since version 0.2.0. Read [breaking changes](#breaking-changes) first if you have programs for 0.2.0: some of them keep compiling and print something else.

@@ -5362,6 +5362,8 @@ mod statics;
 mod threads;
 #[path = "integration/tcp.rs"]
 mod tcp;
+#[path = "integration/waiter.rs"]
+mod waiter;
 #[path = "integration/rows.rs"]
 mod rows;
 #[path = "integration/enum_rows.rs"]

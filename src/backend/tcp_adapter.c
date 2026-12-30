@@ -30,6 +30,9 @@
 
 typedef long long i64;
 
+/* Many connections at once, see waiter/waiter.c. */
+typedef struct Waiter Waiter;
+
 /* The order of `NetError` in std/tcp.qed, from 1. */
 enum { DONE, TIMEOUT, CLOSED, REFUSED, IN_USE, DENIED, NOT_FOUND, FAILED };
 
@@ -116,7 +119,11 @@ static int meaning(int e) {
 
 /* `deadline` is a time of `now_ms`, or 0 for none. Threads may share a
  * connection of a parallel loop, so it is read and written as a whole. */
-typedef struct { Sock sock; i64 deadline; } Socket;
+typedef struct {
+    Sock sock;
+    i64 deadline;
+    const Waiter *home;  /* the last waiter that watched it */
+} Socket;
 
 /* A time that has run out is over at once: it must not mean "no limit". */
 static i64 deadline_after(i64 ms) {
@@ -322,6 +329,32 @@ i64 qed_tcp_write(void *raw, const void *from, i64 n) {
         if (error != DONE) return error;
     }
     return DONE;
+}
+
+/* The same two without waiting: -WAIT if nothing can be done right now. */
+enum { WAIT = 100 };
+
+i64 qed_tcp_try_read(void *raw, void *to, i64 n) {
+    Socket *s = raw;
+    if (n > 1 << 30) n = 1 << 30;
+    for (;;) {
+        if (is_late(s)) return -TIMEOUT;
+        i64 got = recv(s->sock, to, (size_t)n, 0);
+        if (got >= 0) return got;
+        int e = last_error();
+        if (!interrupted(e)) return would_block(e) ? -WAIT : -meaning(e);
+    }
+}
+
+i64 qed_tcp_try_write(void *raw, const void *from, i64 n) {
+    Socket *s = raw;
+    for (;;) {
+        if (is_late(s)) return -TIMEOUT;
+        i64 sent = send(s->sock, from, (size_t)(n > MOST_SENT ? MOST_SENT : n), QUIET);
+        if (sent >= 0) return sent;
+        int e = last_error();
+        if (!interrupted(e)) return would_block(e) ? -WAIT : -meaning(e);
+    }
 }
 
 /* Tells the other side that nothing more comes. Reading still works. */

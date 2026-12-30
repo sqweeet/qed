@@ -28,6 +28,15 @@ pub const RUNTIME: &str = concat!(
     include_str!("runtime/tests.c"),
 );
 
+const TCP: &str = concat!(
+    include_str!("tcp_adapter.c"),
+    include_str!("waiter/types.h"),
+    include_str!("waiter/epoll.h"),
+    include_str!("waiter/kqueue.h"),
+    include_str!("waiter/poll.h"),
+    include_str!("waiter/waiter.c"),
+);
+
 pub(super) fn units(modules: NativeModules, runtime: bool) -> Vec<Unit> {
     [
         (runtime, "runtime", RUNTIME),
@@ -38,7 +47,7 @@ pub(super) fn units(modules: NativeModules, runtime: bool) -> Vec<Unit> {
         (modules.fmt, "fmt", FMT),
         (modules.os, "os", include_str!("os_adapter.c")),
         (modules.thread, "thread", include_str!("thread_adapter.c")),
-        (modules.tcp, "tcp", include_str!("tcp_adapter.c")),
+        (modules.tcp, "tcp", TCP),
     ]
     .into_iter()
     .filter(|(enabled, ..)| *enabled)

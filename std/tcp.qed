@@ -4,6 +4,7 @@
 // They may move to another thread.
 
 import std.result { Result };
+import std.option { Option };
 
 extern "qed_tcp_listen" fn c_listen(host: str, port: int, error: *int) -> ptr;
 extern "qed_tcp_accept" fn c_accept(core: ptr, forever: bool, ms: int, error: *int) -> ptr;
@@ -13,10 +14,22 @@ extern "qed_tcp_deadline" fn c_deadline(core: ptr, forever: bool, ms: int);
 extern "qed_tcp_wait" fn c_wait(core: ptr, ms: int) -> bool;
 extern "qed_tcp_read" fn c_read(core: ptr, to: ptr, n: int) -> int;
 extern "qed_tcp_write" fn c_write(core: ptr, from: ptr, n: int) -> int;
+extern "qed_tcp_try_read" fn c_try_read(core: ptr, to: ptr, n: int) -> int;
+extern "qed_tcp_try_write" fn c_try_write(core: ptr, from: ptr, n: int) -> int;
 extern "qed_tcp_finish" fn c_finish(core: ptr);
 extern "qed_tcp_peer" fn c_peer(core: ptr) -> ptr;
 extern "qed_tcp_close" fn c_close(core: ptr);
 extern "qed_tcp_free" fn c_free(object: ptr);
+
+extern "qed_waiter_new" fn c_waiter() -> ptr;
+extern "qed_waiter_keep" fn c_keep(core: ptr);
+extern "qed_waiter_leave" fn c_leave(core: ptr) -> bool;
+extern "qed_waiter_empty" fn c_empty(core: ptr) -> ptr;
+extern "qed_waiter_free" fn c_waiter_free(core: ptr);
+extern "qed_waiter_park" fn c_park(core: ptr, conn: ptr, item: ptr, write: bool);
+extern "qed_waiter_next" fn c_next(core: ptr, forever: bool, ms: int, event: *int) -> ptr;
+extern "qed_waiter_len" fn c_waiting(core: ptr) -> int ensures result >= 0;
+extern "qed_waiter_stop" fn c_stop(core: ptr);
 
 enum NetError {
     Timeout,
@@ -37,6 +50,9 @@ struct Conn {
     core: ptr;
     release: fn(ptr) -> void;
 }
+
+// What the C code gives if a call would have to wait.
+const WAIT: int = 100;
 
 fn error_of(code: int) -> NetError {
     if code == 1 { return NetError.Timeout; }
@@ -147,6 +163,44 @@ impl Conn {
         return Result.Ok(n);
     }
 
+    // Reads what is there and never waits: `None` if nothing has come yet.
+    fn try_read(self, to: u8[], start: int) -> Result<Option<int>, NetError>
+        requires start >= 0 && start <= to.len
+    {
+        let room = to.len - start;
+        if room == 0 {
+            return Result.Ok(Option.Some(0));
+        }
+        to[start] = to[start];
+        let n = c_try_read(self.core, __qed_offset(to.ptr as ptr, start), room);
+        if n == 0 - WAIT {
+            return Result.Ok(Option.None);
+        }
+        if n < 0 {
+            return Result.Err(error_of(0 - n));
+        }
+        return Result.Ok(Option.Some(n));
+    }
+
+    // Writes as much of the builder from `start` on as goes without waiting, and
+    // tells how much that was. 0 if there is no room now.
+    fn try_write_buf(self, from: *StrBuf, start: int) -> Result<int, NetError>
+        requires start >= 0 && start <= from.len
+    {
+        let left = from.len - start;
+        if left <= 0 {
+            return Result.Ok(0);
+        }
+        let n = c_try_write(self.core, __qed_offset(from.data as ptr, start), left);
+        if n == 0 - WAIT {
+            return Result.Ok(0);
+        }
+        if n < 0 {
+            return Result.Err(error_of(0 - n));
+        }
+        return Result.Ok(n);
+    }
+
     // Writes all of it.
     fn write(self, text: str) -> Result<int, NetError> {
         return self.written(c_write(self.core, text as ptr, text.len), text.len);
@@ -184,5 +238,116 @@ impl Conn {
     }
 
     fn close(own self) {
+    }
+}
+
+// ---- Many connections ----
+
+enum Event {
+    Ready,      // reading or writing can go on, or the other side is gone
+    TimedOut,   // the deadline of the connection is over
+    Stopped,    // the waiter was closed
+}
+
+// A connection that comes back from a waiter, with the value parked with it.
+struct Parked<T> {
+    own conn: *Conn;
+    own value: T;
+    event: Event;
+}
+
+// Keeps connections that have nothing to do, so that none of them needs a
+// thread. Any number of threads may wait in `next` of their clones.
+struct Waiter<T> {
+    core: ptr;
+    release: fn(ptr) -> void;
+}
+
+// Also lets the program open as many files as the system allows.
+fn new_waiter<T>() -> *Waiter<T> {
+    return new Waiter<T> { core: c_waiter(), release: fn(raw: ptr) { release_waiter<T>(raw); } };
+}
+
+fn release_waiter<T>(raw: ptr) {
+    let core = (raw as *Waiter<T>).core;
+    if c_leave(core) {
+        let item = c_empty(core);
+        while item != null {
+            end_parked<T>(back<T>(item));
+            item = c_empty(core);
+        }
+        c_waiter_free(core);
+    }
+    c_free(raw);
+}
+
+fn owned<T>(own value: T) -> T {
+    return value;
+}
+
+fn back<T>(item: ptr) -> *Parked<T> {
+    return owned<*Parked<T>>(item as *Parked<T>);
+}
+
+fn end_parked<T>(own value: *Parked<T>) {
+}
+
+fn park<T>(core: ptr, own conn: *Conn, own value: T, write: bool) {
+    let socket = conn.core;
+    let item = make *Parked<T>[1];
+    item[0] = new Parked<T> { conn: conn, value: value, event: Event.Ready };
+    c_park(core, socket, item[0] as ptr, write);
+}
+
+fn wait_next<T>(core: ptr, forever: bool, ms: int) -> Option<*Parked<T>> {
+    let event = new int[1];
+    let item = c_next(core, forever, ms, event);
+    if item == null {
+        return Option.None;
+    }
+    let out = back<T>(item);
+    if event[0] == 1 { out.event = Event.TimedOut; }
+    if event[0] == 2 { out.event = Event.Stopped; }
+    return Option.Some(out);
+}
+
+impl<T> Waiter<T> {
+    // Gives the connection away until it can be read, or its deadline is over.
+    // Without a deadline a silent client stays for as long as it likes.
+    fn park_read(self, own conn: *Conn, own value: T) {
+        park<T>(self.core, conn, value, false);
+    }
+
+    // The same until it takes more bytes.
+    fn park_write(self, own conn: *Conn, own value: T) {
+        park<T>(self.core, conn, value, true);
+    }
+
+    // Waits for a connection that can go on. Each one comes back once, to one
+    // thread. `None` once the waiter is closed and empty.
+    fn next(self) -> Option<*Parked<T>> {
+        return wait_next<T>(self.core, true, 0);
+    }
+
+    // The same, with `None` also after `ms` milliseconds.
+    fn next_for(self, ms: int) -> Option<*Parked<T>> {
+        return wait_next<T>(self.core, false, ms);
+    }
+
+    // The connections in it.
+    fn len(self) -> int
+        ensures result >= 0
+    {
+        return c_waiting(self.core);
+    }
+
+    // Every connection in it comes back now, and so does each later one.
+    fn close(self) {
+        c_stop(self.core);
+    }
+
+    fn clone(self) -> *Waiter<T> {
+        c_keep(self.core);
+        return new Waiter<T> { core: self.core, release: self.release };
     }
 }

@@ -1128,8 +1128,53 @@ match listen("127.0.0.1", 8080) {
 - `c.wait_readable(ms)` tells if there is something to read. `c.finish()` ends only the direction of writing. `c.peer()` is the address of the other side.
 - `NetError` is `Timeout`, `Closed`, `Refused`, `InUse`, `Denied`, `NotFound` or `Failed`. A broken connection is an error and never ends the program with a signal.
 - A `Listener` or a `Conn` closes itself when its owner drops it, like the handles of `std/thread`, and may move to another thread. `close()` does it earlier. One connection is for one thread at a time, and `clone()` is an error (`E0317`).
-- There is no TLS and no waiting for many connections at once. Use one thread for each connection that is being served.
+- There is no TLS.
+- `c.try_read(buf, start)` and `c.try_write_buf(builder, start)` never wait. The first gives `Ok(None)` if nothing has come yet, the second tells how many bytes it took, `0` if there is no room now. The deadline holds for them as well.
 - When the output goes to a file or a pipe, `println` collects it. Call `io.flush()` before waiting for clients, or a log shows nothing until the program ends.
+
+#### Many connections
+
+A thread for each connection is enough for a few hundred clients. For more, a `Waiter<T>` keeps the connections that have nothing to do, each with a value of your own, and gives one back when it can go on. A few threads then serve thousands of clients, and a slow one holds none of them.
+
+```qed
+import std.tcp { listen, new_waiter, Waiter, Event };
+import std.thread { start };
+
+fn main() {
+    let l = listen("127.0.0.1", 8080).unwrap();
+    let w: *Waiter<int> = new_waiter();              // here the value counts the bytes
+    for i in 0..4 {
+        let mine = w.clone();
+        start(move fn() {
+            let buf = make u8[4096];
+            while let Some(p) = mine.next() {
+                if p.event != Event.Ready { continue; }              // too late: closed here
+                let Ok(got) = p.conn.try_read(buf, 0) else { continue; };
+                let n = got.unwrap_or(0);
+                if got.is_some() && n == 0 { println(p.value); continue; }   // the end
+                if let Err(e) = p.conn.write_bytes(buf[..n]) { continue; }
+                p.conn.set_deadline(30000);
+                mine.park_read(move p.conn, p.value + n);
+            }
+        });
+    }
+    loop {
+        if let Ok(c) = l.accept() {
+            c.set_deadline(30000);
+            w.park_read(c, 0);
+        }
+    }
+}
+```
+
+- `park_read(conn, value)` and `park_write(conn, value)` take both away. `next()` gives a `*Parked<T>` with `conn`, `value` and `event`: `Ready`, `TimedOut` when the deadline of the connection is over, or `Stopped`. Each connection comes back once, to one thread. Take the parts out with `move p.conn` to park them again. What you do not take is closed with `p`.
+- `Ready` also means that the other side is gone. The next read or write tells. `try_read` may still give `None`, so be ready to park again.
+- Without a deadline a silent client stays forever. The waiter needs no thread to watch the time.
+- After `close()` every connection comes back as `Stopped`, also those that are parked later, and then `next()` gives `None`. `next_for(ms)` gives `None` as well if nothing happens in time. `len()` counts what is parked.
+- The value goes to another thread, so it has to own all it leads to, as with `Channel.send` (`E0420`).
+- `new_waiter()` raises the limit of open files of the program to what the system allows. Above that, `accept` gives `Err(Failed)`.
+- Linux uses `epoll` and macOS `kqueue`. On Windows one thread looks at all connections with `WSAPoll`, so each round costs more the more connections there are.
+- `write_bytes` in the example waits for a client that does not read, at most until the deadline. [`examples/server`](examples/server/README.md) shows how to park such a client too.
 
 ### Stopping a program
 

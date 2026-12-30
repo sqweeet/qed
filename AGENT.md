@@ -161,7 +161,7 @@ src/
 │           ├── mod.rs         # Сценарии совпадения аргументов и неподвижная точка
 │           ├── extract.rs     # Построение сводки по выходам функции
 │           └── apply.rs       # Применение сводки в вызывающей функции
-├── threads/                   # Проверки для `std/thread` (до prover): только если программа использует модуль, `handles.rs` и для `std/tcp`
+├── threads/                   # Проверки для `std/thread` (до prover): только если программа использует модуль, `handles.rs` и `Waiter` в `crossing.rs` и для `std/tcp`
 │   ├── mod.rs                 # Threads: вызовы модуля, функции-значения, коды ошибок
 │   ├── crossing.rs            # E0420: какие значения можно отдать другому потоку
 │   ├── handles.rs             # E0420: ручку `std/thread` или `std/tcp` создаёт и открывает только её модуль
@@ -274,6 +274,7 @@ src/
 - **Расширение стандартной библиотеки (`std/`):** один модуль на тему, тесты в `tests/integration/std_core/`. Каждый модуль обязан проходить `qedc verify --strict` при импорте. Операции на `==` и `<` для `Vec<T>` и `Map<K,V>` пиши свободными generic-функциями: методы generic-структуры инстанцируются все сразу для каждого `T`.
 - **C-части `std/` (`src/backend/*_adapter.c`):** модуль подключает свой файл через `NativeModules` в `src/syntax/loader.rs` и список в `src/backend/embedded.rs`. Код обязан собираться на macOS, Linux и MinGW, без функций libm: программы на Linux линкуются без `-lm`. `std/json_text.qed`, `std/json_parse.qed` и `std/sort_text.qed` — внутренние части `json` и `sort`, их API может меняться.
 - **Ручки `std/thread` и `std/tcp`** освобождают себя сами: структура с полями `core: ptr` и `release: fn(ptr) -> void` (`src/sema/collect/layout.rs`). Такая ручка может переходить в другой поток. `tcp_adapter.c` работает с неблокирующими сокетами и `poll`, общий срок хранится в соединении, SIGPIPE не возникает.
+- **Много соединений (`src/backend/waiter/`):** `types.h` — общие типы и состояние движка, `epoll.h`, `kqueue.h`, `poll.h` (Windows) — движки, `waiter.c` — таблица соединений, куча сроков и функции для `std/tcp`. Файлы склеиваются с `tcp_adapter.c` в `embedded.rs`. Движок сообщает номер места с поколением, а не указатель: другой поток мог уже закрыть соединение. `-DPOLL_ENGINE` включает `poll.h` на любой системе. `Waiter.park_*` проверяет `src/threads/crossing.rs` (E0420). Тесты: `tests/integration/waiter.rs`, `server_crowd.rs`.
 - **Интринсики для `std/` (`check_map_intrinsic` в `src/sema/checker/expr.rs`, ключи — в `key.rs`):** `__qed_hash`, `__qed_eq`, `__qed_clone` выбирают операцию по типу; `__qed_offset(p, n) -> ptr` и `__qed_address(p) -> int` дают байтовую арифметику указателей для вызовов libc. Это касты, поэтому бэкенды о них не знают. В пользовательском коде их не используй.
 - **Новые теории прувера (`src/prover/`):** нелинейная арифметика, bitvectors.
 
