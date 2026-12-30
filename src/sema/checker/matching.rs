@@ -27,6 +27,12 @@ impl FnChecker<'_> {
         }
         let value = self.check_expr(scrutinee)?;
         let ty = value.ty.clone();
+        for arm in arms {
+            let MatchPattern::Any(parts) = &arm.pattern else { continue };
+            for part in parts {
+                self.reject_variant_of_other(part, &ty, Some(scrutinee))?;
+            }
+        }
         if self.is_tuple(&ty) || arms.iter().any(|arm| arm.pattern.is_deep()) {
             return self.match_deep(value, arms, span);
         }

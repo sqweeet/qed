@@ -84,3 +84,48 @@ fn wrong_patterns_are_errors() {
         assert!(err.message.contains(text), "{body}: {err}");
     }
 }
+
+/// A pattern of `Option`, `Result` or another enum on a value that is always
+/// there names both types. It used to say that the new name is undefined.
+#[test]
+fn a_variant_pattern_on_another_type_names_both_types() {
+    const SETUP: &str = r#"
+import std.vec { Vec, new_vec };
+enum Token { Number(int), End }
+fn load() -> str { return "x"; }
+fn nothing() { }
+"#;
+    let some = |ty: &str| format!("'Some(x)' is a pattern for 'Option', but this value has the type '{ty}'");
+    for (body, text, hint) in [
+        ("let Ok(text) = load() else { return; }; println(text);", "'Ok(text)' is a pattern for 'Result', but this value has the type 'str'".to_string(), "let text = ...;"),
+        ("let v = new_vec<int>(); while let Some(job) = v.pop() { println(job); }", "'Some(job)' is a pattern for 'Option', but this value has the type 'int'".to_string(), "while v.len > 0 { let job = v.pop(); ... }"),
+        ("if let Some(x) = [1, 2] { println(x); }", some("int[]"), "let x = ...;"),
+        ("if let Some(x) = 1.5 { println(x); }", some("float"), "let x = ...;"),
+        ("if let Some(x) = nothing() { println(x); }", some("void"), "returns nothing"),
+        ("match load() { Some(x) => { println(x); } _ => { } }", some("str"), "let x = ...;"),
+        ("match (1, 2) { (Some(x), _) => { println(x); } _ => { } }", some("int"), "let x = ...;"),
+        ("match 5 { None => { } _ => { } }", "'None' is a pattern for 'Option', but this value has the type 'int'".to_string(), "no pattern is needed"),
+        ("if let Token.Number(n) = 5 { println(n); }", "'Token.Number(n)' is a pattern for 'Token', but this value has the type 'int'".to_string(), "let n = ...;"),
+        ("if let Some((a, b)) = load() { println(a, b); }", "'Some(...)' is a pattern for 'Option', but this value has the type 'str'".to_string(), "no pattern is needed"),
+    ] {
+        let dir = TestDir(temp_test_dir("variant_on_other"));
+        fs::write(dir.0.join("main.qed"), format!("{SETUP}fn main() {{ {body} }}")).unwrap();
+        let err = qed::verify_file(&dir.0.join("main.qed"), VerifyMode::Hybrid, true).expect_err(body);
+        assert_eq!((err.code.as_ref(), err.message.as_str()), ("E0319", text.as_str()), "{body}");
+        assert!(err.to_string().contains(hint), "{body}: {err}");
+    }
+}
+
+/// Constants of a module are still values in a pattern.
+#[test]
+fn constants_in_patterns_are_still_values() {
+    let dir = TestDir(temp_test_dir("constant_patterns"));
+    fs::write(dir.0.join("codes.qed"), "const OK = 200;\nconst LOST = 404;\n").unwrap();
+    fs::write(dir.0.join("main.qed"), r#"
+import codes;
+const TEN = 10;
+fn name(n: int) -> str { return match n { codes.OK => "ok", codes.LOST | TEN => "other", _ => "none" }; }
+fn main() { println(name(200), name(404), name(10), name(1)); }
+"#).unwrap();
+    assert_eq!(compile_and_run(&dir.0, "main.qed", BuildOptions::default()), (0, "ok other other none\n".into()));
+}
