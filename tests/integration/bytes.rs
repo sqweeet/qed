@@ -465,4 +465,9 @@ fn main() {
         let (code, _) = compile_and_run(&dir, "main.qed", BuildOptions::default());
         assert_ne!(code, 0, "{call}");
     }
+
+    // The program contains a constant array, so C may not write there either.
+    fs::write(dir.join("main.qed"), "import std.bytes;\nconst T: u8[] = [1, 2, 3];\nfn main() { bytes.copy_range(T, 0, T, 1, 2); }\n").unwrap();
+    let error = qed::compile_to_c(&dir.join("main.qed"), &BuildOptions::default()).map(drop).unwrap_err();
+    assert_eq!(error.code, "E0320");
 }

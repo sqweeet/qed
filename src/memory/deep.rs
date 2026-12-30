@@ -69,7 +69,7 @@ impl DeepTypes {
 
     /// The parameters that follow the value.
     pub fn enter(&self, slots: &mut Slots) -> Chain {
-        Chain { depth: slots.add("__depth", Type::Int), rest: slots.add("__rest", list()) }
+        Chain { depth: slots.add("__qed_depth", Type::Int), rest: slots.add("__qed_rest", list()) }
     }
 
     /// Calls the destructor `name` of a type in a group.
@@ -136,13 +136,13 @@ impl DeepTypes {
         let span = Span::dummy();
         let mut slots = Slots::default();
         let rest = slots.add("rest", list());
-        let note = slots.add("__note", list());
-        let tag = slots.add("__tag", Type::Int);
+        let note = slots.add("__qed_note", list());
+        let tag = slots.add("__qed_tag", Type::Int);
         let load = |slots: &Slots, slot| slots.load(slot, span);
         let mut chain: Option<Vec<TStmt>> = None;
         let mut values = Vec::new();
         for (number, (name, ty)) in self.listed.iter().enumerate() {
-            let value = slots.add("__value", ty.clone());
+            let value = slots.add("__qed_value", ty.clone());
             values.push(when(
                 compare(BinOp::Eq, load(&slots, tag), int(number as i64, span)),
                 vec![store(value, field(load(&slots, note), 0, ty.clone()))],

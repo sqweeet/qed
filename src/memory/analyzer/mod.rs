@@ -212,7 +212,7 @@ impl<'a> Analyzer<'a> {
             self.enter_param(index, *slot, ty);
         }
         for &slot in &self.plan.partly_owned.clone() {
-            let hidden = self.slots.add("__owner", self.slots.types[slot].clone());
+            let hidden = self.slots.add("__qed_owner", self.slots.types[slot].clone());
             self.hidden.insert(slot, hidden);
             let span = self.func.span;
             if self.state.slot(slot).is_owned() {
@@ -329,7 +329,7 @@ impl<'a> Analyzer<'a> {
             };
             for slot in 0..self.func.slot_types.len() {
                 let val = self.state.slot(slot);
-                if self.slots.names[slot] == "__for_data" && val.dead.is_none() && val.loans.iter().any(hit) {
+                if self.slots.names[slot] == "__qed_for_data" && val.dead.is_none() && val.loans.iter().any(hit) {
                     let owner = self.root_name(loan.root);
                     self.state.slot_mut(slot).dead =
                         Some(Rc::new(Dead { owner, cause: Cause::Changed, span }));

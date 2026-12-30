@@ -87,7 +87,7 @@ pub(crate) fn collect_consts(
                 let first = eval.first_value(decl, &value)?;
                 value = numbers.add(&decl.name, value.ty(), vec![first], structs);
             } else if let ConstVal::Array { elem, items, sym: None } = value {
-                let sym = format!("_{}__const_{}", module.sym_prefix, decl.name);
+                let sym = format!("_{}_const_{}", module.sym_prefix, decl.name);
                 value = lay_out(&sym, &elem, &items, &mut out.statics);
             }
             out.values.insert((module.id, decl.name.clone()), value);
@@ -127,7 +127,7 @@ impl Variables {
             release: None,
             sealed: None,
         };
-        let data = Static { sym: format!("_{}__{suffix}", module.sym_prefix), elem: None, values: Vec::new() };
+        let data = Static { sym: format!("_{}_{suffix}", module.sym_prefix), elem: None, values: Vec::new() };
         Self { data, layout, ty: Type::Struct(Some(format!("m{}", module.id)), name.to_string()) }
     }
 

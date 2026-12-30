@@ -18,7 +18,7 @@ use super::typecall::call;
 use super::FnChecker;
 
 /// Starts the name of such a function.
-pub(crate) const CLONE: &str = "__clone_";
+pub(crate) const CLONE: &str = "__qed_clone_";
 
 impl<'a> FnChecker<'a> {
     /// None if the type has a method `clone` of its own, which comes first.
@@ -48,7 +48,7 @@ impl<'a> FnChecker<'a> {
             let written = Written { ty: source, typed: 1, returns: true, text };
             self.generics.written.borrow_mut().insert((module, name), written);
             // The next round has the function.
-            let slot = self.alloc_anon_slot("__clone", ty.clone());
+            let slot = self.alloc_anon_slot("__qed_clone", ty.clone());
             return Ok(Some(TExpr { kind: TExprKind::LoadLocal(slot), ty, span }));
         };
         Ok(Some(call(sig, vec![value.clone()], span)))

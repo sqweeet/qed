@@ -164,6 +164,8 @@ fn copy_range(to: u8[], to_at: int, from: u8[], from_at: int, count: int)
     requires from_at >= 0 && from_at <= from.len - count
 {
     if count > 0 {
+        // Nobody sees the write in C, and a constant array cannot change (E0320).
+        to[to_at] = to[to_at];
         memmove(__qed_offset(to.ptr, to_at), __qed_offset(from.ptr, from_at), count);
     }
 }
