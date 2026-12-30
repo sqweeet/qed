@@ -26,4 +26,20 @@ impl<T> Option<T> {
             Option.None => { return fallback; }
         }
     }
+
+    // The payload. None ends the program at the line of the caller.
+    fn unwrap(own self, at: str = __qed_caller) -> T {
+        match move self {
+            Option.Some(x) => { return x; }
+            Option.None => { __qed_panic("unwrap of None", at); }
+        }
+    }
+
+    // The same with a message of your own.
+    fn expect(own self, message: str, at: str = __qed_caller) -> T {
+        match move self {
+            Option.Some(x) => { return x; }
+            Option.None => { __qed_panic(message, at); }
+        }
+    }
 }

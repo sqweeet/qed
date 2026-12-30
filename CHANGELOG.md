@@ -47,6 +47,8 @@ fn main() {
 }
 ```
 
+**`panic(message)`** ends the program with its file and line, and no value is needed after it. `Option` and `Result` have `unwrap()` and `expect(message)`, which name the line of the call and the error. A function of your own with the name `panic` keeps working. [Guide](GUIDE.md#built-in-functions)
+
 **Threads**: `std/thread` has threads, mutexes, atomic numbers, channels and parallel loops. The compiler rejects data races between QED threads (`E0420`, `E0421`, `E0422`). [Guide](GUIDE.md#threads)
 
 ```qed
@@ -176,6 +178,7 @@ fn main() {
 - Memory: some uses of freed memory were accepted. They are listed under breaking changes.
 - Memory: deep trees whose nodes lead through several types overflowed the stack when they were freed.
 - Memory: valid programs were rejected with `E0406` when they passed on the error of a `Result<*T, E>`, took one entry out of a container and went on using the others, or moved an owned variable into a call whose later argument contains `?`, `if` or `match`.
+- Prover: after a proven `prove(...)` whose condition called a function that never returns, or divided by a value that may be 0, a later false `prove` could count as proven.
 - Prover: a counterexample could describe a state that never comes up, and a correct program was refused. The compiler now runs the function on the values before it reports them. If it cannot confirm the failure, the check runs in the program, or `--strict` reports it as not proven.
 - Prover: proofs that ignored a second name for an object, a `defer`, or a copy of a struct were wrong.
 - Prover: a method with a runtime-checked `requires` changed a copy of its struct.

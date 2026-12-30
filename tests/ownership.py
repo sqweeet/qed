@@ -118,8 +118,13 @@ fn give(a: *Node, b: *Node) { if a != null && b != null { b.next = move a.next; 
 fn pack(v: *Vec<*Node>, i: int) -> *Node { let n = mk(i); if v.len > 0 { n.next = v.pop(); } return n; }
 struct Row { own name: str; n: int; own cells: str[]; }
 enum Note { Nil, Text(str), List(str[]), Line(Row) }
+struct Pair<A> { own a: *A; n: int; }
 struct Page { own notes: Note[]; own last: Option<Row>; }
 fn row(i: int) -> Row { return Row { name: f"r{i}", n: i, cells: [label(i), "c"] }; }
+fn pair(i: int) -> *Pair<Row> { return new Pair<Row> { a: new Row { name: f"a{i}", n: i, cells: [label(i)] }, n: i }; }
+fn unpair(own p: *Pair<Row>) -> *Row { if p == null { return null; } return move p.a; }
+fn repair(p: *Pair<Row>, i: int) { if p == null { return; } p.a = unpair(pair(i)); }
+fn held(p: *Pair<Row>) -> str { if p == null || p.a == null { return "none"; } return p.a.name; }
 fn note(i: int) -> Note { if i == 0 { return Note.Nil; } if i == 1 { return Note.List([label(i), "l"]); } if i == 2 { return Note.Line(row(i)); } return Note.Text(f"t{i}"); }
 fn notes(i: int) -> Note[] { let out = make Note[2]; if i > 2 { return out; } out[i % 2] = note(i); return out; }
 fn may(i: int) -> Option<Note[]> { if i % 3 == 0 { return Option.None; } let got = [note(i), note(i + 1)]; if i == 4 { return Option.None; } return Option.Some(got); }
@@ -141,7 +146,7 @@ VALUES = {
     'Option<str>': 'word(1)', 'Option<*Node>': 'maybe(1)', 'Result<int, str>': 'check(1)',
     '*Map<int, str>': 'new_map<int, str>()', '*Map<str, *Node>': 'new_map<str, *Node>()',
     'Item': 'Item.Nil', 'Option<Item>': 'wrap(0, null)', 'Result<Item, *Node>': 'read(1)',
-    '*Cur': 'cur(1)', '*Vec<*Cur>': 'new_vec<*Cur>()', 'peer': 'null', 'View': 'view("v", null)', 'Row': 'row(1)', 'Note': 'Note.Nil', 'Note[]': 'notes(1)', 'Option<str>[]': '[word(1), word(2)]', 'Row[]': '[row(1), row(2)]', 'Page': 'page(1)', '*Vec<Note>': 'new_vec<Note>()', '*Vec<*Vec<str>>': 'new_vec<*Vec<str>>()', 'fn(str, str) -> str': 'pick',
+    '*Cur': 'cur(1)', '*Vec<*Cur>': 'new_vec<*Cur>()', 'peer': 'null', 'View': 'view("v", null)', 'Row': 'row(1)', '*Pair<Row>': 'pair(1)', 'Note': 'Note.Nil', 'Note[]': 'notes(1)', 'Option<str>[]': '[word(1), word(2)]', 'Row[]': '[row(1), row(2)]', 'Page': 'page(1)', '*Vec<Note>': 'new_vec<Note>()', '*Vec<*Vec<str>>': 'new_vec<*Vec<str>>()', 'fn(str, str) -> str': 'pick',
 }
 
 # `move` cannot leave these types without a value.
@@ -231,7 +236,7 @@ class Program:
             return rng.choice((var, var, f'move {var}'))
         sub = (lambda t: self.value(t, scope, depth - 1)) if depth else (lambda t: VALUES[t])
         node, box, nodes, texts, words = (self.of(scope, t) for t in ('*Node', '*Box', '*Vec<*Node>', '*Vec<str>', 'str[]'))
-        cur = self.of(scope, '*Cur')
+        cur, pair = self.of(scope, '*Cur'), self.of(scope, '*Pair<Row>')
         options = {
             'int': [i, f'eat({sub("*Node")})', f'({sub("str")}).len', f'total({sub("*Vec<*Node>")})'],
             'str': ['"lit"', f'f"s{i}"', f'f"{{{var or f"label({i})"}}}-{i}"', f'label({i})', f'pick({sub("str")}, {sub("str")})', f'{sub("str")} + "x"', f'apply({sub("fn(str, str) -> str")}, {sub("str")})'],
@@ -242,6 +247,7 @@ class Program:
             options += [f'{node}.name', f'{node}.tag'] if node else []
             options += [f'{texts}.get(0)', f'{texts}.pop()'] if texts else []
             options += [f'{words}[{rng.randrange(2)}]'] if words else []
+            options += [f'held({pair})'] if pair else []
             options += [f'{box}.first()', f'{box}.words[1]', f'{box}.texts.pop()'] if box else []
             options += [f'{cur}.word', f'{cur}.view.s'] if cur else []
             options += [f'late({sub("*Node")})']
@@ -277,6 +283,9 @@ class Program:
         if ty == 'Row':
             options += [f'row({i})', f'Row {{ name: {sub("str")}, n: {i}, cells: {sub("str[]")} }}']
             options += [f'{rows}[1]', f'move {rows}[0]', f'{rows}[0].clone()'] if rows else []
+        if ty == '*Pair<Row>':
+            options += [f'pair({i})', f'new Pair<Row> {{ a: unpair({sub("*Pair<Row>")}), n: {i} }}', 'null']
+            options += [f'{var}.clone()'] if var else []
         if ty == 'Row[]':
             options += [f'[{sub("Row")}, {sub("Row")}]'] + ([f'{rows}[0..2]'] if rows else [])
         if ty == 'Option<str>[]':
@@ -383,6 +392,8 @@ class Program:
                                  f'match {name}.get({text()}) {{ Option.Some(m) => {{ show(m); }} Option.None => {{ println("no"); }} }}'],
             'Note': [f'println({name});', f'println({name});', f'{name} = {self.value(ty, scope, 1)};', f'let {self.name("t")} = move {name};'],
             'Row': [f'println({name});', f'{name}.name = {text()};', f'{name}.cells[1] = {text()};', f'{name} = {self.value(ty, scope, 1)};', f'{name}.cells = [{text()}, "z"];'],
+            '*Pair<Row>': [f'println(held({name}));', f'repair({name}, {i});', f'{name} = {self.value(ty, scope, 1)};', f'if {name} != null {{ {name}.a = null; }}',
+                           f'if {name} != null && {name}.a != null {{ {name}.a.name = {text()}; {name}.a.cells[0] = {text()}; }}', f'label(eat(mk({name}.n)));'],
             'Row[]': [f'println({name});', f'{name}[1] = {self.value("Row", scope, 1)};', f'{name}[0].name = {text()};', f'{name}[0] = move {name}[1];'],
             'Note[]': [f'println({name});', f'println({name}[1]);', f'{name}[0] = {self.value("Note", scope, 1)};', f'{name}[1] = {self.value("Note", scope, 1)};', f'renote({name}, {i});', f'{name}[0] = move {name}[1];',
                        f'{name} = {self.value(ty, scope, 1)};', f'println(some({i}));'],

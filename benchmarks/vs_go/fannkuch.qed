@@ -1,0 +1,38 @@
+// Pancake flips over all permutations of ten numbers. Small slices, many index checks.
+fn fannkuch(n: int) -> int {
+    let perm = make int[n];
+    let first = make int[n];
+    let count = make int[n];
+    for i in 0..n { first[i] = i; }
+    let most = 0; let checksum = 0; let even = true;
+    let r = n;
+    loop {
+        while r > 1 { count[r - 1] = r; r -= 1; }
+        for i in 0..n { perm[i] = first[i]; }
+        let flips = 0;
+        let k = perm[0];
+        while k != 0 {
+            let lo = 0; let hi = k;
+            while lo < hi {
+                let t = perm[lo]; perm[lo] = perm[hi]; perm[hi] = t;
+                lo += 1; hi -= 1;
+            }
+            flips += 1;
+            k = perm[0];
+        }
+        if flips > most { most = flips; }
+        if even { checksum += flips; } else { checksum -= flips; }
+        even = !even;
+        loop {
+            if r == n { println(checksum); return most; }
+            let head = first[0];
+            for i in 0..r { first[i] = first[i + 1]; }
+            first[r] = head;
+            count[r] -= 1;
+            if count[r] > 0 { break; }
+            r += 1;
+        }
+    }
+}
+
+fn main() { println(fannkuch(10)); }

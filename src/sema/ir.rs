@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -12,6 +12,9 @@ pub struct StructLayout {
     pub display_name: String,
     pub fields: Vec<(String, Type, usize)>,
     pub owned_fields: Vec<(usize, Type)>,
+    /// Fields marked `own` whose plain struct or `ptr` owns nothing. They hold
+    /// borrows like any other field, but `move` empties them.
+    pub plain_fields: Vec<usize>,
     /// Those of them that are buffers of structs which own memory. Freeing the
     /// buffer does not free what its elements own.
     pub buffers: Vec<usize>,
@@ -229,7 +232,26 @@ pub struct CheckedProgram {
     pub statics: Vec<Static>,
     /// True when the program resolved the canonical std/net module anywhere.
     pub uses_std_net: bool,
+    pub raw_arrays: RawArrays,
     pub names: super::names::Names,
+}
+
+/// Where a `*T` may lead to an array of structs that own memory, see
+/// `buffers.rs`.
+#[derive(Debug, Clone, Default)]
+pub struct RawArrays {
+    /// The modules of `std`, such as `m3`. Their code knows its arrays.
+    pub library: HashSet<String>,
+    /// What the arrays hold that the program makes, casts to or takes from a
+    /// list.
+    pub elems: HashSet<Type>,
+}
+
+impl RawArrays {
+    /// Can a `*T` in this function be an array?
+    pub fn may_be(&self, func_key: &str, elem: &Type) -> bool {
+        self.elems.contains(elem) || func_key.split_once("::").is_some_and(|(module, _)| self.library.contains(module))
+    }
 }
 
 #[derive(Debug, Clone)]

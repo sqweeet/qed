@@ -23,6 +23,8 @@ impl Analyzer<'_> {
             Some(callee) => short_name(&callee.display_name),
             None => target_sym.trim_start_matches('_').to_string(),
         };
+        let fixed = self.fixed_args(args, summary.as_ref());
+        let args = fixed.as_ref().unwrap_or(args);
         let sources: Vec<&TExpr> = args.iter().collect();
         // A method can be called on a struct stored by value. It gets the
         // address inside of a stack frame or of another object.
@@ -123,6 +125,9 @@ impl Analyzer<'_> {
             }
             if effect.is_some_and(|e| e.writes) {
                 this.note_write(&part.val, &source.ty, source.span)?;
+            }
+            if effect.is_none_or(|e| e.raw) {
+                this.note_raw(&part.val);
             }
             if effect.is_some_and(|e| e.consumes) {
                 this.take(source, part, Taker::Argument(callee), setup)

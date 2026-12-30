@@ -146,6 +146,9 @@ impl Analyzer<'_> {
         let mut val = if inline { Val::none() } else { self.allocated(arena_slot, &whole.ty) };
         let parts = self.give_each(&sources, parts, out, &mut |this, index, part, setup| {
             let (offset, ty, source) = &field_inits[index];
+            if borrows {
+                this.note_capture(struct_key, *offset, &part.val, source)?;
+            }
             let is_owned = owned.iter().any(|(o, _)| o == offset);
             if is_enum {
                 let given = this.take_payload(source, part, &mut val, setup)?;

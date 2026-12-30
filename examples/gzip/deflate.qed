@@ -12,15 +12,16 @@ const MAX_STORED = 65535;
 
 struct Effort {
     chain: int;          // candidates to look at
+    lazy: int;           // after a match of this length the next byte is not tried
     good: int;           // a match of this length is taken at once
 }
 
 fn effort(level: int) -> Effort {
     return match level {
-        1 => Effort { chain: 4, good: 16 },
-        2..=5 => Effort { chain: 32, good: 64 },
-        6..=8 => Effort { chain: 128, good: 128 },
-        _ => Effort { chain: 1024, good: MAX_MATCH },
+        1 => Effort { chain: 4, lazy: 8, good: 16 },
+        2..=5 => Effort { chain: 32, lazy: 16, good: 64 },
+        6..=8 => Effort { chain: 128, lazy: 32, good: 128 },
+        _ => Effort { chain: 1024, lazy: MAX_MATCH, good: MAX_MATCH },
     };
 }
 
@@ -72,8 +73,8 @@ impl Writer {
 }
 
 struct Lz {
-    heads: int[];        // hash -> latest position + 1
-    links: int[];        // position in the window -> previous position + 1
+    heads: i32[];        // hash -> latest position + 1
+    links: i32[];        // position in the window -> previous position + 1
     tokens: int[];       // a byte, or distance << 9 | length
     len: int;
     length_codes: int[]; // length -> code - 257
@@ -105,7 +106,7 @@ impl Lz {
         if at + 2 >= data.len { return; }
         let h = hash(data, at);
         self.links[at & (WINDOW - 1)] = self.heads[h];
-        self.heads[h] = at + 1;
+        self.heads[h] = (at + 1) as i32;
     }
 
     // The longest earlier copy of the bytes at `at`, longer than `best`.
@@ -113,7 +114,7 @@ impl Lz {
         let found = Match { length: best, distance: 0 };
         let limit = if data.len - at < MAX_MATCH { data.len - at } else { MAX_MATCH };
         if limit < MIN_MATCH || best >= limit { return found; }
-        let candidate = self.heads[hash(data, at)] - 1;
+        let candidate = self.heads[hash(data, at)] as int - 1;
         let steps = e.chain;
         while candidate >= 0 && at - candidate <= WINDOW && steps > 0 {
             // Most candidates fail on the byte that would make them better.
@@ -125,7 +126,7 @@ impl Lz {
                     if n >= e.good || n == limit { break; }
                 }
             }
-            let next = self.links[candidate & (WINDOW - 1)] - 1;
+            let next = self.links[candidate & (WINDOW - 1)] as int - 1;
             if next >= candidate { break; }    // the slot was used again
             candidate = next;
             steps -= 1;
@@ -155,7 +156,7 @@ fn new_lz() -> *Lz {
         for length in base..=MAX_MATCH { length_codes[length] = code; }
     }
     return new Lz {
-        heads: make int[1 << HASH_BITS], links: make int[WINDOW],
+        heads: make i32[1 << HASH_BITS], links: make i32[WINDOW],
         tokens: make int[BLOCK_TOKENS + MAX_MATCH], len: 0, length_codes: length_codes,
     };
 }
@@ -326,7 +327,8 @@ fn deflate(data: u8[], level: int = 6) -> u8[] {
     let at = 0;
     let held = Match { length: 0, distance: 0 };    // found one byte earlier
     while at < data.len {
-        let m = lz.find(data, at, if held.length >= MIN_MATCH { held.length } else { MIN_MATCH - 1 }, e);
+        let m = Match { length: 0, distance: 0 };
+        if held.length < e.lazy { m = lz.find(data, at, if held.length >= MIN_MATCH { held.length } else { MIN_MATCH - 1 }, e); }
         lz.insert(data, at);
         if held.length >= MIN_MATCH && m.distance == 0 {
             // Nothing better starts here, so the held match stands.

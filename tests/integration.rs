@@ -5436,6 +5436,12 @@ mod terminal_images;
 
 #[path = "integration/backend_audit.rs"]
 mod backend_audit;
+
+#[path = "integration/aliasing.rs"]
+mod aliasing;
+
+#[path = "integration/c_codegen.rs"]
+mod c_codegen;
 #[path = "integration/interfaces.rs"]
 mod interfaces;
 #[path = "integration/sealed.rs"]
@@ -5451,3 +5457,5 @@ mod narrow;
 mod cstruct;
 #[path = "integration/given_operands.rs"]
 mod given_operands;
+#[path = "integration/panic.rs"]
+mod panic;

@@ -1,6 +1,6 @@
 //! Walks over the typed IR. Every kind is listed, so that a new one cannot be
 //! skipped silently by an analysis the proofs rely on.
-use crate::sema::ir::{TExpr, TExprKind, TStmt};
+use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
 
 /// Calls `f` for the direct parts of an expression in evaluation order.
 pub(crate) fn parts<'a>(expr: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
@@ -161,15 +161,20 @@ pub(crate) fn own_exprs<'a>(stmt: &'a TStmt, f: &mut dyn FnMut(&'a TExpr)) {
     }
 }
 
+/// The contracts a statement may have to check while it runs.
+pub(crate) fn contracts(stmt: &TStmt) -> &[TContract] {
+    match stmt {
+        TStmt::Return { runtime_ensures: c, .. }
+        | TStmt::While { invariants: c, .. }
+        | TStmt::For { invariants: c, .. } => c,
+        _ => &[],
+    }
+}
+
 /// `own_exprs`, and the contracts of the statement.
 pub(crate) fn run_exprs<'a>(stmt: &'a TStmt, f: &mut dyn FnMut(&'a TExpr)) {
     own_exprs(stmt, f);
-    let contracts = match stmt {
-        TStmt::While { invariants, .. } | TStmt::For { invariants, .. } => invariants,
-        TStmt::Return { runtime_ensures, .. } => runtime_ensures,
-        _ => return,
-    };
-    contracts.iter().for_each(|contract| f(&contract.expr));
+    contracts(stmt).iter().for_each(|contract| f(&contract.expr));
 }
 
 /// Calls `f` for every statement, outer ones first.

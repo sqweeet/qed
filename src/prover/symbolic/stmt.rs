@@ -85,23 +85,22 @@ impl<'a> FnVerifier<'a> {
                 state.terminated |= self.unreachable(state);
             }
             TStmt::Prove { cond, raw_text, runtime_failure: Some(failure), span, .. } => {
-                let goal = self.eval(cond, state)?.form();
                 let site = (*span, Check::Prove);
                 match matched_type(cond) {
-                    None => self.oblige(state, goal, Claim::Range { text: raw_text, failure }, *span, site)?,
+                    None => self.oblige_apart(state, cond, Claim::Range { text: raw_text, failure }, site)?,
                     Some(ty) if self.world.enums.is_open(ty) => {
-                        self.oblige(state, goal, Claim::Match { ty }, *span, site)?;
+                        self.oblige_apart(state, cond, Claim::Match { ty }, site)?;
                     }
                     Some(_) => {
+                        let goal = self.eval(cond, state)?.form();
                         self.checks.visit(site.0, site.1, true);
                         state.assume(goal);
                     }
                 }
             }
             TStmt::Prove { cond, raw_text, message, span, .. } => {
-                let goal = self.eval(cond, state)?.form();
                 let claim = Claim::Prove { text: raw_text, message: message.as_deref() };
-                self.oblige(state, goal, claim, *span, (*span, Check::Prove))?;
+                self.oblige_apart(state, cond, claim, (*span, Check::Prove))?;
             }
             TStmt::If { cond, then_body, else_body, .. } => {
                 let form = self.eval(cond, state)?.form();

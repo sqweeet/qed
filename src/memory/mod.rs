@@ -5,6 +5,7 @@
 //! - `types`: what a type owns; `drops`: shared destructors; `deep`: those of types that contain each other
 //! - `part`: borrows that stay inside one part of an object
 //! - `summary`: what a call does to its arguments; `release`: memory it frees
+//! - `literals`: arrays of literals that a call only reads
 //! - `callgraph`: the order of the analysis, callees first
 //! - `globals`: variables of modules, as parameters of the functions using them
 //! - `analyzer`: checks and lowers one function
@@ -17,6 +18,7 @@ mod drops;
 mod freed;
 mod globals;
 mod links;
+mod literals;
 mod part;
 mod plain;
 mod release;
@@ -60,6 +62,7 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(
     let layouts = program.struct_layouts.clone();
     let types = types::Types::new(&layouts);
     let (order, taken) = callgraph::call_order(program);
+    let bodies = callgraph::Bodies::new(program);
     let indirect = summary::IndirectCalls::new(program, &taken);
     let mut plans = vec![Plan::default(); program.functions.len()];
     loop {
@@ -67,8 +70,11 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(
             types: &types,
             registry: &program.func_registry,
             indirect: &indirect,
+            arrays: &program.raw_arrays,
             glue: RefCell::new(drops::DropGlue::new(cfg.zeroize)),
             zeroize: cfg.zeroize,
+            literals: Default::default(),
+            bodies: &bodies,
         };
         let mut summaries: HashMap<String, Summary> = HashMap::new();
         let mut done: Vec<Option<Outcome>> = (0..program.functions.len()).map(|_| None).collect();
@@ -95,6 +101,7 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(
             tests.push(result.map_err(|(error, _)| error)?);
         }
         let helpers = ctx.glue.into_inner().finish();
+        let literals = ctx.literals.into_inner().finish();
         for (func, outcome) in program.functions.iter_mut().zip(done) {
             install(func, outcome.expect("every function is in one group"));
         }
@@ -102,6 +109,7 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(
             install(test, outcome);
         }
         program.functions.extend(helpers);
+        program.statics.extend(literals);
         return Ok(());
     }
 }

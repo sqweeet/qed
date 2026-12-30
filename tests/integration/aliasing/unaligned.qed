@@ -1,0 +1,14 @@
+fn bump(p: *int, q: *int, n: int) { for i in 0..n { p[i] = p[i] * 3 + q[i]; } }
+fn half(p: *f32, n: int) { for i in 0..n { p[i] = p[i] + 0.5; } }
+fn total(p: *int, n: int) -> int { let s = 0; for i in 0..n { s += p[i]; } return s; }
+fn main() {
+    for at in 0..9 {
+        let b = make u8[900]; let c = make u8[900];
+        for i in 0..900 { b[i] = (i % 3) as u8; c[i] = 1; }
+        let p = __qed_offset(b.ptr as str, at) as *int;
+        bump(p, __qed_offset(c.ptr as str, at) as *int, 100);
+        half(__qed_offset(c.ptr as str, at) as *f32, 200);
+        let sum = 0; for x in b { sum = sum * 31 + x as int; } for x in c { sum = sum * 31 + x as int; }
+        println(at, total(p, 100), sum);
+    }
+}

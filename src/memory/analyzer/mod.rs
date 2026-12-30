@@ -40,11 +40,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::sema::ir::{TExpr, TFuncRef, TFunction, TStmt};
+use crate::sema::ir::{TExpr, RawArrays, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
 use super::build::{null, store, Slots};
 use super::drops::DropGlue;
+use super::callgraph::Bodies;
+use super::literals::Literals;
 use super::state::State;
 use super::release::Release;
 use super::summary::{IndirectCalls, Part, Summary};
@@ -57,8 +59,11 @@ pub(super) struct Context<'a> {
     pub types: &'a Types<'a>,
     pub registry: &'a HashMap<String, TFuncRef>,
     pub indirect: &'a IndirectCalls,
+    pub arrays: &'a RawArrays,
     pub glue: RefCell<DropGlue>,
     pub zeroize: bool,
+    pub literals: RefCell<Literals>,
+    pub bodies: &'a Bodies,
 }
 
 /// Decisions that change how a whole function is analyzed. Each one is found
