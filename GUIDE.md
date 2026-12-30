@@ -649,7 +649,7 @@ fn work() -> int {
       keep = move tmp; // old `keep` freed; `tmp` moved out safely
   }
   ```
-- **`move a.b`:** takes the value out of an `own` field and leaves `null` there (an empty slice for `T[]`). An enum field gets its first variant without a payload, such as `None`, or else its first variant with a number, set to zero; if every variant holds memory, the move is an error. A plain field gives `E0321`: it has no ownership to give away.
+- **`move a.b`:** takes the value out of an `own` field and leaves `null` there (an empty slice for `T[]`). An enum field gets its first variant without a payload, such as `None`, or else its first variant with a number, set to zero; if every variant holds memory, the move is an error. A plain field gives `E0321`: it has no ownership to give away. So does an enum of numbers without a variant equal to 0, because no variant could stay there.
 - **Returning an owned local:** `return buf;` automatically moves ownership to the caller (no drop inside the returning function).
 - **Temporaries and unused results** are freed too: the operands of `a + b` and `f"..."`, the result of a call that nobody stores, an argument built inside a call.
 - **Order:** operands, arguments and elements are evaluated from left to right. An argument that a later argument of the same call releases is an error (`E0406`).
@@ -1249,7 +1249,7 @@ fn main() {
 
 - `E0420`: a value that crosses to another thread owns all it leads to: numbers, `str`, slices, `Vec`, `Map`, structs with `own` fields, enums of these, and handles. A plain `*T` or `str` field, a `ptr`, a raw array of owners (`own *S` from `new`) or a guard cannot cross. A closure crosses if everything it captured does, so it needs `move`; a variable that it shares with the code around it cannot cross, not even inside another closure. A closure that is not written directly in the call counts as every closure of its type in the program.
 - `E0421`: a function that may run in a thread does not use the variables of a module, also not through other functions, contracts or a function that C calls back. A call through a function value counts as a call of every function used as a value. Give the thread a copy, or a `clone()` of a handle that the variable holds; a parallel loop may borrow the variable as `shared`.
-- `E0422`: the body of a parallel loop only reads `shared` and what it captured. It may use the handles in them, open the files they name, and store a text of theirs in an `own` field, which takes a copy. Calling a closure that changes its own captures is a change. The result of `parallel_map` or `spawn` cannot be a part of the argument or of a capture; return a copy.
+- `E0422`: the body of a parallel loop only reads `shared` and what it captured. It may use the handles in them and open the files they name. Calling a closure that changes its own captures is a change. The result of `parallel_map` or `spawn` cannot be a part of the argument or of a capture; return a copy. A string that the result owns is copied for you, as in `(i, job.name)` or `new Row { name: job.name }` with an `own name: str`, and a thread may give a part of its argument away with `return move job.items;`.
 - The prover knows nothing about a value after `lock()`, `load()`, `recv()` or `len()` beyond its type, because another thread may have changed it.
 
 ### Binary data

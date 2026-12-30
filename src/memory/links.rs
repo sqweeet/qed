@@ -38,7 +38,8 @@ pub(super) fn links(types: &Types, fields: &[(usize, Type)], node: &Type) -> (Op
         let Type::Enum(key, _) = ty else {
             return (ty == node).then(|| Link { ty: ty.clone(), tags: Vec::new() });
         };
-        let variants = types.layouts[key].enum_variants.iter();
+        // An enum without payloads is a number and has no layout.
+        let variants = types.layouts.get(key)?.enum_variants.iter();
         let tags: Vec<i64> = variants.filter(|(_, p)| p.as_ref() == Some(node)).map(|(tag, _)| *tag).collect();
         (!tags.is_empty()).then(|| Link { ty: ty.clone(), tags })
     };
