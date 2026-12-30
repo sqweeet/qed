@@ -245,7 +245,9 @@ def refuted_checks(checks, error, path):
     """The checks that an error of the prover is about."""
     here = [c for (n, _, _), cs in checks.items() if n == error['line'] and error['file'] == path.name for c in cs]
     # One return may have several postconditions.
-    return [c for c in here if c.cond is not None and f"'{c.cond.text}'" in error['message']] or here
+    here = [c for c in here if c.cond is not None and f"'{c.cond.text}'" in error['message']] or here
+    # An invariant may hold on entry and never after a pass of the loop.
+    return [c for c in here if c.kind in error['message']] or here
 
 
 def doubt(rng, here, error):

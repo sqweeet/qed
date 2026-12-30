@@ -43,8 +43,12 @@ impl Analyzer<'_> {
     /// The object is behind a plain field of a local that has only known
     /// pointers, and none of them leads there: the field is null.
     pub(super) fn is_null_field(&self, object: &Val) -> bool {
-        let is_plain = |l: &Loan| !l.reach.is_tied() && matches!(l.root, Root::Slot(_)) && self.state.root(l.root).known;
-        !object.raw && !object.loans.is_empty() && object.loans.iter().all(is_plain)
+        !object.raw && !object.loans.is_empty() && object.loans.iter().all(|l| self.is_nowhere(l))
+    }
+
+    /// The same for one of the places where a pointer may lead.
+    pub(super) fn is_nowhere(&self, loan: &Loan) -> bool {
+        !loan.reach.is_tied() && matches!(loan.root, Root::Slot(_)) && self.state.root(loan.root).known
     }
 
     /// `target` is what a plain pointer of an `own` parameter leads to, and

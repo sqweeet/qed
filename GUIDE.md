@@ -682,6 +682,11 @@ rename(x, y);
 rename(x, x); // E0406: 'rename' may release 'x' and use it after that
 ```
 
+**Known limits.** Two harmless forms are refused with `E0406`, because the compiler cannot tell them from a real use after free:
+
+- **A closure called while a string is replaced.** A call to a closure counts as a call to every closure of the same type. With `let r = fn() -> int { return s.len; };`, the statement `s = s + f"{r()}";` in another closure of type `closure() -> int` is refused, although `r` only reads `s`. Call it in a statement before: `let n = r(); s = s + f"{n}";`.
+- **A list whose nodes lead to other objects through plain fields.** `fn walk(w: *N) { if w == null { return; } update(w.peer); walk(w.next); }` is refused if `update` prints the plain field `n.text` and then replaces a string of another object, as in `n.c.s = n.c.s + "1";`: the `text` of a later node may be that string. Declare the field as `own text: str`, so that every node has its own copy.
+
 ### Struct Field Ownership (`own` vs Raw `*T`)
 
 ```qed
@@ -904,7 +909,7 @@ Even without writing contracts, the prover automatically checks:
 - `ensures result.len == arr.len + 1` works on slice-returning functions and propagates to callers (`let ps = prefix_sums(data);`).
 - `assert(cond, "msg");` injects `cond` into subsequent path facts for the prover.
 - An `int` field that no statement of the program can make negative counts as `>= 0` everywhere, such as `v.len` of a `Vec` or a counter that starts at 0 and only goes down behind `if self.used > 0`. QED finds these fields itself by checking every write. One write that may store a negative number (or overflow, as `self.n += 1` without a bound), C code or a cast pointer that reaches the struct turns it off. Other facts about struct fields (`self.cap`) do not cross method boundaries; read into a local (`let cap = self.cap; if cap > 0 { ... }`) to refine with branch guards.
-- Many loops need no `invariant`. Where a check would stay unproven, QED looks for bounds of the `int` variables that the loop changes, and for differences between them: `i <= j`, `kept <= i`, `k == i + j`, a variable that stays between 0 and a limit from a condition or a `%`. It uses only what it proves for the first iteration and for every way to the next one or out through `break`. So `partition`, `merge`, a two-pointer scan or insertion sort prove as written.
+- Many loops need no `invariant`. Where a check would stay unproven, QED looks for bounds of the `int` variables that the loop changes, and for differences between them: `i <= j`, `kept <= i`, `k == i + j`, a variable that stays between 0 and a limit from a condition or a `%`. It uses only what it proves for the first iteration and for every way to the next one or out through `break`. So `partition`, `merge`, a two-pointer scan or insertion sort prove as written. A large program shares a limit for this search between the functions where only checks that you did not write are open, so some of these may stay. It is thorough under `--strict`, in a `strict fn`, and where a `prove`, `ensures` or `invariant` is open.
 - Everything else about a variable that a loop changes is forgotten, and so are struct fields and slice elements. State these facts in `invariant` clauses, checked before the loop, at the end of the body and at `continue;`.
 - A product of two unknowns has bounds when both factors do: `cells[y * w + x]` proves from `cells.len == w * h`, `x < w`, `y < h` and upper bounds of `w` and `h` (without them `w * h` may overflow). `a / b` and `a % b` with an unknown `b > 0` are related by `a == b * (a / b) + a % b`, and `x & mask` with a non-negative `mask` is in `0..=mask`.
 - You can attach contracts to `extern fn` declarations (e.g. `extern fn strlen(s: str) -> int ensures result >= 0;`) so the prover knows their postconditions.
