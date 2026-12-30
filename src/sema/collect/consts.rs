@@ -116,6 +116,7 @@ impl Variables {
             c_align: None,
             fields: Vec::new(),
             owned_fields: Vec::new(),
+            plain_fields: Vec::new(),
             buffers: Vec::new(),
             live_elems: None,
             is_copyable: true,

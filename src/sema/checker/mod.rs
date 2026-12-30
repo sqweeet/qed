@@ -310,11 +310,18 @@ impl<'a> FnChecker<'a> {
 
     /// Fields marked `own` and slice fields belong to their object.
     pub(super) fn is_owned_field(&self, base: &Type, offset: usize) -> bool {
+        self.object_layout(base).is_some_and(|layout| layout.owned_fields.iter().any(|(at, _)| *at == offset))
+    }
+
+    /// Fields marked `own` whose type owns nothing, see `StructLayout`.
+    pub(super) fn is_plain_field(&self, base: &Type, offset: usize) -> bool {
+        self.object_layout(base).is_some_and(|layout| layout.plain_fields.contains(&offset))
+    }
+
+    fn object_layout(&self, base: &Type) -> Option<&StructLayout> {
         let object = if let Type::Pointer(object) = base { object } else { base };
-        let Type::Struct(Some(module), name) = object else { return false };
-        self.struct_layouts
-            .get(&format!("{}::{}", module, name))
-            .is_some_and(|layout| layout.owned_fields.iter().any(|(at, _)| *at == offset))
+        let Type::Struct(Some(module), name) = object else { return None };
+        self.struct_layouts.get(&format!("{module}::{name}"))
     }
 
     pub(super) fn lookup_struct_field(

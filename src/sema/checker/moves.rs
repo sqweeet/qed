@@ -22,7 +22,8 @@ impl FnChecker<'_> {
             }
             // `own v: T` is a plain number if `T` is.
             TExprKind::FieldLoad { base, offset, .. } => {
-                self.is_owned_field(&base.ty, *offset) && !place.ty.is_numeric() && place.ty != Type::Bool
+                self.is_plain_field(&base.ty, *offset)
+                    || self.is_owned_field(&base.ty, *offset) && !place.ty.is_numeric() && place.ty != Type::Bool
             }
             TExprKind::IndexLoad { base, .. } => base.ty.owned_elements(self.struct_layouts).is_some(),
             _ => false,

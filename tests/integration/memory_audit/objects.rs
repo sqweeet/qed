@@ -127,3 +127,18 @@ fn a_struct_leaves_only_a_buffer_by_index() {
         bad(name, &format!("fn set(d: *World, x: World) {{ d[0] = x; }} fn main() {{ {body} }}"), copy);
     }
 }
+
+#[test]
+fn a_generic_function_does_not_copy_an_object_over_another_one() {
+    let copy = &["is only a copy of a struct with another owner"];
+    for (name, func, call) in [
+        ("generic_pointer", "fn put<T>(a: *T, b: *T) { a[0] = b[0]; }", "put<World>(a, b);"),
+        ("generic_slice", "fn put<T>(a: *T, b: T[]) { a[0] = b[0]; }", "let l = [v(3)]; put<World>(a, l);"),
+        ("generic_value", "fn put<T>(a: *T, x: T) { a[0] = x; }", "put<World>(a, b[0]);"),
+        ("from_slice", "", "let l = [v(3)]; a[0] = l[0];"),
+        ("plain_pointer", "fn put(a: *World, b: *World) { a[0] = b[0]; }", "put(a, b);"),
+    ] {
+        let main = format!("{func} fn main() {{ let a = w(1); let b = w(2); {call} println(a.name, b.name); }}");
+        bad(&format!("object_over_{name}"), &main, copy);
+    }
+}

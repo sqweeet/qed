@@ -35,6 +35,8 @@ mod moves;
 mod objects;
 #[path = "memory_audit/own_fields.rs"]
 mod own_fields;
+#[path = "memory_audit/own_plain.rs"]
+mod own_plain;
 #[path = "memory_audit/parts.rs"]
 mod parts;
 #[path = "memory_audit/payloads.rs"]

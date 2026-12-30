@@ -16,7 +16,7 @@ use crate::syntax::ast::Type;
 use crate::syntax::loader::Program;
 
 use super::checker::clone::CLONE;
-use super::ir::{CheckedProgram, StructLayout, TExpr, TExprKind, TFunction, TStmt};
+use super::ir::{CheckedProgram, RawArrays, StructLayout, TExpr, TExprKind, TFunction, TStmt};
 
 /// Leaves only the arrays in `StructLayout::buffers`.
 pub(super) fn find(program: &Program, checked: &mut CheckedProgram) -> Result<(), CompileError> {
@@ -28,7 +28,7 @@ pub(super) fn find(program: &Program, checked: &mut CheckedProgram) -> Result<()
         .filter(|m| m.path.parent().is_some_and(|dir| dir.ends_with("std")))
         .map(|m| format!("m{}", m.id))
         .collect();
-    let mut arrays = Arrays { checked, elems: HashSet::new(), loops: HashSet::new() };
+    let mut arrays = Arrays { checked, elems: HashSet::new(), indexed: HashSet::new(), loops: HashSet::new() };
     for func in checked.functions.iter().chain(&checked.tests) {
         if func.key.split_once("::").is_some_and(|(module, _)| library.contains(module)) {
             continue;
@@ -54,7 +54,7 @@ pub(super) fn find(program: &Program, checked: &mut CheckedProgram) -> Result<()
             });
         });
     }
-    let elems = arrays.elems;
+    let (elems, indexed) = (arrays.elems, arrays.indexed);
     for layout in checked.struct_layouts.values_mut() {
         if is_library(layout) {
             continue;
@@ -62,9 +62,10 @@ pub(super) fn find(program: &Program, checked: &mut CheckedProgram) -> Result<()
         let fields = &layout.fields;
         layout.buffers.retain(|at| {
             let field = fields.iter().find(|(_, _, offset)| offset == at);
-            field.is_some_and(|(_, ty, _)| matches!(ty, Type::Pointer(elem) if elems.contains(&**elem)))
+            field.is_some_and(|(_, ty, _)| matches!(ty, Type::Pointer(elem) if elems.contains(&**elem) || indexed.contains(&**elem)))
         });
     }
+    checked.raw_arrays = RawArrays { library, elems };
     check_clones(checked)
 }
 
@@ -111,6 +112,8 @@ struct Arrays<'a> {
     checked: &'a CheckedProgram,
     /// What the arrays of the program hold.
     elems: HashSet<Type>,
+    /// What it reads or writes with `p[i]`. One object can be used like that.
+    indexed: HashSet<Type>,
     /// The variables of the function that hold the array of a `Vec` in a loop.
     loops: HashSet<usize>,
 }
@@ -138,7 +141,7 @@ impl Arrays<'_> {
     /// `base[i]` outside of the library.
     fn element(&mut self, base: &TExpr, elem: &Type) {
         if !self.is_library_array(base) {
-            self.add(elem);
+            self.indexed.insert(elem.clone());
         }
     }
 
@@ -149,9 +152,7 @@ impl Arrays<'_> {
     }
 
     fn add(&mut self, elem: &Type) {
-        if !self.elems.contains(elem) {
-            self.elems.insert(elem.clone());
-        }
+        self.elems.insert(elem.clone());
     }
 
     /// `v.data` of a `Vec`, or an array of a `Map`.

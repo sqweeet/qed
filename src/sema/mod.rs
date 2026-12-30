@@ -142,6 +142,7 @@ fn check_expanded(
         enum_tags,
         statics,
         uses_std_net: program.uses_std_net,
+        raw_arrays: Default::default(),
         names: Default::default(),
     };
     globals::check_order(program, &consts, &checked)?;

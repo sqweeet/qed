@@ -118,6 +118,7 @@ impl Pending<'_> {
             display_name: self.name.to_string(),
             fields: Vec::new(),
             owned_fields: Vec::new(),
+            plain_fields: Vec::new(),
             buffers: Vec::new(),
             size_bytes: 0,
             c_align: None,
@@ -176,9 +177,15 @@ impl Pending<'_> {
             result.fields.push((name.clone(), ty.clone(), offset));
             // A struct inside of another one goes where that one goes.
             let is_part = child.is_some_and(|l| !l.is_copyable);
-            if *is_owned || !borrows && (is_part || matches!(ty, Type::Slice(_))) {
+            // `own v: T` with a plain struct or a `ptr` for `T`: what that one leads to has
+            // other owners, and the borrows have to stay known.
+            let is_plain = matches!(ty, Type::Struct(..) | Type::Ptr) && !is_part;
+            if *is_owned && !is_plain || !borrows && (is_part || matches!(ty, Type::Slice(_))) {
                 result.owned_fields.push((offset, ty.clone()));
                 result.is_copyable &= !is_part && !matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Str);
+            }
+            if *is_owned && is_plain {
+                result.plain_fields.push(offset);
             }
             if *is_buffer {
                 result.buffers.push(offset);
