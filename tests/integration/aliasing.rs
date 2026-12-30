@@ -2,6 +2,8 @@
 //! programs reach memory in every other way QED allows.
 use qed::backend::Codegen;
 
+use super::backend_audit::check_all;
+use super::narrow::{check_c, lines};
 use super::*;
 
 fn check(name: &str, source: &str, expected: &str, typed: bool) {
@@ -119,4 +121,31 @@ struct A { t: (int[], int) } struct B { t: (float[], int) }
 fn cast<T>(p: ptr) -> *T { return p as *T; }
 fn main() { let xs = make int[4]; let a = new A { t: (xs, 0) }; let b = cast<B>(a); let s = 0; for i in 0..4 { a.t.0[i] = 0; b.t.0[i] = 2.0; s += a.t.0[i] >> 60; } println(s); }
 "#, "16\n", false);
+}
+
+/// Every narrow type, `f32` and the elements of `extern struct` slices, each
+/// next to a raw view of the same memory. C functions return pointers into it.
+#[test]
+fn narrow_slices_share_memory_with_raw_views_and_c() {
+    check_c("alias_narrow", include_str!("aliasing/narrow.qed"), include_str!("aliasing/narrow.c"),
+        &lines(include_str!("aliasing/narrow.txt")));
+}
+
+/// Bytes between fields are zero, also in blocks that held something else.
+#[test]
+fn padding_never_shows_old_bytes() {
+    check_c("alias_padding", include_str!("aliasing/padding.qed"), include_str!("aliasing/padding.c"),
+        &lines(include_str!("aliasing/padding.txt")));
+}
+
+/// Module variables that own slices, and raw pointers to them.
+#[test]
+fn slices_of_module_variables_share_memory_with_raw_views() {
+    check_all("alias_variables", include_str!("aliasing/variables.qed"), &lines(include_str!("aliasing/variables.txt")));
+}
+
+/// `std/map` reads eight bytes of a text at once, wherever they start.
+#[test]
+fn numbers_at_odd_addresses() {
+    check_all("alias_unaligned", include_str!("aliasing/unaligned.qed"), &lines(include_str!("aliasing/unaligned.txt")));
 }

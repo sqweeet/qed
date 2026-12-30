@@ -1,0 +1,35 @@
+import std/thread { start, spawn, parallel_map };
+import std/vec { Vec, new_vec };
+extern fn qsort(p: ptr, n: int, w: int, f: fn(ptr, ptr) -> int);
+interface Shape { fn area(self) -> float; fn grow(self, by: float); }
+struct Sq { s: float; own tag: str; }
+struct Ci { r: float; }
+impl Shape for Sq { fn area(self) -> float { return sq_area(self.s); } fn grow(self, by: float) { self.s += only_grow(by); } }
+impl Shape for Ci { fn area(self) -> float { return 3.0 * self.r * self.r; } fn grow(self, by: float) { self.r *= by; } }
+fn sq_area(x: float) -> float { return x * x; }
+fn only_grow(x: float) -> float { return x + 0.5; }
+fn from_init() -> int { return deep() + 1; }
+fn deep() -> int { return 41; }
+fn from_thread(n: int) -> int { return n * two(); }
+fn two() -> int { return 2; }
+fn cmp(a: ptr, b: ptr) -> int { return order((a as *int)[0], (b as *int)[0]); }
+fn order(x: int, y: int) -> int { return x - y; }
+fn item(v: int, i: int) -> int { return helper(v, i); }
+fn helper(v: int, i: int) -> int { return v + i; }
+fn table_a(x: int) -> int { return x + 1; }
+fn table_b(x: int) -> int { return x + 2; }
+fn dead(x: int) -> int { return dead2(x); }
+fn dead2(x: int) -> int { return dead(x) + 1; }
+let start_value: int = from_init();
+let hook: fn(int) -> int = table_a;
+let shapes: *Vec<Shape> = build();
+fn build() -> *Vec<Shape> { let v = new_vec<Shape>(); v.push(new Sq { s: 2, tag: "a" + "b" }); v.push(new Ci { r: 1 }); return v; }
+struct Ops { f: fn(int) -> int; }
+fn main() {
+    println(start_value, hook(1)); hook = table_b; println(hook(1));
+    for s in shapes { s.grow(2); println(s.area()); }
+    println(spawn(from_thread, 21).join());
+    let a = [3, 1, 2]; qsort(a.ptr as ptr, 3, 8, cmp); println(a);
+    println(parallel_map(3, 10, item));
+    let o = Ops { f: fn(x: int) -> int { return table_a(x) * 3; } }; println(o.f(1));
+}

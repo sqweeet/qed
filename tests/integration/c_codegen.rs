@@ -91,3 +91,14 @@ fn main() {
 "#, "5 0 0 true\n2 4 1\n0\n");
     assert!(text.contains("__builtin_strlen") && !text.contains("__builtin_memset"));
 }
+
+/// Functions that only a thread, an interface, a drop, a module variable or C
+/// calls stay in the program. Two functions that only call each other do not.
+#[test]
+fn functions_called_from_elsewhere_stay() {
+    let source = include_str!("aliasing/reach.qed");
+    let expected = include_str!("aliasing/reach.txt").replace("\r\n", "\n");
+    super::backend_audit::check_all("c_reach_indirect", source, &expected);
+    let text = c_text("c_reach_text", source, &expected);
+    assert!(!text.contains("dead"), "{text}");
+}
