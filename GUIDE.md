@@ -385,7 +385,7 @@ outer: for y in 0..h {
 
 ```qed
 if let Some(user) = find(name) { println(user.name); } else { println("nobody"); }
-while let Some(job) = queue.pop() { run(job); }
+while let Some(job) = jobs.recv() { run(job); }     // a channel; `pop()` of a Vec gives the element itself
 let size = if let Some(text) = word { text.len } else { 0 };
 ```
 
@@ -876,6 +876,7 @@ Even without writing contracts, the prover automatically checks:
   - `Unknown` (e.g. the contents of slices, floats, products of three unknowns) → emits a fast runtime check. The work for one function has a fixed limit, counted in steps and not in time, so no program keeps the compiler busy forever and each machine gives the same verdicts. Checks beyond it are `Unknown`; split a very large function if you hit it.
 - **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
 - **`strict fn`:** the same rule for one function or method and the closures in it, in every mode: `strict fn at(a: int[], i: int) -> int requires 0 <= i && i < a.len { ... }`. Callers in the default mode still get a runtime check of a `requires` that they do not prove. `strict` is an ordinary name everywhere else.
+- **What stays at run time in both modes:** `assert` is a check of the running program, not an obligation. The prover relies on it in the code that follows, but does not try to prove it, and the summary does not count it (an unproven one is listed as `[ASSERT]`): a program with `assert(x == 2);` is `Q.E.D.` and may still stop there. Use `prove` for what has to hold statically. A range with a `step` contains such a check: it stops if the end is so close to the largest or smallest `int` that the counter would overflow.
 
 ### Reading the Report
 
@@ -904,7 +905,7 @@ Even without writing contracts, the prover automatically checks:
 
 ### Import Syntax
 
-All of the following forms are supported (both `/` and `.` separators work identically):
+All of the following forms are supported (both `/` and `.` separators work identically). The lines are separate examples: one file may take a name such as `clamp_i` only once (`E0252`).
 
 ```qed
 import std/vec;                     // namespace import -> vec.new_vec<int>()
@@ -1256,7 +1257,7 @@ fn main() {
 
 - `E0420`: a value that crosses to another thread owns all it leads to: numbers, `str`, slices, `Vec`, `Map`, structs with `own` fields, enums of these, and handles. A plain `*T` or `str` field, a `ptr`, a raw array of owners (`own *S` from `new`) or a guard cannot cross. A closure crosses if everything it captured does, so it needs `move`; a variable that it shares with the code around it cannot cross, not even inside another closure. A closure that is not written directly in the call counts as every closure of its type in the program.
 - `E0421`: a function that may run in a thread does not use the variables of a module, also not through other functions, contracts or a function that C calls back. A call through a function value counts as a call of every function used as a value. Give the thread a copy, or a `clone()` of a handle that the variable holds; a parallel loop may borrow the variable as `shared`.
-- `E0422`: the body of a parallel loop only reads `shared` and what it captured. It may use the handles in them. Calling a closure that changes its own captures is a change. The result of `parallel_map` or `spawn` cannot be a part of the argument or of a capture; return a copy.
+- `E0422`: the body of a parallel loop only reads `shared` and what it captured. It may use the handles in them, open the files they name, and store a text of theirs in an `own` field, which takes a copy. Calling a closure that changes its own captures is a change. The result of `parallel_map` or `spawn` cannot be a part of the argument or of a capture; return a copy.
 - The prover knows nothing about a value after `lock()`, `load()`, `recv()` or `len()` beyond its type, because another thread may have changed it.
 
 ### Binary data
@@ -1341,7 +1342,7 @@ Tests: 1 passed, 1 failed.
 
 ### Flags
 
-- `--strict` — require 100% static proofs (no runtime fallback checks).
+- `--strict` — require a static proof for every obligation (no runtime fallback checks). `assert` [still runs](#hybrid-vs---strict-mode).
 - `--filter <text>` — with `qedc test`: run only the tests whose names contain the text.
 - `--json` — output structured JSON diagnostics / verification report. When tests fail, the last line is `{"ok":false,"tests":{"passed":1,"failed":[{"name":"...","file":"...","line":7}]}}`. The type checker reports the first error of every function, so `errors` may hold several.
 - `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).

@@ -38,12 +38,16 @@ impl FnVerifier<'_> {
             return;
         }
         let line = self.func.source.lines().nth(cond.span.line.saturating_sub(1)).unwrap_or_default().trim();
-        self.report.asserts.push(Assertion {
+        let found = Assertion {
             function: self.func.name.clone(),
             file: self.func.file.clone(),
             line: span.line,
             text: line.to_string(),
-        });
+        };
+        // A `defer` runs on several ways out.
+        if !self.report.asserts.contains(&found) {
+            self.report.asserts.push(found);
+        }
     }
 
     /// The parts of a goal that do not follow from what is known here. None if
