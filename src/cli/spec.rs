@@ -77,6 +77,7 @@ import std/vec { Vec, new_vec };        // generic Vec<T>: new_vec<T>(), with_ca
 // v[i], v[i] = x, v[i].field = x (in place, also for value structs) are bounds-checked get/set; like slices, v[i] and text[i] get a runtime check if the index is not proven, while v.get(i) has a `requires`
 // v.push(own x), v.get(i)/set(i, own x)/remove(i)/swap_remove(i)/swap(i,j) [require 0<=i<len], v.insert(i, own x) [requires 0<=i<=len], v.pop()/first()/last() [require len>0]
 // v.extend(own *Vec<T>), v.reverse(), v.reserve(extra), v.truncate(n), v.is_empty(), v.clear(); vec.index_of<T>(v,x)->int (-1 if absent), vec.contains<T>(v,x)->bool
+// Fields of Vec, Map, Set, StrBuf are read-only for programs (E0313), no struct literals of them. Only `v.len = n` with 0 <= n <= v.len shortens a Vec whose elements own no memory (or a StrBuf); else truncate(n), clear(), pop()
 import url;                             // encode(s)->str (%HH UTF-8 component), decode(s)->Result<str,DecodeError>, param(base,name,value)->str
 import net;                             // synchronous HTTP(S) via libcurl: Response{status,body,error,headers}, ok(), header(name), get(url), post_json(url,body), request(method,url,headers,body,timeout_ms); auto -lcurl; TLS verify on, QED_NET_CA_FILE optional CA
 // net.get_bytes(url), post_bytes(url,data,content_type), request_bytes(method,url,headers,data,timeout_ms)
