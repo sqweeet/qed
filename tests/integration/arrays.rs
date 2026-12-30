@@ -214,3 +214,43 @@ fn small(r: *Q, i: int) -> bool requires r != null && i >= 0 && i < 3 { return r
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `attempt` contains a wrong index like every other failed check.
+#[test]
+fn an_attempt_contains_a_wrong_index() {
+    let source = "import std.thread { attempt, new_mutex };
+import std.result { Result };
+import std/os;
+extern struct R { x: i32; y: i32; }
+extern struct Q { k: int; n: int[3]; rs: R[2]; }
+fn main() {
+    let z = os.args().len;
+    for i in 1..4 {
+        let q = Q { k: i, n: [1, 2, 3], rs: [R { x: 1, y: 2 }; 2] };
+        match attempt(move fn() -> int { q.n[i] += 5; return q.n[i] + q.rs[i].y as int; }) {
+            Ok(n) => { println(\"ok\", n, q.n); } Err(why) => { println(why, q.n); }
+        }
+    }
+    let m = new_mutex(Q { k: 0, n: [0; 3], rs: [R { x: 0, y: 0 }; 2] });
+    let c = m.clone();
+    match attempt(move fn() -> int { let g = c.lock(); g.value.n[1] = 4; return g.value.n[z + 7]; }) {
+        Ok(n) => { println(n); } Err(why) => { println(m.is_poisoned()); }
+    }
+    m.reset(Q { k: 0, n: [7; 3], rs: [R { x: 0, y: 0 }; 2] });
+    println(m.lock().value.n);
+}\n";
+    let dir = temp_test_dir("arrays_attempt");
+    fs::write(dir.join("main.qed"), source).unwrap();
+    for (mode, opts) in modes() {
+        let exe = dir.join("program");
+        qed::compile_to_binary(&dir.join("main.qed"), &exe, &opts).unwrap_or_else(|e| panic!("{mode}: {e}"));
+        let done = std::process::Command::new(&exe).output().unwrap();
+        let out = String::from_utf8_lossy(&done.stdout);
+        let own: Vec<&str> = out.lines().filter(|line| !line.starts_with("RUNTIME")).collect();
+        assert_eq!(own.join("\n"), "ok 9 [1, 2, 3]
+precondition 'i >= 0 && i < 2' of 'array.R[2].get' failed at main.qed:10 [1, 2, 3]
+precondition 'i >= 0 && i < 3' of 'array.int[3].get' failed at main.qed:10 [1, 2, 3]
+true\n[7, 7, 7]", "{mode}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
