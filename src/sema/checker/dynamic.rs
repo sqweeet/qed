@@ -1,6 +1,7 @@
 //! Values of an interface: `let shape: Shape = circle;`. The type `Shape` is an
 //! enum, see `interface.rs`, and the conversion makes one of its variants.
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::interface::dispatch::NOBODY;
 use crate::sema::ir::*;
 use crate::syntax::ast::Type;
 
@@ -16,6 +17,9 @@ impl FnChecker<'_> {
     pub(super) fn to_interface(&self, value: TExpr, want: &Type) -> TExpr {
         let Some(def) = self.interface_of(want) else { return value };
         let Some(at) = def.payloads.iter().position(|ty| ty.as_ref() == Some(&value.ty)) else { return value };
+        if def.variants[at].0 == NOBODY {
+            return value;
+        }
         let span = value.span;
         let tag = TExpr { kind: TExprKind::IntLit(def.variants[at].1), ty: Type::Int, span };
         let field_inits = vec![(0, Type::Int, tag), (8, value.ty.clone(), value)];

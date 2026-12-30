@@ -27,7 +27,7 @@ pub fn emit_arm64_macos(program: &CheckedProgram, test_mode: bool, opt_enabled: 
     let functions = program.functions.iter().chain(program.tests.iter().filter(|_| test_mode));
     let mut cg = Codegen {
         text: String::new(),
-        defined_syms: functions.map(|f| f.sym_name.clone()).collect(),
+        defined_syms: functions.map(|f| &f.sym_name).chain(program.statics.iter().map(|s| &s.sym)).cloned().collect(),
         strings: Vec::new(),
         string_map: HashMap::new(),
         encrypted_strings: Vec::new(),
@@ -92,7 +92,7 @@ const STATICS: Style = Style { constant: "__DATA,__const", variable: "__DATA,__d
 
 pub(super) struct Codegen {
     pub(super) text: String,
-    /// The functions of the program. Their labels may be local to the assembler.
+    /// The functions and variables of the program. Their labels may be local to the assembler.
     pub(super) defined_syms: HashSet<String>,
     pub(super) strings: Vec<String>,
     pub(super) string_map: HashMap<String, usize>,

@@ -1,0 +1,220 @@
+import std.option { Option };
+import std.vec { new_vec, Vec };
+import std.map { new_map, Map };
+import std.thread { spawn_with, new_mutex, new_channel, new_atomic, parallel_for, parallel_map, Mutex, Channel, AtomicInt, Thread };
+import std.result { Result };
+// A pipeline: typed jobs, workers that own their handlers, module variables
+// that hold handles, arenas, lambdas-free callbacks and generic helpers.
+const WORKERS: int = 4;
+const NAMES: str[] = ["a", "bb", "ccc"];
+extern struct Pixel { r: u8; g: u8; b: u8; a: u8; }
+extern struct Tile {
+    x: i16;
+    y: i16;
+    color: Pixel;
+    depth: f32;
+}
+interface Filter {
+    fn run(self, t: Tile) -> Tile;
+    fn cost(self) -> u16
+        ensures result >= 1;
+}
+interface Sink {
+    fn put(self, id: int, t: Tile) -> Result<u32, str>;
+    fn finish(own self) -> str;
+}
+interface Size {
+    fn size(self) -> i64;
+}
+struct Shade { by: u8; }
+struct Shift { dx: i16; dy: i16; }
+struct Chain { own parts: *Vec<Filter>; own label: str; }
+enum Simple { Keep, Paint((u8, u8, u8)), Deep(f32) }
+impl Filter for Shade {
+    fn run(self, t: Tile) -> Tile {
+        let out = t;
+        out.color.r = t.color.r + self.by;
+        out.color.g = t.color.g * self.by;
+        out.color.b = t.color.b ^ self.by;
+        return out;
+    }
+    fn cost(self) -> u16 { return 2; }
+}
+impl Filter for Shift {
+    fn run(self, t: Tile) -> Tile {
+        let out = t;
+        out.x = t.x + self.dx;
+        out.y = t.y - self.dy;
+        return out;
+    }
+    fn cost(self) -> u16 {
+        if self.dx == 0 && self.dy == 0 { return 1; }
+        return 3;
+    }
+}
+impl Filter for Chain {
+    fn run(self, t: Tile) -> Tile {
+        let out = t;
+        for p in self.parts { out = p.run(out); }
+        return out;
+    }
+    fn cost(self) -> u16 {
+        let sum: u16 = 1;
+        for p in self.parts {
+            let c = p.cost();
+            if sum < 1000 && c < 1000 { sum += c; }
+        }
+        return sum;
+    }
+}
+impl Filter for Simple {
+    fn run(self, t: Tile) -> Tile {
+        match self {
+            Simple.Keep => { return t; }
+            Simple.Paint((r, g, b)) => {
+                return Tile { x: t.x, y: t.y, color: Pixel { r: r, g: g, b: b, a: t.color.a }, depth: t.depth };
+            }
+            Simple.Deep(d) => { let out = t; out.depth = out.depth + d; return out; }
+        }
+    }
+    fn cost(self) -> u16 { return 1; }
+}
+struct Hash { sum: i64; own seen: *Map<int, Tile>; }
+struct Picky { own bad: *Vec<str>; max: i16; good: u32; }
+impl Sink for Hash {
+    fn put(self, id: int, t: Tile) -> Result<u32, str> {
+        let c = t.color;
+        self.sum += (t.x as i64) * 31 + (t.y as i64) * 17 + (c.r as i64) + (c.g as i64) * 3 + (c.b as i64) * 7;
+        self.seen[id] = t;
+        return Ok(self.seen.len as u32);
+    }
+    fn finish(own self) -> str {
+        return f"hash {self.sum} of {self.seen.len}";
+    }
+}
+impl Sink for Picky {
+    fn put(self, id: int, t: Tile) -> Result<u32, str> {
+        if t.x > self.max {
+            self.bad.push(f"{id}");
+            return Err(f"{NAMES[id % 3]}{t.x}");
+        }
+        self.good += 1;
+        return Ok(self.good);
+    }
+    fn finish(own self) -> str {
+        return f"good {self.good} bad {self.bad.len}";
+    }
+}
+struct Name { own text: str; }
+impl Size for Tile { fn size(self) -> i64 { return size_of<Tile>() + self.x as i64; } }
+impl Size for Name { fn size(self) -> i64 { return self.text.len; } }
+fn total<T: Size>(items: T[]) -> i64 {
+    let sum: i64 = 0;
+    for i in 0..items.len { sum += items[i].size(); }
+    return sum;
+}
+struct Job { id: int; tile: Tile; own filter: Filter; }
+struct Done { id: int; tile: Tile; cost: u16; own note: Option<str>; }
+fn build(n: int) -> Filter {
+    match n % 5 {
+        0 => { return new Shade { by: (n % 256) as u8 }; }
+        1 => { return new Shift { dx: 100, dy: -7 }; }
+        2 => { return Simple.Paint((1, 2, (n % 200) as u8)); }
+        3 => { return Simple.Deep(0.25); }
+        _ => {
+            let parts = new_vec<Filter>();
+            parts.push(build(n - 1));
+            parts.push(build(n - 3));
+            parts.push(Simple.Keep);
+            return new Chain { parts: parts, label: f"chain{n}" };
+        }
+    }
+}
+fn tile(i: int) -> Tile {
+    return Tile { x: (i * 311 % 30000) as i16, y: (0 - i) as i16, color: Pixel { r: (i % 256) as u8, g: 3, b: 250, a: 255 }, depth: i as f32 };
+}
+struct Seat { own jobs: *Channel<*Job>; own done: *Channel<*Done>; id: u8; }
+fn worker(seat: *Seat) -> (u8, u32) {
+    let jobs = seat.jobs; let done = seat.done; let id = seat.id;
+    let count: u32 = 0;
+    while true {
+        match jobs.recv() {
+            Option.Some(job) => {
+                let out = job.filter.run(job.tile);
+                let note: Option<str> = Option.None;
+                if job.id % 10 == 0 { note = Option.Some(f"n{job.id}"); }
+                done.send(new Done { id: job.id, tile: out, cost: job.filter.cost(), note: note });
+                count += 1;
+            }
+            Option.None => { break; }
+        }
+    }
+    return (id, count);
+}
+let made: u32 = 0;
+let history: *Vec<str> = new_vec<str>();
+let table: *Map<str, i64> = new_map<str, i64>();
+fn collect(done: *Channel<*Done>, sinks: *Vec<Sink>, want: int) -> (int, i64) {
+    let slots = new_vec<Option<*Done>>();
+    let errors = 0;
+    let cost: i64 = 0;
+    for i in 0..want {
+        match done.recv() {
+            Option.Some(d) => {
+                cost += d.cost as i64;
+                for s in sinks {
+                    match s.put(d.id, d.tile) {
+                        Result.Ok(_) => {}
+                        Result.Err(why) => { errors += 1; table[why] = d.id; }
+                    }
+                }
+                match d.note { Option.Some(n) => { table[n] = d.tile.x as i64; }, Option.None => {} }
+            }
+            Option.None => { break; }
+        }
+    }
+    return (errors, cost);
+}
+fn pass(n: int) {
+    let jobs = new_channel<*Job>(8);
+    let done = new_channel<*Done>(n + 1);
+    let crew = new_vec<*Thread<(u8, u32)>>();
+    for w in 0..WORKERS { crew.push(spawn_with(worker, new Seat { jobs: jobs.clone(), done: done.clone(), id: w as u8 })); }
+    for i in 0..n {
+        jobs.send(new Job { id: i, tile: tile(i), filter: build(i) });
+        made += 1;
+    }
+    jobs.close();
+    let sum: u32 = 0; let ids: u32 = 0;
+    for w in 0..WORKERS {
+        let (id, c) = crew.pop().join();
+        ids += id as u32;
+        sum += c;
+    }
+    let sinks = new_vec<Sink>();
+    sinks.push(new Hash { sum: 0, seen: new_map<int, Tile>() });
+    sinks.push(new Picky { bad: new_vec<str>(), max: 20000, good: 0 });
+    let (errors, cost) = collect(done, sinks, n);
+    println(n, sum, ids, errors, cost);
+    while sinks.len > 0 {
+        let s = sinks.pop();
+        history.push(s.finish());
+    }
+}
+fn scale(k: i32, i: int) -> (i32, i64) {
+    return ((i as i32) * k, build(i).run(tile(i)).x as i64);
+}
+fn main() {
+    pass(0);
+    pass(37);
+    pass(250);
+    for h in history { println(h); }
+    println(made, table.len, table["n40"], total([tile(1), tile(2)]), total([new Name { text: "xy" }, new Name { text: "z" }]));
+    let far: i64 = 0; let near: i64 = 0;
+    for (a, b) in parallel_map(100, 3, scale) { near += a as i64; far += b; }
+    println(near, far);
+    arena {
+        let f = build(9);
+        println(f.run(tile(9)), f.cost());
+    }
+}
