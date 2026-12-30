@@ -47,6 +47,8 @@ fn main() {
 }
 ```
 
+**`panic(message)`** ends the program with its file and line, and no value is needed after it. `Option` and `Result` have `unwrap()` and `expect(message)`, which name the line of the call and the error. A function of your own with the name `panic` keeps working. [Guide](GUIDE.md#built-in-functions)
+
 **Threads**: `std/thread` has threads, mutexes, atomic numbers, channels and parallel loops. The compiler rejects data races between QED threads (`E0420`, `E0421`, `E0422`). [Guide](GUIDE.md#threads)
 
 ```qed
