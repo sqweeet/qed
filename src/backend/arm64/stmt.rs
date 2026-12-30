@@ -602,10 +602,10 @@ impl Codegen {
             } => {
                 let ok_lbl = self.next_label("assert_ok");
                 self.emit_branch_if_true(cond, &ok_lbl, slot_types);
-                self.emit_print_cstr_literal(&format!(
-                    "ASSERTION FAILED ({}): {}\n",
-                    location, message
-                ));
+                // `panic` has printed its message already.
+                if !location.is_empty() {
+                    self.emit_print_cstr_literal(&format!("ASSERTION FAILED ({location}): {message}\n"));
+                }
                 self.ins("mov x0, #1");
                 self.ins("bl _exit");
                 self.line(&format!("{}:", ok_lbl));

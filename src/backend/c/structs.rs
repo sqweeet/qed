@@ -38,7 +38,7 @@ impl CGen<'_> {
         let name = format!("cs{}", self.c_structs.names.len());
         writeln!(
             self.c_structs.text,
-            "typedef struct {{{fields} }} {name};\n_Static_assert(sizeof({name}) == {}{}, \"C layout\");",
+            "typedef struct QANY {{{fields} }} {name};\n_Static_assert(sizeof({name}) == {}{}, \"C layout\");",
             layout.size_bytes,
             checks.replace("CS", &name),
         ).unwrap();

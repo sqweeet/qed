@@ -48,6 +48,9 @@ impl FnChecker<'_> {
 
     /// The end of a branch: `slot = value`.
     pub(super) fn check_yield(&mut self, value: &Expr, span: Span) -> Result<TStmt, CompileError> {
+        if let Some(stop) = self.check_panic(value)? {
+            return Ok(stop);
+        }
         let target = self.targets.last().expect("a value ends inside of its `if` or `match`");
         let (slot, depth) = (target.slot, target.depth);
         let known = target.ty.is_some();
@@ -241,6 +244,8 @@ fn fills(stmt: &TStmt, slot: usize) -> bool {
         TStmt::Return { .. } | TStmt::Break | TStmt::Continue => true,
         TStmt::Block(stmts) | TStmt::Arena { body: stmts, .. } => body(stmts),
         TStmt::If { then_body, else_body, .. } => body(then_body) && else_body.as_deref().is_some_and(body),
+        // The end of a `panic`.
+        TStmt::While { cond, body, .. } => body.is_empty() && matches!(cond.kind, TExprKind::BoolLit(true)),
         _ => false,
     }
 }

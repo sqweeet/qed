@@ -176,7 +176,7 @@ const DAYS = ["mon", "tue"];     // str[]
 const GRID = [[1, 2], [3]];      // int[][]
 ```
 
-A constant array is part of the program file: using it allocates nothing, `PRIMES.len` is known to the prover, and `PRIMES[7]` is a compile error. Its elements are numbers, `bool`, strings, enums without payload, or such arrays. Nobody can change, free or own it (`E0320`), also not through a function that writes to its parameter. `PRIMES[..]` makes a copy that you own. Constants may use each other in any order.
+A constant array is part of the program file: using it allocates nothing, `PRIMES.len` is known to the prover, and `PRIMES[7]` is a compile error. Its elements are numbers, `bool`, strings, enums without payload, or such arrays. Nobody can change, free or own it (`E0320`), also not through a function that writes to its parameter or a closure that captured it. C code that gets such an array must not write to it. `PRIMES[..]` makes a copy that you own. An array literal that a call only reads costs as little: `["in", "like"].contains(word)` allocates nothing. Constants may use each other in any order.
 
 `let` outside of a function declares a variable of the module:
 
@@ -439,6 +439,7 @@ Valid signatures for the entry module's `main`:
 
 - `print(a, b, ...)` / `println(a, b, ...)` — prints any number of values (space-separated; `println` appends `\n`). Every value can be printed, see [Printing values](#printing-values). All arguments are evaluated first, then the text goes to C `stdout` in one write, so it keeps its order with C `printf`.
 - `eprint(a, b, ...)` / `eprintln(a, b, ...)` — the same for standard error. A function of your own with one of these names takes precedence.
+- `panic("message");` — prints `PANIC (file:line): message` to standard error, writes out everything printed so far and ends the program with code 1, from any thread. Nothing after it runs, also no `defer`, so no value is needed there: a function may end with it, and so may a branch of `if` or `match` that gives a value, and `let ... else`. Takes one `str`; use `f"..."` for other values. The prover treats the code after it as unreachable, so `if i >= xs.len { panic("index"); }` proves the bound for the rest. Anything of your own with this name takes precedence.
 - `assert(cond, "message");` — aborts with an error message if `cond` is false (used in runtime checks and `test` blocks).
 - `prove(cond);` / `prove(cond, "message");` — compile-time formal proof obligation.
 - `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free.
@@ -497,6 +498,8 @@ impl HttpCode {
 }
 
 let name = find_name(id).unwrap_or("nobody"); // Option and Result
+let port = parse_port(text).unwrap();         // or ends the program: PANIC (main.qed:9): unwrap of Err(Empty)
+let user = find_user(id).expect("no user");   // the same with your own message
 ```
 
 An enum with memory inside (`str`, slices, pointers) is stored in an `own` field. This is how trees are written; deep ones are freed without a stack overflow, also when the way back to a node leads through other types:
@@ -701,9 +704,11 @@ struct Holder {
   ```
 - **A `ptr` that comes from C code is a handle.** The compiler does not know what it points to and does not check its lifetime. A `ptr` cast from a QED value is followed like that value.
 - **Strings are copied when an owner needs one:** a literal or a borrowed string stored in an `own str` field, an `own` parameter, an enum payload or an element of `str[]` becomes a new owned string, so a literal is never passed to `free`. Use `move` to hand over a string without the copy. Slices and `*T` are never copied silently: storing a borrowed one where ownership is needed is `E0406`.
-- **`str[]` owns its strings and `T[][]` its rows.** Storing a new element frees the old one. A row is never copied behind your back: `rows[0] = r;` moves `r`, `rows[0] = r[..];` stores a copy, and `move rows[0]` takes the row out and leaves an empty one there. To swap two rows write `let t = move g[0]; g[0] = move g[1]; g[1] = t;`. Other slices of pointers (`make *T[n]`, `[a, b]`) only refer to their elements.
+- **`str[]` owns its strings and `T[][]` its rows.** Storing a new element frees the old one. A row is never copied behind your back: `rows[0] = r;` moves `r`, `rows[0] = r[..];` stores a copy, and `move rows[0]` takes the row out and leaves an empty one there. To swap two rows write `let t = move g[0]; g[0] = move g[1]; g[1] = t;`. Other slices of pointers (`make *T[n]`, `[a, b]`) only refer to their elements, also in an `own` field: objects made right there, as in `Bag { items: [new Item { ... }] }`, are never freed. Use `Vec<*Item>`, which owns them, or `Item[]`.
 - **A slice owns the enums in it** if a payload has memory of its own: a string, a slice, a struct with owning fields, or such an enum again. So `Option<str>[]` and `Result<Row, str>[]` free their payloads, a new element frees the old one, and `move items[0]` leaves the empty variant there. An enum whose payloads hold nothing but strings is copied where a string would be: `items[1] = items[0];`. Any other borrowed enum needs `items[1] = items[0].clone();`, else it is `E0406`. If the only memory behind an enum are plain pointers (`Option<*Node>[]`), the slice just refers to them, as a slice of pointers does. A slice of an interface always owns its objects.
 - **Values stored in plain fields are not freed.** A plain `*T` or `str` field that receives a new object or a built string keeps it until the program ends. This includes a struct that a function builds from its own strings and returns: `fn label(k: int) -> Tag { return Tag { text: f"{k}" }; }` loses the text when `text` is a plain field, and frees it when it is `own text: str`. Mark the field `own`, or keep the owner somewhere else.
+- **`own` needs something to own.** `own v: T` in a generic struct may turn out to be a plain struct or a `ptr`. Then the field borrows like a plain one, and reading it after the owner is gone is `E0406`. `move b.v` takes the value and empties the field in either case.
+- **Taking a part and putting it back** (`let j = move db.journal; ...; db.journal = j;`) keeps the borrows between the parts of `db` if the function gets `db` itself. In a function that gets an outer object and writes `s.db.journal`, the compiler has to assume that another `Db` got the part, and a later read may be `E0406`. Pass `s.db` instead.
 
 ### Structs That Own Memory, Stored by Value
 
@@ -785,7 +790,9 @@ There is one case the compiler does not check. If you take single nodes out of a
 - `new_vec<T>()` establishes `len == 0`; `get`/`set` require `0 <= idx < self.len`; `pop` requires `self.len > 0`.
 - The fields of `Vec`, `Map`, `Set` and `StrBuf` can be read everywhere (`v.len`, `v.data` for a C call), but only the standard library writes, moves or frees them or builds these structs from a literal (`E0313`), since every index check relies on them. One exception: `v.len = n` shortens a `Vec` or the text of a `StrBuf`. It requires `0 <= n && n <= v.len`, proven or checked like every `requires`. If the elements own memory (`Vec<str>`, `Vec<*Node>`), use `truncate(n)`, `clear()` or `pop()`. Structs of your own are not affected.
 - Verified effect summaries make `push` prove `len == old_len+1`, `pop` prove `len == old_len-1`, `clear` prove `len == 0`, and `set`/`get` preserve `len` across aliases (facts are invalidated by unknown calls, loop exits, and conflicting joins).
-- `get` borrows an element (mutating/clearing/moving the container while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, and `clear`/drop destroy exactly the live `0..len` range. `own data: *T` by itself only frees the backing buffer; growth moves elements without freeing them.
+- `get` borrows an element (mutating/clearing/moving the container while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, and `clear`/drop destroy exactly the live `0..len` range. The `own data: *T` of a container only frees the backing buffer, the container frees the elements (for a field that holds one object, see the next point); growth moves elements without freeing them.
+- A field `own a: *A` of your own generic struct holds one object, which is freed with everything it owns. It is an array instead if your program works with arrays of that type: it calls `new T[n]` for it, uses `p[i]` on a `*T`, or casts to `*T`. This matters only for structs that own memory. The elements of an array are up to the container: free them in a method, for example by giving each one to a function with an `own` parameter. The answer holds for all such fields with the same `T`, so in a program with arrays of `World` a `Pair<World>` does not free what its `World` owns. A container with an array also needs its own `fn clone(self)` (`E0317`).
+- `p[i]` on a pointer to one object is a borrow of that object. Only an element of an array can be given away with it (`E0406`).
 
 ### Static Memory Safety Errors
 
@@ -821,6 +828,8 @@ arena scratch {
     total = tmp.len + msg.len;
 } // entire arena freed in bulk here (zeroed first under --safe)
 ```
+
+**Known limit.** An array of an `arena` does not free heap values that a nested block puts into it: after `let v = [row(1)]; for i in 0..n { v[0] = row(i); }` inside an `arena`, with a function `row` that builds a struct, a slice or an enum with memory of its own, those values stay allocated until the program ends. Nothing dangles, and strings are not affected. Build such arrays outside the `arena`, or use a `Vec`.
 
 ---
 
@@ -1037,8 +1046,8 @@ fn ascending(a: ptr, b: ptr) -> int {
 | Module | Exact Signatures & Constants |
 | :--- | :--- |
 | **`std/math`** | Constants `PI`, `TAU`, `E`, `SQRT2`, `MAX_INT`, `MIN_INT`, `MAX_FLOAT`. From libm: `sqrt`, `cbrt`, `hypot(x, y)`, `pow(x, y)`, `exp`, `exp2`, `expm1`, `log`, `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `fabs`, `floor`, `ceil`, `trunc`, `round`, `fmod(x, y)`, `copysign(x, sign)`. Floats: `min_f`, `max_f`, `clamp_f(x, lo, hi)`, `sign_f`, `lerp(a, b, t)`, `is_nan`, `is_inf`, `is_finite`, `radians`, `degrees`. Integers: `abs_i`, `min_i`, `max_i`, `clamp_i(x, lo, hi)`, `sign_i`, `floor_div(a, b)` and `floor_mod(a, b)` *(round down, `b > 0`)*, `sqrt_i(n)`, `gcd(a, b)`, `lcm(a, b)`, `pow_i(base, exponent)`. `lcm` and `pow_i` stop the program on overflow. |
-| **`std/option`** | `enum Option<T> { None, Some(T) }` with `is_some()`, `is_none()`, `get_or(fallback)` *(reads the payload)* and `unwrap_or(own fallback)` *(gives it away)* |
-| **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` with `is_ok()`, `is_err()`, `get_or(fallback)` and `unwrap_or(own fallback)` |
+| **`std/option`** | `enum Option<T> { None, Some(T) }` with `is_some()`, `is_none()`, `get_or(fallback)` *(reads the payload)*, `unwrap_or(own fallback)` *(gives it away)*, and `unwrap()` / `expect(message)`, which give it away and [panic](#built-in-functions) for `None` |
+| **`std/result`** | `enum Result<T, E> { Ok(T), Err(E) }` with `is_ok()`, `is_err()`, `get_or(fallback)`, `unwrap_or(own fallback)`, and `unwrap()` / `expect(message)`, which panic with the text of the error; also for `Result<void, E>` |
 | **`std/bytes`** | [Binary data](#binary-data) on `u8[]` with `from_str`, `to_str`, `from_hex`, `to_hex`, `slice`, `concat`, `equals`, `read_file` and `write_file`. |
 | **`std/map`** | [Hash maps](#hash-maps) `Map<K, V>` in insertion order: `new_map<K, V>()`, `map_with_capacity<K, V>(n)`, `insert`, `get`, `get_or`, `at`, `contains`, `remove`, `take`, `remove_at`, `find`, `entry`, `first`, `next`, `key_at`, `value_at`, `set_at`, `len`, `is_empty`, `clear`, and `add<K>`, `keys<K, V>`, `values<K, V>`. |
 | **`std/set`** | `Set<T>` in insertion order, backed by `Map<T, bool>`: `new_set<T>()`, `set_with_capacity<T>(n)`, `insert(own k) -> bool`, `contains(k)`, `remove(k) -> bool`, `len`, `is_empty()`, `clear()`, `first()`, `next(i)`, `item_at(i)`, `remove_at(i)` *(borrowed)*, `items<T>(s) -> *Vec<T>` *(copies)*. |
