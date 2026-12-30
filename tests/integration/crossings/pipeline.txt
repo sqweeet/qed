@@ -1,0 +1,12 @@
+0 0 6 0 0
+37 37 6 0 96
+250 250 6 65 650
+good 0 bad 0
+hash 0 of 0
+good 37 bad 0
+hash 6512696 of 37
+good 185 bad 65
+hash 104952960 of 250
+287 90 12440 957 3
+14850 1453450
+Tile { x: 2899, y: -2, color: Pixel { r: 9, g: 3, b: 250, a: 255 }, depth: 9.25 } 6

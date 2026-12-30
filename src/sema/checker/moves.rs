@@ -22,7 +22,10 @@ impl FnChecker<'_> {
             }
             // `own v: T` is a plain number if `T` is.
             TExprKind::FieldLoad { base, offset, .. } => {
-                self.is_owned_field(&base.ty, *offset) && !place.ty.is_numeric() && place.ty != Type::Bool
+                self.is_owned_field(&base.ty, *offset)
+                    && !place.ty.is_numeric()
+                    && place.ty != Type::Bool
+                    && !self.has_no_empty_value(&place.ty)
             }
             TExprKind::IndexLoad { base, .. } => base.ty.owned_elements(self.struct_layouts).is_some(),
             _ => false,
@@ -41,6 +44,13 @@ impl FnChecker<'_> {
         Err(self
             .err("E0321", inner.span, "'move' takes a local variable, an owned field, or an element of a slice like 'str[]' or 'T[][]'")
             .with_hint(self.how_to_take(inner, &place)))
+    }
+
+    /// A move leaves zero, which is not a variant of `enum Level { Low = 1 }`.
+    fn has_no_empty_value(&self, ty: &Type) -> bool {
+        let Type::Enum(key, _) = ty else { return false };
+        !self.struct_layouts.contains_key(key)
+            && self.find_enum_def_by_key(key).is_some_and(|def| def.variants.iter().all(|(_, value)| *value != 0))
     }
 
     fn how_to_take(&self, inner: &Expr, value: &TExpr) -> &'static str {
