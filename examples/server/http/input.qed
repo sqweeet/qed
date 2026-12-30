@@ -1,0 +1,218 @@
+// Reads requests from a connection. Bytes after a request stay in the buffer
+// for the next one, because a client may send several at once.
+
+import std.tcp { Conn, NetError };
+import std.math { min_i, max_i };
+import std.str { ParseError };
+import "request.qed" { Request, parse_head, same_name, lists, BAD };
+
+struct Limits {
+    head_bytes: int;     // request line and headers together
+    body_bytes: int;
+    head_ms: int;        // from the first byte to the end of the headers
+    body_ms: int;
+    write_ms: int;
+    idle_ms: int;        // between two requests
+}
+
+fn usual_limits() -> Limits {
+    return Limits { head_bytes: 16384, body_bytes: 1048576, head_ms: 5000, body_ms: 15000, write_ms: 15000, idle_ms: 30000 };
+}
+
+enum Trouble {
+    Gone,          // the client left, there is nobody to answer
+    Refuse(int),   // answer with this status and close
+}
+
+struct Input {
+    own conn: *Conn;
+    buf: u8[];
+    start: int;    // buf[start..end] was received and not used yet
+    end: int;
+}
+
+fn new_input(own conn: *Conn, limits: Limits) -> *Input {
+    return new Input { conn: conn, buf: make u8[limits.head_bytes], start: 0, end: 0 };
+}
+
+impl Input {
+    fn has_more(self) -> bool {
+        return self.end > self.start;
+    }
+
+    // Receives more bytes behind the ones that are there.
+    fn fill(self) -> Result<void, Trouble> {
+        if self.end == self.buf.len {
+            for i in self.start..self.end { self.buf[i - self.start] = self.buf[i]; }
+            self.end -= self.start;
+            self.start = 0;
+        }
+        return match self.conn.read_at(self.buf, self.end) {
+            Ok(n) => {
+                self.end += n;
+                if n == 0 { Err(Trouble.Gone) } else { Ok }
+            }
+            Err(e) => if e == NetError.Timeout { Err(Trouble.Refuse(408)) } else { Err(Trouble.Gone) },
+        };
+    }
+
+    fn next_byte(self) -> Result<u8, Trouble> {
+        if !self.has_more() { self.fill()?; }
+        let b = self.buf[self.start];
+        self.start += 1;
+        return Ok(b);
+    }
+
+    // Waits for the next request and reads its head.
+    fn read_head(self, limits: Limits) -> Result<*Request, Trouble> {
+        self.conn.set_deadline(limits.head_ms);
+        // Some clients send an empty line after the body of a request.
+        while self.next_is('\r')? {
+            self.start += 1;
+            if self.next_byte()? != '\n' { return Err(Trouble.Refuse(BAD)); }
+        }
+        let seen = 0;
+        loop {
+            let found = self.empty_line(seen);
+            if found >= 0 {
+                let head = parse_head(self.buf, self.start, found + 2);
+                self.start = found + 4;
+                return match move head { Ok(r) => Ok(r), Err(status) => Err(Trouble.Refuse(status)) };
+            }
+            seen = max_i(0, self.end - self.start - 3);
+            if self.end - self.start == self.buf.len { return Err(Trouble.Refuse(431)); }
+            self.fill()?;
+        }
+        return Err(Trouble.Gone);
+    }
+
+    fn next_is(self, b: u8) -> Result<bool, Trouble> {
+        if !self.has_more() { self.fill()?; }
+        return Ok(self.buf[self.start] == b);
+    }
+
+    // The position of "\r\n\r\n", where the first `seen` bytes have none.
+    fn empty_line(self, seen: int) -> int {
+        let b = self.buf;
+        for i in self.start + seen..self.end - 3 {
+            if b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n' { return i; }
+        }
+        return -1;
+    }
+
+    // Reads the body that the headers announce into the request.
+    fn read_body(self, r: *Request, limits: Limits) -> Result<void, Trouble> {
+        let size = body_size(r)?;
+        if size == 0 { return Ok; }
+        if size > limits.body_bytes { return Err(Trouble.Refuse(413)); }
+        self.conn.set_deadline(limits.body_ms);
+        if r.has_header("Expect") {
+            if !same_name(r.header("Expect"), "100-continue") { return Err(Trouble.Refuse(417)); }
+            if !self.has_more() {
+                if let Err(e) = self.conn.write("HTTP/1.1 100 Continue\r\n\r\n") { return Err(Trouble.Gone); }
+            }
+        }
+        if size == CHUNKED {
+            r.body = self.read_chunks(limits.body_bytes)?;
+            return Ok;
+        }
+        let body = make u8[size];
+        let have = min_i(size, self.end - self.start);
+        for i in 0..have { body[i] = self.buf[self.start + i]; }
+        self.start += have;
+        while have < size {
+            match self.conn.read_at(body, have) {
+                Ok(0) => return Err(Trouble.Gone),
+                Ok(n) => { have += n; }
+                Err(e) => return if e == NetError.Timeout { Err(Trouble.Refuse(408)) } else { Err(Trouble.Gone) },
+            }
+        }
+        r.body = body;
+        return Ok;
+    }
+
+    fn read_chunks(self, limit: int) -> Result<u8[], Trouble> {
+        let out: *Vec<u8> = new_vec();
+        loop {
+            let size = self.chunk_size()?;
+            if size > limit - out.len { return Err(Trouble.Refuse(413)); }
+            if size == 0 { break; }
+            for i in 0..size { out.push(self.next_byte()?); }
+            self.line_break()?;
+        }
+        // Headers may follow the last chunk. Nobody here needs them.
+        let room = 4096;
+        loop {
+            let length = 0;
+            loop {
+                let b = self.next_byte()?;
+                if b == '\r' { break; }
+                if b == '\n' { return Err(Trouble.Refuse(BAD)); }
+                length += 1;
+                room -= 1;
+                if room <= 0 { return Err(Trouble.Refuse(431)); }
+            }
+            if self.next_byte()? != '\n' { return Err(Trouble.Refuse(BAD)); }
+            if length == 0 { return Ok(out[..]); }
+        }
+        return Err(Trouble.Gone);
+    }
+
+    // `1a3;name=value` and the line break.
+    fn chunk_size(self) -> Result<int, Trouble> {
+        let size = 0;
+        let digits = 0;
+        let in_digits = true;
+        for i in 0..256 {
+            let b = self.next_byte()?;
+            if b == '\r' {
+                if digits == 0 || self.next_byte()? != '\n' { break; }
+                return Ok(size);
+            }
+            if b == ';' { in_digits = false; }
+            if b == '\n' { break; }
+            if !in_digits { continue; }
+            let digit = hex_digit(b);
+            if digit < 0 || digits == 8 { break; }
+            size = size * 16 + digit;
+            digits += 1;
+        }
+        return Err(Trouble.Refuse(BAD));
+    }
+
+    fn line_break(self) -> Result<void, Trouble> {
+        if self.next_byte()? != '\r' || self.next_byte()? != '\n' { return Err(Trouble.Refuse(BAD)); }
+        return Ok;
+    }
+}
+
+const CHUNKED: int = -1;
+
+fn hex_digit(b: u8) -> int {
+    if b >= '0' && b <= '9' { return (b - '0') as int; }
+    if b >= 'a' && b <= 'f' { return (b - 'a') as int + 10; }
+    if b >= 'A' && b <= 'F' { return (b - 'A') as int + 10; }
+    return -1;
+}
+
+// The number of bytes, or CHUNKED. Two answers in one request are an attack.
+fn body_size(r: *Request) -> Result<int, Trouble> {
+    let lengths = 0;
+    let codings = 0;
+    for f in r.fields {
+        if same_name(f.name, "Content-Length") { lengths += 1; }
+        if same_name(f.name, "Transfer-Encoding") { codings += 1; }
+    }
+    if codings > 0 {
+        if lengths > 0 || codings > 1 || r.minor == 0 { return Err(Trouble.Refuse(BAD)); }
+        if !same_name(r.header("Transfer-Encoding"), "chunked") { return Err(Trouble.Refuse(501)); }
+        return Ok(CHUNKED);
+    }
+    if lengths == 0 { return Ok(0); }
+    let given = r.header("Content-Length");
+    if lengths > 1 || !given.bytes().all(fn(b: u8) -> bool => b >= '0' && b <= '9') { return Err(Trouble.Refuse(BAD)); }
+    return match given.parse_int() {
+        Ok(n) => Ok(n),
+        Err(e) => if e == ParseError.Overflow { Err(Trouble.Refuse(413)) } else { Err(Trouble.Refuse(BAD)) },
+    };
+}

@@ -1,4 +1,4 @@
-//! The large programs in `examples/`: chess, gzip, raytracer and rill. Every backend
+//! The large programs in `examples/`: chess, gzip, raytracer, rill and server. Every backend
 //! has to print the same bytes, and their own `test` blocks have to pass.
 use super::*;
 use std::process::Output;
@@ -38,6 +38,7 @@ fn project_unit_tests() {
     unit_tests("examples/raytracer/png.qed", false, 10);
     unit_tests("examples/raytracer/render.qed", false, 6);
     unit_tests("examples/rill/main.qed", false, 12);
+    unit_tests("examples/server/main.qed", false, 3);
 }
 
 /// The parts that are proven completely.
@@ -144,6 +145,83 @@ fn rill_runs_the_same_everywhere() {
         for (terms, code) in [(400, 0), (100_000, 1)] {
             fs::write(&long, format!("let a = 1; println({});", vec!["a"; terms].join(" + "))).unwrap();
             assert_eq!(run(&bin, &[long.to_str().unwrap()]).status.code(), Some(code), "{mode} {terms}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `examples/server` answers clients at the same time, refuses what is
+/// malformed and finishes when it is asked to stop.
+#[test]
+fn server_answers_the_same_everywhere() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+
+    fn talk(port: &str, request: &str) -> String {
+        let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut out = Vec::new();
+        let _ = stream.read_to_end(&mut out);
+        text(&out)
+    }
+    let ask = |port: &str, line: &str, more: &str| talk(port, &format!("{line} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n{more}\r\n"));
+    let json = |body: &str| format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+
+    let dir = temp_test_dir("server");
+    for (mode, bin) in build(&dir, "server") {
+        let mut server = Command::new(&bin).args(["--port", "0", "--workers", "4", "--quiet"])
+            .stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();
+        let first = lines.next().unwrap().unwrap();
+        let port = first.rsplit(':').next().unwrap();
+
+        let made = ask(port, "POST /api/notes", &json(r#"{"title":"first \"one\""}"#));
+        assert!(made.starts_with("HTTP/1.1 201 Created\n") && made.contains("\nLocation: /api/notes/1\n"), "{mode}: {made}");
+        assert!(made.ends_with("\n\n{\"id\":1,\"title\":\"first \\\"one\\\"\",\"done\":false}"), "{mode}: {made}");
+        assert!(ask(port, "PATCH /api/notes/1", &json(r#"{"done":true}"#)).ends_with("\"done\":true}"), "{mode}");
+        assert!(ask(port, "DELETE /api/notes/1", "").starts_with("HTTP/1.1 204 "), "{mode}");
+        for (line, more, status) in [
+            ("GET /api/notes/1", "", 404), ("PUT /api/notes", "", 405), ("GET /../main.qed", "", 404), ("GET /%2e%2e/main.qed", "", 404),
+            ("POST /api/notes", "Content-Type: application/json\r\nContent-Length: 1\r\n\r\n{", 400), ("GET /", "Host: other\r\n", 400),
+            ("POST /api/notes", "Content-Length: 1\r\nTransfer-Encoding: chunked\r\n", 400), ("POST /", "Content-Length: 9999999\r\n", 413),
+            ("GET /hello/J%C3%BCrgen", "", 200), ("GET /style.css", "", 200),
+        ] {
+            let reply = ask(port, line, more);
+            assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{mode} {line}: {reply}");
+        }
+
+        // Several requests at once on one connection, one with a body in chunks.
+        let several = talk(port, "GET /health HTTP/1.1\r\nHost: x\r\n\r\nPOST /api/notes HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+            Transfer-Encoding: chunked\r\n\r\n5\r\n{\"tit\r\n8\r\nle\":\"b\"}\r\n0\r\n\r\nGET /api/notes HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        assert_eq!(several.matches("HTTP/1.1 20").count(), 3, "{mode}: {several}");
+        assert!(several.ends_with("[{\"id\":2,\"title\":\"b\",\"done\":false}]"), "{mode}: {several}");
+
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| for _ in 0..10 { assert!(ask(port, "POST /api/notes", &json(r#"{"title":"x"}"#)).contains(" 201 "), "{mode}"); });
+            }
+        });
+        let list = ask(port, "GET /api/notes?after=2&limit=1000", "");
+        assert_eq!(list.matches("\"title\":\"x\"").count(), 80, "{mode}: {list}");
+
+        if cfg!(unix) {
+            // A request that has begun is still answered.
+            let mut late = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+            late.write_all(b"POST /api/notes HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n").unwrap();
+            let mut reply = [0; 25];
+            late.read_exact(&mut reply).unwrap();
+            assert!(run(Path::new("kill"), &["-TERM", &server.id().to_string()]).status.success());
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            late.write_all(b"{\"title\":\"z\"}").unwrap();
+            let mut rest = String::new();
+            late.read_to_string(&mut rest).unwrap();
+            assert!(rest.starts_with("HTTP/1.1 201 ") && rest.contains("Connection: close"), "{mode}: {rest}");
+            assert!(lines.next().unwrap().unwrap().starts_with("stopped after "), "{mode}");
+            assert_eq!(server.wait().unwrap().code(), Some(0), "{mode}");
+        } else {
+            server.kill().unwrap();
+            let _ = server.wait();
         }
     }
     let _ = fs::remove_dir_all(&dir);

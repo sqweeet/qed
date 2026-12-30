@@ -1,0 +1,95 @@
+// A response and its text on the wire.
+
+import std.json;
+import "request.qed" { Field };
+
+struct Response {
+    status: int;
+    own fields: *Vec<Field>;
+    body: u8[];
+}
+
+fn respond(status: int, kind: str, own body: u8[]) -> *Response {
+    let r = new Response { status: status, fields: new_vec(), body: body };
+    if kind != "" { r.set("Content-Type", kind); }
+    return r;
+}
+
+fn plain(status: int, text: str) -> *Response {
+    return respond(status, "text/plain; charset=utf-8", text.bytes());
+}
+
+fn json_reply(status: int, w: *json.Writer) -> *Response {
+    return respond(status, "application/json", w.to_str().bytes());
+}
+
+// `{"error": "..."}`
+fn failure(status: int, why: str) -> *Response {
+    let w = json.new_writer();
+    w.begin_object();
+    w.key("error");
+    w.text(why);
+    w.end_object();
+    return json_reply(status, w);
+}
+
+fn empty(status: int) -> *Response {
+    return respond(status, "", make u8[0]);
+}
+
+impl Response {
+    // A line break in a value would start another header, so it is dropped.
+    fn set(self, name: str, value: str) {
+        let safe = value.replace("\r", "").replace("\n", " ");
+        self.fields.push(Field { name: name, value: safe });
+    }
+
+    // The bytes to send. `date` is a header value, see date.qed.
+    fn encode(self, out: *StrBuf, date: str, minor: int, keep: bool, without_body: bool) {
+        out.append("HTTP/1.1 ");
+        out.append_int(self.status);
+        out.append(" ");
+        out.append(reason(self.status));
+        out.append("\r\nDate: ");
+        out.append(date);
+        out.append("\r\n");
+        for i in 0..self.fields.len {
+            out.append(self.fields[i].name);
+            out.append(": ");
+            out.append(self.fields[i].value);
+            out.append("\r\n");
+        }
+        if self.status != 204 && self.status != 304 {
+            out.append("Content-Length: ");
+            out.append_int(self.body.len);
+            out.append("\r\n");
+        }
+        if !keep { out.append("Connection: close\r\n"); }
+        if keep && minor == 0 { out.append("Connection: keep-alive\r\n"); }
+        out.append("\r\n");
+        if !without_body { out.append_bytes(self.body); }
+    }
+}
+
+fn reason(status: int) -> str {
+    return match status {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
+        417 => "Expectation Failed",
+        422 => "Unprocessable Content",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        503 => "Service Unavailable",
+        505 => "HTTP Version Not Supported",
+        _ => "Unknown",
+    };
+}
