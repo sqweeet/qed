@@ -5356,6 +5356,8 @@ mod enum_rows;
 mod show;
 #[path = "integration/ranges.rs"]
 mod ranges;
+#[path = "integration/closures.rs"]
+mod closures;
 #[path = "integration/function_values.rs"]
 mod function_values;
 #[path = "integration/type_calls.rs"]

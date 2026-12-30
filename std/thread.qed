@@ -86,9 +86,14 @@ struct Thread<R> {
     release: fn(ptr) -> void;
 }
 
-// Runs `entry(arg)` in a new thread. `join` waits for it and returns the
+// Runs `job()` in a new thread: `spawn(move fn() -> int { return n * n; })`. `join` waits for it and returns the
 // result. Without a join the thread goes on by itself until the program ends.
-fn spawn<A, R>(entry: fn(A) -> R, own arg: A) -> *Thread<R> {
+fn spawn<R>(own job: closure() -> R) -> *Thread<R> {
+    return spawn_with<closure() -> R, R>(fn(job: closure() -> R) -> R { return job(); }, job);
+}
+
+// Runs `entry(arg)` in a new thread.
+fn spawn_with<A, R>(entry: fn(A) -> R, own arg: A) -> *Thread<R> {
     let core = c_thread();
     let handle = new Thread<R> { core: core, release: fn(raw: ptr) { release_thread<R>(raw); } };
     let job = make *Job<A, R>[1];
@@ -151,7 +156,15 @@ struct Task {
 }
 
 // Like `spawn` for a function without a result.
-fn start<A>(entry: fn(A) -> void, own arg: A) -> *Task {
+fn start(own job: closure() -> void) -> *Task {
+    return start_with<closure() -> void>(call_task, job);
+}
+
+fn call_task(job: closure() -> void) {
+    job();
+}
+
+fn start_with<A>(entry: fn(A) -> void, own arg: A) -> *Task {
     let core = c_thread();
     let handle = new Task { core: core, release: release_task };
     let job = make *TaskJob<A>[1];
@@ -383,18 +396,18 @@ impl<T> Channel<T> {
 // `shared` leads to a borrowed value of type S.
 struct Loop<S> {
     shared: ptr;
-    body: fn(S, int) -> void;
+    body: closure(S, int) -> void;
 }
 
 struct Mapping<S, R> {
     shared: ptr;
-    body: fn(S, int) -> R;
+    body: closure(S, int) -> R;
     out: *R;
 }
 
 // Calls `body(shared, i)` for every i from 0 to `count` on all processors and
 // waits for the end. `body` may read `shared`, but not change it.
-fn parallel_for<S>(count: int, shared: S, body: fn(S, int) -> void) {
+fn parallel_for<S>(count: int, shared: S, body: closure(S, int) -> void) {
     // As a `ptr`, only the cell itself is freed.
     let hold = new S[1] as ptr;
     (hold as *S)[0] = lent<S>(shared);
@@ -416,7 +429,7 @@ fn run_loop<S>(run: ptr) {
 }
 
 // The results of `body(shared, i)` for every i from 0 to `count`, in order.
-fn parallel_map<S, R>(count: int, shared: S, body: fn(S, int) -> R) -> *Vec<R> {
+fn parallel_map<S, R>(count: int, shared: S, body: closure(S, int) -> R) -> *Vec<R> {
     let room = 1;
     if count > room {
         room = count;

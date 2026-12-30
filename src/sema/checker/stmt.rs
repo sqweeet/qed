@@ -201,6 +201,9 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> Result<TStmt, CompileError> {
         let mut init_expr;
+        if matches!(init.kind, ExprKind::Function { .. }) {
+            self.naming = Some(name.to_string());
+        }
         let var_ty = match ty {
             Some(raw_ty) => {
                 let expected = resolve_type(
@@ -252,6 +255,7 @@ impl<'a> FnChecker<'a> {
         };
         self.ensure_by_value(&var_ty, span)?;
         let slot = self.declare_var(name, var_ty, span)?;
+        self.note_closure(slot, init);
         Ok(TStmt::StoreLocal {
             slot,
             value: init_expr,
