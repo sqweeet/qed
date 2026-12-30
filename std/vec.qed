@@ -263,6 +263,17 @@ impl<T> Vec<T> {
         }
     }
 
+    // `v.len = len` in a program is this call: a longer list would reach
+    // beyond the buffer.
+    fn shorten(self, len: int)
+        requires 0 <= len && len <= self.len
+    {
+        for i in len..self.len {
+            release_elem<T>(self.data[i]);
+        }
+        self.len = len;
+    }
+
     fn clear(self) {
         for i in 0..self.len {
             release_elem<T>(self.data[i]);
