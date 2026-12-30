@@ -210,6 +210,7 @@ fn main() {
 - `b[f()] += 5` and `a[f()].x += 5` called `f` twice.
 - Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
+- `--safe`: two threads that used the same string literal for the first time at once could read garbage.
 - Type inference now finds the same enum type that the program writes out.
 - Function values work in shared libraries and in `test` blocks.
 

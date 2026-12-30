@@ -162,6 +162,33 @@ fn main() {
 "#, "332833500 20 0\n1-19\n4950 100\n6\n9\n12\n1\n1\n");
 }
 
+/// `--safe` decrypts a literal in place at its first use. The end of the text
+/// is the last part, so a thread that does not wait reads garbage there.
+#[test]
+fn threads_share_the_first_use_of_a_literal() {
+    let source = r#"
+import std.thread { spawn_with, new_atomic, AtomicInt };
+fn text() -> str { return "TEXT"; }
+fn check(ready: *AtomicInt) -> int {
+    ready.add(1);
+    while ready.load() < 4 { }
+    let s = text();
+    let wrong = 0;
+    for k in 0..60000 { let i = 59999 - k; if s[i] as int != 97 + i % 10 { wrong += 1; } }
+    return wrong;
+}
+fn main() {
+    let ready = new_atomic(0);
+    let a = spawn_with(check, ready.clone());
+    let b = spawn_with(check, ready.clone());
+    let c = spawn_with(check, ready.clone());
+    let d = spawn_with(check, ready.clone());
+    println(a.join() + b.join() + c.join() + d.join());
+}
+"#.replace("TEXT", &"abcdefghij".repeat(6000));
+    check_all("thread_literal", &source, "0\n");
+}
+
 /// Text, structs by value and enums go through every handle once.
 #[test]
 fn handles_lose_nothing() {

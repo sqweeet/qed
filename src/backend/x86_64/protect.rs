@@ -5,30 +5,49 @@ use super::Codegen;
 
 impl Codegen {
     /// Emits lazy in-place decryption for a rolling-XOR encrypted string literal into `rax`.
+    ///
+    /// The flag is 0 for encrypted, 1 while one thread decrypts and 2 when the
+    /// text can be read. Other threads wait for the 2.
     pub(super) fn emit_encrypted_str(&mut self, bytes: &[u8], key: u8, step: u8) {
         let id = self.encrypted_strings.len();
         self.encrypted_strings.push(bytes.to_vec());
 
+        let decode_lbl = self.next_label("estr_decode");
         let loop_lbl = self.next_label("estr_loop");
+        let wait_lbl = self.next_label("estr_wait");
+        let ready_lbl = self.next_label("estr_ready");
         let done_lbl = self.next_label("estr_done");
+        let flag = format!("byte ptr [rip + .Lqed_estr_flg_{id}]");
 
-        self.ins(&format!("lea rax, [rip + .Lqed_estr_buf_{}]", id));
-        self.ins(&format!("cmp byte ptr [rip + .Lqed_estr_flg_{}], 0", id));
-        self.ins(&format!("jne {}", done_lbl));
-        self.ins(&format!("mov byte ptr [rip + .Lqed_estr_flg_{}], 1", id));
+        self.ins(&format!("cmp {flag}, 2"));
+        self.ins(&format!("je {done_lbl}"));
+        self.ins("xor eax, eax");
+        self.ins("mov ecx, 1");
+        self.ins(&format!("lock cmpxchg {flag}, cl"));
+        self.ins(&format!("je {decode_lbl}"));
+        self.line(&format!("{wait_lbl}:"));
+        self.ins("pause");
+        self.ins(&format!("cmp {flag}, 2"));
+        self.ins(&format!("jne {wait_lbl}"));
+        self.ins(&format!("jmp {done_lbl}"));
+        self.line(&format!("{decode_lbl}:"));
+        self.ins(&format!("lea rax, [rip + .Lqed_estr_buf_{id}]"));
         self.ins("xor rcx, rcx");
         self.emit_load_imm("r10", bytes.len() as i64);
-        self.ins(&format!("mov r11d, {}", key));
-        self.line(&format!("{}:", loop_lbl));
+        self.ins(&format!("mov r11d, {key}"));
+        self.line(&format!("{loop_lbl}:"));
         self.ins("cmp rcx, r10");
-        self.ins(&format!("jge {}", done_lbl));
+        self.ins(&format!("jge {ready_lbl}"));
         self.ins("movzx edx, byte ptr [rax + rcx]");
         self.ins("xor edx, r11d");
         self.ins("mov byte ptr [rax + rcx], dl");
-        self.ins(&format!("add r11d, {}", step));
+        self.ins(&format!("add r11d, {step}"));
         self.ins("inc rcx");
-        self.ins(&format!("jmp {}", loop_lbl));
-        self.line(&format!("{}:", done_lbl));
+        self.ins(&format!("jmp {loop_lbl}"));
+        self.line(&format!("{ready_lbl}:"));
+        self.ins(&format!("mov {flag}, 2"));
+        self.line(&format!("{done_lbl}:"));
+        self.ins(&format!("lea rax, [rip + .Lqed_estr_buf_{id}]"));
     }
 
     /// Emits MBA / XOR constant decoding sequence into `rax`.

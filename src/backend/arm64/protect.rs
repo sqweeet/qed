@@ -6,34 +6,52 @@ use super::Codegen;
 impl Codegen {
     /// Emits lazy in-place decryption for a rolling-XOR encrypted string literal,
     /// returning the decrypted C-string pointer in `x0`.
+    ///
+    /// The flag is 0 for encrypted, 1 while one thread decrypts and 2 when the
+    /// text can be read. Other threads wait for the 2.
     pub(super) fn emit_encrypted_str(&mut self, bytes: &[u8], key: u8, step: u8) {
         let id = self.encrypted_strings.len();
         self.encrypted_strings.push(bytes.to_vec());
 
+        let claim_lbl = self.next_label("estr_claim");
         let loop_lbl = self.next_label("estr_loop");
+        let wait_lbl = self.next_label("estr_wait");
+        let ready_lbl = self.next_label("estr_ready");
         let done_lbl = self.next_label("estr_done");
 
-        self.ins(&format!("adrp x0, Lqed_estr_buf_{}@PAGE", id));
-        self.ins(&format!("add x0, x0, Lqed_estr_buf_{}@PAGEOFF", id));
-        self.ins(&format!("adrp x9, Lqed_estr_flg_{}@PAGE", id));
-        self.ins(&format!("add x9, x9, Lqed_estr_flg_{}@PAGEOFF", id));
-        self.ins("ldrb w10, [x9]");
-        self.ins(&format!("cbnz w10, {}", done_lbl));
+        self.ins(&format!("adrp x0, Lqed_estr_buf_{id}@PAGE"));
+        self.ins(&format!("add x0, x0, Lqed_estr_buf_{id}@PAGEOFF"));
+        self.ins(&format!("adrp x9, Lqed_estr_flg_{id}@PAGE"));
+        self.ins(&format!("add x9, x9, Lqed_estr_flg_{id}@PAGEOFF"));
+        self.line(&format!("{wait_lbl}:"));
+        self.ins("ldarb w10, [x9]");
+        self.ins("cmp w10, #2");
+        self.ins(&format!("b.eq {done_lbl}"));
+        self.ins(&format!("cbz w10, {claim_lbl}"));
+        self.ins("yield");
+        self.ins(&format!("b {wait_lbl}"));
+        self.line(&format!("{claim_lbl}:"));
+        self.ins("ldaxrb w10, [x9]");
+        self.ins(&format!("cbnz w10, {wait_lbl}"));
         self.ins("mov w10, #1");
-        self.ins("strb w10, [x9]");
+        self.ins("stxrb w11, w10, [x9]");
+        self.ins(&format!("cbnz w11, {claim_lbl}"));
         self.ins("movz x10, #0");
         self.emit_load_imm("x11", bytes.len() as i64);
-        self.ins(&format!("movz w12, #{}", key));
-        self.line(&format!("{}:", loop_lbl));
+        self.ins(&format!("movz w12, #{key}"));
+        self.line(&format!("{loop_lbl}:"));
         self.ins("cmp x10, x11");
-        self.ins(&format!("b.ge {}", done_lbl));
+        self.ins(&format!("b.ge {ready_lbl}"));
         self.ins("ldrb w13, [x0, x10]");
         self.ins("eor w13, w13, w12");
         self.ins("strb w13, [x0, x10]");
-        self.ins(&format!("add w12, w12, #{}", step));
+        self.ins(&format!("add w12, w12, #{step}"));
         self.ins("add x10, x10, #1");
-        self.ins(&format!("b {}", loop_lbl));
-        self.line(&format!("{}:", done_lbl));
+        self.ins(&format!("b {loop_lbl}"));
+        self.line(&format!("{ready_lbl}:"));
+        self.ins("mov w10, #2");
+        self.ins("stlrb w10, [x9]");
+        self.line(&format!("{done_lbl}:"));
     }
 
     /// Emits MBA / XOR constant decoding sequence, placing decoded i64 in `x0`.
