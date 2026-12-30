@@ -188,7 +188,7 @@ def problem(qedc, path, flags, expected, holds):
     text = done.stdout + done.stderr
     if holds:
         return None if done.returncode == 0 and done.stdout == expected else text
-    stopped = 'CONTRACT VIOLATION' in text or 'E0401' in text or 'E0402' in text
+    stopped = 'CONTRACT VIOLATION' in text or any(f'error[{code}]' in text for code in ('E0400', 'E0401', 'E0402'))
     return None if done.returncode != 0 and stopped else 'a false claim went through\n' + text
 
 
@@ -217,6 +217,7 @@ def main():
             found = [text for text in pool.map(case, jobs) if text]
     print(f'{options.cases} programs, {len(found)} wrong')
     if found:
+        print(*(text.split('\n', 1)[0] for text in found), sep='\n')
         print(min(found, key=len))
         sys.exit(1)
 
