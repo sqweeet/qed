@@ -136,12 +136,16 @@ fn unrepresentable_sizes_and_failed_internal_allocations_trap() {
     // own allocator, and no test ever requests real memory at these sizes.
     // The runtime gets the same treatment under names of its own.
     let runtime = Command::new(env!("CARGO_BIN_EXE_qedc")).arg("runtime").output().unwrap().stdout;
-    let mocked = |text: &str| text.replace("calloc", "qed_mock_alloc").replace("qed_rt_", "qed_mock_rt_");
+    let mocked = |text: &str| {
+        let text = text.replace("calloc", "qed_mock_alloc").replace("qed_rt_", "qed_mock_rt_");
+        text.replace("*malloc(", "*qed_mock_malloc(").replace("= malloc(", "= qed_mock_malloc(")
+    };
     fs::write(&mock, format!(r#"
 #include <stdlib.h>
 void *qed_mock_alloc(size_t n, size_t size) {{
     return n == 1 && size == 1 ? calloc(1, 1) : NULL;
 }}
+void *qed_mock_malloc(size_t size) {{ return NULL; }}
 {}"#, mocked(&String::from_utf8(runtime).unwrap()))).unwrap();
     fs::write(&entry, r#"
 struct Pair { x: int, y: int }

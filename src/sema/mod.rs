@@ -1,4 +1,5 @@
 mod bodies;
+mod buffers;
 pub(crate) mod checker;
 pub(crate) mod closures;
 pub(crate) mod collect;
@@ -12,6 +13,7 @@ mod interface;
 pub mod ir;
 pub(crate) mod mono;
 pub mod names;
+mod no_value;
 pub(crate) mod types;
 pub mod visit;
 
@@ -133,7 +135,7 @@ fn check_expanded(
             (def.canonical_key.clone(), tags)
         })
         .collect();
-    let checked = CheckedProgram {
+    let mut checked = CheckedProgram {
         functions,
         tests,
         struct_layouts,
@@ -141,9 +143,11 @@ fn check_expanded(
         enum_tags,
         statics,
         uses_std_net: program.uses_std_net,
+        raw_arrays: Default::default(),
         names: Default::default(),
     };
     globals::check_order(program, &consts, &checked)?;
+    buffers::find(program, &mut checked)?;
     Ok(checked)
 }
 

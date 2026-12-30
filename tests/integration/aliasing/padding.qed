@@ -1,0 +1,24 @@
+import std/map { Map, new_map };
+import std/set { Set, new_set };
+struct N { a: i8; b: int; c: i16; d: u32; e: bool; f: u8; }
+extern struct M { t: u8; n: i32; d: i16; s: i16; }
+struct H { flag: bool; m: M; q: i8; }
+enum E { A(i8), B(M), C((i16, f32)), D }
+extern fn peek(p: *M) -> int;
+extern fn peek_h(p: ptr, n: int) -> int;
+fn mkm(i: int) -> *M { return new M { t: i as u8, n: i as i32, d: i as i16, s: i as i16 }; }
+fn mkn(i: int) -> *N { return new N { a: i as i8, b: i, c: i as i16, d: i as u32, e: i % 2 == 0, f: i as u8 }; }
+fn main() {
+    // dirty the heap
+    for k in 0..20 { let j = make int[k + 1]; for i in 0..j.len { j[i] = -1; } }
+    let a = mkm(3); let b = mkm(3); let x = mkn(-4); let y = mkn(-4);
+    println(a[0] == b[0], x[0] == y[0], peek(a), peek(b));
+    let km = new_map<M, int>(); let kn = new_map<N, int>(); let ks = new_set<H>();
+    for i in 0..50 { let m = mkm(i % 10); km.insert(m[0], i); let n = mkn(i % 7 - 3); kn.insert(n[0], i); ks.insert(H { flag: i % 2 == 0, m: m[0], q: (i % 5) as i8 }); }
+    println(km.len, kn.len, ks.len, km.get(mkm(4)[0]), kn.get(mkn(-2)[0]));
+    let h = new H { flag: true, m: a[0], q: 7 };
+    println(peek_h(h as ptr, size_of<H>()), size_of<H>(), size_of<N>(), size_of<M>());
+    let es = new_map<(i8, i16), i16>(); es.insert((1, -5), 9); es.insert((1, -5), 10); println(es.len, es.get((1, -5)));
+    let arr = [a[0], b[0]]; let arr2 = make M[2]; arr2[0] = a[0]; arr2[1] = b[0];
+    println(arr[0] == arr2[1], peek(arr.ptr), peek(arr2.ptr));
+}

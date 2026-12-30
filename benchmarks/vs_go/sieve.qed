@@ -1,0 +1,14 @@
+// Primes below 50 million in a byte array.
+fn count_primes(n: int) -> int {
+    let composite = make u8[n];
+    let count = 0;
+    for i in 2..n {
+        if composite[i] == 0 {
+            count += 1;
+            for j in i * i..n step i { composite[j] = 1; }
+        }
+    }
+    return count;
+}
+
+fn main() { println(count_primes(50000000)); }

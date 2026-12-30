@@ -90,6 +90,7 @@ impl<'a> Analyzer<'a> {
             }
             TExprKind::SlicePtr { slice } => {
                 let slice = self.operand(slice, out)?;
+                self.note_raw(&slice.val);
                 let kind = TExprKind::SlicePtr { slice: Box::new(slice.expr) };
                 Res { expr: TExpr { kind, ty, span }, val: slice.val }
             }

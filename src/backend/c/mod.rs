@@ -7,12 +7,14 @@
 //! shows. Where ISO C leaves a QED operation undefined, the text or the flags
 //! in `backend::toolchain` define it. `--safe` IR (state machines, encoded
 //! constants) stays on the assembly backends.
+mod alias;
 mod alloc;
 mod call;
 mod expr;
 mod names;
 mod ops;
 mod print;
+mod reach;
 mod statics;
 mod stmt;
 mod structs;
@@ -76,7 +78,8 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
 
     let tests: &[TFunction] = if test_mode { &program.tests } else { &[] };
     let mut protos = String::new();
-    for f in program.functions.iter().chain(tests) {
+    let functions = reach::reachable(&program.functions, tests);
+    for f in functions.iter().copied().chain(tests) {
         g.function(f, &mut protos);
     }
     if g.debug.is_some() {
@@ -95,8 +98,9 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
         c.push_str(print::RUNTIME_DECLS);
     }
     for size in &g.agg_sizes {
-        writeln!(c, "typedef struct {{ i64 w[{}]; }} ag{size};", size / 8).unwrap();
+        writeln!(c, "typedef struct QANY {{ i64 w[{}]; }} ag{size};", size / 8).unwrap();
     }
+    c.push_str(alias::element_types(program, functions.iter().copied().chain(tests)));
     c.push_str(&g.c_structs.text);
     statics::emit(&program.statics, &mut c);
     c.push_str(&g.extern_decls);
