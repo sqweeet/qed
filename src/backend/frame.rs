@@ -27,7 +27,7 @@ pub(super) fn field_store(ty: &Type) -> &Type {
 
 /// True if a field is a word for a general register.
 pub(super) fn is_word_field(ty: &Type) -> bool {
-    !matches!(ty, Type::Float | Type::F32 | Type::Narrow(_))
+    ty.is_u64() || !matches!(ty, Type::Float | Type::F32 | Type::Narrow(_))
 }
 
 /// What a call site needs to know about a function.

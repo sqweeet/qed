@@ -5467,6 +5467,8 @@ mod names;
 
 #[path = "integration/narrow.rs"]
 mod narrow;
+#[path = "integration/unsigned.rs"]
+mod unsigned;
 #[path = "integration/cstruct.rs"]
 mod cstruct;
 #[path = "integration/given_operands.rs"]

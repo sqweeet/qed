@@ -109,5 +109,5 @@ impl FuncSig {
 /// C leaves the upper bits of these parameters undefined, so a QED function
 /// that receives them needs an adapter.
 pub(crate) fn is_narrow(ty: &Type) -> bool {
-    matches!(ty, Type::Narrow(_) | Type::U8 | Type::Bool)
+    matches!(ty, Type::Narrow(_) | Type::U8 | Type::Bool) && !ty.is_u64()
 }

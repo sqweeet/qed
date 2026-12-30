@@ -1,9 +1,10 @@
-//! Arithmetic of the numbers that take less than 64 bits.
+//! Arithmetic of the numbers other than `int`, `u8` and `float`.
 //!
 //! `a + b` of two `i32` becomes `(a as int + b as int) as i32`, and `f32` goes
 //! through `float` in the same way. Two roundings give the same result as one
 //! here, since a `float` has more than twice the digits. So the prover and the
 //! backends know these types only in casts, comparisons, memory and calls.
+//! `u64` computes for itself, see `sema/unsigned.rs`.
 use crate::diagnostics::Span;
 use crate::sema::ir::*;
 use crate::syntax::ast::{BinOp, Narrow, Type, UnaryOp};
@@ -11,7 +12,7 @@ use crate::syntax::ast::{BinOp, Narrow, Type, UnaryOp};
 /// The type that computes for `ty`.
 fn wide(ty: &Type) -> Option<Type> {
     match ty {
-        Type::Narrow(_) => Some(Type::Int),
+        Type::Narrow(n) if *n != Narrow::U64 => Some(Type::Int),
         Type::F32 => Some(Type::Float),
         _ => None,
     }
@@ -36,8 +37,8 @@ pub(super) fn unary(op: UnaryOp, value: TExpr, span: Span) -> TExpr {
     let ty = value.ty.clone();
     match (&ty, op) {
         // The same as `~`, but the prover sees that it stays in the range.
-        (Type::Narrow(n), UnaryOp::BitNot) if !n.is_signed() => {
-            let all = TExpr { kind: TExprKind::IntLit(n.max()), ty: ty.clone(), span };
+        (Type::Narrow(n), UnaryOp::BitNot) if !n.is_signed() && *n != Narrow::U64 => {
+            let all = TExpr { kind: TExprKind::IntLit(n.max() as i64), ty: ty.clone(), span };
             arith(BinOp::Sub, all, value, span)
         }
         _ => {
@@ -51,6 +52,8 @@ pub(super) fn unary(op: UnaryOp, value: TExpr, span: Span) -> TExpr {
 /// A checked cast between numbers, or from `bool` or an enum to a number. What
 /// is left for the backends goes from or to a 64-bit type, except that any
 /// integer becomes an `f32` in one step: through `float` it would round twice.
+/// A `u64` goes directly from and to `int`, `float` and `f32`: the numbers from
+/// 2^63 on would not survive a step between them.
 pub(super) fn convert(value: TExpr, to: &Type) -> TExpr {
     if value.ty == *to {
         return value;
@@ -66,10 +69,15 @@ pub(super) fn convert(value: TExpr, to: &Type) -> TExpr {
         (TExprKind::IntLit(n), Type::Narrow(_), Type::Int) => {
             TExpr { kind: TExprKind::IntLit(*n), ty: Type::Int, span }
         }
+        (TExprKind::IntLit(n), Type::Int, _) if to.is_u64() => {
+            TExpr { kind: TExprKind::IntLit(*n), ty: to.clone(), span }
+        }
         (TExprKind::FloatLit(x), Type::F32, Type::Float) => {
             TExpr { kind: TExprKind::FloatLit(*x), ty: Type::Float, span }
         }
         (_, Type::F32, _) if *to != Type::Float => convert(step(value, &Type::Float), to),
+        (_, Type::Float, _) if to.is_u64() => step(value, to),
+        (_, _, Type::Float) if from.is_u64() => step(value, to),
         (_, _, Type::Narrow(_)) if from != Type::Int => step(convert(value, &Type::Int), to),
         (_, Type::Narrow(_), _) if !matches!(to, Type::Int | Type::F32) => convert(step(value, &Type::Int), to),
         _ => step(value, to),

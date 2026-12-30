@@ -1,6 +1,6 @@
 use crate::backend::frame::{field_store, ReturnFix};
 use crate::sema::ir::{TExpr, TExprKind};
-use crate::syntax::ast::{BinOp, Type, UnaryOp};
+use crate::syntax::ast::{BinOp, Narrow, Type, UnaryOp};
 
 use super::Codegen;
 
@@ -74,6 +74,9 @@ impl Codegen {
             } => {
                 self.emit_expr(inner, slot_types);
                 match (from_ty, to_ty) {
+                    (Type::Narrow(Narrow::U64), Type::Float) => self.ins("ucvtf d0, x0"),
+                    (Type::Narrow(Narrow::U64), Type::F32) => self.ins("ucvtf s0, x0"),
+                    (Type::Float, Type::Narrow(Narrow::U64)) => self.ins("fcvtzu x0, d0"),
                     (Type::Int | Type::U8, Type::Float) => self.ins("scvtf d0, x0"),
                     (Type::Float, Type::Int) => self.ins("fcvtzs x0, d0"),
                     (Type::Float, Type::U8) => {
@@ -821,6 +824,14 @@ impl Codegen {
                         self.ins(&format!("asr x0, {}, #{}", lr, imm));
                         true
                     }
+                    BinOp::UShr if lhs.ty == Type::Int && (0..64).contains(&imm) => {
+                        let lr = lreg.unwrap_or_else(|| {
+                            self.emit_expr(lhs, slot_types);
+                            "x0".to_string()
+                        });
+                        self.ins(&format!("lsr x0, {}, #{}", lr, imm));
+                        true
+                    }
                     BinOp::BitAnd
                         if lhs.ty == Type::Int
                             && self.opt_enabled
@@ -886,7 +897,7 @@ impl Codegen {
 
             // Fast path 2: RHS is a simple integer expression (LoadLocal, IntLit, `a >> 3`, `row + j`, etc.)
             if lhs.ty == Type::Int && self.opt_enabled && self.is_simple_int_expr(rhs) {
-                if !matches!(op, BinOp::Div | BinOp::Mod) || !check_div_zero {
+                if !op.divides() || !check_div_zero {
                     let lreg = if let Some(r) = self.resolve_int_atom(lhs, "x0") {
                         r
                     } else {
@@ -903,7 +914,7 @@ impl Codegen {
             if lhs.ty == Type::Int
                 && self.opt_enabled
                 && Self::is_simple_int_atom(lhs)
-                && !matches!(op, BinOp::Div | BinOp::Mod)
+                && !op.divides()
             {
                 self.emit_expr(rhs, slot_types);
                 let lreg = self.resolve_int_atom(lhs, "x1").unwrap();
@@ -937,7 +948,7 @@ impl Codegen {
             return;
         }
 
-        if check_div_zero && matches!(op, BinOp::Div | BinOp::Mod) {
+        if check_div_zero && op.divides() {
             let ok_lbl = self.next_label("div_ok");
             self.ins(&format!("cbnz x0, {}", ok_lbl));
             self.emit_trap_with_message("division by zero");
@@ -965,7 +976,13 @@ impl Codegen {
                 let mnem = if *lhs_ty == Type::U8 { "lsr" } else { "asr" };
                 self.ins(&format!("{} x0, {}, {}", mnem, lreg, rreg));
             }
-            BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte => {
+            BinOp::UDiv => self.ins(&format!("udiv x0, {}, {}", lreg, rreg)),
+            BinOp::UMod => {
+                self.ins(&format!("udiv x2, {}, {}", lreg, rreg));
+                self.ins(&format!("msub x0, x2, {}, {}", rreg, lreg));
+            }
+            BinOp::UShr => self.ins(&format!("lsr x0, {}, {}", lreg, rreg)),
+            _ if op.compares() => {
                 self.ins(&format!("cmp {}, {}", lreg, rreg));
                 let cond = match op {
                     BinOp::Eq => "eq",
@@ -974,11 +991,15 @@ impl Codegen {
                     BinOp::Lte => "le",
                     BinOp::Gt => "gt",
                     BinOp::Gte => "ge",
+                    BinOp::ULt => "lo",
+                    BinOp::ULte => "ls",
+                    BinOp::UGt => "hi",
+                    BinOp::UGte => "hs",
                     _ => unreachable!(),
                 };
                 self.ins(&format!("cset x0, {}", cond));
             }
-            BinOp::And | BinOp::Or => unreachable!(),
+            _ => unreachable!("`&&` and `||` are branches"),
         }
 
         if *lhs_ty == Type::U8

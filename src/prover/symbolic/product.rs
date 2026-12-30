@@ -38,7 +38,8 @@ impl FnVerifier<'_> {
 
     pub(super) fn product(&mut self, width: MachineInt, a: LinExpr, b: LinExpr, state: &mut SymState) -> SymVal {
         let (a, b) = if a > b { (b, a) } else { (a, b) };
-        if width != MachineInt::I64 {
+        // What follows is about products up to the largest `int`.
+        if !matches!(width, MachineInt::I64 | MachineInt::U64) {
             return self.wrapped(BinOp::Mul, width, a, b);
         }
         let zero = LinExpr::constant(0);
@@ -58,7 +59,8 @@ impl FnVerifier<'_> {
         SymVal::Lin(self.define(state, a, b))
     }
 
-    /// The remainder and quotient of a natural number by a positive one.
+    /// The remainder and quotient of a natural number by a positive one. The
+    /// dividend fits in an `int`.
     pub(super) fn divide(&mut self, state: &mut SymState, op: BinOp, a: LinExpr, b: LinExpr) -> SymVal {
         let term = Term { op: BinOp::Div, width: MachineInt::I64, natural: true, args: (a.clone(), b.clone()) };
         let quotient = self.term(term, (0, I64_MAX), Origin::Lost);

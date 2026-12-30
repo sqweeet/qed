@@ -402,6 +402,10 @@ impl Codegen {
                                 self.ins(&format!("asr {}, {}, #{}", dst, lreg, imm));
                                 return Some(dst.to_string());
                             }
+                            BinOp::UShr if (0..64).contains(&imm) => {
+                                self.ins(&format!("lsr {}, {}, #{}", dst, lreg, imm));
+                                return Some(dst.to_string());
+                            }
                             BinOp::BitAnd if Self::is_arm64_bitmask_imm(imm) => {
                                 self.ins(&format!("and {}, {}, #{}", dst, lreg, imm));
                                 return Some(dst.to_string());
@@ -427,6 +431,7 @@ impl Codegen {
                             BinOp::BitXor => Some("eor"),
                             BinOp::Shl => Some("lsl"),
                             BinOp::Shr => Some("asr"),
+                            BinOp::UShr => Some("lsr"),
                             _ => None,
                         };
                         if let Some(m) = mnem {
@@ -682,6 +687,7 @@ impl Codegen {
                         | BinOp::BitXor
                         | BinOp::Shl
                         | BinOp::Shr
+                        | BinOp::UShr
                 );
                 if !op_ok || !self.can_resolve_int_atom_or_mul_shift(lhs) {
                     return false;
@@ -689,7 +695,7 @@ impl Codegen {
                 if let TExprKind::IntLit(imm) = rhs.kind {
                     let imm_ok = match op {
                         BinOp::Add | BinOp::Sub => (0..=4095).contains(&imm),
-                        BinOp::Shl | BinOp::Shr => (0..64).contains(&imm),
+                        BinOp::Shl | BinOp::Shr | BinOp::UShr => (0..64).contains(&imm),
                         BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
                             Self::is_arm64_bitmask_imm(imm)
                         }
