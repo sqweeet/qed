@@ -101,6 +101,7 @@ fn main() { names.push("a"); println(names); }   // ["a"]
 - Memory: some uses of freed memory were accepted. They are listed under breaking changes.
 - Memory: deep trees whose nodes lead through several types overflowed the stack when they were freed.
 - Memory: valid programs were rejected with `E0406` when they passed on the error of a `Result<*T, E>`, took one entry out of a container and went on using the others, or moved an owned variable into a call whose later argument contains `?`, `if` or `match`.
+- Prover: after a proven `prove(...)` whose condition called a function that never returns, or divided by a value that may be 0, a later false `prove` could count as proven.
 - Prover: a counterexample could describe a state that never comes up, and a correct program was refused. The compiler now runs the function on the values before it reports them. If it cannot confirm the failure, the check runs in the program, or `--strict` reports it as not proven.
 - Prover: a typed pointer from C may lead inside a known object. Proofs that ignored this were wrong.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
