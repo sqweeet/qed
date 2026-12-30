@@ -264,3 +264,28 @@ fn main() {
     let freed = format!("{head}fn main() {{ current.reset(); }}");
     rejected("interface_reset", &freed, "E0406", &["may release 'current'"]);
 }
+
+/// A thread may get a value only if every type behind the interface may cross.
+#[test]
+fn values_cross_to_threads_only_when_every_type_may() {
+    let head = r#"
+import std.thread { spawn, parallel_map };
+interface Job { fn cost(self) -> int; fn run(self); }
+struct Task { own name: str; left: int; }
+impl Job for Task { fn cost(self) -> int { return self.left; } fn run(self) { self.left -= 1; } }
+fn work(job: Job) -> int { job.run(); return job.cost(); }
+fn price(job: Job, i: int) -> int { return job.cost() * i; }
+fn task(n: int) -> Job { return new Task { name: f"task {n}", left: n }; }
+"#;
+    let body = "fn main() { let job = task(4); println(parallel_map(3, job, price)); println(spawn(work, job).join(), spawn(task, 7).join()); }";
+    runs("interface_threads", &format!("{head}{body}"), "[0, 4, 8]\n3 Task { name: \"task 7\", left: 7 }\n");
+    let start = "fn main() { let job = task(4); let t = spawn(work, job); println(t.join()); }";
+    for (name, body, code, part) in [
+        ("moved", "fn main() { let job = task(4); let t = spawn(work, job); job.run(); println(t.join()); }".to_string(), "E0406", "use of moved value 'job'"),
+        ("plain", format!("struct Cell {{ n: int; }} struct View {{ at: *Cell; }} impl Job for View {{ fn cost(self) -> int {{ return self.at.n; }} fn run(self) {{}} }} {start}"), "E0420", "the field 'at' of 'View'"),
+        ("variable", format!("let runs = 0; struct Count {{ n: int; }} impl Job for Count {{ fn cost(self) -> int {{ return 0; }} fn run(self) {{ runs += 1; }} }} {start}"), "E0421", "'Count.run' runs in another thread"),
+        ("shared", "fn both(job: Job, i: int) -> int { job.run(); return i; } fn main() { println(parallel_map(3, task(4), both)); }".to_string(), "E0422", "'Task.run' changes what the threads"),
+    ] {
+        rejected(&format!("interface_thread_{name}"), &format!("{head}{body}"), code, &[part]);
+    }
+}
