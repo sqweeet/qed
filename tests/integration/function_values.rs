@@ -182,3 +182,27 @@ fn main() {
 }
 "#, "2 4 7\n");
 }
+
+/// The linker of macOS has no entry in its table for a label that is local to
+/// the assembler, so only foreign functions may be looked up there.
+#[test]
+fn macos_looks_up_only_foreign_functions() {
+    let dir = TestDir(temp_test_dir("macos_function_values"));
+    let source = "extern fn llabs(x: int) -> int;\nfn twice(x: int) -> int { return x * 2; }\n\
+                  fn main() { let fs = [twice, llabs]; println(fs[0](2), fs[1](-3)); }\n";
+    fs::write(dir.0.join("main.qed"), source).unwrap();
+    for safe in [false, true] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_qedc"));
+        command.current_dir(&dir.0).args(["asm", "main.qed", "--target", "arm64-macos"]);
+        if safe {
+            command.arg("--safe");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let text = String::from_utf8(output.stdout).unwrap();
+        let looked_up: Vec<&str> = text.lines().filter(|line| line.contains("@GOTPAGE")).map(str::trim).collect();
+        let own = if safe { "adrp x0, Lfn_" } else { "adrp x0, _qed_" };
+        assert!(text.lines().any(|line| line.trim().starts_with(own) && line.ends_with("@PAGE")), "safe: {safe}");
+        assert_eq!(looked_up, ["adrp x0, _llabs@GOTPAGE", "ldr x0, [x0, _llabs@GOTPAGEOFF]"], "safe: {safe}");
+    }
+}

@@ -114,9 +114,9 @@ fn call(module: usize, name: &str, span: Span) -> Stmt {
 
 fn function(name: String, stmts: Vec<Stmt>, span: Span) -> FunctionDecl {
     FunctionDecl {
-        bounds: Vec::new(),
         name,
         type_params: Vec::new(),
+        bounds: Vec::new(),
         params: Vec::new(),
         return_type: Type::Void,
         requires: Vec::new(),

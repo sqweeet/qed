@@ -101,9 +101,14 @@ impl Codegen {
                 }
             }
             TExprKind::FuncRef { target_sym } => {
-                // Through the table of the linker: the function may be in a shared library.
-                self.ins(&format!("adrp x0, {}@GOTPAGE", target_sym));
-                self.ins(&format!("ldr x0, [x0, {}@GOTPAGEOFF]", target_sym));
+                if self.defined_syms.contains(target_sym) {
+                    self.ins(&format!("adrp x0, {target_sym}@PAGE"));
+                    self.ins(&format!("add x0, x0, {target_sym}@PAGEOFF"));
+                } else {
+                    // In a shared library the address is only known at run time.
+                    self.ins(&format!("adrp x0, {target_sym}@GOTPAGE"));
+                    self.ins(&format!("ldr x0, [x0, {target_sym}@GOTPAGEOFF]"));
+                }
             }
             TExprKind::CallIndirect { callee, args } => {
                 let result = self.cur_expr_scratch.get(&(expr as *const TExpr as usize)).map(|(offset, _)| *offset);

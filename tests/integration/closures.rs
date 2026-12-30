@@ -7,6 +7,8 @@ use super::memory_audit::runs;
 mod rules;
 #[path = "closures/operands.rs"]
 mod operands;
+#[path = "closures/together.rs"]
+mod together;
 
 /// The same output on every backend, and all memory is freed exactly once.
 fn good(name: &str, source: &str, expected: &str) {

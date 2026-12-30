@@ -182,6 +182,13 @@ pub(super) fn closure_hint(expected: &Type, actual: &Type) -> Option<String> {
     ))
 }
 
+/// `let f = fn() -> int => 1;` makes a plain function pointer, which cannot take
+/// a closure later.
+pub(super) fn variable_hint(expected: &Type, actual: &Type) -> Option<String> {
+    closure_hint(expected, actual)?;
+    Some(format!("the variable is a plain '{expected}', which has no place for what a closure carries: declare it as `let name: {actual} = ...`"))
+}
+
 fn direct_local(value: &TExpr) -> Option<usize> {
     match value.kind {
         TExprKind::LoadLocal(slot) => Some(slot),
