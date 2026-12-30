@@ -8,6 +8,10 @@ use crate::syntax::token::{Token, TokenKind};
 /// and of the helpers that only the standard library calls.
 const OWN: &str = "__qed_";
 
+/// Arithmetic on raw pointers. These two are operations, not names of
+/// something the compiler wrote, and programs call them.
+const OPERATIONS: [&str; 2] = ["__qed_offset", "__qed_address"];
+
 /// Does the compiler write this name, or give it a meaning of its own? Every
 /// other name may begin with `__`.
 pub fn is_reserved(name: &str) -> bool {
@@ -18,7 +22,7 @@ pub fn is_reserved(name: &str) -> bool {
         after.len() < rest.len() && (after.is_empty() || after.starts_with('_'))
     });
     let tuple = rest.strip_prefix("Tuple").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-    module || tuple || name.starts_with(OWN) || name.starts_with("__impl_")
+    module || tuple || name.starts_with(OWN) && !OPERATIONS.contains(&name) || name.starts_with("__impl_")
 }
 
 /// Is this a variable that the compiler made up?

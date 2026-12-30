@@ -23,7 +23,7 @@ fn names_of_the_compiler_are_refused() {
         ("__qed_nobody", format!("{shape}fn main() {{ let g: G = G.__qed_nobody(5); g.f(); }}")),
         ("__m0", format!("{shape}fn f(a: *__m0.A) {{}}\nfn main() {{}}")),
         ("__Tuple2", "fn main() { let t: __Tuple2<int, int> = (1, 2); println(t.0); }".to_string()),
-        ("__qed_offset", "fn main() { let p = \"abc\"; println(__qed_offset(p, 1) as str); }".to_string()),
+        ("__qed_panic", "fn main() { __qed_panic(\"no\", \"here\"); }".to_string()),
         ("__qed_hash", "fn main() { println(f\"{__qed_hash(3)}\"); }".to_string()),
         ("__qed_x", "fn main() { let __qed_x = 3; println(__qed_x); }".to_string()),
     ] {
@@ -68,11 +68,12 @@ fn main() {
     println(f(10), __fn_1(2), [1, 2].map(f));
     let p = P { s: "x" };
     println(p, p.clone() == p, p.__show(), __show_P(1), __hash_P(1), __test_0(), __m(), __Tuple());
+    println(__qed_offset("abc", 1) as str);
     let __match = [1, 2]; let __for_data = ["k".repeat(2)]; let __for_iter = 5;
     for s in __for_data { println(s, __for_iter); }
     let (__a, __b) = (0, __match[1]); println(__a, __b);
 }
-"#, "2\n__main __m1x\naaa 1 2 3 5\n20 42 [11, 12]\nP { s: \"x\" } true 7 wrong 6 8 9 10\nkk 5\n0 2\n");
+"#, "2\n__main __m1x\naaa 1 2 3 5\n20 42 [11, 12]\nP { s: \"x\" } true 7 wrong 6 8 9 10\nbc\nkk 5\n0 2\n");
 }
 
 /// The compiler took each `__x` for a variable of its own, which never changes.
