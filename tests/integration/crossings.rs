@@ -15,13 +15,13 @@ fn refused(name: &str, code: &str, body: &str) {
 
 #[test]
 fn accounts_behind_a_lock_follow_the_contracts_of_an_interface() {
-    let expected = include_str!("crossings/bank.out").replace("\r\n", "\n");
+    let expected = include_str!("crossings/bank.txt").replace("\r\n", "\n");
     check_all("crossings_bank", include_str!("crossings/bank.qed"), &expected);
 }
 
 #[test]
 fn workers_own_the_filters_they_receive() {
-    let expected = include_str!("crossings/pipeline.out").replace("\r\n", "\n");
+    let expected = include_str!("crossings/pipeline.txt").replace("\r\n", "\n");
     check_all("crossings_pipeline", include_str!("crossings/pipeline.qed"), &expected);
 }
 
