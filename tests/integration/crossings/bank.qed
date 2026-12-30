@@ -1,0 +1,238 @@
+import std.option { Option };
+import std.vec { new_vec, Vec };
+import std.map { new_map, Map };
+import std.thread { spawn_with, new_mutex, new_channel, new_atomic, parallel_for, parallel_map, Mutex, Channel, AtomicInt, Thread };
+import std.result { Result };
+// Accounts, events and rules: contracts through interfaces, bounds with Self,
+// shared state behind locks, module variables on the main thread only.
+const LIMIT: i32 = 100000;
+const KINDS: str[] = ["in", "out", "move", "close"];
+extern struct Entry {
+    account: u16;
+    kind: u8;
+    amount: i32;
+    rate: f32;
+    stamp: i64;
+}
+extern struct Totals {
+    plus: i64;
+    minus: i64;
+    events: u32;
+    last: Entry;
+}
+interface Rule {
+    fn fee(self, amount: i32) -> i32
+        requires amount >= 0 && amount <= 100000
+        ensures result >= 0 && result <= amount;
+    fn allows(self, e: *Entry) -> bool;
+    fn title(self) -> str;
+}
+interface Ranked {
+    fn beats(self, other: *Self) -> bool;
+    fn score(self) -> i64;
+}
+interface Audit {
+    fn see(self, e: Entry, ok: bool);
+    fn report(own self) -> (str, u32);
+}
+struct Flat { cut: i32; }
+struct Percent { own name: str; part: u8; }
+struct Both { own first: Rule; own second: Rule; }
+enum Fixed { Free, Never(str), Only((u8, str)) }
+impl Rule for Flat {
+    fn fee(self, amount: i32) -> i32 {
+        if self.cut < 0 { return 0; }
+        if self.cut > amount { return amount; }
+        return self.cut;
+    }
+    fn allows(self, e: *Entry) -> bool {
+        return e.amount > self.cut;
+    }
+    fn title(self) -> str {
+        return f"flat {self.cut}";
+    }
+}
+impl Rule for Percent {
+    fn fee(self, amount: i32) -> i32 {
+        let part = self.part as i32;
+        if part > 100 { return amount; }
+        let cut = (amount as float * (part as float / 100.0)) as i32;
+        if cut < 0 { return 0; }
+        if cut > amount { return amount; }
+        return cut;
+    }
+    fn allows(self, e: *Entry) -> bool {
+        e.rate = e.rate * 0.5;
+        return true;
+    }
+    fn title(self) -> str {
+        return self.name;
+    }
+}
+impl Rule for Both {
+    fn fee(self, amount: i32) -> i32 {
+        let a = self.first.fee(amount);
+        let rest = amount - a;
+        return a + self.second.fee(rest);
+    }
+    fn allows(self, e: *Entry) -> bool {
+        return self.first.allows(e) && self.second.allows(e);
+    }
+    fn title(self) -> str {
+        return self.first.title() + "+" + self.second.title();
+    }
+}
+impl Rule for Fixed {
+    fn fee(self, amount: i32) -> i32 {
+        return 0;
+    }
+    fn allows(self, e: *Entry) -> bool {
+        match self {
+            Fixed.Free => { return true; }
+            Fixed.Never(_) => { return false; }
+            Fixed.Only((kind, _)) => { return e.kind == kind; }
+        }
+    }
+    fn title(self) -> str {
+        match self {
+            Fixed.Free => { return "free"; }
+            Fixed.Never(why) => { return why; }
+            Fixed.Only((k, why)) => { return f"{why}:{k}"; }
+        }
+    }
+}
+struct Account {
+    id: u16;
+    balance: i64;
+    own notes: *Vec<(i32, str)>;
+    own best: Option<(Entry, i32)>;
+}
+impl Ranked for Account {
+    fn beats(self, other: *Account) -> bool {
+        if self.balance == other.balance { return self.id < other.id; }
+        return self.balance > other.balance;
+    }
+    fn score(self) -> i64 {
+        return self.balance * 2 - self.notes.len;
+    }
+}
+struct Counter { seen: u32; own last: Option<str>; }
+struct Loud { own lines: *Vec<str>; limit: i8; }
+impl Audit for Counter {
+    fn see(self, e: Entry, ok: bool) {
+        self.seen += 1;
+        if !ok { self.last = Option.Some(f"{e.account}/{e.amount}"); }
+    }
+    fn report(own self) -> (str, u32) {
+        let last = move self.last;
+        return (last.unwrap_or("none"), self.seen);
+    }
+}
+impl Audit for Loud {
+    fn see(self, e: Entry, ok: bool) {
+        if self.limit <= 0 { return; }
+        self.limit -= 1;
+        self.lines.push(f"{KINDS[(e.kind % 4) as int]} {e.rate} {ok}");
+    }
+    fn report(own self) -> (str, u32) {
+        let out = "";
+        for line in self.lines { out = out + line + ";"; }
+        return (out, self.lines.len as u32);
+    }
+}
+fn best<T: Ranked>(list: *Vec<T>) -> int {
+    let at = 0;
+    for i in 1..list.len {
+        if list[i].beats(list[at]) { at = i; }
+    }
+    return at;
+}
+struct Bank {
+    own rule: Rule;
+    own rows: *Map<u16, *Account>;
+    own audits: Audit[];
+    totals: Totals;
+}
+struct Shared { own bank: *Mutex<*Bank>; own refused: *Channel<(Entry, str)>; own work: *AtomicInt; }
+fn apply(b: *Bank, e: Entry) -> Result<i32, str> {
+    let copy = new Entry { account: e.account, kind: e.kind, amount: e.amount, rate: e.rate, stamp: e.stamp };
+    defer b.totals.events += 1;
+    if e.amount < 0 || e.amount > LIMIT { return Err(f"amount {e.amount}"); }
+    if !b.rule.allows(copy) { return Err(b.rule.title()); }
+    let fee = b.rule.fee(e.amount);
+    if !b.rows.contains(e.account) {
+        b.rows[e.account] = new Account { id: e.account, balance: 0, notes: new_vec<(i32, str)>(), best: Option.None };
+    }
+    let row = b.rows[e.account];
+    if e.kind == 0 {
+        row.balance += (e.amount - fee) as i64;
+        b.totals.plus += e.amount as i64;
+    } else {
+        row.balance -= (e.amount - fee) as i64;
+        b.totals.minus += e.amount as i64;
+    }
+    row.notes.push((fee, f"{e.stamp}"));
+    let better = match row.best { Option.Some((_, old)) => fee > old, Option.None => true };
+    if better { row.best = Option.Some((e, fee)); }
+    b.totals.last = last_of(e);
+    return Ok(fee);
+}
+fn last_of(e: Entry) -> Entry {
+    return Entry { account: e.account, kind: 9, amount: 0, rate: 0, stamp: 0 };
+}
+fn make_rule(n: int) -> Rule {
+    if n <= 0 { return new Flat { cut: 7 }; }
+    if n == 1 { return new Percent { name: f"p{n}", part: 12 }; }
+    if n == 2 { return Fixed.Free; }
+    return new Both { first: make_rule(n - 2), second: make_rule(n - 3) };
+}
+fn event(i: int) -> Entry {
+    return Entry { account: (i % 5 * 13107) as u16, kind: (i % 3 % 2) as u8, amount: ((i * 7919) % 5000 - 40) as i32, rate: i as f32 / 7.0, stamp: i * i };
+}
+fn feed(s: *Shared, i: int) {
+    let e = event(i);
+    let g = s.bank.lock();
+    let ok = true;
+    match apply(g.value, e) {
+        Result.Ok(fee) => { s.work.add(fee as int); }
+        Result.Err(why) => { ok = false; g.value.audits[0].see(e, ok); g.unlock(); s.refused.send((e, why)); return; }
+    }
+    for a in g.value.audits { a.see(e, ok); }
+}
+let runs: int = 0;
+let winners: *Vec<(u16, i64)> = new_vec<(u16, i64)>();
+fn round(n: int) {
+    runs += 1;
+    let audits: Audit[] = [new Counter { seen: 0, last: Option.None }, new Loud { lines: new_vec<str>(), limit: 0 }];
+    let bank = new Bank { rule: make_rule(n), rows: new_map<u16, *Account>(), audits: audits,
+        totals: Totals { plus: 0, minus: 0, events: 0, last: event(0) } };
+    let s = new Shared { bank: new_mutex(bank), refused: new_channel(300), work: new_atomic(0) };
+    parallel_for(200, s, feed);
+    s.refused.close();
+    let refused = 0; let sum: i32 = 0;
+    while true {
+        match s.refused.recv() {
+            Option.Some((e, why)) => { refused += 1; sum += e.amount + why.len as i32; }
+            Option.None => { break; }
+        }
+    }
+    let g = s.bank.lock();
+    println(n, g.value.rule.title(), s.work.load(), refused, sum, g.value.totals.plus, g.value.totals.minus, g.value.totals.events);
+    let list = new_vec<*Account>();
+    for id, row in g.value.rows { list.push(row.clone()); }
+    if list.len == 0 { return; }
+    let top = list[best(list)];
+    winners.push((top.id, top.balance));
+    println(top.id, top.balance, top.score(), top.notes.len);
+}
+fn main() {
+    for n in 0..6 { round(n); }
+    println(runs, winners);
+    let a: Audit = new Loud { lines: new_vec<str>(), limit: 3 };
+    for i in 0..5 { a.see(event(i), i % 2 == 0); }
+    println(a.report());
+    let r = make_rule(5);
+    let fee = r.fee(100000);
+    prove(fee >= 0 && fee <= 100000);
+    println(fee, size_of<Entry>(), size_of<Totals>());
+}
