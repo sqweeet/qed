@@ -42,7 +42,7 @@ Every read and write has a deadline for the whole head, body or answer, so a cli
 
 - A connection occupies its worker while it is open. When others wait, a connection is closed after its current answer, or after 50 ms of silence. For thousands of open connections put a proxy in front.
 - No TLS, no HTTP/2, no compression and no ranges. Files and bodies are held in memory.
-- A failed `assert` or a broken contract in a handler ends the whole program, not only the request.
+- A failed `assert`, a broken contract or a `panic` in a handler ends the whole program, not only the request.
 - The store is lost when the program ends and takes 10,000 notes at most.
 
 ## Speed

@@ -39,6 +39,9 @@ enum { DONE, TIMEOUT, CLOSED, REFUSED, IN_USE, DENIED, NOT_FOUND, FAILED };
 typedef SOCKET Sock;
 #define NO_SOCK INVALID_SOCKET
 #define QUIET 0
+/* Windows takes one `send` of any size into its own memory at once. Then no
+ * deadline would hold, and a slow client could fill that memory. */
+#define MOST_SENT (1 << 16)
 static int last_error(void) { return WSAGetLastError(); }
 static int would_block(int e) { return e == WSAEWOULDBLOCK || e == WSAEINPROGRESS; }
 static int interrupted(int e) { return e == WSAEINTR; }
@@ -72,6 +75,7 @@ static int meaning(int e) {
 #else
 typedef int Sock;
 #define NO_SOCK (-1)
+#define MOST_SENT (1 << 30)
 #ifdef MSG_NOSIGNAL
 #define QUIET MSG_NOSIGNAL
 #else
@@ -306,7 +310,7 @@ i64 qed_tcp_write(void *raw, const void *from, i64 n) {
     const char *p = from;
     while (n > 0) {
         if (is_late(s)) return TIMEOUT;
-        i64 sent = send(s->sock, p, (size_t)(n > 1 << 30 ? 1 << 30 : n), QUIET);
+        i64 sent = send(s->sock, p, (size_t)(n > MOST_SENT ? MOST_SENT : n), QUIET);
         if (sent > 0) {
             p += sent;
             n -= sent;
