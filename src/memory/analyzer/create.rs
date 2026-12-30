@@ -2,6 +2,7 @@
 
 use crate::diagnostics::CompileError;
 use crate::sema::closures::is_environment;
+use crate::sema::checker::range::COPY;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
@@ -21,6 +22,29 @@ impl Analyzer<'_> {
             .filter_map(|slot| self.declared.get(slot).map(|depth| (*depth, *slot)))
             .max()
             .map(|(_, slot)| slot)
+    }
+
+    /// Takes the new slice of `v[..]` out of the arena, see `Plan::copies_in_arena`.
+    pub(super) fn own_copy(&mut self, slot: usize, made: Res) -> Res {
+        let TExpr { kind: TExprKind::MakeSlice { elem_ty, arena_slot: Some(_), .. }, .. } = &made.expr else { return made };
+        if self.plan.copies_in_arena || self.slots.names[slot] != COPY {
+            return made;
+        }
+        let mut part = elem_ty;
+        while let Type::Slice(inner) = part {
+            part = inner;
+        }
+        let owns = *part != Type::Str && Type::Slice(Box::new(part.clone())).owned_elements(self.ctx.types.layouts).is_some();
+        if !owns {
+            return made;
+        }
+        self.owned_copies = true;
+        let val = self.allocated(None, &made.expr.ty);
+        let mut expr = made.expr;
+        if let TExprKind::MakeSlice { arena_slot, .. } = &mut expr.kind {
+            *arena_slot = None;
+        }
+        Res { expr, val }
     }
 
     /// The value of a new allocation: owned, or part of the current arena.

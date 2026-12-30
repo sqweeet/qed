@@ -21,7 +21,7 @@ mod panic;
 mod pattern;
 mod place;
 mod print;
-mod range;
+pub(crate) mod range;
 mod sealed;
 pub(crate) mod show;
 mod stmt;
