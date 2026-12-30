@@ -18,7 +18,7 @@ def quot(a, b):
     return -q if (a < 0) != (b < 0) else q
 
 
-WIDTHS = ['i8', 'i16', 'u16', 'i32', 'u32']
+WIDTHS = ['i8', 'i16', 'u16', 'i32', 'u32', 'u64']
 
 
 def narrow(ty, n):

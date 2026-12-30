@@ -1,0 +1,95 @@
+import std.sort { sort };
+import std.map { new_map };
+
+const MOST: u64 = 18446744073709551615;
+const HALF: u64 = 1 << 63;
+const STEP: u64 = MOST / 5 - 1;
+const HEX: u64 = 0xFFFFFFFFFFFFFFF0;
+
+enum Size { Small, Large }
+
+fn size(x: u64) -> Size {
+    return match x {
+        0..=9223372036854775807 => Size.Small,
+        9223372036854775808..=18446744073709551614 => Size.Large,
+        _ => Size.Large,
+    };
+}
+
+struct Pair { a: u64, b: u8, c: u64 }
+
+fn text(x: u64) -> str { return f"{x} {x:x} {x:X} {x:b}"; }
+
+fn mix(a: u64, b: u64) -> u64 { return (a ^ (a >> 33)) * (b | 1) + (a << 7) - b; }
+
+fn greatest<T>(items: T[]) -> T {
+    let most = items[0];
+    for x in items { if x > most { most = x; } }
+    return most;
+}
+
+fn show(name: str, a: u64, b: u64) {
+    println(name, a + b, a - b, a * b, a / (b | 1), a % (b | 1));
+    println(name, a < b, a <= b, a > b, a >= b, a == b, a != b);
+    println(name, a >> (b & 63), a << (b & 63), a & b, a | b, a ^ b, ~a);
+}
+
+fn casts(x: u64) {
+    println(x as int, x as float, x as f32, x as u32, x as i32, x as u16, x as i16, x as u8, x as i8);
+}
+
+fn from_float(f: float) { println(f as u64, (f as f32) as u64); }
+
+fn main() -> int {
+    println(MOST, HALF, STEP, HEX, 18446744073709551614);
+    println(f"{MOST} {MOST:x} {MOST:b} {HALF:>25}|{HALF:<25}|{HALF:025}");
+    println(text(MOST), text(10));
+    show("a", MOST, 1);
+    show("b", HALF, MOST);
+    show("c", 7, 9223372036854775809);
+    show("d", HEX, 3);
+    casts(MOST);
+    casts(HALF);
+    casts(9223372036854775809);
+    casts(9223372036854776833);
+    casts(18446744073709550592);
+    casts(300);
+    from_float(-1.0);
+    from_float(0.0 / 0.0);
+    from_float(1.9);
+    from_float(9223372036854775808.0);
+    from_float(18446744073709549568.0);
+    from_float(18446744073709551616.0);
+    from_float(1.0 / 0.0);
+    println((-1) as u64, (-1 as i8) as u64, 200 as u8 as u64, (-5 as i32) as u64);
+    println(size(5) == Size.Small, size(MOST) == Size.Large, size(HALF) == Size.Large);
+    let items: u64[] = [MOST, 3, HALF, 0, 9223372036854775807];
+    println(items);
+    println(greatest(items[..]));
+    sort(items[..]);
+    println(items, f"{items}");
+    let p = Pair { a: MOST, b: 255, c: HALF };
+    p.c += 5;
+    p.a /= 2;
+    p.c >>= 3;
+    p.a %= 1000;
+    println(p.a, p.b, p.c, p);
+    let m = new_map<u64, u64>();
+    m.insert(MOST, 1);
+    m.insert(HALF, MOST);
+    println(m.get_or(MOST, 0), m.get_or(HALF, 0), m.contains(5), m.len);
+    let total: u64 = 0;
+    for x in items { total += x; }
+    println(total, mix(MOST, HALF), mix(1, 2));
+    for text in ["18446744073709551615", "18446744073709551616", "+7", "-1", "", "99999999999999999999", "12x", "+"] {
+        match text.parse_u64() {
+            Ok(n) => println(n),
+            Err(e) => println(e),
+        }
+    }
+    let i: u64 = 18446744073709551613;
+    let n = 0;
+    while i != 0 { i += 1; n += 1; }
+    println(n);
+    return 0;
+}

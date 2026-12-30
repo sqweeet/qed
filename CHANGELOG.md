@@ -2,6 +2,32 @@
 
 ## 0.4 (Unreleased)
 
+### New features
+
+**`u64`** is a whole number from 0 to 18446744073709551615. It wraps, divides, compares, shifts right, prints, sorts and converts to and from `float` as `uint64_t` does in C, on every backend. [Guide](GUIDE.md#narrow-numbers)
+
+```qed
+fn hash(text: str) -> u64 {
+    let h: u64 = 14695981039346656037;
+    for i in 0..text.len { h = (h ^ text[i] as u64) * 1099511628211; }
+    return h;
+}
+
+fn main() {
+    let h = hash("qed");
+    println(h, h % 1024, f"{h:x}");     // 8128250867774843373 493 70cd591952fae9ed
+}
+```
+
+- It works in fields, arrays, enums, `match` ranges, `Map` keys, constants, `extern fn`, callbacks and `extern struct`.
+- `"18446744073709551615".parse_u64()` and `std.str.parse_u64` read it.
+- The prover knows its range. It leaves what it cannot decide above the largest `int` to a check at run time, and its counterexamples reach the upper half.
+- A struct, enum, function or variable of the program that is called `u64` keeps its meaning.
+
+### Changes
+
+- A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
+
 ### Faster builds
 
 - `qedc run`, `qedc test` and the new `qedc build --quick` cut the C of a program into parts by module, compile them in parallel and keep the objects in the cache. After an edit only the changed parts are compiled again. Such a program behaves the same and may be a few percent slower than one from plain `qedc build`, which still compiles one text.

@@ -135,6 +135,7 @@ static void put_quoted(Text *t, const char *s) {
 static void put_value(Text *t, char kind, Value v, int precision) {
     switch (kind) {
     case 'i': put_int(t, v.i); break;
+    case 'U': put_unsigned(t, (u64)v.i, 10); break;
     case 'f': case 'F': put_float(t, v.f, precision, kind == 'F'); break;
     case 'b': put(t, v.i ? "true" : "false", v.i ? 4 : 5); break;
     case 's': if (v.p) put(t, v.p, strlen(v.p)); break;

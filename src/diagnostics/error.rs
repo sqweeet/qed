@@ -8,7 +8,7 @@ pub struct CompileError {
     pub file: String,
     pub message: String,
     pub hint: Option<String>,
-    pub counterexample: Option<Vec<(String, i64)>>,
+    pub counterexample: Option<Vec<(String, i128)>>,
     pub span: Option<Span>,
     pub source_line: Option<String>,
     /// Independent errors that were found in the same run.
@@ -64,7 +64,7 @@ impl CompileError {
         self
     }
 
-    pub fn with_counterexample(mut self, ce: Vec<(String, i64)>) -> Self {
+    pub fn with_counterexample(mut self, ce: Vec<(String, i128)>) -> Self {
         if !ce.is_empty() {
             self.counterexample = Some(ce);
         }

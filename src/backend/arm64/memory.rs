@@ -291,6 +291,7 @@ impl Codegen {
     /// Extends the lowest bits of `x0`.
     pub(super) fn emit_narrow(&mut self, n: Narrow) {
         self.ins(match n {
+            Narrow::U64 => return,
             Narrow::I8 => "sxtb x0, w0",
             Narrow::U8 => "uxtb w0, w0",
             Narrow::I16 => "sxth x0, w0",

@@ -56,7 +56,7 @@ class Gen(Shapes):
                 return E(f'{n}.len', lambda f: len(f[n]))
             if ty == 'G':
                 return E(n, lambda f: f.run.globals[n])
-            return E(f'({n} as int)', lambda f: f[n])
+            return E(f'({n} as int)', lambda f: wrap(f[n]))
         ints = self.of(scope, 'int')
         return self.var(rng.choice(ints)) if ints else const(rng.randint(-5, 9))
 
@@ -87,10 +87,35 @@ class Gen(Shapes):
         mul = {'+': lambda x, y: x + y, '-': lambda x, y: x - y, '*': lambda x, y: x * y}[op]
         ty = rng.choice(['u8', *WIDTHS])
         return E(f'((({a.text}) as {ty} {op} ({b.text}) as {ty}) as int)',
-                 lambda f: narrow(ty, mul(narrow(ty, a.eval(f)), narrow(ty, b.eval(f)))))
+                 lambda f: wrap(narrow(ty, mul(narrow(ty, a.eval(f)), narrow(ty, b.eval(f))))))
+
+    def unsigned(self, scope, depth=1):
+        """A `u64`, whose upper half no `int` can hold."""
+        rng, names = self.rng, self.of(scope, 'u64')
+        if names and rng.random() < 0.5:
+            a = self.var(rng.choice(names))
+        elif rng.random() < 0.4:
+            n = rng.choice([0, 1, 2, 9, MAX, MAX + 1, MAX + 2, 2 * MAX, 2 * MAX + 1])
+            a = E(f'({n} as u64)', lambda f: n)
+        else:
+            e = self.leaf(scope)
+            a = E(f'({e.text} as u64)', lambda f: narrow('u64', e.eval(f)))
+        if not depth or rng.random() < 0.4:
+            return a
+        op = rng.choice('+-*/%><&')
+        if op in '+-*&':
+            b = self.unsigned(scope, 0)
+            fn = {'+': lambda x, y: x + y, '-': lambda x, y: x - y, '*': lambda x, y: x * y, '&': lambda x, y: x & y}[op]
+            return E(f'({a.text} {op} {b.text})', lambda f: narrow('u64', fn(a.eval(f), b.eval(f))))
+        k = rng.choice([1, 2, 8, 63] if op in '<>' else [1, 2, 3, 10, MAX, MAX + 1, MAX + 2, 2 * MAX + 1])
+        fn = {'/': lambda x: x // k, '%': lambda x: x % k, '>': lambda x: x >> k, '<': lambda x: x << k}[op]
+        op = 2 * op if op in '<>' else op
+        return E(f'({a.text} {op} {k})', lambda f: narrow('u64', fn(a.eval(f))))
 
     def test(self, scope, depth=1):
         rng, pick = self.rng, self.rng.random()
+        if (self.of(scope, 'u64') or rng.random() < 0.1) and rng.random() < 0.5:
+            return compare(rng.choice(list(CMP)), self.unsigned(scope), self.unsigned(scope))
         bools = self.of(scope, 'bool')
         if bools and pick < 0.12:
             n = rng.choice(bools)

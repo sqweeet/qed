@@ -242,6 +242,7 @@ impl FnChecker<'_> {
         }
         let end = self.check_pattern_value(end, ty)?;
         if let (TExprKind::IntLit(first), TExprKind::IntLit(last)) = (&value.kind, &end.kind) {
+            let (first, last) = (ty.number(*first), ty.number(*last));
             if first > last || first == last && !part.inclusive {
                 return Err(self.err("E0319", span, "this range is empty"));
             }

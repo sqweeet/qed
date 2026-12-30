@@ -85,6 +85,7 @@ src/
 │   ├── ir.rs                  # Типизированный IR (CheckedProgram, TFunction, TStmt, TExpr)
 │   ├── externs.rs             # Сигнатуры extern fn: i32, callback, `...`, список variadic-функций C
 │   ├── visit.rs               # exprs_mut: единый обход выражений typed IR
+│   ├── unsigned.rs            # `u64`: последний шаг перед оптимизатором меняет `/ % >> < <= > >=` на операции без знака (UDiv, ULt, ...)
 │   ├── effects.rs             # has_effects: какие выражения видны соседним операндам
 │   ├── types.rs               # Разрешение и валидация типов (*T, struct)
 │   └── checker/
@@ -383,6 +384,7 @@ cargo test && cargo build --release
 python3 tests/ownership.py --cases 200
 python3 tests/views.py --cases 200
 python3 tests/prover_fuzz.py --seed 1 --cases 2000 --native 0.05   # вердикты прувера против настоящих запусков (генераторы: fuzzgen.py, fuzzshapes.py, язык: fuzzlang.py)
+python3 tests/number_fuzz.py --seed 1 --cases 40   # случайная арифметика всех целых типов против той же программы на C; --runner добавляет другую цель
 ```
 
 *и коммить плиз каждую фичу адекватно там чтобы воркало и типо fix(): .... ну ты понял

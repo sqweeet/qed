@@ -160,6 +160,8 @@ impl<'a> CGen<'a> {
                 Narrow::U16 => "unsigned short",
                 Narrow::I32 => "int",
                 Narrow::U32 => "unsigned",
+                // The operations that differ cast to `u64` themselves.
+                Narrow::U64 => "i64",
             },
             Type::Float => "double",
             Type::F32 => "float",
