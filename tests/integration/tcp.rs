@@ -142,6 +142,13 @@ fn tcp_handles_are_closed_once() {
     rejects("E0406", "fn main() { let l = opened(listen(\"\", 0)); let c = taken(l); let q: *Channel<*Conn> = new_channel(1); q.send(c); c.finish(); }");
 }
 
+/// C writes into the buffer, which the compiler does not see by itself.
+#[test]
+fn tcp_reads_into_no_constant() {
+    rejects("E0320", "const TABLE: u8[] = [1, 2, 3]; fn main() { let l = opened(listen(\"\", 0)); println(taken(l).read(TABLE)); }");
+    rejects("E0320", "const TABLE: u8[] = [1, 2, 3]; fn main() { let l = opened(listen(\"\", 0)); println(taken(l).read_at(TABLE, 1)); }");
+}
+
 /// The first request only sets the flag, the second one ends the program.
 #[cfg(unix)]
 #[test]

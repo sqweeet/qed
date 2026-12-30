@@ -139,6 +139,7 @@ impl Conn {
         if room == 0 {
             return Result.Ok(0);
         }
+        to[start] = to[start];      // The compiler does not see what C writes: a constant array is E0320.
         let n = c_read(self.core, __qed_offset(to.ptr as ptr, start), room);
         if n < 0 {
             return Result.Err(error_of(0 - n));
