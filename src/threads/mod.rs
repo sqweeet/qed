@@ -3,11 +3,13 @@
 //! - `crossing`: only values that nobody else can reach go to another thread (`E0420`)
 //! - `variables`: a thread stays away from the variables of a module (`E0421`)
 //! - `sharing`: the body of a parallel loop only reads what it shares (`E0422`)
+//! - `closures`: which functions run for a function value or a closure
 //! - `borrowed`: which values of a function lead to what it borrowed
 //!
 //! Nothing here runs for a program without the module.
 
 mod borrowed;
+mod closures;
 mod crossing;
 mod sharing;
 mod variables;
@@ -95,14 +97,6 @@ impl<'a> Threads<'a> {
     fn targets(&self, ty: &Type) -> &[&'a TFunction] {
         self.taken.get(ty).map(Vec::as_slice).unwrap_or_default()
     }
-
-    /// The functions that this argument may stand for.
-    fn given(&self, arg: &TExpr) -> Vec<&'a TFunction> {
-        match &arg.kind {
-            TExprKind::FuncRef { target_sym } => self.by_symbol.get(target_sym.as_str()).copied().into_iter().collect(),
-            _ => self.targets(&arg.ty).to_vec(),
-        }
-    }
 }
 
 fn error(func: &TFunction, code: &'static str, span: Span, message: String, hint: &str) -> CompileError {
@@ -113,7 +107,8 @@ fn error(func: &TFunction, code: &'static str, span: Span, message: String, hint
 fn plain_name(shown: &str) -> String {
     let mut depth = 0;
     let mut out = String::new();
-    for c in shown.chars() {
+    // The arrow of a function type closes nothing.
+    for c in shown.replace("->", "").chars() {
         match c {
             '<' => depth += 1,
             '>' => depth -= 1,

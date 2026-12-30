@@ -1,0 +1,63 @@
+extern struct Vec2 { x: f32; y: f32; }
+extern struct Vec3 { x: f32; y: f32; z: f32; }
+extern struct Color { r: u8; g: u8; b: u8; a: u8; }
+extern struct Mixed { tag: u8; n: i32; on: bool; d: float; s: i16; }
+extern struct Light { c: Color; at: Vec3; lit: bool; }
+extern struct Big { a: int; b: int; c: int; name: str; }
+extern struct Tiny { one: i8; }
+extern struct Rgb { r: u8; g: u8; b: u8; }
+extern struct Dn { x: float; n: i32; }
+extern struct Fn32 { f: f32; n: i32; }
+struct Holder { id: int; rgb: Rgb; flag: bool; v: Vec3; tail: int; }
+
+extern fn v2_add(a: Vec2, b: Vec2) -> Vec2;
+extern fn v3_scale(a: Vec3, k: f32) -> Vec3;
+extern fn color_inv(c: Color) -> Color;
+extern fn mixed_next(m: Mixed) -> Mixed;
+extern fn mixed_edit(m: *Mixed) -> void;
+extern fn light_move(i: int, l: Light, dx: f32) -> Light;
+extern fn big_rot(b: Big) -> Big;
+extern fn tiny_neg(t: Tiny) -> Tiny;
+extern fn rgb_rot(c: Rgb) -> Rgb;
+extern fn dn_next(d: Dn) -> Dn;
+extern fn fn_next(d: Fn32) -> Fn32;
+extern fn rgb_sum(p: *Rgb, n: int) -> int;
+extern fn v3_sum(p: *Vec3, n: i32) -> f32;
+extern fn v3_fill(p: *Vec3, n: i32) -> void;
+extern fn call_v3(f: fn(Vec3, Color) -> Vec3, g: fn(Mixed) -> void) -> float;
+extern fn many(a: i32, b: i32, c: i32, d: i32, x: Dn, v: Vec3, g: Big, k: Color) -> Vec3;
+
+fn back(v: Vec3, c: Color) -> Vec3 { println("back", v, c); return Vec3 { x: v.z, y: v.y, z: v.x }; }
+fn seen(m: Mixed) { println("seen", m); }
+
+fn main() {
+    println(v2_add(Vec2 { x: 1.5, y: 2 }, Vec2 { x: 0.1, y: -4 }));
+    let v = v3_scale(Vec3 { x: 1, y: 2, z: 3 }, 0.5);
+    println(v, v.y);
+    println(color_inv(Color { r: 1, g: 2, b: 3, a: 4 }));
+    let m = Mixed { tag: 255, n: 7, on: true, d: 1.25, s: -32768 };
+    println(mixed_next(m), m);
+    let p = new Mixed { tag: 1, n: -2, on: false, d: 3, s: 4 };
+    mixed_edit(p);
+    println(p.tag, p.n, p.on, p.d, p.s);
+    p.on = !p.on; p.tag += 250; mixed_edit(p);
+    println(p.tag, p.n, p.on, p.d, p.s);
+    let l = Light { c: Color { r: 9, g: 8, b: 7, a: 6 }, at: v, lit: false };
+    let l2 = light_move(3, l, 2);
+    println(l2, l2.c.g, l2.at.z, l == l2, l == l);
+    println(big_rot(Big { a: 1, b: 2, c: 3, name: "big" }));
+    println(tiny_neg(Tiny { one: 5 }), rgb_rot(Rgb { r: 1, g: 2, b: 3 }), dn_next(Dn { x: 1, n: 1 }), fn_next(Fn32 { f: 1, n: 1 }));
+    let px = [Rgb { r: 1, g: 2, b: 3 }, Rgb { r: 4, g: 5, b: 6 }, Rgb { r: 7, g: 8, b: 9 }];
+    println(rgb_sum(px.ptr, px.len), px);
+    px[1] = Rgb { r: 100, g: 101, b: 102 };
+    px[2].g = 77;
+    println(rgb_sum(px.ptr, 3), px);
+    let vs = make Vec3[4];
+    v3_fill(vs.ptr, 4);
+    println(vs, v3_sum(vs.ptr, 4));
+    println(call_v3(back, seen));
+    println(many(1, 2, 3, 4, Dn { x: 0.5, n: 6 }, v, Big { a: 1, b: 2, c: 3, name: null }, Color { r: 1, g: 2, b: 3, a: 4 }));
+    let h = Holder { id: 1, rgb: px[2], flag: true, v: v, tail: 99 };
+    let h2 = h; h2.rgb.b = 0; h2.v = vs[3];
+    println(h, h2);
+}

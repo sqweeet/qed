@@ -1,0 +1,5 @@
+1 -45 Rgb { r: 9, g: 8, b: 9 } true
+0.5 2 6 Rgb { r: 3, g: 4, b: 3 } true
+seen 1 Rgb { r: 9, g: 8, b: 9 }
+seen 2 Rgb { r: 9, g: 8, b: 9 }
+32763 -45

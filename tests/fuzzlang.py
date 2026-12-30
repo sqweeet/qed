@@ -16,6 +16,15 @@ def quot(a, b):
     return -q if (a < 0) != (b < 0) else q
 
 
+WIDTHS = ['i8', 'i16', 'u16', 'i32', 'u32']
+
+
+def narrow(ty, n):
+    size = int(ty[1:])
+    n %= 1 << size
+    return n - (1 << size) if ty[0] == 'i' and n >> (size - 1) else n
+
+
 class Trap(Exception):
     pass
 
@@ -45,6 +54,10 @@ class Slice(list):
     __hash__ = object.__hash__
 
 
+class Vec(Slice):
+    pass
+
+
 class Check:
     """One obligation: the line it is on and how the report calls it."""
     def __init__(self, kind, cond=None, node=None):
@@ -64,12 +77,14 @@ class Check:
 
     def soft(self, frame):
         # While profiling, a candidate that does not hold only gets counted.
-        return frame.run.profiling and self.kind != 'array bounds' and self.kind != 'allocation size'
+        hard = self.kind in ('array bounds', 'allocation size') or self.kind.startswith('call requires vec.')
+        return frame.run.profiling and not hard
 
 
 class Run:
-    def __init__(self, profiling=False):
+    def __init__(self, profiling=False, variables=None):
         self.fuel, self.profiling = FUEL, profiling
+        self.globals = dict(variables or {})
 
 
 class Frame(dict):
@@ -297,7 +312,7 @@ class Func:
         return all(r.cond.eval(frame) for r in self.requires)
 
     def lines(self, out):
-        names = {'S': '*S'}
+        names = {'S': '*S', 'V': '*Vec<int>', 'T': '(int, int)'}
         params = ', '.join(f'{n}: {names.get(t, t)}' for n, t in self.params)
         out.append((f'fn {self.name}({params}) -> {names.get(self.ret, self.ret)}', []))
         out.extend((f'    requires {r.cond.text}', []) for r in self.requires)

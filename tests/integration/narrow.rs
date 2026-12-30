@@ -18,7 +18,7 @@ pub(crate) fn check_c(name: &str, source: &str, c: &str, expected: &str) {
 }
 
 /// Text from `narrow/`. Git may give it the line ends of the system.
-fn lines(text: &str) -> String {
+pub(crate) fn lines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
@@ -35,6 +35,11 @@ fn narrow_numbers_work_in_structs_enums_lists_and_maps() {
 #[test]
 fn slices_own_enums_with_narrow_and_owning_payloads() {
     check_all("narrow_enums", include_str!("narrow/enums.qed"), &lines(include_str!("narrow/enums.txt")));
+}
+
+#[test]
+fn tuples_hold_and_match_narrow_numbers() {
+    check_all("narrow_tuples", include_str!("narrow/tuples.qed"), &lines(include_str!("narrow/tuples.txt")));
 }
 
 /// A float literal takes the type that the other arguments ask for.

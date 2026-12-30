@@ -1,0 +1,71 @@
+import std/vec { Vec, new_vec };
+import std/map { Map, new_map };
+import std/option { Option };
+extern struct Rgb { r: u8; g: u8; b: u8; }
+extern struct Inner { a: Rgb; k: i16; }
+extern struct All { tag: u8; n: i32; on: bool; d: float; s: i16; u: u32; i: i8; w: u16; f: f32; c: Rgb; sub: Inner; p: ptr; t: str; }
+extern struct Pair<T> { a: T; b: u8; c: T; }
+struct Mix { own name: str; c: Rgb; ok: bool; all: Inner; }
+enum Shape { Dot(Rgb), Line(Inner), No }
+
+extern fn all_layout(i: i32) -> int;
+extern fn all_edit(a: *All) -> void;
+extern fn all_same(a: *All) -> bool;
+extern fn rgb_new(n: int) -> *Rgb;
+extern fn walk(f: fn(*All, u8) -> void, a: *All, n: int) -> void;
+extern fn free(p: ptr) -> void;
+
+fn sample() -> All {
+    return All { tag: 7, n: -3, on: true, d: 2.5, s: -9, u: 4000000000, i: -7, w: 60000, f: 0.25,
+        c: Rgb { r: 1, g: 2, b: 3 }, sub: Inner { a: Rgb { r: 4, g: 5, b: 6 }, k: -11 }, p: null, t: "qed" };
+}
+fn visit(a: *All, i: u8) { a.tag = i + 100; a.sub.a.r = i; println("visit", a.n, a.sub); }
+fn swap(c: Rgb) -> Rgb { return Rgb { r: c.b, g: c.g, b: c.r }; }
+fn area(s: Shape) -> int {
+    match s {
+        Shape.Dot(c) => { return c.r as int + c.b as int; },
+        Shape.Line(i) => { return i.k as int * i.a.g as int; },
+        Shape.No => { return 0; },
+    }
+}
+fn bump(c: *Rgb) -> u8 ensures result == c.g { c.g = 9; c.r = 250; c.b = 1; return c.g; }
+fn dims<T>(p: Pair<T>) -> T { return p.c; }
+
+fn main() -> int {
+    for i in 0..16 { print(all_layout(i as i32), ""); }
+    println();
+    let list = [sample(), sample(), sample()];
+    println(all_same(list.ptr));
+    all_edit(list.ptr);
+    println(list[0].tag, list[0].n, list[0].on, list[0].d, list[0].s, list[0].u, list[0].i, list[0].w, list[0].f, list[0].c, list[0].sub, list[0].t, list[0].p != null);
+    println(all_same(list.ptr), list[1] == sample(), list[0] == list[1]);
+    walk(visit, list.ptr, 3);
+    println(list[2].tag, list[2].sub.a.r, list[2].sub.a.g);
+    let raw = rgb_new(5);
+    println(raw[4], raw[3].g, raw[1].b);
+    raw[4].g = 255; raw[2] = swap(raw[4]);
+    println(raw[2], raw[3], raw[4]);
+    let one = new Rgb { r: 1, g: 2, b: 3 };
+    let two = one[0];
+    println(bump(one), one.r, two, area(Shape.Dot(two)), area(Shape.Line(sample().sub)), area(Shape.No));
+    free(raw);
+    let v = new_vec<Rgb>();
+    for i in 0..10 { v.push(Rgb { r: i as u8, g: (i * 100) as u8, b: 7 }); }
+    println(v.len, v.get(9), v.data[8].g);
+    let m = new_map<int, Inner>();
+    for i in 0..10 { m.insert(i, Inner { a: v.get(i), k: (-i) as i16 }); }
+    println(m.get(7), m.len);
+    let names = [Mix { name: f"m{1}", c: two, ok: true, all: sample().sub }, Mix { name: "x", c: swap(two), ok: false, all: Inner { a: two, k: 1 } }];
+    println(names, names[1].ok, names[0].all.k);
+    let o: Option<Rgb>[] = [Option.Some(two), Option.None];
+    println(o);
+    println(dims(Pair<i16> { a: 1, b: 2, c: -3 }), dims(Pair<f32> { a: 1, b: 2, c: 0.1 }), Pair<u8> { a: 1, b: 2, c: 3 });
+    arena {
+        let q = new Rgb { r: 1, g: 1, b: 1 };
+        let q2 = new Rgb { r: 2, g: 2, b: 2 };
+        let qs = make Rgb[3];
+        q.b = 5; qs[1] = q2[0]; qs[2].r = 255;
+        println(q.b, q2, qs);
+    }
+    return 0;
+}

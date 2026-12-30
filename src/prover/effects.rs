@@ -8,6 +8,7 @@ use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt
 use crate::syntax::ast::Type;
 
 use super::enums::Enums;
+use super::fields::Natural;
 use super::hash::{HashMap, HashSet};
 use super::walk::{each_expr, each_stmt, own_exprs};
 
@@ -18,11 +19,17 @@ pub(super) type StructId = usize;
 pub(super) struct FieldSet(Vec<u64>);
 
 impl FieldSet {
-    fn insert(&mut self, i: usize) {
+    pub(super) fn insert(&mut self, i: usize) {
         if self.0.len() <= i / 64 {
             self.0.resize(i / 64 + 1, 0);
         }
         self.0[i / 64] |= 1 << (i % 64);
+    }
+
+    pub(super) fn remove(&mut self, i: usize) {
+        if let Some(word) = self.0.get_mut(i / 64) {
+            *word &= !(1 << (i % 64));
+        }
     }
 
     pub(super) fn contains(&self, i: usize) -> bool {
@@ -92,6 +99,7 @@ pub(super) struct World<'a> {
     pub memory: Vec<Type>,
     /// How many elements or variables each piece of static data has.
     pub statics: Table<&'a str, usize>,
+    pub natural: Natural,
 }
 
 pub(super) fn is_struct_ptr(ty: &Type) -> bool {
@@ -138,6 +146,7 @@ impl<'a> World<'a> {
             indirect: Effects::default(),
             memory: Vec::new(),
             statics: Table::new(),
+            natural: Natural::default(),
         };
         for (module, name) in layouts.keys().filter_map(|key| key.split_once("::")) {
             let ty = Type::Struct(Some(module.to_string()), name.to_string());
@@ -307,12 +316,20 @@ impl<'a> World<'a> {
             for id in self.reachable(ty) {
                 self.all_fields(id, &mut eff.fields);
             }
-            if matches!(ty, Type::Ptr | Type::Pointer(_) | Type::Slice(_)) {
+            if self.holds_pointer(ty) {
                 eff.links = true;
                 self.punned_store(&mut eff);
             }
         }
         eff
+    }
+
+    /// A pointer, or a struct by value with one inside.
+    fn holds_pointer(&self, ty: &Type) -> bool {
+        match self.struct_id(ty) {
+            Some(id) => self.structs[id].fields.iter().any(|(_, ty, _)| self.holds_pointer(ty)),
+            None => matches!(ty, Type::Ptr | Type::Pointer(_) | Type::Slice(_)),
+        }
     }
 
     fn find_effects(&mut self, functions: &[TFunction], tests: &[TFunction]) {

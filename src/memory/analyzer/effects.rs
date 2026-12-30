@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::is_closure;
 use crate::sema::ir::TExpr;
 use crate::syntax::ast::Type;
 
@@ -92,7 +93,9 @@ impl Analyzer<'_> {
     fn check_args(&mut self, summary: &Summary, args: &Args, callee: &str) -> Result<(), CompileError> {
         for (index, effect) in summary.params.iter().enumerate().take(args.vals.len()) {
             let (source, val) = (args.sources[index], args.vals[index].clone());
-            self.end_iterations(&val, &effect.changes, source.span);
+            let via = effect.changes_via.iter().map(|ty| (None, *ty)).collect();
+            self.end_iterations(&val, &effect.changes, false, source.span);
+            self.end_iterations(&val, &via, true, source.span);
             if effect.fills {
                 self.lend_strings(source, &val, callee)?;
             }
@@ -115,7 +118,10 @@ impl Analyzer<'_> {
             self.map_loan(read, args, None, &mut found);
             if let Some(dead) = &found.dead {
                 self.lend_at(dead.span);
-                let what = format!("a value stored in {}", self.quoted_place(source));
+                let what = match is_closure(&source.ty) {
+                    true => "a variable that this closure uses".to_string(),
+                    false => format!("a value stored in {}", self.quoted_place(source)),
+                };
                 return Err(self.dead_error(&what, dead, source.span));
             }
             let mut unknown = Val::none();
@@ -271,6 +277,10 @@ impl Analyzer<'_> {
         out.carriers = result.carriers.clone();
         if out.owns == Owns::Yes {
             self.parts_from_args(summary, args, ty, span).into_iter().for_each(|entry| out.hold(entry));
+            if !types.can_borrow(ty) {
+                // It came out of an object that borrows something in another part.
+                out.held.clear();
+            }
             if !types.has_drop(ty) {
                 out.owns = Owns::No;
                 out.raw = true;

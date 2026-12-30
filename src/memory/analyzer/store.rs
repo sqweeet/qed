@@ -52,7 +52,8 @@ impl Analyzer<'_> {
         let object = self.keep_temp(object, out);
 
         let changed = types.cell_buffers(&object.expr.ty);
-        self.end_iterations(&object.val, &changed, span);
+        let changed = changed.into_iter().map(|ty| (None, ty)).collect();
+        self.end_iterations(&object.val, &changed, false, span);
         if owned {
             self.check_place(&object.expr, "a part of it cannot be replaced", span)?;
             self.only_in_arena(&object.val, base)?;

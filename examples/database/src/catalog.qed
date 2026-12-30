@@ -1,0 +1,228 @@
+// The tables and indexes of a database.
+//
+// They are kept as SQL text in a tree of their own, whose root is in the header of the file.
+// Opening a database parses the texts again, like SQLite does.
+import ast { Statement, CreateTable, CreateIndex };
+import btree { Tree, tree, create_tree };
+import cursor;
+import error { DbError };
+import pager { Pager, AT_USER };
+import parser { parse };
+import record;
+import value { Value, Kind };
+
+struct ColumnInfo {
+    own name: str;
+    kind: Kind;
+    not_null: bool;
+}
+
+struct Index {
+    own name: str;
+    own columns: *Vec<int>;     // positions in the table
+    unique: bool;
+    root: int;
+}
+
+struct Table {
+    own name: str;
+    own columns: *Vec<ColumnInfo>;
+    own indexes: *Vec<*Index>;
+    rowid_column: int;          // the INTEGER PRIMARY KEY, or -1
+    root: int;
+    last_rowid: int;            // -1 if not known
+}
+
+impl Table {
+    fn find_column(self, name: str) -> int {
+        for i, c in self.columns {
+            if c.name == name { return i; }
+        }
+        return -1;
+    }
+
+    // A tuple in memory has the columns and then the row number.
+    fn width(self) -> int { return self.columns.len + 1; }
+}
+
+struct Catalog {
+    pager: *Pager;
+    own tables: *Vec<*Table>;
+}
+
+fn open_catalog(pager: *Pager) -> Result<*Catalog, DbError> {
+    let catalog = new Catalog { pager: pager, tables: new_vec<*Table>() };
+    if pager.header_field(AT_USER)? == 0 {
+        pager.begin()?;
+        let root = create_tree(pager)?;
+        pager.set_header_field(AT_USER, root)?;
+        pager.commit()?;
+    }
+    catalog.load()?;
+    return Ok(catalog);
+}
+
+impl Catalog {
+    fn entries(self) -> Result<Tree, DbError> {
+        return Ok(tree(self.pager, self.pager.header_field(AT_USER)?));
+    }
+
+    // Reads everything again, also after a rollback.
+    fn load(self) -> Result<void, DbError> {
+        self.tables.clear();
+        let entries = self.entries()?;
+        // Names of tables start with "t", those of indexes with "i", so an index comes first.
+        for wanted in ["t", "i"] {
+            let c = cursor.seek(entries, wanted.bytes())?;
+            while !c.at_end() {
+                if c.key()?[0] != wanted[0] { break; }
+                let row: *Vec<Value> = new_vec();
+                row.push(Value.Null);
+                row.push(Value.Null);
+                record.decode(c.value()?, row, 0, [true, true])?;
+                if let Value.Int(root) = row[0] {
+                    if let Value.Text(source) = row[1] { self.restore(root, source)?; }
+                }
+                c.next()?;
+            }
+        }
+        return Ok;
+    }
+
+    fn restore(self, root: int, source: str) -> Result<void, DbError> {
+        for s in parse(source)? {
+            match s {
+                Statement.CreateTable(def) => self.tables.push(table_from(def, root)?),
+                Statement.CreateIndex(def) => self.attach_index(def, root)?,
+                _ => { return Err(DbError.Corrupt("the catalog has another statement")); }
+            }
+        }
+        return Ok;
+    }
+
+    fn find(self, name: str) -> Option<*Table> {
+        for t in self.tables {
+            if t.name == name { return Some(t); }
+        }
+        return None;
+    }
+
+    fn table(self, name: str) -> Result<*Table, DbError> {
+        if let Some(t) = self.find(name) { return Ok(t); }
+        return Err(DbError.Schema(f"no such table: {name}"));
+    }
+
+    fn has_index(self, name: str) -> bool {
+        for t in self.tables {
+            for i in t.indexes {
+                if i.name == name { return true; }
+            }
+        }
+        return false;
+    }
+
+    fn save(self, kind: str, name: str, root: int, source: str) -> Result<void, DbError> {
+        let row: *Vec<Value> = new_vec();
+        row.push(Value.Int(root));
+        row.push(Value.Text(source));
+        return self.entries()?.put((kind + name).bytes(), record.encode(row));
+    }
+
+    fn create_table(self, def: *CreateTable) -> Result<void, DbError> {
+        if self.find(def.name).is_some() {
+            if def.if_not_exists { return Ok; }
+            return Err(DbError.Schema(f"table {def.name} exists already"));
+        }
+        let table = table_from(def, 0)?;
+        table.root = create_tree(self.pager)?;
+        self.save("t", def.name, table.root, def.source)?;
+        self.tables.push(table);
+        for c in def.columns {
+            if !c.unique && !(c.primary && c.kind != Kind.Integer) { continue; }
+            let name = auto_name(def.name, c.name);
+            let columns: *Vec<str> = new_vec();
+            columns.push(c.name);
+            self.create_index(new CreateIndex {
+                name: name, table: def.name, columns: columns, unique: true,
+                source: f"CREATE UNIQUE INDEX {quoted(auto_name(def.name, c.name))} ON {quoted(def.name)} ({quoted(c.name)})",
+            })?;
+        }
+        return Ok;
+    }
+
+    // Adds an empty index. The caller fills it.
+    fn create_index(self, def: *CreateIndex) -> Result<void, DbError> {
+        if self.has_index(def.name) { return Err(DbError.Schema(f"index {def.name} exists already")); }
+        self.attach_index(def, 0)?;
+        let root = create_tree(self.pager)?;
+        self.table(def.table)?.indexes.last().root = root;
+        return self.save("i", def.name, root, def.source);
+    }
+
+    fn attach_index(self, def: *CreateIndex, root: int) -> Result<void, DbError> {
+        let table = self.table(def.table)?;
+        let columns: *Vec<int> = new_vec();
+        for name in def.columns {
+            let at = table.find_column(name);
+            if at < 0 { return Err(DbError.Schema(f"no such column: {name}")); }
+            columns.push(at);
+        }
+        table.indexes.push(new Index { name: def.name, columns: columns, unique: def.unique, root: root });
+        return Ok;
+    }
+
+    fn drop_table(self, name: str, if_exists: bool) -> Result<void, DbError> {
+        for at, t in self.tables {
+            if t.name != name { continue; }
+            for i in t.indexes {
+                tree(self.pager, i.root).drop()?;
+                self.entries()?.delete(("i" + i.name).bytes())?;
+            }
+            tree(self.pager, t.root).drop()?;
+            self.entries()?.delete(("t" + name).bytes())?;
+            self.tables.remove(at);
+            return Ok;
+        }
+        if if_exists { return Ok; }
+        return Err(DbError.Schema(f"no such table: {name}"));
+    }
+
+    fn drop_index(self, name: str, if_exists: bool) -> Result<void, DbError> {
+        for t in self.tables {
+            for at, i in t.indexes {
+                if i.name != name { continue; }
+                tree(self.pager, i.root).drop()?;
+                self.entries()?.delete(("i" + name).bytes())?;
+                t.indexes.remove(at);
+                return Ok;
+            }
+        }
+        if if_exists { return Ok; }
+        return Err(DbError.Schema(f"no such index: {name}"));
+    }
+}
+
+fn auto_name(table: str, column: str) -> str { return f"auto_{table}_{column}"; }
+
+fn quoted(name: str) -> str { return "\"" + name.replace("\"", "\"\"") + "\""; }
+
+fn table_from(def: *CreateTable, root: int) -> Result<*Table, DbError> {
+    let columns: *Vec<ColumnInfo> = new_vec();
+    let rowid_column = -1;
+    let has_primary = false;
+    for i, c in def.columns {
+        for old in columns {
+            if old.name == c.name { return Err(DbError.Schema(f"two columns have the name {c.name}")); }
+        }
+        if c.primary {
+            if has_primary { return Err(DbError.Schema(f"table {def.name} has two primary keys")); }
+            has_primary = true;
+            if c.kind == Kind.Integer { rowid_column = i; }
+        }
+        columns.push(ColumnInfo { name: c.name, kind: c.kind, not_null: c.not_null });
+    }
+    return Ok(new Table {
+        name: def.name, columns: columns, indexes: new_vec<*Index>(),
+        rowid_column: rowid_column, root: root, last_rowid: -1,
+    });
+}

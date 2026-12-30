@@ -87,7 +87,7 @@ struct Scratch<'a> {
 
 impl Scratch<'_> {
     fn reserve(&mut self, e: &TExpr) {
-        let size = e.ty.size_bytes_with(self.layouts);
+        let size = e.ty.slot_bytes_with(self.layouts);
         self.map.insert(e as *const TExpr as usize, (self.cursor, size));
         self.cursor += size;
     }

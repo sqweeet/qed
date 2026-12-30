@@ -1,0 +1,120 @@
+// GROUP BY and the functions count, sum, total, avg, min and max.
+import ast { Expr, Select, Call };
+import binder { Scope, Aggregate };
+import error { DbError };
+import evaluate { evaluate };
+import value { Value, compare, hash_key, add_ints };
+
+struct State {
+    count: int;
+    whole: int;             // the sum while all numbers are integers
+    real: float;
+    is_real: bool;
+    overflowed: bool;
+    own best: Value;        // of min and max
+    own seen: *Map<str, bool>;  // only for DISTINCT
+}
+
+struct Group {
+    own first: *Vec<Value>; // the columns of its first row
+    own states: *Vec<*State>;
+}
+
+struct Grouping {
+    scope: *Scope;
+    own groups: *Vec<*Group>;
+    own places: *Map<str, int>;
+}
+
+fn new_grouping(scope: *Scope) -> *Grouping {
+    return new Grouping { scope: scope, groups: new_vec<*Group>(), places: new_map<str, int>() };
+}
+
+impl Grouping {
+    fn add_group(self, frame: *Vec<Value>) {
+        let first: *Vec<Value> = new_vec();
+        for i in 0..self.scope.first_output { first.push(frame[i].clone()); }
+        let states: *Vec<*State> = new_vec();
+        for a in self.scope.aggregates {
+            states.push(new State {
+                count: 0, whole: 0, real: 0.0, is_real: false, overflowed: false, best: Value.Null,
+                seen: if a.call.distinct { new_map<str, bool>() } else { null },
+            });
+        }
+        self.groups.push(new Group { first: first, states: states });
+    }
+
+    // `key` has the values of the GROUP BY list.
+    fn add_row(self, key: *Vec<Value>, frame: *Vec<Value>) -> Result<void, DbError> {
+        let name = hash_key(key);
+        let at = self.places.get_or(name, -1);
+        if at < 0 {
+            at = self.groups.len;
+            self.places[name] = at;
+            self.add_group(frame);
+        }
+        let group = self.groups[at];
+        for i, a in self.scope.aggregates {
+            if a.call.star { group.states[i].count += 1; continue; }
+            group.states[i].add(a.call.name, evaluate(a.call.args[0], frame)?)?;
+        }
+        return Ok;
+    }
+
+    // Puts a group into the frame in place of the rows.
+    fn show(self, at: int, frame: *Vec<Value>) -> Result<void, DbError>
+        requires at >= 0 && at < self.groups.len
+    {
+        let group = self.groups[at];
+        for i, v in group.first { frame[i] = v.clone(); }
+        for i, a in self.scope.aggregates { frame[a.call.slot] = group.states[i].result(a.call.name)?; }
+        return Ok;
+    }
+}
+
+impl State {
+    fn add(self, name: str, own v: Value) -> Result<void, DbError> {
+        if v.is_null() { return Ok; }
+        if self.seen != null {
+            let one: *Vec<Value> = new_vec();
+            one.push(v.clone());
+            let key = hash_key(one);
+            if self.seen.contains(key) { return Ok; }
+            self.seen[key] = true;
+        }
+        self.count += 1;
+        if name == "count" { return Ok; }
+        if name == "min" || name == "max" {
+            let order = if self.best.is_null() { -1 } else { compare(v, self.best) };
+            if self.best.is_null() || (name == "min" && order < 0) || (name == "max" && order > 0) { self.best = move v; }
+            return Ok;
+        }
+        match v {
+            Value.Int(n) => {
+                self.real += n as float;
+                match add_ints(self.whole, n) {
+                    Some(sum) => self.whole = sum,
+                    None => self.overflowed = true,
+                }
+            }
+            Value.Real(x) => { self.real += x; self.is_real = true; }
+            _ => { return Err(DbError.Type(f"{name}() of a text")); }
+        }
+        return Ok;
+    }
+
+    fn result(self, name: str) -> Result<Value, DbError> {
+        return match name {
+            "count" => Ok(Value.Int(self.count)),
+            "total" => Ok(Value.Real(self.real)),
+            "avg" => Ok(if self.count == 0 { Value.Null } else { Value.Real(self.real / self.count as float) }),
+            "sum" => {
+                if self.count == 0 { return Ok(Value.Null); }
+                if self.is_real { return Ok(Value.Real(self.real)); }
+                if self.overflowed { return Err(DbError.Type("sum() is too large for an integer")); }
+                Ok(Value.Int(self.whole))
+            }
+            _ => Ok(self.best.clone()),
+        };
+    }
+}

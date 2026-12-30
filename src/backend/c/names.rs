@@ -75,5 +75,5 @@ fn is_reserved(name: &str) -> bool {
         || name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_' || c == 'q')
         || name.ends_with("_p")
         || name.ends_with("_n")
-        || ["a", "ag", "next", "t", "v", "x", "s", "n"].into_iter().any(numbered)
+        || ["a", "ag", "cs", "next", "t", "v", "x", "s", "n"].into_iter().any(numbered)
 }

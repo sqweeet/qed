@@ -1,0 +1,155 @@
+// The functions and methods that come with the language: their names, how many
+// arguments they take and what they return.
+import check.types { Type, Signature, signature, list_of };
+
+enum Native {
+    Print, Println, Str, Int, Float, Type, Error, Try, Clock, Input, Args, Range,
+    Sqrt, Floor, Ceil, Round, Sin, Cos, Exp, Log, Pow, Abs, Min, Max,
+    Chr, Regex, ReadFile, Collect, HeapSize, List,
+}
+
+struct NativeInfo { name: str; id: Native; needed: int; most: int; result: Kind; }
+
+// Results that need no pointer. `Same` is the type of the first argument.
+enum Kind { Any, Nil, Bool, Int, Float, Str, Regex, Strings, Ints, Same, List }
+
+fn natives() -> *Vec<NativeInfo> {
+    let out: *Vec<NativeInfo> = new_vec();
+    let add = fn(out: *Vec<NativeInfo>, name: str, id: Native, needed: int, most: int, result: Kind) {
+        out.push(NativeInfo { name: name, id: id, needed: needed, most: most, result: result });
+    };
+    add(out, "print", Native.Print, 0, -1, Kind.Nil);
+    add(out, "println", Native.Println, 0, -1, Kind.Nil);
+    add(out, "str", Native.Str, 1, 1, Kind.Str);
+    add(out, "int", Native.Int, 1, 1, Kind.Any);
+    add(out, "float", Native.Float, 1, 1, Kind.Any);
+    add(out, "type", Native.Type, 1, 1, Kind.Str);
+    add(out, "error", Native.Error, 1, 1, Kind.Any);
+    add(out, "try", Native.Try, 1, -1, Kind.Any);
+    add(out, "clock", Native.Clock, 0, 0, Kind.Float);
+    add(out, "input", Native.Input, 0, 0, Kind.Any);
+    add(out, "args", Native.Args, 0, 0, Kind.Strings);
+    add(out, "range", Native.Range, 1, 3, Kind.Ints);
+    add(out, "sqrt", Native.Sqrt, 1, 1, Kind.Float);
+    add(out, "floor", Native.Floor, 1, 1, Kind.Int);
+    add(out, "ceil", Native.Ceil, 1, 1, Kind.Int);
+    add(out, "round", Native.Round, 1, 1, Kind.Int);
+    add(out, "sin", Native.Sin, 1, 1, Kind.Float);
+    add(out, "cos", Native.Cos, 1, 1, Kind.Float);
+    add(out, "exp", Native.Exp, 1, 1, Kind.Float);
+    add(out, "log", Native.Log, 1, 1, Kind.Float);
+    add(out, "pow", Native.Pow, 2, 2, Kind.Float);
+    add(out, "abs", Native.Abs, 1, 1, Kind.Same);
+    add(out, "min", Native.Min, 2, -1, Kind.Any);
+    add(out, "max", Native.Max, 2, -1, Kind.Any);
+    add(out, "chr", Native.Chr, 1, 1, Kind.Str);
+    add(out, "regex", Native.Regex, 1, 1, Kind.Regex);
+    add(out, "read_file", Native.ReadFile, 1, 1, Kind.Any);
+    add(out, "collect", Native.Collect, 0, 0, Kind.Nil);
+    add(out, "heap_size", Native.HeapSize, 0, 0, Kind.Int);
+    add(out, "list", Native.List, 2, 2, Kind.List);
+    return out;
+}
+
+enum Method {
+    // Shared by several types.
+    Len, Contains, IndexOf, Clone, Clear, Slice, Reverse, Remove, Get,
+    // Text.
+    Split, Trim, Upper, Lower, StartsWith, EndsWith, Replace, Repeat, Bytes, Code,
+    // Lists.
+    Push, Pop, Insert, Join, Sort, SortBy, Map, Filter, Reduce, Each, Extend, Last,
+    // Maps.
+    Has, Keys, Values,
+    // Regular expressions.
+    Test, Find, FindAll, Sub,
+}
+
+enum Receiver { Str, List, Map, Regex }
+
+struct MethodInfo { on: Receiver; name: str; id: Method; needed: int; most: int; result: Kind; }
+
+fn methods() -> *Vec<MethodInfo> {
+    let out: *Vec<MethodInfo> = new_vec();
+    let add = fn(out: *Vec<MethodInfo>, on: Receiver, name: str, id: Method, needed: int, most: int, result: Kind) {
+        out.push(MethodInfo { on: on, name: name, id: id, needed: needed, most: most, result: result });
+    };
+    let s = Receiver.Str;
+    add(out, s, "len", Method.Len, 0, 0, Kind.Int);
+    add(out, s, "contains", Method.Contains, 1, 1, Kind.Bool);
+    add(out, s, "index_of", Method.IndexOf, 1, 2, Kind.Int);
+    add(out, s, "slice", Method.Slice, 1, 2, Kind.Str);
+    add(out, s, "reverse", Method.Reverse, 0, 0, Kind.Str);
+    add(out, s, "split", Method.Split, 1, 1, Kind.Strings);
+    add(out, s, "trim", Method.Trim, 0, 0, Kind.Str);
+    add(out, s, "upper", Method.Upper, 0, 0, Kind.Str);
+    add(out, s, "lower", Method.Lower, 0, 0, Kind.Str);
+    add(out, s, "starts_with", Method.StartsWith, 1, 1, Kind.Bool);
+    add(out, s, "ends_with", Method.EndsWith, 1, 1, Kind.Bool);
+    add(out, s, "replace", Method.Replace, 2, 2, Kind.Str);
+    add(out, s, "repeat", Method.Repeat, 1, 1, Kind.Str);
+    add(out, s, "bytes", Method.Bytes, 0, 0, Kind.Ints);
+    add(out, s, "code", Method.Code, 0, 1, Kind.Int);
+    let l = Receiver.List;
+    add(out, l, "len", Method.Len, 0, 0, Kind.Int);
+    add(out, l, "contains", Method.Contains, 1, 1, Kind.Bool);
+    add(out, l, "index_of", Method.IndexOf, 1, 1, Kind.Int);
+    add(out, l, "slice", Method.Slice, 1, 2, Kind.Same);
+    add(out, l, "reverse", Method.Reverse, 0, 0, Kind.Nil);
+    add(out, l, "clone", Method.Clone, 0, 0, Kind.Same);
+    add(out, l, "clear", Method.Clear, 0, 0, Kind.Nil);
+    add(out, l, "push", Method.Push, 1, 1, Kind.Nil);
+    add(out, l, "pop", Method.Pop, 0, 0, Kind.Any);
+    add(out, l, "insert", Method.Insert, 2, 2, Kind.Nil);
+    add(out, l, "remove", Method.Remove, 1, 1, Kind.Any);
+    add(out, l, "join", Method.Join, 1, 1, Kind.Str);
+    add(out, l, "sort", Method.Sort, 0, 0, Kind.Nil);
+    add(out, l, "sort_by", Method.SortBy, 1, 1, Kind.Nil);
+    add(out, l, "map", Method.Map, 1, 1, Kind.List);
+    add(out, l, "filter", Method.Filter, 1, 1, Kind.Same);
+    add(out, l, "reduce", Method.Reduce, 2, 2, Kind.Any);
+    add(out, l, "each", Method.Each, 1, 1, Kind.Nil);
+    add(out, l, "extend", Method.Extend, 1, 1, Kind.Nil);
+    add(out, l, "last", Method.Last, 0, 0, Kind.Any);
+    let m = Receiver.Map;
+    add(out, m, "len", Method.Len, 0, 0, Kind.Int);
+    add(out, m, "has", Method.Has, 1, 1, Kind.Bool);
+    add(out, m, "get", Method.Get, 1, 2, Kind.Any);
+    add(out, m, "remove", Method.Remove, 1, 1, Kind.Any);
+    add(out, m, "keys", Method.Keys, 0, 0, Kind.List);
+    add(out, m, "values", Method.Values, 0, 0, Kind.List);
+    add(out, m, "clone", Method.Clone, 0, 0, Kind.Same);
+    add(out, m, "clear", Method.Clear, 0, 0, Kind.Nil);
+    let r = Receiver.Regex;
+    add(out, r, "test", Method.Test, 1, 1, Kind.Bool);
+    add(out, r, "find", Method.Find, 1, 2, Kind.Any);
+    add(out, r, "find_all", Method.FindAll, 1, 1, Kind.List);
+    add(out, r, "replace", Method.Sub, 2, 2, Kind.Str);
+    return out;
+}
+
+impl Kind {
+    fn to_type(self, first: Type) -> Type {
+        return match self {
+            Kind.Any => Type.Any,
+            Kind.Nil => Type.Nil,
+            Kind.Bool => Type.Bool,
+            Kind.Int => Type.Int,
+            Kind.Float => Type.Float,
+            Kind.Str => Type.Str,
+            Kind.Regex => Type.Regex,
+            Kind.Strings => list_of(Type.Str),
+            Kind.Ints => list_of(Type.Int),
+            Kind.List => list_of(Type.Any),
+            Kind.Same => first.clone(),
+        };
+    }
+}
+
+// How a message says that a call has the wrong number of arguments.
+fn arity_message(name: str, needed: int, most: int, given: int) -> str {
+    let wanted = if most < 0 { f"at least {needed}" }
+        else if needed == most { f"{needed}" }
+        else { f"{needed} to {most}" };
+    let noun = if needed == 1 && most == 1 { "argument" } else { "arguments" };
+    return f"'{name}' takes {wanted} {noun}, but got {given}";
+}

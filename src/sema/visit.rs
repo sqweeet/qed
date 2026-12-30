@@ -3,12 +3,18 @@ use super::ir::{StateTransition, TExpr, TExprKind, TStmt};
 
 /// Calls `f` for every expression in `stmts`, outer expressions first.
 pub fn exprs_mut(stmts: &mut [TStmt], f: &mut dyn FnMut(&mut TExpr)) {
+    nodes_mut(stmts, &mut |_| {}, f);
+}
+
+/// Calls `g` for every statement as well, before `f` sees its expressions.
+pub fn nodes_mut(stmts: &mut [TStmt], g: &mut dyn FnMut(&mut TStmt), f: &mut dyn FnMut(&mut TExpr)) {
     for s in stmts {
-        stmt_mut(s, f);
+        stmt_mut(s, g, f);
     }
 }
 
-fn stmt_mut(s: &mut TStmt, f: &mut dyn FnMut(&mut TExpr)) {
+fn stmt_mut(s: &mut TStmt, g: &mut dyn FnMut(&mut TStmt), f: &mut dyn FnMut(&mut TExpr)) {
+    g(s);
     match s {
         TStmt::StoreLocal { value: e, .. }
         | TStmt::Expr(e)
@@ -25,29 +31,29 @@ fn stmt_mut(s: &mut TStmt, f: &mut dyn FnMut(&mut TExpr)) {
         }
         TStmt::If { cond, then_body, else_body, .. } => {
             expr_mut(cond, f);
-            exprs_mut(then_body, f);
-            exprs_mut(else_body.as_deref_mut().unwrap_or_default(), f);
+            nodes_mut(then_body, g, f);
+            nodes_mut(else_body.as_deref_mut().unwrap_or_default(), g, f);
         }
         TStmt::While { cond, invariants, body, .. } => {
             expr_mut(cond, f);
             invariants.iter_mut().for_each(|c| expr_mut(&mut c.expr, f));
-            exprs_mut(body, f);
+            nodes_mut(body, g, f);
         }
         TStmt::For { init, cond, step, invariants, body, .. } => {
-            init.iter_mut().chain(step).for_each(|s| stmt_mut(s, f));
+            init.iter_mut().chain(step).for_each(|s| stmt_mut(s, g, f));
             cond.iter_mut().for_each(|c| expr_mut(c, f));
             invariants.iter_mut().for_each(|c| expr_mut(&mut c.expr, f));
-            exprs_mut(body, f);
+            nodes_mut(body, g, f);
         }
         TStmt::Return { value, runtime_ensures, .. } => {
             value.iter_mut().for_each(|v| expr_mut(v, f));
             runtime_ensures.iter_mut().for_each(|c| expr_mut(&mut c.expr, f));
         }
-        TStmt::Block(body) | TStmt::Arena { body, .. } => exprs_mut(body, f),
-        TStmt::Defer { stmt, .. } => stmt_mut(stmt, f),
+        TStmt::Block(body) | TStmt::Arena { body, .. } => nodes_mut(body, g, f),
+        TStmt::Defer { stmt, .. } => stmt_mut(stmt, g, f),
         TStmt::StateMachine { blocks, .. } => {
             for b in blocks {
-                exprs_mut(&mut b.stmts, f);
+                nodes_mut(&mut b.stmts, g, f);
                 if let StateTransition::Branch { cond, .. } = &mut b.transition {
                     expr_mut(cond, f);
                 }

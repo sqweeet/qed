@@ -1,0 +1,111 @@
+// Numbers inside of byte buffers. Big-endian, so the order of bytes is the order of numbers.
+
+fn get_u16(data: u8[], at: int) -> int {
+    return (data[at] as int) << 8 | data[at + 1] as int;
+}
+
+fn put_u16(data: u8[], at: int, value: int) {
+    data[at] = (value >> 8) as u8;
+    data[at + 1] = value as u8;
+}
+
+fn get_u32(data: u8[], at: int) -> int {
+    return (data[at] as int) << 24 | (data[at + 1] as int) << 16
+        | (data[at + 2] as int) << 8 | data[at + 3] as int;
+}
+
+fn put_u32(data: u8[], at: int, value: int) {
+    data[at] = (value >> 24) as u8;
+    data[at + 1] = (value >> 16) as u8;
+    data[at + 2] = (value >> 8) as u8;
+    data[at + 3] = value as u8;
+}
+
+fn get_i64(data: u8[], at: int) -> int {
+    return get_u32(data, at) << 32 | get_u32(data, at + 4);
+}
+
+fn put_i64(data: u8[], at: int, value: int) {
+    put_u32(data, at, value >> 32);
+    put_u32(data, at + 4, value);
+}
+
+fn float_bits(x: float) -> int {
+    let cell = [x];
+    return (cell.ptr as *int)[0];
+}
+
+fn float_from_bits(bits: int) -> float {
+    let cell = [bits];
+    return (cell.ptr as *float)[0];
+}
+
+// Copies `count` bytes between two buffers.
+fn copy(to: u8[], to_at: int, from: u8[], from_at: int, count: int)
+    requires count >= 0
+    requires to_at >= 0 && to_at <= to.len - count
+    requires from_at >= 0 && from_at <= from.len - count
+{
+    for i in 0..count { to[to_at + i] = from[from_at + i]; }
+}
+
+fn text_at(data: u8[], at: int, len: int) -> str
+    requires len >= 0
+    requires at >= 0 && at <= data.len - len
+{
+    let out = new u8[len + 1];
+    for i in 0..len { out[i] = data[at + i]; }
+    return out as str;
+}
+
+// Moves bytes inside of one buffer. The two ranges may overlap.
+fn shift(data: u8[], to: int, from: int, count: int) {
+    if to < from {
+        for i in 0..count { data[to + i] = data[from + i]; }
+    } else {
+        for i in count - 1..=0 step -1 { data[to + i] = data[from + i]; }
+    }
+}
+
+// Compares `a` with `count` bytes of `b`: negative, zero or positive.
+fn compare_part(a: u8[], b: u8[], at: int, count: int) -> int {
+    let shorter = if a.len < count { a.len } else { count };
+    for i in 0..shorter {
+        let x = a[i] as int;
+        let y = b[at + i] as int;
+        if x != y { return x - y; }
+    }
+    return a.len - count;
+}
+
+fn compare(a: u8[], b: u8[]) -> int { return compare_part(a, b, 0, b.len); }
+
+fn starts_with(data: u8[], prefix: u8[]) -> bool {
+    if data.len < prefix.len { return false; }
+    for i in 0..prefix.len {
+        if data[i] != prefix[i] { return false; }
+    }
+    return true;
+}
+
+test "numbers survive a round trip" {
+    let data = make u8[16];
+    for value in [0, 1, -1, 255, 65535, 1 << 40, -(1 << 62), 0x7FFFFFFFFFFFFFFF] {
+        put_i64(data, 3, value);
+        assert(get_i64(data, 3) == value, "i64");
+    }
+    put_u16(data, 1, 0xABCD);
+    assert(get_u16(data, 1) == 0xABCD, "u16");
+    put_u32(data, 5, 0xDEADBEEF);
+    assert(get_u32(data, 5) == 0xDEADBEEF, "u32");
+    assert(float_from_bits(float_bits(-2.5)) == -2.5, "float");
+}
+
+test "bytes compare like memcmp" {
+    let ab: u8[] = [1, 2];
+    let abc: u8[] = [1, 2, 3];
+    let high: u8[] = [200];
+    assert(compare(ab, abc) < 0, "prefix first");
+    assert(compare(abc, abc[..]) == 0, "equal");
+    assert(compare(high, abc) > 0, "bytes are unsigned");
+}

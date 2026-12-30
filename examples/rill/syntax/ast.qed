@@ -1,0 +1,167 @@
+// The syntax tree. The resolver fills in `decl`, `capture`, `slots`, `state` and
+// `captures`, the type checker fills in `check`; the rest comes from the parser.
+import syntax.source { Pos };
+
+enum BinaryOp {
+    Add, Sub, Mul, Div, Mod,
+    Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual,
+    BitAnd, BitOr, BitXor, ShiftLeft, ShiftRight,
+    And, Or,
+}
+
+enum UnaryOp { Negate, Not, Invert }
+
+impl BinaryOp {
+    fn symbol(self) -> str {
+        return match self {
+            BinaryOp.Add => "+", BinaryOp.Sub => "-", BinaryOp.Mul => "*",
+            BinaryOp.Div => "/", BinaryOp.Mod => "%",
+            BinaryOp.Equal => "==", BinaryOp.NotEqual => "!=",
+            BinaryOp.Less => "<", BinaryOp.LessEqual => "<=",
+            BinaryOp.Greater => ">", BinaryOp.GreaterEqual => ">=",
+            BinaryOp.BitAnd => "&", BinaryOp.BitOr => "|", BinaryOp.BitXor => "^",
+            BinaryOp.ShiftLeft => "<<", BinaryOp.ShiftRight => ">>",
+            BinaryOp.And => "and", BinaryOp.Or => "or",
+        };
+    }
+}
+
+struct Expr {
+    pos: Pos;
+    own kind: ExprKind;
+}
+
+enum ExprKind {
+    Nil,
+    Bool(bool),
+    Int(int),
+    Float(float),
+    Text(str),
+    Template(*Vec<*Expr>),
+    Name(*NameRef),
+    List(*Vec<*Expr>),
+    Dict(*Vec<*Entry>),
+    Unary(*Unary),
+    Binary(*Binary),
+    Range(*Binary),
+    If(*IfExpr),
+    Call(*Call),
+    Method(*MethodCall),
+    Index(*Index),
+    Field(*FieldRef),
+    Lambda(*Function),
+    New(*NewExpr),
+}
+
+// `decl` is the number of the declaration, or -1. A variable of an outer
+// function is reached through `capture`, its place in Function.captures.
+struct NameRef { own name: str; decl: int; capture: int; }
+struct Entry { own key: *Expr; own value: *Expr; }
+struct Unary { op: UnaryOp; own value: *Expr; }
+struct Binary { op: BinaryOp; own left: *Expr; own right: *Expr; }
+struct IfExpr { own cond: *Expr; own yes: *Expr; own no: *Expr; }
+struct Call { own callee: *Expr; own args: *Vec<*Expr>; }
+struct MethodCall { own object: *Expr; own name: str; own args: *Vec<*Expr>; }
+struct Index { own object: *Expr; own index: *Expr; }
+struct FieldRef { own object: *Expr; own name: str; }
+struct FieldInit { pos: Pos; own name: str; own value: *Expr; }
+struct NewExpr { own name: str; decl: int; own fields: *Vec<*FieldInit>; }
+
+struct TypeExpr {
+    pos: Pos;
+    own kind: TypeKind;
+}
+
+enum TypeKind {
+    Named(str),
+    List(*TypeExpr),
+    Map(*MapTypeExpr),
+    Fn(*FnTypeExpr),
+}
+
+struct MapTypeExpr { own key: *TypeExpr; own value: *TypeExpr; }
+struct FnTypeExpr { own params: *Vec<*TypeExpr>; own result: *TypeExpr; }
+
+// `ty` is null where the source gives no type.
+struct Param { pos: Pos; own name: str; own ty: *TypeExpr; decl: int; check: int; }
+
+// A captured variable: a slot of the enclosing function, or one of its captures.
+struct Capture { from_parent: bool; index: int; decl: int; }
+
+struct Function {
+    pos: Pos;
+    own name: str;
+    own params: *Vec<*Param>;
+    own result: *TypeExpr;
+    own body: *Block;
+    own captures: *Vec<Capture>;
+    slots: int;
+}
+
+struct Block { pos: Pos; own stmts: *Vec<*Stmt>; }
+
+struct Stmt {
+    pos: Pos;
+    own kind: StmtKind;
+}
+
+enum StmtKind {
+    Break,
+    Continue,
+    Expr(*Expr),
+    Let(*Let),
+    Assign(*Assign),
+    If(*IfStmt),
+    While(*While),
+    For(*For),
+    Return(*Return),
+    Block(*Block),
+    Fn(*FnDecl),
+    Struct(*StructDecl),
+}
+
+// `check` in these nodes is the type that a value must have at run time, where
+// the type checker could not tell. See check/types.qed; 0 means none.
+struct Let { own name: str; own ty: *TypeExpr; own value: *Expr; decl: int; check: int; }
+struct Return { own value: *Expr; check: int; }
+
+// `target = value`, or `target op= value` when `op` is present.
+struct Assign { own target: *Expr; op: Option<BinaryOp>; own value: *Expr; check: int; }
+
+struct IfStmt { own cond: *Expr; own yes: *Block; own no: *Stmt; }
+struct While { own cond: *Expr; own body: *Block; }
+
+// `for name in source`, or `for name, second in source`. The loop keeps its own
+// state in three slots from `state` on.
+struct For {
+    own name: str;
+    own second: str;
+    own source: *Expr;
+    own body: *Block;
+    decl: int;
+    second_decl: int;
+    state: int;
+}
+
+struct FnDecl { own function: *Function; decl: int; }
+
+struct FieldDecl { pos: Pos; own name: str; own ty: *TypeExpr; }
+
+struct StructDecl {
+    own name: str;
+    own fields: *Vec<*FieldDecl>;
+    own methods: *Vec<*Function>;
+    decl: int;
+}
+
+fn expr(pos: Pos, own kind: ExprKind) -> *Expr {
+    return new Expr { pos: pos, kind: kind };
+}
+
+fn stmt(pos: Pos, own kind: StmtKind) -> *Stmt {
+    return new Stmt { pos: pos, kind: kind };
+}
+
+fn binary(pos: Pos, op: BinaryOp, own left: *Expr, own right: *Expr) -> *Expr {
+    return expr(pos, ExprKind.Binary(new Binary { op: op, left: left, right: right }));
+}

@@ -1,0 +1,448 @@
+// The virtual machine: a stack of values, frames of running functions, and the
+// loop that carries out instructions.
+import std.io;
+import syntax.source { Pos };
+import code.chunk { Op, Instr, Const, Proto, Program };
+import lib.registry { Native, NativeInfo, MethodInfo, Receiver, natives, methods, arity_message };
+import lib.natives { call_native };
+import lib.methods { call_builtin };
+import vm.value { Value };
+import vm.heap { Heap, new_heap };
+import vm.arith { arithmetic, compare, in_order, one_operand };
+import vm.show { equal, write_value, SHOW_DEPTH, EQUAL_DEPTH };
+import vm.buffer { new_buffer };
+import vm.access { read_index, write_index, read_field, write_field, next_item, check_value };
+
+const MAX_FRAMES = 200000;
+// Natives that call back run on the stack of the host.
+const MAX_NESTED = 50;
+const TRACE_LENGTH = 12;
+
+struct Frame {
+    proto: int;
+    // The closure that runs, or -1 for the main function.
+    closure: int;
+    base: int;
+    ip: int;
+}
+
+// One line of the trace of an error.
+struct Place { proto: int; own function: str; pos: Pos; }
+
+struct Machine {
+    program: *Program;
+    own heap: *Heap;
+    own constants: *Vec<Value>;
+    // The names of the program as texts, for maps that are read like structs.
+    own names: *Vec<Value>;
+    own globals: *Vec<Value>;
+    own stack: Value[];
+    top: int;
+    own frames: *Vec<Frame>;
+    ip: int;
+    nested: int;
+    own trace: *Vec<Place>;
+    hidden: int;
+    own natives: *Vec<NativeInfo>;
+    own methods: *Vec<MethodInfo>;
+    // Name and receiver -> place in `methods`.
+    own method_ids: *Map<int, int>;
+    own out: *io.Writer;
+    own args: *Vec<str>;
+}
+
+fn new_machine(program: *Program, own args: *Vec<str>) -> *Machine {
+    let m = new Machine {
+        program: program, heap: new_heap(), constants: new_vec(), names: new_vec(), globals: new_vec(),
+        stack: make Value[1024], top: 0, frames: new_vec(), ip: 0, nested: 0, trace: new_vec(), hidden: 0,
+        natives: natives(), methods: methods(), method_ids: new_map(), out: io.stdout(), args: args,
+    };
+    for i in 0..m.natives.len { m.globals.push(Value.Native(i)); }
+    for i, info in m.methods { m.method_ids.insert(method_key(program.name(info.name), info.on), i); }
+    return m;
+}
+
+fn method_key(name: int, on: Receiver) -> int {
+    return name * 4 + match on { Receiver.Str => 0, Receiver.List => 1, Receiver.Map => 2, Receiver.Regex => 3 };
+}
+
+impl Machine {
+    // Runs a compiled main function.
+    fn start(self, main: int, globals: int) -> Result<Value, str> {
+        for i in self.constants.len..self.program.constants.len {
+            self.constants.push(match self.program.constants[i] {
+                Const.Int(n) => Value.Int(n),
+                Const.Float(x) => Value.Float(x),
+                Const.Text(s) => self.heap.text_of(s),
+            });
+        }
+        for i in self.names.len..self.program.names.len { self.names.push(self.heap.text_of(self.program.names[i])); }
+        while self.globals.len < globals { self.globals.push(Value.Missing); }
+        self.top = 0;
+        self.frames.clear();
+        self.nested = 0;
+        self.trace.clear();
+        self.hidden = 0;
+        self.push(Value.Nil);
+        self.enter(main, -1, 0)?;
+        return self.run(0);
+    }
+
+    fn push(self, v: Value) {
+        if self.top >= self.stack.len { self.grow(1); }
+        self.stack[self.top] = v;
+        self.top += 1;
+    }
+
+    fn pop(self) -> Value {
+        self.top -= 1;
+        return self.stack[self.top];
+    }
+
+    // The value `down` places under the top.
+    fn peek(self, down: int) -> Value { return self.stack[self.top - 1 - down]; }
+
+    fn grow(self, more: int) {
+        let size = self.stack.len * 2;
+        while size < self.top + more { size *= 2; }
+        let grown = make Value[size];
+        for i in 0..self.top { grown[i] = self.stack[i]; }
+        self.stack = grown;
+    }
+
+    // Starts a function whose arguments are on the stack.
+    fn enter(self, proto: int, closure: int, given: int) -> Result<void, str>
+        requires proto >= 0 && proto < self.program.protos.len
+    {
+        let p = self.program.protos[proto];
+        if given != p.params { return Err(arity_message(p.name, p.params, p.params, given)); }
+        if self.frames.len >= MAX_FRAMES { return Err(f"the calls are nested too deeply, more than {MAX_FRAMES}"); }
+        let base = self.top - given;
+        let room = p.slots + p.height + 4;
+        if self.top + room > self.stack.len { self.grow(room); }
+        for i in self.top..base + p.slots { self.stack[i] = Value.Nil; }
+        self.top = base + p.slots;
+        self.frames.push(Frame { proto: proto, closure: closure, base: base, ip: 0 });
+        return Ok;
+    }
+
+    // Calls the value under `given` arguments. True if a frame was added; the
+    // result of a native is on the stack already.
+    fn begin_call(self, given: int) -> Result<bool, str> {
+        match self.peek(given) {
+            Value.Closure(at) => {
+                self.enter(self.heap.closures.get(at).proto, at, given)?;
+                return Ok(true);
+            }
+            Value.Native(id) => {
+                let info = self.natives[id];
+                if given < info.needed || (info.most >= 0 && given > info.most) {
+                    return Err(arity_message(info.name, info.needed, info.most, given));
+                }
+                let result = call_native(self, info.id, self.top - given, given)?;
+                self.finish_call(given, result);
+                return Ok(false);
+            }
+            _ => return Err(f"{self.peek(given).type_name()} cannot be called"),
+        }
+    }
+
+    fn finish_call(self, given: int, result: Value) {
+        self.top -= given;
+        self.stack[self.top - 1] = result;
+    }
+
+    // For natives: calls the value under `given` arguments and waits for it.
+    fn call(self, given: int) -> Result<Value, str> {
+        let ip = self.ip;
+        let depth = self.frames.len;
+        if depth > 0 { self.frames[depth - 1].ip = ip; }
+        if self.nested >= MAX_NESTED { return Err(f"callbacks are nested too deeply, more than {MAX_NESTED}"); }
+        self.nested += 1;
+        defer self.nested -= 1;
+        if self.begin_call(given)? { self.run(depth)?; }
+        self.ip = ip;
+        return Ok(self.pop());
+    }
+
+    fn call_method(self, name: int, given: int) -> Result<bool, str> {
+        let object = self.peek(given);
+        let on = Receiver.Str;
+        match object {
+            Value.Struct(at) => {
+                let object = self.heap.structs.get(at);
+                let shape = self.program.shapes[object.shape];
+                if let Some(proto) = shape.methods.get(name) {
+                    self.enter(proto, -1, given + 1)?;
+                    return Ok(true);
+                }
+                let field = shape.fields.index_of(name);
+                if field < 0 { return Err(f"{shape.name} has no method '{self.program.names[name]}'"); }
+                self.stack[self.top - 1 - given] = object.fields[field];
+                return self.begin_call(given);
+            }
+            Value.Str(_) => {}
+            Value.List(_) => { on = Receiver.List; }
+            Value.Map(at) => {
+                on = Receiver.Map;
+                if !self.method_ids.contains(method_key(name, on)) {
+                    let found = self.heap.find_key(at, self.names[name]);
+                    if found >= 0 {
+                        self.stack[self.top - 1 - given] = self.heap.maps.get(at).entries[found].value;
+                        return self.begin_call(given);
+                    }
+                }
+            }
+            Value.Regex(_) => { on = Receiver.Regex; }
+            _ => return Err(f"{object.type_name()} has no method '{self.program.names[name]}'"),
+        }
+        let Some(id) = self.method_ids.get(method_key(name, on)) else {
+            return Err(f"{object.type_name()} has no method '{self.program.names[name]}'");
+        };
+        let info = self.methods[id];
+        if given < info.needed || (info.most >= 0 && given > info.most) {
+            return Err(arity_message(info.name, info.needed, info.most, given));
+        }
+        let result = call_builtin(self, info, object, self.top - given, given)?;
+        self.finish_call(given, result);
+        return Ok(false);
+    }
+
+    // Everything alive is on the stack, in a global or in a constant.
+    fn collect(self) {
+        for v in self.constants { self.heap.mark(v); }
+        for v in self.names { self.heap.mark(v); }
+        for v in self.globals { self.heap.mark(v); }
+        for i in 0..self.top { self.heap.mark(self.stack[i]); }
+        for f in self.frames { if f.closure >= 0 { self.heap.mark(Value.Closure(f.closure)); } }
+        self.heap.trace();
+        self.heap.sweep();
+    }
+
+    // Runs until the frame at `depth` is done. After an error the frames above
+    // are gone and their places are in the trace.
+    fn run(self, depth: int) -> Result<Value, str> {
+        let nested = self.nested;
+        match self.execute(depth) {
+            Ok(v) => return Ok(v),
+            Err(message) => {
+                self.frames[self.frames.len - 1].ip = self.ip + 1;
+                while self.frames.len > depth {
+                    let f = self.frames.pop();
+                    if self.trace.len >= TRACE_LENGTH { self.hidden += 1; continue; }
+                    let p = self.program.protos[f.proto];
+                    self.trace.push(Place { proto: f.proto, function: p.name, pos: p.places[f.ip - 1] });
+                }
+                self.nested = nested;
+                return Err(message.clone());
+            }
+        }
+    }
+
+    fn execute(self, depth: int) -> Result<Value, str> {
+        let frame = self.frames[self.frames.len - 1];
+        let proto = self.program.protos[frame.proto];
+        let base = frame.base;
+        let ip = frame.ip;
+        while true {
+            let i = proto.code[ip];
+            self.ip = ip;
+            ip += 1;
+            match i.op {
+                Op.Const => self.push(self.constants[i.a]),
+                Op.Nil => self.push(Value.Nil),
+                Op.True => self.push(Value.Bool(true)),
+                Op.False => self.push(Value.Bool(false)),
+                Op.Int => self.push(Value.Int(i.a)),
+                Op.Pop => { self.top -= 1; }
+                Op.Dup => {
+                    for _k in 0..i.a { self.push(self.peek(i.a - 1)); }
+                }
+                Op.LoadLocal => self.push(self.stack[base + i.a]),
+                Op.StoreLocal => { self.stack[base + i.a] = self.pop(); }
+                Op.LoadCell => { if let Value.Cell(at) = self.stack[base + i.a] { self.push(self.heap.cells.get(at).value); } }
+                Op.StoreCell => { if let Value.Cell(at) = self.stack[base + i.a] { self.heap.cells.get(at).value = self.pop(); } }
+                Op.NewCell => { self.stack[base + i.a] = self.heap.new_cell(self.pop()); }
+                Op.WrapCell => { self.stack[base + i.a] = self.heap.new_cell(self.stack[base + i.a]); }
+                Op.LoadCapture => {
+                    if let Value.Cell(at) = self.heap.closures.get(frame.closure).cells[i.a] { self.push(self.heap.cells.get(at).value); }
+                }
+                Op.StoreCapture => {
+                    if let Value.Cell(at) = self.heap.closures.get(frame.closure).cells[i.a] { self.heap.cells.get(at).value = self.pop(); }
+                }
+                Op.LoadGlobal => {
+                    let v = self.globals[i.a];
+                    if v == Value.Missing { return Err(f"'{self.program.names[i.b]}' has no value yet"); }
+                    self.push(v);
+                }
+                Op.StoreGlobal => {
+                    if self.globals[i.a] == Value.Missing { return Err(f"'{self.program.names[i.b]}' has no value yet"); }
+                    self.globals[i.a] = self.pop();
+                }
+                Op.DefineGlobal => { self.globals[i.a] = self.pop(); }
+                Op.Add | Op.Sub | Op.Mul => {
+                    let b = self.pop();
+                    let a = self.stack[self.top - 1];
+                    if let Value.Int(x) = a {
+                        if let Value.Int(y) = b {
+                            let n = if i.op == Op.Add { x + y } else if i.op == Op.Sub { x - y } else { x * y };
+                            self.stack[self.top - 1] = Value.Int(n);
+                            continue;
+                        }
+                    }
+                    self.stack[self.top - 1] = arithmetic(self.heap, i.op, a, b)?;
+                }
+                Op.Div | Op.Mod | Op.BitAnd | Op.BitOr | Op.BitXor | Op.ShiftLeft | Op.ShiftRight => {
+                    let b = self.pop();
+                    self.stack[self.top - 1] = arithmetic(self.heap, i.op, self.stack[self.top - 1], b)?;
+                }
+                Op.Less | Op.LessEqual | Op.Greater | Op.GreaterEqual => {
+                    let b = self.pop();
+                    let order = compare(self.heap, i.op, self.stack[self.top - 1], b)?;
+                    self.stack[self.top - 1] = Value.Bool(in_order(i.op, order));
+                }
+                Op.Equal | Op.NotEqual => {
+                    let b = self.pop();
+                    let same = equal(self.heap, self.stack[self.top - 1], b, EQUAL_DEPTH)?;
+                    self.stack[self.top - 1] = Value.Bool(same == (i.op == Op.Equal));
+                }
+                Op.Negate | Op.Not | Op.Invert => { self.stack[self.top - 1] = one_operand(i.op, self.stack[self.top - 1])?; }
+                Op.Jump => { ip = i.a; }
+                Op.JumpIfFalse => {
+                    let v = self.pop();
+                    let Value.Bool(yes) = v else { return Err(f"a condition must be a bool, but this is {v.type_name()}"); };
+                    if !yes { ip = i.a; }
+                }
+                Op.And | Op.Or => {
+                    let v = self.peek(0);
+                    let Value.Bool(yes) = v else {
+                        let word = if i.op == Op.And { "and" } else { "or" };
+                        return Err(f"the left side of '{word}' must be a bool, but this is {v.type_name()}");
+                    };
+                    if yes == (i.op == Op.Or) { ip = i.a; } else { self.top -= 1; }
+                }
+                Op.Loop => {
+                    if self.heap.made > self.heap.limit { self.collect(); }
+                    ip = i.a;
+                }
+                Op.Call | Op.CallMethod => {
+                    if self.heap.made > self.heap.limit { self.collect(); }
+                    self.frames[self.frames.len - 1].ip = ip;
+                    let entered = if i.op == Op.Call { self.begin_call(i.a)? } else { self.call_method(i.b, i.a)? };
+                    if entered {
+                        frame = self.frames[self.frames.len - 1];
+                        proto = self.program.protos[frame.proto];
+                        base = frame.base;
+                        ip = 0;
+                    }
+                }
+                Op.Return => {
+                    let result = self.pop();
+                    // Methods have no callee under their arguments.
+                    self.frames.pop();
+                    self.top = base;
+                    if frame.closure < 0 && self.frames.len > 0 { self.push(result); } else { self.stack[self.top - 1] = result; }
+                    if self.frames.len == depth { return Ok(result); }
+                    frame = self.frames[self.frames.len - 1];
+                    proto = self.program.protos[frame.proto];
+                    base = frame.base;
+                    ip = frame.ip;
+                }
+                Op.Index => {
+                    let key = self.pop();
+                    self.stack[self.top - 1] = read_index(self.heap, self.stack[self.top - 1], key)?;
+                }
+                Op.SetIndex => {
+                    write_index(self.heap, self.peek(2), self.peek(1), self.peek(0))?;
+                    self.top -= 3;
+                }
+                Op.Field => { self.stack[self.top - 1] = read_field(self, self.stack[self.top - 1], i.a)?; }
+                Op.SetField => {
+                    write_field(self, self.peek(1), i.a, self.peek(0))?;
+                    self.top -= 2;
+                }
+                Op.List => {
+                    let items: *Vec<Value> = new_vec();
+                    for k in self.top - i.a..self.top { items.push(self.stack[k]); }
+                    self.top -= i.a;
+                    self.push(self.heap.new_list(items));
+                }
+                Op.Map => {
+                    let map = self.heap.new_map();
+                    if let Value.Map(at) = map {
+                        for k in self.top - 2 * i.a..self.top step 2 {
+                            if !self.heap.put(at, self.stack[k], self.stack[k + 1]) {
+                                return Err(f"{self.stack[k].type_name()} cannot be the key of a map");
+                            }
+                        }
+                    }
+                    self.top -= 2 * i.a;
+                    self.push(map);
+                }
+                Op.Range => {
+                    let to = self.pop();
+                    let from = self.pop();
+                    let Value.Int(a) = from else { return Err(f"a range goes from int to int, but this is {from.type_name()}"); };
+                    let Value.Int(b) = to else { return Err(f"a range goes from int to int, but this is {to.type_name()}"); };
+                    self.push(self.heap.new_range(a, b));
+                }
+                Op.Template => {
+                    let out = new_buffer();
+                    for k in self.top - i.a..self.top { write_value(self.heap, self.program, self.stack[k], false, SHOW_DEPTH, out); }
+                    self.top -= i.a;
+                    self.push(self.heap.new_text(out.finish()));
+                }
+                Op.Closure => {
+                    let captures = self.program.protos[i.a].captures;
+                    let cells = make Value[captures.len];
+                    for k, c in captures {
+                        cells[k] = if c.from_parent { self.stack[base + c.index] } else { self.heap.closures.get(frame.closure).cells[c.index] };
+                    }
+                    self.push(self.heap.new_closure(i.a, cells));
+                }
+                Op.NewStruct => {
+                    let order = self.program.orders[i.a];
+                    let fields = make Value[i.b];
+                    for k, field in order.fields { fields[field] = self.stack[self.top - i.b + k]; }
+                    self.top -= i.b;
+                    self.push(self.heap.new_struct(order.shape, fields));
+                }
+                Op.Check => {
+                    if !check_value(self.heap, self.peek(0), i.a) {
+                        return Err(f"{self.program.names[i.b]} must be {self.wanted(i.a)}, but this is {self.type_of(self.peek(0))}");
+                    }
+                }
+                Op.ForPrepare => {
+                    let v = self.pop();
+                    self.stack[base + i.a] = v;
+                    self.stack[base + i.a + 1] = Value.Int(0);
+                    match v {
+                        Value.Range(at) => {
+                            let r = self.heap.ranges.get(at);
+                            self.stack[base + i.a + 1] = Value.Int(r.from);
+                            self.stack[base + i.a + 2] = Value.Int(r.to);
+                        }
+                        Value.List(_) | Value.Map(_) | Value.Str(_) => {}
+                        _ => return Err(f"a loop cannot go over {v.type_name()}"),
+                    }
+                }
+                Op.ForNext | Op.ForNextPair => {
+                    if !next_item(self, base + i.a, i.op == Op.ForNextPair) { ip = i.b; }
+                }
+            }
+        }
+        return Ok(Value.Nil);
+    }
+
+    // The type of a value, with the name of its struct.
+    fn type_of(self, v: Value) -> str {
+        if let Value.Struct(at) = v { return self.program.shapes[self.heap.structs.get(at).shape].name.clone(); }
+        return v.type_name();
+    }
+
+    fn wanted(self, check: int) -> str {
+        let names = ["any", "nil", "bool", "int", "float", "str", "list", "map", "fn", "regex"];
+        if check >= 0 && check < names.len { return names[check].clone(); }
+        return if check >= 16 { self.program.shapes[check - 16].name.clone() } else { "any" };
+    }
+}

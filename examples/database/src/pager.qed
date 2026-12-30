@@ -1,0 +1,326 @@
+// Page cache and transactions. Everything above this module sees numbered pages of 4 KiB.
+//
+// `fetch` returns a page that stays in memory until `release`. Changed pages reach the log when
+// the transaction commits, or earlier when the cache needs their place. Page 0 is the header:
+// magic, version, number of pages, first free page, number of free pages.
+import std.fs as fs;
+import binary;
+import file { File, open_file };
+import wal { Wal, open_wal, PAGE_SIZE };
+import error { DbError };
+
+const MAGIC: int = 0x51454442;
+const VERSION: int = 1;
+const AT_PAGES: int = 8;
+const AT_FREE_HEAD: int = 12;
+const AT_FREE_COUNT: int = 16;
+// Room for other modules in the header.
+const AT_USER: int = 64;
+
+struct Page {
+    number: int;
+    data: u8[];
+    dirty: bool;
+    used: bool;     // since the clock hand passed
+    pins: int;
+}
+
+impl Page {
+    fn release(self) {
+        assert(self.pins > 0, "page released twice");
+        self.pins -= 1;
+    }
+}
+
+struct Stats {
+    hits: int;
+    misses: int;
+    evictions: int;
+    checkpoints: int;
+}
+
+struct Pager {
+    own file: *File;
+    own wal: *Wal;
+    own pages: *Vec<*Page>;
+    own places: *Map<int, int>;     // page number -> index in `pages`
+    capacity: int;
+    hand: int;
+    in_transaction: bool;
+    durable: bool;                  // wait for the disk at every commit
+    checkpoint_after: int;          // frames in the log
+    stats: Stats;
+}
+
+fn open_pager(path: str, capacity: int = 2000, durable: bool = true) -> Result<*Pager, DbError> {
+    let file = open_file(path)?;
+    file.lock()?;
+    let wal = open_wal(path + "-wal")?;
+    let is_new = file.size() < PAGE_SIZE && wal.committed.is_empty();
+    let pager = new Pager {
+        file: move file,
+        wal: move wal,
+        pages: new_vec<*Page>(),
+        places: new_map<int, int>(),
+        capacity: if capacity < 16 { 16 } else { capacity },
+        hand: 0,
+        in_transaction: false,
+        durable: durable,
+        checkpoint_after: 4000,
+        stats: Stats { hits: 0, misses: 0, evictions: 0, checkpoints: 0 },
+    };
+    if is_new { pager.format()?; }
+    pager.checkpoint()?;
+    pager.check_header()?;
+    return Ok(pager);
+}
+
+impl Pager {
+    fn check_header(self) -> Result<void, DbError> {
+        let header = self.fetch(0)?;
+        defer header.release();
+        if binary.get_u32(header.data, 0) != MAGIC {
+            return Err(DbError.Corrupt(f"{self.file.path} is not a database"));
+        }
+        if binary.get_u32(header.data, 4) != VERSION {
+            return Err(DbError.Corrupt(f"{self.file.path} was written by another version"));
+        }
+        return Ok;
+    }
+
+    fn format(self) -> Result<void, DbError> {
+        self.begin()?;
+        self.file.truncate(PAGE_SIZE)?;
+        let header = self.fetch(0)?;
+        header.dirty = true;
+        binary.put_u32(header.data, 0, MAGIC);
+        binary.put_u32(header.data, 4, VERSION);
+        binary.put_u32(header.data, AT_PAGES, 1);
+        header.release();
+        return self.commit();
+    }
+
+    // --- the cache ---
+
+    fn fetch(self, number: int) -> Result<*Page, DbError> {
+        let place = self.places.get_or(number, -1);
+        if place >= 0 {
+            self.stats.hits += 1;
+            let page = self.pages[place];
+            page.used = true;
+            page.pins += 1;
+            return Ok(page);
+        }
+        self.stats.misses += 1;
+        let free = self.free_place()?;
+        let page = self.pages[free];
+        if !self.wal.read(number, page.data)? {
+            self.file.read_at(page.data, number * PAGE_SIZE)?;
+        }
+        page.number = number;
+        page.dirty = false;
+        page.used = true;
+        page.pins = 1;
+        self.places[number] = free;
+        return Ok(page);
+    }
+
+    // Like `fetch`, for a page that will be changed.
+    fn fetch_mut(self, number: int) -> Result<*Page, DbError> {
+        assert(self.in_transaction, "change outside of a transaction");
+        let page = self.fetch(number)?;
+        page.dirty = true;
+        return Ok(page);
+    }
+
+    // An index in `pages` that no page needs. The clock gives used pages a second chance.
+    fn free_place(self) -> Result<int, DbError> {
+        if self.pages.len < self.capacity {
+            self.pages.push(new Page {
+                number: -1, data: make u8[PAGE_SIZE], dirty: false, used: false, pins: 0,
+            });
+            return Ok(self.pages.len - 1);
+        }
+        for step in 0..self.pages.len * 2 {
+            let at = self.hand;
+            self.hand = (self.hand + 1) % self.pages.len;
+            let page = self.pages[at];
+            if page.pins > 0 { continue; }
+            if page.used { page.used = false; continue; }
+            if page.dirty { self.wal.append(page.number, page.data, false)?; }
+            if page.number >= 0 {
+                self.places.remove(page.number);
+                self.stats.evictions += 1;
+            }
+            page.number = -1;
+            return Ok(at);
+        }
+        return Err(DbError.Busy("every page of the cache is in use"));
+    }
+
+    // --- transactions ---
+
+    fn begin(self) -> Result<void, DbError> {
+        if self.in_transaction { return Err(DbError.Busy("a transaction is open already")); }
+        self.in_transaction = true;
+        return Ok;
+    }
+
+    fn commit(self) -> Result<void, DbError> {
+        if !self.in_transaction { return Err(DbError.Busy("no transaction is open")); }
+        let dirty = new_vec<int>();
+        for i in 0..self.pages.len {
+            let page = self.pages[i];
+            if page.dirty { dirty.push(i); }
+        }
+        if dirty.is_empty() && !self.wal.pending.is_empty() {
+            // Everything was evicted already: write the header again to have a frame for the flag.
+            let header = self.fetch(0)?;
+            header.release();
+            dirty.push(self.places[0]);
+        }
+        for i, place in dirty {
+            let page = self.pages[place];
+            self.wal.append(page.number, page.data, i == dirty.len - 1)?;
+        }
+        if dirty.len > 0 && self.durable { self.wal.sync()?; }
+        for place in dirty { self.pages[place].dirty = false; }
+        self.wal.accept();
+        self.in_transaction = false;
+        if self.wal.frames >= self.checkpoint_after { self.checkpoint()?; }
+        return Ok;
+    }
+
+    fn rollback(self) {
+        for page in self.pages {
+            if page.number < 0 { continue; }
+            if page.dirty || self.wal.pending.contains(page.number) {
+                self.places.remove(page.number);
+                page.number = -1;
+                page.dirty = false;
+                page.used = false;
+            }
+        }
+        self.wal.rollback();
+        self.in_transaction = false;
+    }
+
+    // Moves the log into the database file. Only between transactions.
+    fn checkpoint(self) -> Result<void, DbError> {
+        if self.in_transaction { return Err(DbError.Busy("a transaction is open")); }
+        self.stats.checkpoints += 1;
+        return self.wal.checkpoint(self.file);
+    }
+
+    fn close(self) -> Result<void, DbError> {
+        if self.in_transaction { self.rollback(); }
+        self.checkpoint()?;
+        self.wal.file.close();
+        self.file.close();
+        return Ok;
+    }
+
+    // --- allocation ---
+
+    fn header_field(self, at: int) -> Result<int, DbError> {
+        let header = self.fetch(0)?;
+        defer header.release();
+        return Ok(binary.get_u32(header.data, at));
+    }
+
+    fn set_header_field(self, at: int, value: int) -> Result<void, DbError> {
+        let header = self.fetch_mut(0)?;
+        defer header.release();
+        binary.put_u32(header.data, at, value);
+        return Ok;
+    }
+
+    fn page_count(self) -> Result<int, DbError> { return self.header_field(AT_PAGES); }
+
+    // A page full of zeros that belongs to the caller.
+    fn allocate(self) -> Result<int, DbError> {
+        let free = self.header_field(AT_FREE_HEAD)?;
+        if free != 0 {
+            let page = self.fetch_mut(free)?;
+            defer page.release();
+            self.set_header_field(AT_FREE_HEAD, binary.get_u32(page.data, 0))?;
+            self.set_header_field(AT_FREE_COUNT, self.header_field(AT_FREE_COUNT)? - 1)?;
+            for i in 0..PAGE_SIZE { page.data[i] = 0; }
+            return Ok(free);
+        }
+        let number = self.page_count()?;
+        self.set_header_field(AT_PAGES, number + 1)?;
+        // The file has no such page yet, so it starts in the cache.
+        let place = self.free_place()?;
+        let page = self.pages[place];
+        for i in 0..PAGE_SIZE { page.data[i] = 0; }
+        page.number = number;
+        page.dirty = true;
+        page.used = true;
+        page.pins = 0;
+        self.places[number] = place;
+        return Ok(number);
+    }
+
+    // Puts a page on the list of free pages.
+    fn give_back(self, number: int) -> Result<void, DbError> {
+        let page = self.fetch_mut(number)?;
+        defer page.release();
+        binary.put_u32(page.data, 0, self.header_field(AT_FREE_HEAD)?);
+        self.set_header_field(AT_FREE_HEAD, number)?;
+        return self.set_header_field(AT_FREE_COUNT, self.header_field(AT_FREE_COUNT)? + 1);
+    }
+}
+
+fn remove_database(path: str) {
+    fs.remove_file(path);
+    fs.remove_file(path + "-wal");
+}
+
+fn mark(pager: *Pager, number: int, value: int) -> Result<void, DbError> {
+    let page = pager.fetch_mut(number)?;
+    defer page.release();
+    binary.put_i64(page.data, 8, value);
+    return Ok;
+}
+
+fn marked(pager: *Pager, number: int) -> Result<int, DbError> {
+    let page = pager.fetch(number)?;
+    defer page.release();
+    return Ok(binary.get_i64(page.data, 8));
+}
+
+// Uses many more pages than the cache holds.
+fn exercise(path: str) -> Result<void, DbError> {
+    remove_database(path);
+    let pager = open_pager(path, 16)?;
+    pager.begin()?;
+    for i in 0..100 {
+        let number = pager.allocate()?;
+        mark(pager, number, number * 11)?;
+    }
+    pager.commit()?;
+    pager.begin()?;
+    for i in 1..=100 { mark(pager, i, -1)?; }
+    pager.rollback();
+    for i in 1..=100 { assert(marked(pager, i)? == i * 11, "rolled back"); }
+    pager.begin()?;
+    pager.give_back(5)?;
+    pager.give_back(9)?;
+    assert(pager.allocate()? == 9, "newest free page first");
+    assert(pager.allocate()? == 5, "then the older one");
+    assert(pager.allocate()? == 101, "then a new one");
+    pager.commit()?;
+    pager.close()?;
+
+    let again = open_pager(path, 16)?;
+    for i in 10..=100 { assert(marked(again, i)? == i * 11, "after reopening"); }
+    assert(marked(again, 5)? == 0, "allocated pages are empty");
+    again.close()?;
+    remove_database(path);
+    return Ok;
+}
+
+test "pages survive eviction, rollback and reopening" {
+    if let Err(e) = exercise("/tmp/qedb_pager_test") { println(e); assert(false, "pager"); }
+}

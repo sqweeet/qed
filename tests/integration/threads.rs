@@ -5,9 +5,11 @@ use qed::diagnostics::CompileError;
 
 #[path = "thread_globals.rs"]
 mod variables;
+#[path = "thread_closures.rs"]
+mod closures;
 
 const HEAD: &str = r#"
-import std.thread { spawn, start, new_mutex, new_atomic, new_channel, parallel_map, parallel_for, cpu_count, Thread, Mutex, Channel, AtomicInt, Task, Guard };
+import std.thread { spawn, start, spawn_with, start_with, new_mutex, new_atomic, new_channel, parallel_map, parallel_for, cpu_count, Thread, Mutex, Channel, AtomicInt, Task, Guard };
 import std.vec { Vec, new_vec };
 import std.map { Map, new_map };
 import std.option { Option };
@@ -41,18 +43,18 @@ fn threads_take_and_return_values() {
 fn work(b: *Big) -> *Big { return new Big { name: b.name + "!", n: b.n + 1 }; }
 fn length(s: str) -> int { return s.len; }
 fn sum(v: *Vec<int>) -> int { let out = 0; for x in v { out += x; } return out; }
-fn twice(x: int) -> int { let t = spawn(plus, x); return t.join() + x; }
+fn twice(x: int) -> int { let t = spawn_with(plus, x); return t.join() + x; }
 fn plus(x: int) -> int { return x + 1; }
 fn quiet(b: *Big) { b.n = 5; }
 fn main() {
-    let r = spawn(work, new Big { name: "x" + "y", n: 1 }).join();
+    let r = spawn_with(work, new Big { name: "x" + "y", n: 1 }).join();
     let v: *Vec<int> = new_vec();
     for i in 0..100 { v.push(i); }
-    let a = spawn(sum, v);
-    let b = spawn(length, "ab" + "cd");
-    println(r.name, r.n, a.join(), b.join(), spawn(twice, 20).join(), cpu_count() > 0);
-    let left = start(quiet, new Big { name: "a" + "b", n: 1 });
-    start(quiet, new Big { name: "c" + "d", n: 1 });
+    let a = spawn_with(sum, v);
+    let b = spawn_with(length, "ab" + "cd");
+    println(r.name, r.n, a.join(), b.join(), spawn_with(twice, 20).join(), cpu_count() > 0);
+    let left = start_with(quiet, new Big { name: "a" + "b", n: 1 });
+    start_with(quiet, new Big { name: "c" + "d", n: 1 });
 }
 "#, "xy! 2 4950 4 41 true\n");
 }
@@ -82,7 +84,7 @@ fn main() {
     let m = new_mutex(0);
     let hits = new_atomic(0);
     let ts: *Vec<*Task> = new_vec();
-    for id in 0..4 { ts.push(start(produce, new Ctx { ch: ch.clone(), m: m.clone(), hits: hits.clone(), id: id })); }
+    for id in 0..4 { ts.push(start_with(produce, new Ctx { ch: ch.clone(), m: m.clone(), hits: hits.clone(), id: id })); }
     let sum = 0;
     for i in 0..2000 { match ch.recv() { Some(b) => { sum += b.n; } None => { println("?"); } } }
     while ts.len > 0 { let t = ts.pop(); t.join(); }
@@ -108,7 +110,7 @@ fn read(c: *Channel<Msg>) {
 }
 fn main() {
     let c: *Channel<Msg> = new_channel(2);
-    let t = start(read, c.clone());
+    let t = start_with(read, c.clone());
     c.send(Msg.Put(new Big { name: "a" + "b", n: 1 }));
     c.send(Msg.Note("x" + "y"));
     c.send(Msg.Quit);
@@ -175,15 +177,15 @@ fn main() {
     let c: *Channel<str> = new_channel(4);
     c.send("a" + "b"); c.send("c" + "d"); c.send("lit");
     match c.recv() { Some(s) => { println(s); } None => {} }
-    println(spawn(id, 3).join());
-    start(say, "x" + "y").join();
+    println(spawn_with(id, 3).join());
+    start_with(say, "x" + "y").join();
     let q: *Channel<E> = new_channel(9);
     for i in 0..8 { q.send(es(0, i)); }
     for i in 0..5 { match q.recv() { Some(e) => { show(e); } None => {} } }
     let m = new_mutex("q" + "r"); { let g = m.lock(); g.value = g.value + "z"; }
     println(m.lock().value);
     let me = new_mutex(es(0, 2)); { let g = me.lock(); g.value = es(0, 3); } show(me.lock().value);
-    println(spawn(sv, S { a: "k" + "l", n: 2 }).join().a);
+    println(spawn_with(sv, S { a: "k" + "l", n: 2 }).join().a);
     let ms = new_mutex(S { a: "k" + "l", n: 2 }); { let g = ms.lock(); g.value.a = "new" + "er"; g.value.n = 4; } println(ms.lock().value.a);
 }
 "#);
@@ -219,7 +221,7 @@ fn a_waiting_thread_does_not_keep_the_program() {
     let dir = TestDir(temp_test_dir("thread_end"));
     fs::write(dir.0.join("main.qed"), format!("{HEAD}{}", r#"
 fn wait(c: *Channel<int>) { c.recv(); }
-fn main() { let c: *Channel<int> = new_channel(1); start(wait, c.clone()); println("end"); }
+fn main() { let c: *Channel<int> = new_channel(1); start_with(wait, c.clone()); println("end"); }
 "#)).unwrap();
     assert_eq!(compile_and_run(&dir.0, "main.qed", BuildOptions::default()), (0, "end\n".to_string()));
 }
@@ -228,41 +230,41 @@ fn main() { let c: *Channel<int> = new_channel(1); start(wait, c.clone()); print
 fn only_owned_values_cross() {
     rejects("E0420", &[
         r#"fn f(v: *View) { println(v.of.n); }
-fn main(){ let b = new Big{name:"a"+"b",n:1}; let t=start(f,new View{of:b}); t.join(); }"#,
+fn main(){ let b = new Big{name:"a"+"b",n:1}; let t=start_with(f,new View{of:b}); t.join(); }"#,
         r#"fn f(v: *Text) { println(v.t); }
-fn main(){ let t=start(f,new Text{t:"a"}); t.join(); }"#,
+fn main(){ let t=start_with(f,new Text{t:"a"}); t.join(); }"#,
         r#"fn f(v: ptr) { }
-fn main(){ let t=start(f,null); t.join(); }"#,
+fn main(){ let t=start_with(f,null); t.join(); }"#,
         r#"fn f(g: *Guard<int>) { g.value = 1; }
-fn main(){ let m=new_mutex(1); let t=start(f,m.lock()); t.join(); }"#,
+fn main(){ let m=new_mutex(1); let t=start_with(f,m.lock()); t.join(); }"#,
         r#"fn main(){ let b = new Big{name:"a"+"b",n:1}; let c: *Channel<*View> = new_channel(1); c.send(new View{of:b}); }"#,
         r#"fn main(){ let b = new Big{name:"a"+"b",n:1}; let c = new_mutex(new View{of:b}); }"#,
         r#"fn main(){ let m = new_mutex(1); let c = m.core; }"#,
         r#"fn f(v: *Vec<View>) { }
-fn main(){ let v: *Vec<View> = new_vec(); let t=start(f,v); t.join(); }"#,
+fn main(){ let v: *Vec<View> = new_vec(); let t=start_with(f,v); t.join(); }"#,
     ]);
     rejects("E0406", &[
         r#"fn f(v: *Vec<int>) { v.push(1); }
-fn main(){ let v: *Vec<int> = new_vec(); let w = v; let t=start(f,v); w.push(2); t.join(); }"#,
+fn main(){ let v: *Vec<int> = new_vec(); let w = v; let t=start_with(f,v); w.push(2); t.join(); }"#,
         r#"fn f(v: *Vec<int>) { v.push(1); }
-fn main(){ let v: *Vec<int> = new_vec(); let t=start(f,v); v.push(2); t.join(); }"#,
+fn main(){ let v: *Vec<int> = new_vec(); let t=start_with(f,v); v.push(2); t.join(); }"#,
         r#"fn f(v: *Big) { v.n = 1; }
-fn main(){ let v: *Vec<*Big> =new_vec(); v.push(new Big{name:"a",n:1}); let t=start(f,v[0]); t.join(); }"#,
+fn main(){ let v: *Vec<*Big> =new_vec(); v.push(new Big{name:"a",n:1}); let t=start_with(f,v[0]); t.join(); }"#,
         r#"fn main(){ let m=new_mutex(new Big{name:"a"+"b",n:1}); let g=m.lock(); let b=g.value; g.unlock(); b.n=2; }"#,
         r#"fn get(m: *Mutex<*Big>) -> *Big { let g=m.lock(); return g.value; }
 fn main(){ let m=new_mutex(new Big{name:"a"+"b",n:1}); println(get(m).n); }"#,
         r#"fn f(v: int) {}
-fn main(){ let t=start(f,1); t.join(); t.join(); }"#,
+fn main(){ let t=start_with(f,1); t.join(); t.join(); }"#,
         r#"fn f(v: *Big) { v.n = 1; }
-fn main(){ let b=new Big{name:"a",n:1}; let p=b as ptr; let t=start(f,p as *Big); b.n=3; t.join(); }"#,
+fn main(){ let b=new Big{name:"a",n:1}; let p=b as ptr; let t=start_with(f,p as *Big); b.n=3; t.join(); }"#,
         r#"fn f(v: *Big) { v.n = 1; }
-fn go(x: *View) { let t=start(f,x.of); }
+fn go(x: *View) { let t=start_with(f,x.of); }
 fn main(){ let b=new Big{name:"a",n:1}; let w = new View{of:b}; go(w); b.n=3; println(b.n); }"#,
         r#"fn f(v: *Big) { v.n = 1; }
-fn main(){ let b=new Big{name:"a",n:1}; let w = new View{of:b}; let t=start(f,w.of); b.n=3; println(b.n); }"#,
+fn main(){ let b=new Big{name:"a",n:1}; let w = new View{of:b}; let t=start_with(f,w.of); b.n=3; println(b.n); }"#,
         r#"fn f(v: *Big) { v.n = 1; }
 fn get(x: *View) -> *Big { return x.of; }
-fn main(){ let b=new Big{name:"a",n:1}; let w = new View{of:b}; let t=start(f,get(w)); b.n=3; println(b.n); }"#,
+fn main(){ let b=new Big{name:"a",n:1}; let w = new View{of:b}; let t=start_with(f,get(w)); b.n=3; println(b.n); }"#,
         r#"fn go(x: *View, c: *Channel<*Big>) { c.send(x.of); }
 fn main(){ let b=new Big{name:"a",n:1}; let w = new View{of:b}; let c: *Channel<*Big> = new_channel(1); go(w,c); b.n=3; println(b.n); }"#,
     ]);
@@ -273,25 +275,25 @@ fn threads_stay_away_from_module_variables() {
     rejects("E0421", &[
         r#"let n = 0;
 fn f(v: int) { n += v; }
-fn main(){ let t=start(f,1); t.join(); println(n); }"#,
+fn main(){ let t=start_with(f,1); t.join(); println(n); }"#,
         r#"let n = 0;
 fn g() -> int { return n; }
 fn f(v: int) -> int { return g()+v; }
-fn main(){ let t=spawn(f,1); println(t.join()); }"#,
+fn main(){ let t=spawn_with(f,1); println(t.join()); }"#,
         r#"let n = 0;
 fn g() -> int { return n; }
 struct S { f: fn() -> int; }
 fn f(v: *S) -> int { let h = v.f; return h(); }
-fn main(){ let t=spawn(f,new S{f:g}); println(t.join()); }"#,
+fn main(){ let t=spawn_with(f,new S{f:g}); println(t.join()); }"#,
         r#"let n = 0;
 fn f(v: int, i: int) { n += i; }
 fn main(){ parallel_for(10,0,f); println(n); }"#,
         r#"let n = 0;
 fn f(v: int) { n += v; }
-fn go(h: fn(int) -> void) { let t=start(h,1); t.join(); }
+fn go(h: fn(int) -> void) { let t=start_with(h,1); t.join(); }
 fn main(){ go(f); println(n); }"#,
     ]);
-    verify("const N = 5;\nconst T = [1, 2, 3];\nfn f(v: int) -> int { return N + T.len + v; }\nfn main() { println(spawn(f, 1).join()); }", VerifyMode::Strict).unwrap();
+    verify("const N = 5;\nconst T = [1, 2, 3];\nfn f(v: int) -> int { return N + T.len + v; }\nfn main() { println(spawn_with(f, 1).join()); }", VerifyMode::Strict).unwrap();
 }
 
 #[test]
@@ -324,9 +326,9 @@ fn main(){ let v: *Vec<int> =new_vec(); parallel_for(10,v,f); }"#,
         r#"fn f(v: int[], i: int) { v[0] += i; }
 fn main(){ let v=make int[3]; parallel_for(10,v,f); }"#,
         r#"fn f(v: *Holder) -> *Big { return v.big; }
-fn main(){ let t=spawn(f,new Holder{big:new Big{name:"a",n:1},n:1}); println(t.join().n); }"#,
+fn main(){ let t=spawn_with(f,new Holder{big:new Big{name:"a",n:1},n:1}); println(t.join().n); }"#,
         r#"fn f(v: *Holder) -> str { return v.big.name; }
-fn main(){ let t=spawn(f,new Holder{big:new Big{name:"a"+"q",n:1},n:1}); println(t.join()); }"#,
+fn main(){ let t=spawn_with(f,new Holder{big:new Big{name:"a"+"q",n:1},n:1}); println(t.join()); }"#,
     ]);
 }
 
@@ -366,4 +368,40 @@ fn main(){ f(new_mutex(new P { n: 1})); }"#,
     }
     verify("fn main() { let m = new_mutex(1); let g = m.lock(); g.value = 4; prove(g.value == 4); }", VerifyMode::Strict).unwrap();
     rejects("E0402", &["fn main() { let c: *Channel<int> = new_channel(0); }"]);
+}
+
+/// The arrow in `start_with<(View, fn(int) -> int)>` is no closing bracket. The call
+/// was not recognized, and nothing was checked.
+#[test]
+fn function_types_in_type_arguments_hide_no_call() {
+    let id = "fn id(n: int) -> int { return n; }\n";
+    let main = "fn main() { let b = new Big { name: \"a\", n: 1 };";
+    let start = format!("{id}fn f(t: (View, fn(int) -> int)) {{ t.0.of.n = 1; }}\n{main} let t = start_with(f, (View {{ of: b }}, id)); b.n = 2; t.join(); }}");
+    let send = format!("{id}{main} let c: *Channel<(View, fn(int) -> int)> = new_channel(1); c.send((View {{ of: b }}, id)); b.n = 2; }}");
+    let guard = format!("{id}{main} let m = new_mutex((View {{ of: b }}, id)); b.n = 2; println(m.lock().value.1(3)); }}");
+    rejects("E0420", &[&start, &send, &guard]);
+    let shared = format!("{id}fn f(t: (*Big, fn(int) -> int), i: int) {{ t.0.n = i; }}\n{main} parallel_for(9, (b, id), f); }}");
+    rejects("E0422", &[&shared]);
+}
+
+/// A guard without a name ends with its statement, unless something still
+/// points into the value.
+#[test]
+fn unnamed_guards_end_with_their_statement() {
+    runs("thread_unnamed_guard", r#"
+fn get(m: *Mutex<int>) -> int { return m.lock().value; }
+fn main() {
+    let m = new_mutex(1);
+    let x = m.lock().value;
+    m.lock().value += x;
+    if m.lock().value == 2 { m.lock().value = 5; }
+    while m.lock().value < 9 { m.lock().value += 1; }
+    m.lock();
+    let y = m.lock().value;
+    println(y, get(m) + get(m));
+    let s = new_mutex("a" + "b");
+    let text = s.lock().value.clone();
+    println(text, s.lock().value.len);
+}
+"#, "9 18\nab 2\n");
 }

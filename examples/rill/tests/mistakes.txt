@@ -1,0 +1,31 @@
+error: 'total' is int, but this is str
+  --> mistakes.rill:4:18
+   |
+ 4 | let total: int = "three";
+   |                  ^
+error: 'area' takes 2 arguments, but got 1
+  --> mistakes.rill:5:13
+   |
+ 5 | println(area(2), area("a", 2));
+   |             ^
+error: argument 1 of 'area' is int, but this is str
+  --> mistakes.rill:5:23
+   |
+ 5 | println(area(2), area("a", 2));
+   |                       ^
+error: the field 'y' is missing
+  --> mistakes.rill:6:9
+   |
+ 6 | let p = Point { x: 1 };
+   |         ^
+error: Point has no field 'z'
+  --> mistakes.rill:7:11
+   |
+ 7 | println(p.z);
+   |           ^
+   = help: it has x, y
+error: 'total' is int, but this is float
+  --> mistakes.rill:8:9
+   |
+ 8 | total = 1.5;
+   |         ^
