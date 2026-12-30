@@ -1,4 +1,5 @@
 mod checks;
+mod contracts;
 mod effects;
 mod enums;
 mod fields;
@@ -18,6 +19,7 @@ use crate::diagnostics::CompileError;
 use crate::sema::ir::{CheckedProgram, TFunction, TStmt};
 
 use checks::Checks;
+use contracts::Contracts;
 use effects::World;
 use solver::Solver;
 use walk::each_stmt;
@@ -136,9 +138,12 @@ fn verify(
         report.raw_accesses.extend(best.1.raw_accesses);
     }
 
+    let mut contracts = Contracts::new(func_registry);
     for (func, checks) in functions.iter_mut().chain(tests).zip(checks) {
         let checks = if keep_checks { Checks::default() } else { checks };
-        checks.apply(&mut func.body, &func.ensures, func_registry, &func.file);
+        contracts.file.clone_from(&func.file);
+        checks.apply(&mut func.body, &func.ensures, &mut contracts);
     }
+    functions.append(&mut contracts.made);
     (facts, Ok(report))
 }

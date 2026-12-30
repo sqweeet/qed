@@ -200,6 +200,7 @@ fn main() {
 - Memory: deep trees whose nodes lead through several types overflowed the stack when they were freed.
 - Memory: valid programs were rejected with `E0406` when they passed on the error of a `Result<*T, E>`, took one entry out of a container and went on using the others, or moved an owned variable into a call whose later argument contains `?`, `if` or `match`.
 - Memory: a write into a nested struct was lost when its value needed temporaries: after `d.c.tag = s[0..1][0].tag % 2;`, `d.c.tag` had its old value, although `prove(d.c.tag < 2)` was proven.
+- Prover: a contract that calls a function with its own `requires` checked the inner one with the arguments of the outer call. `requires get(q, i + 5) == 1` could run `get` with an index that it forbids, and a valid call could stop with a violation. Contracts more than three calls deep were not checked. Now every level is, also if a contract calls its own function. A loop `invariant` with such a call could crash the compiler.
 - Prover: after a proven `prove(...)` whose condition called a function that never returns, or divided by a value that may be 0, a later false `prove` could count as proven.
 - Prover: a counterexample could describe a state that never comes up, and a correct program was refused. The compiler now runs the function on the values before it reports them. If it cannot confirm the failure, the check runs in the program, or `--strict` reports it as not proven.
 - Prover: proofs that ignored a second name for an object, a `defer`, or a copy of a struct were wrong.
