@@ -1115,6 +1115,7 @@ match listen("127.0.0.1", 8080) {
 - `NetError` is `Timeout`, `Closed`, `Refused`, `InUse`, `Denied`, `NotFound` or `Failed`. A broken connection is an error and never ends the program with a signal.
 - A `Listener` or a `Conn` closes itself when its owner drops it, like the handles of `std/thread`, and may move to another thread. `close()` does it earlier. One connection is for one thread at a time, and `clone()` is an error (`E0317`).
 - There is no TLS and no waiting for many connections at once. Use one thread for each connection that is being served.
+- When the output goes to a file or a pipe, `println` collects it. Call `io.flush()` before waiting for clients, or a log shows nothing until the program ends.
 
 ### Stopping a program
 
