@@ -4,6 +4,17 @@
 
 ### New features
 
+**Deadlocks end the program with a message** that names the places, instead of waiting forever: threads that wait for each other's Mutex or `join`, and programs in which every thread waits. There is no false alarm for threads that sleep, compute, read or run C code. [Guide](GUIDE.md#deadlocks)
+
+**`attempt` of `std/thread` contains a failure**, for example to one request of a server. A failed check or `panic` in the work gives an `Err`, and the program goes on. A Mutex that the work held is poisoned: `lock()` fails until `reset(value)`, and `is_poisoned()` asks. Without `attempt` a failure ends the whole program as before. [Guide](GUIDE.md#work-that-may-fail)
+
+```qed
+match attempt(move fn() -> int { return answer(request); }) {
+    Ok(n) => { println(n); }
+    Err(why) => { println("failed:", why); }
+}
+```
+
 **`u64`** is a whole number from 0 to 18446744073709551615. It wraps, divides, compares, shifts right, prints, sorts and converts to and from `float` as `uint64_t` does in C, on every backend. [Guide](GUIDE.md#narrow-numbers)
 
 ```qed
@@ -41,6 +52,8 @@ fn main() {
 
 ### Changes
 
+- The C functions inside of `std/thread` can be called only by that module (`E0420`).
+- The message of a Mutex that is locked twice by one thread names the place: `this thread already holds the lock of the Mutex (main.qed:9)`.
 - A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
 
 ## 0.3 (Unreleased)

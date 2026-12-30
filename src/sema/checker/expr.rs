@@ -623,6 +623,11 @@ impl<'a> FnChecker<'a> {
                 )
                 .with_hint("wrap it in a small non-owning function or call it directly"));
         }
+        if sig.has_place {
+            return Err(self
+                .err("E0301", span, format!("function '{}' gets the place of its call and cannot be used as a function value", sig.display_name))
+                .with_hint("wrap it in a function that calls it"));
+        }
         if sig.variadic {
             return Err(self
                 .err("E0301", span, format!("variadic function '{}' cannot be used as a function value", sig.display_name))

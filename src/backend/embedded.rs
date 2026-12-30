@@ -28,6 +28,13 @@ pub const RUNTIME: &str = concat!(
     include_str!("runtime/tests.c"),
 );
 
+const THREAD: &str = concat!(include_str!("thread_system.h"), "\n", include_str!("thread_work.h"), "\n", include_str!("thread_adapter.c"));
+/// For a program with C code of its own, see `everybody_waits`.
+const THREAD_FOREIGN: &str = concat!(
+    "#define QED_FOREIGN 1\n",
+    include_str!("thread_system.h"), "\n", include_str!("thread_work.h"), "\n", include_str!("thread_adapter.c"),
+);
+
 pub(super) fn units(modules: NativeModules, runtime: bool) -> Vec<Unit> {
     [
         (runtime, "runtime", RUNTIME),
@@ -37,7 +44,7 @@ pub(super) fn units(modules: NativeModules, runtime: bool) -> Vec<Unit> {
         (modules.random, "random", include_str!("random_adapter.c")),
         (modules.fmt, "fmt", FMT),
         (modules.os, "os", include_str!("os_adapter.c")),
-        (modules.thread, "thread", include_str!("thread_adapter.c")),
+        (modules.thread, "thread", if modules.foreign { THREAD_FOREIGN } else { THREAD }),
         (modules.tcp, "tcp", include_str!("tcp_adapter.c")),
     ]
     .into_iter()
