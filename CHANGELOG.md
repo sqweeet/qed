@@ -6,7 +6,7 @@
 
 **Many TCP connections with few threads.** `Waiter<T>` of `std/tcp` keeps connections that wait, each with a value, and gives them back when they can go on, their deadline is over, or the waiter is closed. It uses `epoll`, `kqueue` or `WSAPoll`. `Conn` has `try_read` and `try_write_buf`, which never wait. [Guide](GUIDE.md#many-connections)
 
-`examples/server` uses it: idle and slow clients hold no worker, `--workers` is now twice the number of processors, and `--connections` limits the open connections.
+`examples/server` uses it: idle and slow clients hold no worker, `--workers` is now twice the number of processors, and `--connections` limits the open connections. A handler that fails ends only its request, with the answer 500.
 
 **TLS** for servers and clients: `std/tls` encrypts connections of `std/tcp` with OpenSSL 3. Clients always check certificates and host names. Only programs that import the module need OpenSSL. `examples/server/tls.qed` is the example server with TLS. [Guide](GUIDE.md#tls)
 

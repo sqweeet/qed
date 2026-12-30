@@ -50,7 +50,8 @@ Every read and write has a deadline for the whole head, body or answer, so a cli
 - A handler that takes long holds its worker, and there are only a few. Start more with `--workers` if handlers wait for something.
 - Beyond `--connections` a client gets 503. The limit of open files of the system may be lower: then new clients wait until others leave.
 - No HTTP/2, no compression and no ranges. Files and bodies are held in memory.
-- A failed `assert`, a broken contract or a `panic` in a handler ends the whole program, not only the request.
+- A failed `assert`, a broken contract or a `panic` in a handler ends only its request: the client gets 500 and the connection closes. What the worker owned stays allocated, 12 KB each time in a small test, so repair such a handler. A failure while a handler holds the lock of the store poisons it, and then every request for notes gets 500 until the server starts again. `/metrics` does not count failed requests.
+- A failure in the code of the server itself, outside of a handler, also ends only the worker's turn, but the connection stays open without an answer.
 - The store is lost when the program ends and takes 10,000 notes at most.
 
 ## Speed
@@ -81,10 +82,12 @@ Median of five runs of 3 seconds with keep-alive connections. 8 workers, Go 1.27
 
 The server before had one worker for each connection. It was about 12% faster with 4 connections (202,421) and 6% with 64 (231,426), but with 1,500 it fell to 43,352 requests/s and closed connections early.
 
+These numbers are from before a failure of a handler was contained. That costs about 1% with 4 connections, 5% with 64 and 7% with 1,500 (200,418 instead of 216,412 requests/s, measured one after the other).
+
 `bench/run.py` measures again, `bench/server.go` is the server it compares with. It has the same routes, limits, mutex and counters. `net/http` does more than ours:
 
 - A handler may wait for as long as it likes. Each connection has a goroutine, and no pool of workers runs out.
 - Each request has a context that ends when the client leaves.
-- A `panic` in a handler ends only its connection.
+- A `panic` in a handler ends only its connection, as here, but it unwinds: `defer` runs, locks can be opened and nothing leaks.
 - Bodies and answers are streams, while ours are held in memory.
 - With TLS it speaks HTTP/2.

@@ -5370,6 +5370,8 @@ mod tcp;
 mod waiter;
 #[path = "integration/server_crowd.rs"]
 mod server_crowd;
+#[path = "integration/server_failures.rs"]
+mod server_failures;
 #[path = "integration/tls.rs"]
 mod tls;
 #[path = "integration/rows.rs"]

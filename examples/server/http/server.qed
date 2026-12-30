@@ -4,11 +4,13 @@
 // it is idle, has sent half a request or does not read its answer. A closure
 // belongs to one thread, so every worker builds its own router from its own
 // clone of the application.
+//
+// A failed check or `panic` in a handler ends only its request: see `Desk`.
 
 import std.os;
 import std.time;
 import std.tcp { Listener, Conn, NetError, Waiter, Parked, Event, new_waiter };
-import std.thread { AtomicInt, Task, new_atomic, start };
+import std.thread { AtomicInt, Channel, Task, attempt, new_atomic, new_channel, start };
 import "input.qed" { Input, Limits, Reading, Trouble, new_input, new_reading };
 import "response.qed" { failure };
 import "router.qed" { Router };
@@ -27,6 +29,7 @@ enum Phase { Request, Answer, Goodbye }
 struct Session {
     phase: Phase;
     begun: bool;          // a part of the request is there
+    head: bool;           // the request in work was a HEAD
     keep: bool;           // another request may follow the answer
     own reading: *Reading;
     rest: u8[];           // received and not used yet
@@ -37,7 +40,7 @@ struct Session {
 
 fn new_session() -> *Session {
     return new Session {
-        phase: Phase.Request, begun: false, keep: true, reading: new_reading(), rest: make u8[0], unsent: null, sent: 0, drained: 0,
+        phase: Phase.Request, begun: false, head: false, keep: true, reading: new_reading(), rest: make u8[0], unsent: null, sent: 0, drained: 0,
     };
 }
 
@@ -58,19 +61,15 @@ fn serve<A>(listener: *Listener, app: *A, routes: fn(*A) -> *Router, options: Op
     let workers: *Vec<*Task> = new_vec();
     let crew = max_one(options.workers);
     for i in 0..crew {
-        let mine = app.clone();
-        let first = waiting.clone();
-        let second = last.clone();
-        let count = open.clone();
-        let limits = options.limits;
+        let desk = new Desk<A> { app: app.clone(), first: waiting.clone(), last: last.clone(), open: open.clone(), held: new_channel(1), routes: routes, crew: crew, limits: options.limits };
         workers.push(start(move fn() {
-            let worker = new Worker { router: routes(mine), clock: new_clock(), input: new_input(limits), out: new_strbuf(), open: count.clone(), crew: crew, limits: limits };
-            while let Some(p) = first.next() {
-                let place = if p.event == Event.Stopped { second } else { first };
-                worker.turn(p, place);
-            }
-            while second.len() > 0 {
-                if let Some(p) = second.next_for(LOOK_MS) { worker.turn(p, second); }
+            // What a failed worker owned stays allocated. The next one starts anew.
+            loop {
+                let mine = desk.clone();
+                match attempt(move fn() -> bool { work(mine); return true; }) {
+                    Ok(done) => return,
+                    Err(why) => { if let Some(p) = desk.held.try_recv() { apologize(p, desk.first, desk.limits); } }
+                }
             }
         }));
     }
@@ -104,30 +103,92 @@ fn turn_away(own conn: *Conn) {
     let _ = conn.write("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
 }
 
+// All that a worker needs. The handles lead to what the workers share, but
+// `held` is only for one of them: there it leaves its connection while the
+// application runs. If that fails, the worker is gone, and the code around it
+// finds the connection there.
+struct Desk<A> {
+    own app: *A;
+    own first: *Waiter<*Session>;
+    own last: *Waiter<*Session>;    // for the time after the program was asked to stop
+    own open: *AtomicInt;
+    own held: *Channel<*Parked<*Session>>;
+    routes: fn(*A) -> *Router;
+    crew: int;
+    limits: Limits;
+}
+
+impl<A> Desk<A> {
+    fn clone(self) -> *Desk<A> {
+        return new Desk<A> {
+            app: self.app.clone(), first: self.first.clone(), last: self.last.clone(), open: self.open.clone(), held: self.held.clone(),
+            routes: self.routes, crew: self.crew, limits: self.limits,
+        };
+    }
+}
+
+fn work<A>(desk: *Desk<A>) {
+    let routes = desk.routes;
+    let worker = new Worker {
+        router: routes(desk.app), clock: new_clock(), input: new_input(desk.limits), out: new_strbuf(),
+        open: desk.open.clone(), held: desk.held.clone(), crew: desk.crew, limits: desk.limits,
+    };
+    while let Some(p) = desk.first.next() {
+        let place = if p.event == Event.Stopped { desk.last } else { desk.first };
+        worker.turn(p, place);
+    }
+    while desk.last.len() > 0 {
+        if let Some(p) = desk.last.next_for(LOOK_MS) { worker.turn(p, desk.last); }
+    }
+}
+
+// The answer after a failure. Any worker sends it, like the rest of a long one.
+fn apologize(own p: *Parked<*Session>, place: *Waiter<*Session>, limits: Limits) {
+    let s = p.value;
+    s.keep = false;
+    s.phase = Phase.Answer;
+    s.unsent = new_strbuf();
+    s.sent = 0;
+    failure(500, "the server failed").encode(s.unsent, new_clock().date(), 1, false, s.head);
+    p.conn.set_deadline(limits.write_ms);
+    place.park_write(move p.conn, move p.value);
+}
+
 struct Worker {
     own router: *Router;
     own clock: *Clock;
     own input: *Input;
     own out: *StrBuf;
     own open: *AtomicInt;
+    own held: *Channel<*Parked<*Session>>;    // see `Desk`
     crew: int;     // all workers
     limits: Limits;
 }
 
 // What to do with a connection after a turn.
-enum Next { Read, Write, End }
+enum Next { Read, Write, Handle, End }
 
 impl Worker {
     // Does what can be done for a connection without waiting, and parks it.
-    fn turn(self, own p: *Parked<*Session>, place: *Waiter<*Session>) {
+    fn turn(self, own given: *Parked<*Session>, place: *Waiter<*Session>) {
+        let p = move given;
         let next = self.step(p.conn, p.value, p.event);
-        while next == Next.Read && self.may_stay(p.value) && p.conn.wait_readable(STAY_MS) {
-            next = self.step(p.conn, p.value, Event.Ready);
+        loop {
+            if next == Next.Handle {
+                p = self.handle(p);
+                next = self.send(p.conn, p.value);
+                // The next request may be here already, unless this was the last one.
+                if next == Next.Read && p.value.phase == Phase.Request { next = self.read_on(p.conn, p.value, false); }
+            } else if next == Next.Read && self.may_stay(p.value) && p.conn.wait_readable(STAY_MS) {
+                next = self.step(p.conn, p.value, Event.Ready);
+            } else {
+                break;
+            }
         }
         match next {
             Next.Read => place.park_read(move p.conn, move p.value),
             Next.Write => place.park_write(move p.conn, move p.value),
-            Next.End => { self.open.add(-1); }
+            Next.Handle | Next.End => { self.open.add(-1); }
         }
     }
 
@@ -144,7 +205,7 @@ impl Worker {
                 if event == Event.TimedOut { return Next.End; }
                 self.input.load(s.rest);
                 let next = self.write_on(conn, s);
-                if next != Next.Read { return next; }
+                if next != Next.Read || s.phase != Phase.Request { return next; }
                 // The next request may be here already.
                 return self.read_on(conn, s, false);
             }
@@ -155,8 +216,8 @@ impl Worker {
         return self.read_on(conn, s, true);
     }
 
-    // Reads once at most, so that no client keeps a worker for itself, and
-    // answers every request that is complete.
+    // Reads once at most, so that no client keeps a worker for itself. `Handle`
+    // if a request is complete.
     fn read_on(self, conn: *Conn, s: *Session, fill: bool) -> Next {
         if fill {
             match self.input.fill(conn) {
@@ -171,14 +232,14 @@ impl Worker {
         // An answer has just been sent. Without one the old deadline goes on, or a
         // client could stretch it with bytes that are no request yet.
         let answered = !fill;
-        while self.input.has_more() {
+        if self.input.has_more() {
             if !s.begun {
                 s.begun = true;
                 conn.set_deadline(self.limits.head_ms);
             }
             let had_head = s.reading.request != null;
             match self.input.advance(s.reading, self.limits) {
-                Ok(true) => {}
+                Ok(true) => return Next.Handle,
                 Ok(false) => {
                     if s.reading.request != null && !had_head { conn.set_deadline(self.limits.body_ms); }
                     if s.reading.invite {
@@ -192,14 +253,10 @@ impl Worker {
                             Err(e) => return Next.End,
                         }
                     }
-                    break;
                 }
                 Err(Trouble.Gone) => return Next.End,
                 Err(Trouble.Refuse(status)) => return self.refuse(conn, s, status),
             }
-            let next = self.answer(conn, s);
-            if next != Next.Read { return next; }
-            answered = true;
         }
         if !s.begun {
             // Only connections with a request in work outlive the server.
@@ -210,16 +267,22 @@ impl Worker {
         return Next.Read;
     }
 
-    // The only place where the application runs.
-    fn answer(self, conn: *Conn, s: *Session) -> Next {
-        let request = s.reading.request;
+    // The only place where the application runs. The answer is in `out`.
+    fn handle(self, own p: *Parked<*Session>) -> *Parked<*Session> {
+        let reading = move p.value.reading;
+        p.value.reading = new_reading();
+        p.value.begun = false;
+        let request = reading.request;
+        let head = request.method == "HEAD";
+        p.value.head = head;
+        self.held.send(p);
         let response = self.router.handle(request);
-        s.keep = request.keeps_alive() && !os.stop_requested();
+        let keep = request.keeps_alive() && !os.stop_requested();
         self.out.clear();
-        response.encode(self.out, self.clock.date(), request.minor, s.keep, request.method == "HEAD");
-        s.reading = new_reading();
-        s.begun = false;
-        return self.send(conn, s);
+        response.encode(self.out, self.clock.date(), request.minor, keep, head);
+        let back = self.held.try_recv().unwrap();
+        back.value.keep = keep;
+        return back;
     }
 
     fn refuse(self, conn: *Conn, s: *Session, status: int) -> Next {
