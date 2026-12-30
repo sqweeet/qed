@@ -60,10 +60,10 @@ impl<'a> Machine<'a> {
             }
             TExprKind::Binary { op, lhs, rhs, .. } => {
                 let (a, b) = (self.eval(lhs)?, self.eval(rhs)?);
-                if let (BinOp::Div | BinOp::Mod, Value::Int(y)) = (op, &b) {
+                if let (true, Value::Int(y)) = (op.divides(), &b) {
                     self.require(*y != 0, expr.span, Check::Divisor)?;
                 }
-                binary(*op, a, b, &expr.ty)?
+                binary(*op, a, b, &lhs.ty)?
             }
             TExprKind::Cast { expr: inner, from_ty, to_ty } => {
                 let value = self.eval(inner)?;
@@ -180,10 +180,11 @@ impl<'a> Machine<'a> {
         Ok(match value {
             _ if from == to => value,
             Value::Int(v) if whole(from) && whole(to) => Value::Int(to.wrap_int(v)),
-            Value::Int(v) if whole(from) && *to == Type::Float => Value::Float(v as f64),
+            Value::Int(v) if whole(from) && *to == Type::Float => Value::Float(from.number(v) as f64),
             Value::Float(_) if from.is_float() && to.is_float() => value,
             Value::Bool(v) if whole(to) => Value::Int(v.into()),
             Value::Float(v) if *to == Type::Int && v.abs() < 9e18 => Value::Int(v as i64),
+            Value::Float(v) if to.is_u64() && (0.0..1.8e19).contains(&v) => Value::Int(v as u64 as i64),
             Value::Null => value,
             Value::Address(..) if pointer(from) && *to == Type::Ptr => value,
             // The address of a struct that is stored by value.
@@ -193,6 +194,7 @@ impl<'a> Machine<'a> {
     }
 }
 
+/// `ty` is the type of both operands.
 fn binary(op: BinOp, a: Value, b: Value, ty: &Type) -> Run<Value> {
     use std::cmp::Ordering;
     let ordered = |order: Option<Ordering>| {
@@ -213,10 +215,14 @@ fn binary(op: BinOp, a: Value, b: Value, ty: &Type) -> Run<Value> {
     };
     match (a, b) {
         (Value::Int(a), Value::Int(b)) => {
-            if let Some(result) = ordered(Some(a.cmp(&b))) {
+            if let Some(result) = ordered(Some(ty.number(a).cmp(&ty.number(b)))) {
                 return Ok(Value::Bool(result));
             }
+            let (x, y) = (a as u64, b as u64);
             let value = match op {
+                BinOp::Div if ty.is_u64() && y != 0 => (x / y) as i64,
+                BinOp::Mod if ty.is_u64() && y != 0 => (x % y) as i64,
+                BinOp::Shr if ty.is_u64() && y < 64 => (x >> y) as i64,
                 BinOp::Add => a.wrapping_add(b),
                 BinOp::Sub => a.wrapping_sub(b),
                 BinOp::Mul => a.wrapping_mul(b),

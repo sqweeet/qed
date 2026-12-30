@@ -269,6 +269,7 @@ impl Codegen {
     /// Extends the lowest bits of `rax`.
     pub(super) fn emit_narrow(&mut self, n: Narrow) {
         self.ins(match n {
+            Narrow::U64 => return,
             Narrow::I8 => "movsx rax, al",
             Narrow::U8 => "movzx eax, al",
             Narrow::I16 => "movsx rax, ax",

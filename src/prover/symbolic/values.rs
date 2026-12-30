@@ -179,7 +179,15 @@ impl FnVerifier<'_> {
         }
         if whole(from) && whole(to) {
             let width = MachineInt::of(to);
-            let narrow = width != MachineInt::I64;
+            // Two types of 64 bits hold different numbers, but a difference has
+            // the same bits in both.
+            let is_u64 = MachineInt::of(from) == MachineInt::U64;
+            let narrow = width != MachineInt::I64 || is_u64;
+            if let SymVal::Diff(d, MachineInt::I64 | MachineInt::U64) = &val {
+                if matches!(width, MachineInt::I64 | MachineInt::U64) {
+                    return SymVal::Diff(d.clone(), width);
+                }
+            }
             return match val {
                 SymVal::Lin(e) if !narrow || self.in_range(&e, state, width) => SymVal::Lin(e),
                 SymVal::Lin(e) if e.as_const().is_some() => {

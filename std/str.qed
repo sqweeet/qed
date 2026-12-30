@@ -658,6 +658,33 @@ fn parse_int(s: str) -> Result<int, ParseError> {
     return parse_pos_digits(p, n, 0);
 }
 
+// A u64 takes no sign but `+`.
+fn parse_u64(s: str) -> Result<u64, ParseError> {
+    let n = s.len;
+    if n <= 0 {
+        return Result.Err(ParseError.Empty);
+    }
+    let p = s as *u8;
+    let i = 0;
+    if p[0] == ('+' as u8) && n > 1 {
+        i = 1;
+    }
+    let acc: u64 = 0;
+    while i < n {
+        let c = p[i];
+        if c < ('0' as u8) || c > ('9' as u8) {
+            return Result.Err(ParseError.Invalid);
+        }
+        let d = (c - ('0' as u8)) as u64;
+        if acc > 1844674407370955161 || acc == 1844674407370955161 && d > 5 {
+            return Result.Err(ParseError.Overflow);
+        }
+        acc = acc * 10 + d;
+        i += 1;
+    }
+    return Result.Ok(acc);
+}
+
 fn skip_digits(p: *u8, n: int, from: int) -> int
     requires from >= 0 && from <= n
     ensures result >= from && result <= n

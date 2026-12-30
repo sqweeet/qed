@@ -166,6 +166,8 @@ fn check_program(
     }).collect();
     backend::adapters::add_adapters(&mut checked);
     backend::clayout::pack_fields(&mut checked);
+    sema::unsigned::lower(&mut checked.functions);
+    sema::unsigned::lower(&mut checked.tests);
     Ok((checked, report))
 }
 

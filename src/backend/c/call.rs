@@ -2,6 +2,7 @@
 use std::fmt::Write;
 
 use crate::sema::effects::has_effects;
+use crate::sema::externs::is_narrow;
 use crate::sema::ir::{TExpr, TFuncRef};
 use crate::syntax::ast::{Narrow, Type};
 
@@ -98,7 +99,7 @@ impl CGen<'_> {
         // Reading the whole register and masking it is right for all of them.
         let ret = match f.return_type {
             _ if f.ret_is_i32 => "int".into(),
-            Type::Bool | Type::U8 | Type::Narrow(_) => "unsigned".into(),
+            ref ty if is_narrow(ty) => "unsigned".into(),
             _ => self.ctype(&f.return_type),
         };
         let mut params = self.param_list(&f.param_types);

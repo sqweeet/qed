@@ -82,6 +82,7 @@ impl<'a> Template<'a> {
 
 fn kind(ty: &Type) -> char {
     match ty {
+        Type::Narrow(Narrow::U64) => 'U',
         Type::Int | Type::U8 | Type::Narrow(_) | Type::Enum(_, _) => 'i',
         Type::Float => 'f',
         Type::F32 => 'F',

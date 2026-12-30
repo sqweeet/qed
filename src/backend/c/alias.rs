@@ -118,6 +118,7 @@ pub(super) fn element(ty: &Type) -> &'static str {
             Narrow::U16 => "eu16",
             Narrow::I32 => "ei32",
             Narrow::U32 => "eu32",
+            Narrow::U64 => "eint",
         },
         Type::Slice(_) => "erow",
         Type::Str | Type::Ptr | Type::Pointer(_) | Type::Fn { .. } | Type::Null => "eptr",
