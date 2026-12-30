@@ -27,6 +27,9 @@ pub enum Type {
     Enum(String, String),
     /// First-class function pointer type: `fn(T1, T2) -> R`
     Fn { params: Vec<Type>, ret: Box<Type> },
+    /// `closure(T1, T2) -> R`: a function with the variables it uses. The
+    /// expansion of generics turns it into an enum, see `sema/closures.rs`.
+    Closure { params: Vec<Type>, ret: Box<Type> },
     Null,
 }
 
@@ -134,8 +137,8 @@ impl fmt::Display for Type {
                 _ => write!(f, "{name}"),
             },
             Type::Null => write!(f, "null"),
-            Type::Fn { params, ret } => {
-                write!(f, "fn(")?;
+            Type::Fn { params, ret } | Type::Closure { params, ret } => {
+                f.write_str(if matches!(self, Type::Fn { .. }) { "fn(" } else { "closure(" })?;
                 for (i, p) in params.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
@@ -599,11 +602,12 @@ pub enum ExprKind {
         start: Option<Box<Expr>>,
         end: Option<Box<Expr>>,
     },
+    /// A function without a name. The expansion of generics gives it one and
+    /// moves it to the module, see `sema/closures.rs`. Until then its `name`
+    /// is the type of the closure, if it uses variables around it.
+    Function { function: Box<FunctionDecl>, is_move: bool },
     /// `if` or `match` whose branches end with `Stmt::Yield`.
-/// A function without a name. The expansion of generics gives it one and
-    /// moves it to the module.
-    Function(Box<FunctionDecl>),
-        Value(Box<Stmt>),
+    Value(Box<Stmt>),
     CallValue {
         callee: Box<Expr>,
         args: Vec<Expr>,

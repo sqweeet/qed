@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::{Block, FunctionDecl, TestDecl, Type};
+use crate::syntax::captures::{captures, Scope};
 use crate::syntax::loader::{LoadedModule, Program};
 
 use super::checker::{key::check_keys, FnChecker, Tables};
@@ -51,6 +52,9 @@ fn check_function(
     let returns = sig.return_type != Type::Void;
 
     let mut checker = FnChecker::new(module, tables, &func.name, sig.return_type.clone());
+    if tables.generics.closures.holders.contains(&(module.id, func.name.clone())) {
+        checker.captures = captures(Scope::Function(&mut func.clone()));
+    }
     let mut params = Vec::new();
     for (name, ty) in &sig.params {
         checker.ensure_by_value(ty, func.span)?;
@@ -102,6 +106,9 @@ fn check_test(
     test: &TestDecl,
 ) -> Result<TFunction, CompileError> {
     let mut checker = FnChecker::new(module, tables, &mono::test_name(index), Type::Void);
+    if tables.generics.closures.holders.contains(&(module.id, mono::test_name(index))) {
+        checker.captures = captures(Scope::Body(&mut test.body.clone()));
+    }
     let body = check_block(&mut checker, &test.body)?;
     Ok(TFunction {
         key: format!("m{}::__test_{}", module.id, index),

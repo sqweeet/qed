@@ -58,7 +58,7 @@ impl Parser<'_> {
         });
         self.loops = loops;
         self.allow_struct_lit = saved;
-        Ok(Expr { kind: ExprKind::Function(Box::new(function?)), span })
+        Ok(Expr { kind: ExprKind::Function { function: Box::new(function?), is_move: false }, span })
     }
 
     fn parse_match_value(&mut self) -> Result<Stmt, CompileError> {

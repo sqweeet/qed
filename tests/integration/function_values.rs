@@ -53,7 +53,8 @@ fn main() {
 #[test]
 fn errors_name_the_function_by_its_line() {
     for (body, code, text) in [
-        ("let k = 3; let f = fn(x: int) -> int => x + k;", "E0309", "undefined variable or constant 'k'"),
+        ("let k = 3; let f: fn(int) -> int = fn(x: int) -> int => x + k;", "E0301", "expected 'fn(int) -> int', found 'closure(int) -> int'"),
+        ("let f = fn(x: int) -> int => x + zz;", "E0309", "undefined variable or constant 'zz'"),
         ("let f = fn(x: int) -> int { };", "E0305", "function 'fn at line 16' returns 'int'"),
         ("let f = fn(x: int) -> int => \"a\";", "E0301", "expected 'int', found 'str'"),
         ("fn inner(x: int) { }", "E0205", "has no name of its own"),

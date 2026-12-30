@@ -54,6 +54,12 @@ impl Analyzer<'_> {
                     out.loans.retain(|l| l.root != Root::Holder);
                 }
                 for object in &arg.loans {
+                    // The callee sees a plain pointer, but the elements of this
+                    // buffer belong to the container.
+                    let element = self.ctx.types.element(object.ty);
+                    if object.reach == Reach::Cells && element.is_some_and(|ty| self.related(ty, loan.ty)) {
+                        out.add_loan(Loan { reach: Reach::Inside, ..object.part(None, loan.ty) });
+                    }
                     self.load_held(object, loan.field, loan.ty, trusted, out);
                     self.unknown_pointer(object, loan.field, loan.ty).into_iter().for_each(|l| out.add_loan(l));
                 }

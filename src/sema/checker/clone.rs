@@ -6,6 +6,7 @@
 use std::fmt::Write;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::closure_name;
 use crate::sema::infer::{module_id, to_source, Written};
 use crate::sema::ir::*;
 use crate::sema::mono::mangle_type;
@@ -127,6 +128,9 @@ impl<'a> FnChecker<'a> {
 
     /// Why no copy of the type can be made.
     fn clone_problem(&self, ty: &Type, seen: &mut Vec<Type>) -> Option<String> {
+        if closure_name(ty).is_some() {
+            return Some("a closure has one owner".to_string());
+        }
         if !self.has_one_owner(ty) || seen.contains(ty) || self.own_clone(ty).is_some_and(|sig| sig.return_type == *ty) {
             return None;
         }
