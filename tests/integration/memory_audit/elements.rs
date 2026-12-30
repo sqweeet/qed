@@ -166,3 +166,15 @@ fn what_the_loop_stores_itself_stays() {
         }"#,
     );
 }
+
+#[test]
+fn a_plain_pointer_to_the_elements_of_a_vec_borrows_them() {
+    for body in ["let a = d[0]; v.clear(); println(a);", "v.clear(); println(d[0]);", "v.pop(); println(d[0]);"] {
+        let source = format!(
+            r#"import std/vec {{ Vec, new_vec }};
+            fn use_after(v: *Vec<str>, d: *str) {{ {body} }}
+            fn main() {{ let v = new_vec<str>(); v.push(f"text {{1}}"); use_after(v, v.data); }}"#
+        );
+        rejected("elements_pointer", &source, "E0406", &["may release 'v.data' and use it after that"]);
+    }
+}

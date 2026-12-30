@@ -1,5 +1,6 @@
 mod bodies;
 pub(crate) mod checker;
+pub(crate) mod closures;
 pub(crate) mod collect;
 pub mod effects;
 pub(crate) mod externs;

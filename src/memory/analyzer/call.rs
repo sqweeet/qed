@@ -1,6 +1,7 @@
 //! Calls: how arguments are passed. `effects` has the rest.
 
 use crate::diagnostics::CompileError;
+use crate::sema::closures::is_closure_call;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
@@ -18,6 +19,7 @@ impl Analyzer<'_> {
         };
         let summary = self.summaries.get(callee_key).cloned();
         let name = match self.ctx.registry.get(callee_key) {
+            _ if is_closure_call(callee_key) => "the closure".to_string(),
             Some(callee) => short_name(&callee.display_name),
             None => target_sym.trim_start_matches('_').to_string(),
         };

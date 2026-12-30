@@ -3,33 +3,51 @@
 
 use crate::diagnostics::CompileError;
 use crate::prover::walk::{each_expr, each_stmt, own_exprs};
-use crate::sema::ir::{StructLayout, TExprKind, TFunction, TStmt};
+use crate::sema::closures::is_cell;
+use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
+use super::closures::{result_of, variants};
 use super::{error, module, Entry, Threads};
 
 pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
     for entry in &threads.entries {
-        let arg = |index: usize| &entry.args[index].ty;
-        let result = || match arg(entry.args.len() - 1) {
-            Type::Fn { ret, .. } => (**ret).clone(),
-            _ => Type::Void,
+        let arg = |index: usize| &entry.args[index];
+        let result = |of: &TExpr, what: &str| match result_of(threads, &of.ty) {
+            Some(ty) => sendable(threads, entry, &ty, what),
+            None => Ok(()),
         };
         match entry.name.as_str() {
-            "spawn" => {
-                sendable(threads, entry, arg(1), "")?;
-                if let Type::Fn { ret, .. } = arg(0) {
-                    sendable(threads, entry, ret, "the result of the thread, ")?;
-                }
+            "spawn" | "start" => {
+                closure(threads, entry, arg(0))?;
+                result(arg(0), "the result of the thread, ")?;
             }
-            "start" | "Channel.send" => sendable(threads, entry, arg(1), "")?,
-            "new_mutex" => sendable(threads, entry, arg(0), "")?,
-            "parallel_map" => sendable(threads, entry, &result(), "the result of the loop, ")?,
+            "spawn_with" | "start_with" => {
+                sendable(threads, entry, &arg(1).ty, "")?;
+                result(arg(0), "the result of the thread, ")?;
+            }
+            "Channel.send" => sendable(threads, entry, &arg(1).ty, "")?,
+            "new_mutex" => sendable(threads, entry, &arg(0).ty, "")?,
+            "parallel_map" => result(arg(2), "the result of the loop, ")?,
+            // Every call has to be recognized, or its checks would be missing.
+            name if !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') || name.is_empty() => {
+                let message = format!("'{name}' of 'std.thread' cannot be checked");
+                return Err(error(entry.func, "E0420", entry.span, message, "use simpler type arguments"));
+            }
             _ => {}
         }
     }
     let program = threads.program;
     program.functions.iter().chain(&program.tests).try_for_each(|func| private(threads, func))
+}
+
+/// A closure that is written where it is given brings only its own captures.
+fn closure(threads: &Threads, entry: &Entry, arg: &TExpr) -> Result<(), CompileError> {
+    let mut payloads = variants(threads, arg).into_iter().filter_map(|(_, payload)| payload);
+    let Some(problem) = payloads.find_map(|ty| problem(threads, ty, true, &mut Vec::new())) else { return Ok(()) };
+    let message = format!("this closure cannot run in another thread: {problem}");
+    Err(error(entry.func, "E0420", entry.span, message,
+        "write `move fn` and let it take values that own all their parts, or handles such as `*Mutex<T>`, `*Channel<T>` and `*AtomicInt`; `clone()` them first if you need them later"))
 }
 
 fn sendable(threads: &Threads, entry: &Entry, ty: &Type, what: &str) -> Result<(), CompileError> {
@@ -50,17 +68,13 @@ fn problem(threads: &Threads, ty: &Type, owned: bool, seen: &mut Vec<(Type, bool
     seen.push((ty.clone(), owned));
     match ty {
         Type::Int | Type::U8 | Type::Float | Type::Bool | Type::Void | Type::Narrow(_) | Type::F32 | Type::Fn { .. } | Type::Null => None,
-        Type::Ptr | Type::Generic(..) => Some(format!("nobody knows what a '{ty}' leads to")),
+        Type::Ptr | Type::Generic(..) | Type::Closure { .. } => Some(format!("nobody knows what a '{ty}' leads to")),
         Type::Str => if owned { None } else { borrowed() },
         Type::Slice(elem) => match ty.owned_elements(layouts) {
             _ if !owned => borrowed(),
             Some(elem) => problem(threads, elem, true, seen),
             None => problem(threads, elem, false, seen).map(|_| format!("a '{ty}' does not own its elements")),
         },
-        // Its captures may be shared with the function that made it.
-        Type::Enum(key, _) if plain(key).starts_with("__Closure_") => {
-            Some("a closure may use variables of the thread that made it".to_string())
-        }
         Type::Enum(key, _) => {
             let payloads = layouts.get(key).into_iter().flat_map(|l| &l.enum_variants);
             payloads.filter_map(|(_, payload)| payload.as_ref()).find_map(|p| problem(threads, p, owned, seen))
@@ -70,6 +84,10 @@ fn problem(threads: &Threads, ty: &Type, owned: bool, seen: &mut Vec<(Type, bool
             fields(threads, ty, layout, seen)
         }
         Type::Struct(None, _) => Some("its type is not known".to_string()),
+        // However a closure holds it, the function that made it does as well.
+        Type::Pointer(object) if is_cell(object) => {
+            Some("the thread that made the closure can change this variable too".to_string())
+        }
         Type::Pointer(_) if !owned => borrowed(),
         Type::Pointer(object) => match &**object {
             Type::Struct(Some(home), name) => {
@@ -85,10 +103,6 @@ fn problem(threads: &Threads, ty: &Type, owned: bool, seen: &mut Vec<(Type, bool
             _ => Some(format!("a '{ty}' does not know its elements")),
         },
     }
-}
-
-fn plain(key: &str) -> &str {
-    key.rsplit("::").next().unwrap_or(key)
 }
 
 fn fields(threads: &Threads, object: &Type, layout: &StructLayout, seen: &mut Vec<(Type, bool)>) -> Option<String> {

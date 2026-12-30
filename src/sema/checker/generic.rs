@@ -8,7 +8,7 @@ use crate::syntax::ast::*;
 use super::FnChecker;
 
 /// Only stops the check of this function. The next round has the answer.
-const PENDING: &str = "E0322";
+pub(super) const PENDING: &str = "E0322";
 
 impl<'a> FnChecker<'a> {
     /// The generic function that `expr` calls without type arguments.
