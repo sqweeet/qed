@@ -103,7 +103,7 @@ fn print_usage() {
     eprintln!("  qedc --version | -V  (prints compiler version)");
     eprintln!("  qedc new    <name> [--lib]");
     eprintln!("  qedc init   [--lib]");
-    eprintln!("  qedc verify [file.qed] [--strict] [--json]");
+    eprintln!("  qedc verify [file.qed] [--strict] [--json] [--facts [<file>:]<line>]");
     eprintln!("  qedc build  [file.qed] [extra.c ...] [-o <out>] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-L<dir>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json]");
     eprintln!("  qedc run    [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json] [-- <program args...>]");
     eprintln!("  qedc test   [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--filter <text>] [--json]");
@@ -262,6 +262,14 @@ fn report_error_and_exit(err: &CompileError, json: bool) -> ! {
 fn cmd_verify(args: &[String]) {
     let parsed = parse_or_exit(args);
     let resolved = resolve_cli_project(&parsed);
+    if let Some((file, line)) = &parsed.facts {
+        match crate::known_facts(&resolved.input, file.as_deref(), *line) {
+            Ok(facts) if parsed.json => stdout_json(facts_json(&facts)),
+            Ok(facts) => stdout(&facts_text(&facts, *line)),
+            Err(e) => report_error_and_exit(&e, parsed.json),
+        }
+        return;
+    }
     let mode = if resolved.strict {
         VerifyMode::Strict
     } else {
@@ -282,6 +290,30 @@ fn cmd_verify(args: &[String]) {
         }
         Err(e) => report_error_and_exit(&e, parsed.json),
     }
+}
+
+fn facts_text(facts: &[crate::prover::Facts], line: usize) -> String {
+    if facts.is_empty() {
+        return format!("Line {line} is never reached.\n");
+    }
+    let mut out = String::new();
+    for (function, known) in facts {
+        out += &format!("Known in {function} before line {line}:\n");
+        if known.is_empty() {
+            out += "  nothing about its variables\n";
+        }
+        known.iter().for_each(|fact| out += &format!("  {fact}\n"));
+    }
+    out
+}
+
+fn facts_json(facts: &[crate::prover::Facts]) -> String {
+    let quoted = |text: &String| format!("\"{}\"", crate::diagnostics::escape_json(text));
+    let items = facts.iter().map(|(function, known)| {
+        let known: Vec<String> = known.iter().map(quoted).collect();
+        format!("{{\"function\":{},\"known\":[{}]}}", quoted(function), known.join(","))
+    });
+    format!("{{\"ok\":true,\"facts\":[{}]}}", items.collect::<Vec<_>>().join(","))
 }
 
 fn cmd_asm(args: &[String]) {

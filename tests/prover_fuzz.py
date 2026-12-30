@@ -20,8 +20,8 @@ import subprocess
 import tempfile
 
 from fuzzgen import Gen
-from fuzzlang import (MAX, MIN, WIDTHS, OutOfFuel, P, S, Block, If, Loop, Plain, Prove, Return, Run, Slice, Trap, Vec,
-                      const, narrow)
+from fuzzlang import (FUEL, MAX, MIN, REPLAY_FUEL, WIDTHS, OutOfFuel, P, S, Block, If, Loop, Plain, Prove, Return, Run,
+                      Slice, Trap, Vec, const, narrow)
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = '.exe' if os.name == 'nt' else ''
@@ -113,11 +113,11 @@ def clone(args):
     return Args([one(v) for v in args], args.globals)
 
 
-def attempt(func, args, profiling=False):
+def attempt(func, args, profiling=False, fuel=FUEL):
     """The check that stopped the function, if any. 'unknown' if it takes too
     many steps or too much memory to run here."""
     try:
-        func.call(Run(profiling, args.globals), args)
+        func.call(Run(profiling, args.globals, fuel), args)
     except Trap as t:
         return t.args[0]
     except (OutOfFuel, RecursionError):
@@ -295,7 +295,7 @@ def case(job):
         for _ in range(60):
             args = from_model(rng, func, model)
             if args and func.accepts(args):
-                stop = attempt(func, clone(args))
+                stop = attempt(func, clone(args), fuel=REPLAY_FUEL)
                 if stop in here:
                     break
                 ended |= stop != 'unknown'

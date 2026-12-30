@@ -89,6 +89,14 @@ impl Claim<'_> {
         }
     }
 
+    /// The claim as the program states it.
+    fn text(&self) -> Option<&str> {
+        match self {
+            Claim::Prove { text, .. } | Claim::Contract { text, .. } | Claim::Element { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
     /// The message and hint for a goal that strict mode cannot leave to a check.
     fn unproven(&self) -> (String, &'static str) {
         match self {
@@ -170,7 +178,7 @@ impl<'a> FnVerifier<'a> {
     ) -> Result<bool, CompileError> {
         // Nothing stops the program right after a cast that is wrong.
         let holds_after = !matches!(claim, Claim::Cast { .. });
-        if self.exits.is_some() {
+        if !self.is_recording() {
             if holds_after {
                 state.assume(goal);
             }
@@ -196,15 +204,20 @@ impl<'a> FnVerifier<'a> {
             }
             allowed = self.format_model(model, state);
         }
+        let missing = self.missing(state, &goal).filter(|part| Some(part.as_str()) != claim.text());
         if self.mode == VerifyMode::Strict {
             let (message, hint) = claim.unproven();
-            let hint = match describe(&allowed) {
-                Some(values) => format!("what is known here still allows {values}; {hint}"),
-                None => hint.to_string(),
-            };
+            let mut hints: Vec<String> = Vec::new();
+            hints.extend(missing.map(|part| format!("not known here: {part}")));
+            hints.extend(describe(&allowed).map(|values| format!("what is known here still allows {values}")));
+            hints.push(hint.to_string());
+            let hint = hints.join("; ");
             return Err(self.error(claim.code(), span, message).with_hint(hint));
         }
         self.record(&claim, span, ObligationStatus::RuntimeChecked, None);
+        if let Some(last) = self.report.obligations.last_mut() {
+            last.missing = missing;
+        }
         if holds_after {
             state.assume(goal);
         }
@@ -282,7 +295,7 @@ impl<'a> FnVerifier<'a> {
         span: Span,
         site: Site,
     ) {
-        if self.exits.is_none() {
+        if self.is_recording() {
             self.checks.visit(site.0, site.1, true);
             self.record(&claim, span, ObligationStatus::Proven, None);
         }
@@ -295,7 +308,7 @@ impl<'a> FnVerifier<'a> {
     /// their own count.
     /// The ones in a `test` block are the test.
     pub(super) fn count_assert(&mut self, state: &mut SymState, goal: &Form, message: &str, span: Span) {
-        if self.exits.is_some() || self.func.is_test {
+        if !self.is_recording() || self.func.is_test {
             return;
         }
         let status = match self.prove(state, goal) {
@@ -304,15 +317,32 @@ impl<'a> FnVerifier<'a> {
             _ => ObligationStatus::Asserted,
         };
         let line = self.func.source.get(span.start..).and_then(|rest| rest.lines().next()).unwrap_or_default();
-        // The compiler writes some of them itself, for example for `step`.
-        let text = match line.split(';').next() {
-            Some(text) if text.starts_with("assert(") => {
-                let inside = text["assert(".len()..].trim_end();
-                inside.strip_suffix([')', ',']).unwrap_or(inside)
-            }
-            _ => message,
+        let call = line.split(';').next().unwrap_or_default().trim_end();
+        let inside = |name: &str| {
+            let args = call.strip_prefix(name)?.strip_prefix('(')?;
+            Some(args.strip_suffix([')', ',']).unwrap_or(args))
         };
-        self.record_as("assert", text, span, status, None);
+        // The compiler writes some of them itself, for example for `step`.
+        let (kind, text) = match (inside("assert"), inside("panic").or_else(|| inside("__qed_panic"))) {
+            (Some(text), _) => ("assert", text),
+            (_, Some(text)) => ("panic", text.strip_suffix(", at").unwrap_or(text)),
+            _ => ("assert", message),
+        };
+        // A `defer` runs on several ways out. One open way is enough.
+        let same = |o: &&mut ProofObligation| o.kind == kind && o.line == span.line && o.description == text;
+        if let Some(known) = self.report.obligations.iter_mut().find(same) {
+            if known.status == ObligationStatus::Proven {
+                known.status = status;
+            }
+            return;
+        }
+        let missing = (kind == "assert" && status == ObligationStatus::Asserted).then(|| self.missing(state, goal)).flatten();
+        let missing = missing.filter(|part| !text.starts_with(part.as_str()));
+        let count = self.report.obligations.len();
+        self.record_as(kind, text, span, status, None);
+        if let Some(added) = self.report.obligations.get_mut(count) {
+            added.missing = missing;
+        }
     }
 
     /// Strict mode has to reject any counterexample. Hybrid mode has a runtime
@@ -373,6 +403,7 @@ impl<'a> FnVerifier<'a> {
             line: span.line,
             status,
             counterexample,
+            missing: None,
         });
     }
 
@@ -418,6 +449,6 @@ fn describe(values: &[(String, i64)]) -> Option<String> {
 }
 
 /// A program can use the name. The compiler makes others up.
-fn is_visible(name: &str) -> bool {
+pub(super) fn is_visible(name: &str) -> bool {
     !name.starts_with("__") && !name.contains(' ')
 }

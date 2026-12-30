@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use qed::prover::linear::{Form, LinExpr, Rat};
+use qed::prover::VerifyMode;
 use qed::prover::solver::{Cond, Origin, ProveOutcome, Solver, Symbol};
 
 #[test]
@@ -124,4 +125,35 @@ fn many_alternatives_do_not_hide_a_plain_fact() {
     }
     assert!(solver.proven(&path, &at_least(&y, 1)));
     assert!(matches!(solver.prove(&path, false, &at_least(&y, 50)), ProveOutcome::Unknown));
+}
+
+#[test]
+fn no_program_takes_the_solver_forever() {
+    // Each loop is followed several times for the guesses of the one around
+    // it, which is exponential without a limit on the work.
+    let depth = 14;
+    let open: String = (0..depth).map(|i| format!("let i{i} = 0; while i{i} < a.len {{\n")).collect();
+    let close: String = (0..depth).rev().map(|i| format!("i{i} += 1; }}\n")).collect();
+    let nested = format!("fn f(a: int[]) {{ let s = 0;\n{open} prove(s < 5 || a[s] > 2); s += i3 + i7;\n{close} }}\nfn main() {{ }}");
+    // Many joins of values that depend on each other.
+    let steps: String = (0..250)
+        .map(|i| {
+            let (x, y, z) = (i % 7, (i + 1) % 7, (i + 3) % 7);
+            format!("if a[{i}] > x{x} {{ x{x} += a[{y}] % 9; }} else {{ x{y} -= 1; }}\nprove(x{x} > x{z} - 100 || x{z} <= 3);\n")
+        })
+        .collect();
+    let locals: String = (0..7).map(|i| format!("let x{i} = {i};\n")).collect();
+    let joined = format!("fn f(a: int[]) requires a.len > 5000 {{\n{locals}{steps}}}\nfn main() {{ }}");
+    for source in [nested, joined] {
+        let start = std::time::Instant::now();
+        let count = || {
+            let report = super::prover_audit::verify(&source, VerifyMode::Hybrid).unwrap_or_else(|e| panic!("{e}"));
+            (report.proven_count(), report.runtime_count())
+        };
+        let first = count();
+        assert!(first.1 > 0, "nothing was left to a runtime check");
+        // The limit counts steps and not time, so the verdicts do not change.
+        assert_eq!(first, count());
+        assert!(start.elapsed().as_secs() < 120, "{:?}", start.elapsed());
+    }
 }

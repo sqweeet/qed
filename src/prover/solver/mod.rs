@@ -17,6 +17,11 @@ pub use symbols::{Origin, Symbol};
 /// The most alternatives one query may expand to.
 pub const MAX_CLAUSES: usize = 64;
 
+/// The work one attempt at a function may cost, counted in rows. Beyond it
+/// nothing is decided any more, so what is left gets a check at run time. The
+/// count does not depend on the machine, so neither does a verdict.
+const WORK: usize = 10_000_000;
+
 #[derive(Debug)]
 pub enum ProveOutcome {
     Proven,
@@ -40,12 +45,25 @@ pub struct Counterexample {
 /// them. Verdicts are cached by the identity of the assumptions and by the
 /// content of each independent group of rows: paths grow by a fact per query,
 /// so nearly every group was already decided by the previous one.
-#[derive(Default)]
 pub struct Solver {
     symbols: Vec<Symbol>,
     owners: Owners,
     groups: HashMap<Vec<Cond>, Verdict>,
     rows: HashMap<Vec<LinExpr>, Verdict>,
+    /// What is left of `WORK`.
+    left: usize,
+}
+
+impl Default for Solver {
+    fn default() -> Self {
+        Self {
+            symbols: Vec::new(),
+            owners: Owners::default(),
+            groups: HashMap::default(),
+            rows: HashMap::default(),
+            left: WORK,
+        }
+    }
 }
 
 impl Solver {
@@ -54,6 +72,7 @@ impl Solver {
     pub fn start_function(&mut self) {
         self.symbols.clear();
         self.groups.clear();
+        self.left = WORK;
         if self.rows.len() > 1 << 16 {
             self.rows.clear();
         }
@@ -72,6 +91,11 @@ impl Solver {
         &self.symbols[id]
     }
 
+    /// How much work is left for this attempt at the function.
+    pub fn left(&self) -> usize {
+        self.left
+    }
+
     pub fn proven(&mut self, path: &[Cond], goal: &Form) -> bool {
         matches!(self.prove(path, true, goal), ProveOutcome::Proven)
     }
@@ -85,6 +109,7 @@ impl Solver {
         if goal.has_opaque() {
             return ProveOutcome::Unknown;
         }
+        self.left = self.left.saturating_sub(path.len());
         let goal_vars = form_vars(goal);
         let negated = goal.negate();
         let (related, rest) = split(&mut self.owners, path, &goal_vars);
@@ -136,6 +161,7 @@ impl Solver {
     }
 
     pub fn is_unsat(&mut self, path: &[Cond]) -> bool {
+        self.left = self.left.saturating_sub(path.len());
         let (_, groups) = split(&mut self.owners, path, &[]);
         groups.iter().any(|g| matches!(self.decide_group(g), Verdict::Unsat))
     }

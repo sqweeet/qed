@@ -22,6 +22,8 @@ pub struct ProofObligation {
     pub line: usize,
     pub status: ObligationStatus,
     pub counterexample: Option<Vec<(String, i64)>>,
+    /// The part of an unproven goal that does not follow from what is known.
+    pub missing: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +35,10 @@ pub struct VerificationReport {
     pub raw_accesses: HashSet<(String, usize, usize, bool)>,
     /// The tests of the program, in the order they run.
     pub tests: Vec<TestCase>,
+    /// The file and line of a question, see `prover::facts_at`, and what is
+    /// known in front of it in each function that has it.
+    pub asked: Option<(String, usize)>,
+    pub facts: Vec<(String, Vec<String>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +54,8 @@ impl VerificationReport {
             obligations: Vec::new(),
             raw_accesses: HashSet::new(),
             tests: Vec::new(),
+            asked: None,
+            facts: Vec::new(),
         }
     }
 
@@ -72,6 +80,11 @@ impl VerificationReport {
             .iter()
             .filter(|o| o.status == ObligationStatus::Asserted)
             .count()
+    }
+
+    /// The checks and the asserts of the program that are not proven.
+    pub(super) fn open_count(&self) -> (usize, usize) {
+        (self.runtime_count(), self.assert_count())
     }
 
     pub fn library_check_count(&self) -> usize {
@@ -144,6 +157,9 @@ impl VerificationReport {
                 let parts: Vec<String> = ce.iter().map(|(k, v)| format!("{} = {}", k, v)).collect();
                 out.push_str(&format!("             counterexample: {}\n", parts.join(", ")));
             }
+            if let Some(missing) = &o.missing {
+                out.push_str(&format!("             not known here: {missing}\n"));
+            }
         }
         out.push_str(&format!(
             "Summary: {} proven, {}, {} disproven{} — {}{}\n",
@@ -178,15 +194,20 @@ impl VerificationReport {
                     }
                     None => "null".to_string(),
                 };
+                let missing = match &o.missing {
+                    Some(text) => format!("\"{}\"", escape_json(text)),
+                    None => "null".to_string(),
+                };
                 format!(
-                    "{{\"function\":\"{}\",\"kind\":\"{}\",\"description\":\"{}\",\"file\":\"{}\",\"line\":{},\"status\":\"{}\",\"counterexample\":{}}}",
+                    "{{\"function\":\"{}\",\"kind\":\"{}\",\"description\":\"{}\",\"file\":\"{}\",\"line\":{},\"status\":\"{}\",\"counterexample\":{},\"missing\":{}}}",
                     escape_json(&o.function),
                     escape_json(&o.kind),
                     escape_json(&o.description),
                     escape_json(&o.file),
                     o.line,
                     status,
-                    ce
+                    ce,
+                    missing
                 )
             })
             .collect();

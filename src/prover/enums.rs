@@ -1,9 +1,10 @@
 //! Which enums can hold a number that is none of their variants. A cast from
-//! `int` has to prove its value. Zeroed storage, C code and pointers with two
-//! types can put any number into a variable, and nothing proves these.
+//! `int` has to prove its value, except in a contract. Zeroed storage, a place
+//! that `move` emptied, C code and pointers with two types can put any number
+//! into a variable, and nothing proves these.
 use std::collections::HashMap as Table;
 
-use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
+use crate::sema::ir::{StructLayout, TContract, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
 use super::hash::HashSet;
@@ -70,7 +71,8 @@ impl<'a> Enums<'a> {
         for callee in registry.values().filter(|f| f.is_extern) {
             self.open.extend(self.held(&callee.return_type, true));
             for ty in &callee.param_types {
-                if matches!(ty, Type::Pointer(_) | Type::Slice(_)) {
+                // C calls a function with whatever it likes.
+                if matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. }) {
                     self.open.extend(self.held(ty, true));
                 }
             }
@@ -85,24 +87,77 @@ impl<'a> Enums<'a> {
             .collect();
         for func in functions.iter().chain(tests) {
             let container = func.key.split("::").next().is_some_and(|m| containers.contains(m));
+            let mut read = |contract: &TContract| each_expr(&contract.expr, &mut |e| self.open_cast(e));
+            func.requires.iter().chain(&func.ensures).for_each(&mut read);
+            each_stmt(&func.body, &mut |stmt: &TStmt| {
+                if let TStmt::While { invariants, .. } | TStmt::For { invariants, .. } = stmt {
+                    invariants.iter().for_each(&mut read);
+                }
+            });
+            let mut checked: HashSet<*const TExpr> = HashSet::default();
             each_stmt(&func.body, &mut |stmt: &TStmt| {
                 own_exprs(stmt, &mut |e| each_expr(e, &mut |e: &TExpr| match &e.kind {
                     TExprKind::MakeSlice { elem_ty, .. } | TExprKind::NewArray { elem_ty, .. }
                         if !container =>
                     {
-                        let zero_is_missing = |key: &&str| !self.tags[*key].contains(&0);
-                        let zeroed = self.held(elem_ty, false);
-                        self.open.extend(zeroed.into_iter().filter(zero_is_missing));
+                        self.open_zeroed(elem_ty);
                     }
-                    TExprKind::Cast { expr, from_ty: Type::Int, to_ty: Type::Enum(key, _) }
-                        if unproven_casts && !matches!(expr.kind, TExprKind::IntLit(_)) =>
+                    TExprKind::Cast { from_ty: Type::Fn { params, .. }, to_ty, .. }
+                        if !matches!(to_ty, Type::Fn { .. }) =>
                     {
-                        self.open.extend(self.tags.get_key_value(key).map(|(key, _)| key.as_str()));
+                        params.iter().for_each(|ty| self.open.extend(self.held(ty, true)));
                     }
-                    _ => {}
+                    // `v[i].x` reads the element itself, after a check of `i`.
+                    TExprKind::IndexLoad { base, index, .. } if is_checked(index) => {
+                        checked.insert(std::ptr::from_ref::<TExpr>(base));
+                    }
+                    // `v.data[i]` may read memory that nobody has filled.
+                    TExprKind::FieldLoad { base, field_ty: Type::Pointer(elem), .. }
+                        if !container
+                            && self.is_container(&base.ty)
+                            && !checked.contains(&std::ptr::from_ref(e))
+                            && !matches!(base.kind, TExprKind::LoadLocal(slot) if func.slot_names[slot] == "__for_iter") =>
+                    {
+                        self.open.extend(self.held(elem, false));
+                    }
+                    TExprKind::Cast { .. } if unproven_casts => self.open_cast(e),
+                    _ => {
+                        if let Some(place) = e.taken_place().filter(|_| !container) {
+                            self.open_zeroed(&place.ty);
+                        }
+                    }
                 }));
             });
         }
+    }
+
+    /// Its memory has room for more than its elements.
+    fn is_container(&self, ty: &Type) -> bool {
+        let Type::Pointer(owner) = ty else { return false };
+        let Type::Struct(Some(module), name) = &**owner else { return false };
+        self.layouts.get(&format!("{module}::{name}")).is_some_and(|layout| layout.live_elems.is_some())
+    }
+
+    /// Nothing checks the number.
+    fn open_cast(&mut self, e: &TExpr) {
+        if let TExprKind::Cast { expr, from_ty: Type::Int, to_ty: Type::Enum(key, _) } = &e.kind {
+            if !matches!(expr.kind, TExprKind::IntLit(_)) {
+                self.open.extend(self.tags.get_key_value(key).map(|(key, _)| key.as_str()));
+            }
+        }
+    }
+
+    /// All bytes of a value of this type are zero.
+    fn open_zeroed(&mut self, ty: &Type) {
+        let zeroed = self.held(ty, false);
+        self.open.extend(zeroed.into_iter().filter(|key| !self.tags[*key].contains(&0)));
+    }
+
+    /// The first and the last variant, if every value of the type is one.
+    pub(super) fn range(&self, ty: &Type) -> Option<(i128, i128)> {
+        let Type::Enum(key, _) = ty else { return None };
+        let tags = self.tags.get(key).filter(|_| !self.is_open(ty))?;
+        Some((i128::from(*tags.first()?), i128::from(*tags.last()?)))
     }
 
     /// Plain enums stored in a value of this type, or also behind its pointers.
@@ -113,6 +168,12 @@ impl<'a> Enums<'a> {
             let key = match ty {
                 Type::Pointer(inner) | Type::Slice(inner) => {
                     work.extend(behind.then_some(*inner));
+                    continue;
+                }
+                Type::Fn { params, ret } => {
+                    if behind {
+                        work.extend(params.into_iter().chain([*ret]));
+                    }
                     continue;
                 }
                 Type::Enum(key, _) => key,
@@ -130,4 +191,10 @@ impl<'a> Enums<'a> {
         }
         found
     }
+}
+
+/// The index went through the check of a container.
+fn is_checked(index: &TExpr) -> bool {
+    matches!(&index.kind, TExprKind::Call { callee_key, .. }
+        if callee_key.ends_with("__check_index") || callee_key.ends_with("__position"))
 }

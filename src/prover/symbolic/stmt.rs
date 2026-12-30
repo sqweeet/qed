@@ -44,6 +44,7 @@ impl<'a> FnVerifier<'a> {
         stmt: &'a TStmt,
         state: &mut SymState,
     ) -> Result<(), CompileError> {
+        self.note_facts(stmt, state);
         match stmt {
             TStmt::StoreLocal { slot, value, .. } => {
                 let val = self.eval(value, state)?;

@@ -195,6 +195,7 @@ pub(super) fn function(name: &str, params: usize, ret: Type, slots: Slots, body:
         is_library: false,
         source: String::new(),
         span: Span::dummy(),
+        strict: false,
         is_entry_main: false,
         main_has_args: false,
         zero_stack: false,

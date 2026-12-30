@@ -4,21 +4,24 @@ mod access;
 mod arith;
 mod call;
 mod difference;
+mod explain;
 mod expr;
 mod induction;
+mod infer;
 mod join;
 mod loops;
 mod moves;
 mod objects;
 mod obligation;
+mod product;
 mod state;
 mod stmt;
 mod summary;
 mod values;
 
 use crate::diagnostics::CompileError;
-use crate::sema::ir::{TContract, TFunction, TStmt};
-use crate::syntax::ast::Type;
+use crate::sema::ir::{TContract, TExprKind, TFunction, TStmt};
+use crate::syntax::ast::{BinOp, Type};
 
 use super::checks::Checks;
 use super::effects::World;
@@ -27,14 +30,17 @@ use super::linear::{Form, LinExpr};
 use super::replay::{Bodies, Machine};
 use super::report::VerificationReport;
 use super::solver::{ProveOutcome, Solver};
+use super::walk::each_expr;
 use super::VerifyMode;
 
 use arith::Term;
 use difference::MachineInt;
+use infer::{Inference, Known};
 use loops::Loop;
 use objects::Object;
 use state::{SymState, SymVal};
 pub(in crate::prover) use values::part_name;
+pub(crate) use explain::has_statement;
 pub(super) use summary::{compute_summaries, Summaries};
 
 /// Verifies a function and says which of its checks have to stay.
@@ -44,11 +50,14 @@ pub(super) fn verify_function(
     summaries: &Summaries,
     bodies: &Bodies,
     mode: VerifyMode,
+    infer: bool,
     solver: &mut Solver,
     report: &mut VerificationReport,
 ) -> Result<Checks, CompileError> {
+    let mode = if func.strict { VerifyMode::Strict } else { mode };
     let mut verifier = FnVerifier::new(func, world, summaries, mode, solver, report);
     verifier.machine = Some(Machine::new(world, bodies));
+    verifier.inference = Inference::allowed(infer);
     let mut state = SymState::default();
     verifier.parameters(&mut state, func);
     verifier.inputs = verifier.solver.symbol_count();
@@ -109,6 +118,9 @@ struct FnVerifier<'a> {
     terms: HashMap<Term, LinExpr>,
 
     loops: Vec<Loop<'a>>,
+    /// For each of `loops`.
+    known: Vec<Known>,
+    inference: Inference,
     /// Pending deferred statements of every open block.
     defers: Vec<Vec<&'a TStmt>>,
     /// Inside a contract. It is evaluated for its meaning and has no
@@ -146,6 +158,8 @@ impl<'a> FnVerifier<'a> {
             strings: Vec::new(),
             terms: HashMap::default(),
             loops: Vec::new(),
+            known: Vec::new(),
+            inference: Inference::default(),
             defers: Vec::new(),
             in_contract: false,
         }
@@ -164,6 +178,12 @@ impl<'a> FnVerifier<'a> {
         if let (false, Some(negative)) = (natural, &mut self.negative) {
             negative.push(field);
         }
+    }
+
+    /// Neither a summary, which assumes every obligation, nor an attempt to
+    /// find invariants says anything about the checks of the function.
+    fn is_recording(&self) -> bool {
+        self.exits.is_none() && self.inference.trying == 0
     }
 
     fn prove(&mut self, state: &SymState, goal: &Form) -> ProveOutcome {
@@ -188,7 +208,17 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn assume_contracts(&mut self, state: &mut SymState, contracts: &'a [TContract]) {
-        for contract in contracts {
+        // A product has bounds only if those of its factors are known, and the
+        // later facts may state them. So such contracts are read once more.
+        let multiplies = |contract: &TContract| {
+            let mut found = false;
+            each_expr(&contract.expr, &mut |e| {
+                found |= matches!(e.kind, TExprKind::Binary { op: BinOp::Mul | BinOp::Div | BinOp::Mod, .. });
+            });
+            found
+        };
+        let again = contracts.iter().filter(|contract| multiplies(contract));
+        for contract in contracts.iter().chain(again) {
             let form = self.contract(contract, state);
             state.assume(form);
         }

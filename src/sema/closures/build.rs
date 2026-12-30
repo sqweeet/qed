@@ -107,6 +107,7 @@ impl ClosureType {
         let ask = Stmt::Match { scrutinee: var("__closure", span), arms: arms.collect(), span };
         let own = param("__closure".to_string(), closure_type(symbol));
         FunctionDecl {
+            strict: false,
             bounds: Vec::new(),
             name: call_name(symbol),
             type_params: Vec::new(),

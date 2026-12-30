@@ -145,7 +145,7 @@ fn main() {
 }
 ```
 
-**Memory**: slices can own their rows (`make int[h][w]`), structs that own memory can be stored by value, owned fields can hold enums, `move a.b` takes a value out of a field, and values of a `Map` can be changed in place. [Guide](GUIDE.md#8-memory-management-zero-gc-raii-move-defer-arena)
+**Memory**: slices can own their rows (`make int[h][w]`), structs that own memory can be stored by value, owned fields can hold enums, `move a.b` takes a value out of a field, and values of a `Map` can be changed in place. A field `own a: *A` of a generic struct frees the object with everything it owns. `clone()` of your own container needs a method `clone` that you write, because the compiler does not know the length of its array (`E0317`). An array literal that a call only reads, as in `["in", "like"].contains(word)`, allocates nothing. [Guide](GUIDE.md#8-memory-management-zero-gc-raii-move-defer-arena)
 
 **Standard library**
 
@@ -163,11 +163,16 @@ fn main() {
 
 **Prover**
 
-- The report counts every `assert` of the program that does not always hold. `Q.E.D.` appears only if the program itself has no check left. Asserts inside the standard library, such as the one for a missing key of `m[key]`, are counted on a line below it. Raw pointer accesses that nothing checks are counted next to it. `--strict` still accepts `assert`. [Guide](GUIDE.md#hybrid-vs---strict-mode)
+- The report counts every `assert` and `panic` of the program that may stop it. `Q.E.D.` appears only if the program itself has no check left. Asserts inside the standard library, such as the one for a missing key of `m[key]`, are counted on a line below it. Raw pointer accesses that nothing checks are counted next to it. `--strict` still accepts `assert`. [Guide](GUIDE.md#hybrid-vs---strict-mode)
 - The number in a cast to an enum has to be a variant.
 - Proofs are found faster, and shifts by a constant and more counters are understood.
 - `--keep-checks` leaves the runtime checks of proven facts in the program, to test the prover.
+- Many loops need no `invariant` any more: QED finds bounds of variables and differences between them (`kept <= i`, `k == i + j`) itself. Products and quotients of two unknowns have bounds, so `cells[y * w + x]` proves from the bounds of its parts.
+- `strict fn` requires proofs for everything in one function, in every mode.
+- An unproven check says which fact is missing, and `qedc verify file.qed --facts <line>` shows what is known in front of a line.
+- The work of the prover for one function has a fixed limit. Checks beyond it run in the program.
 - An `int` field that no statement can make negative, such as `Vec.len`, is known to be at least 0.
+- An enum value is known to be one of its variants, so `table[color as int]` proves.
 
 **Examples**: [chess](examples/chess/README.md), [gzip](examples/gzip/README.md), a [path tracer](examples/raytracer/README.md), an [SQL database](examples/database/README.md) and [Rill](examples/rill/README.md), a scripting language, a [word indexer](examples/indexer/README.md) with threads, and [Lemma](examples/terminal/README.md), a terminal for macOS.
 
@@ -186,6 +191,7 @@ fn main() {
 - Comparisons with NaN were wrong on x86.
 - Pattern errors name both types: `let Ok(text) = f()` for a function that returns `str` said "undefined variable".
 - Prover: a typed pointer from C may lead inside a known object. Proofs that ignored this were wrong.
+- Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - Type inference now finds the same enum type that the program writes out.
 - Function values work in shared libraries and in `test` blocks.
@@ -222,7 +228,7 @@ These programs still compile. Check them for the following places.
 
 2. Programs cannot write the fields of `Vec`, `Map`, `Set` and `StrBuf`, or build them from a literal (`E0313`). Use `new_vec`, `with_capacity`, `reserve`, `truncate`, `clear` and `pop`. `v.len = n` still works, but only to make the `Vec` or `StrBuf` shorter, and not for a `Vec` whose elements own memory. A larger `n` is refused or stopped at run time.
 
-3. More uses of freed memory, double frees and values that outlive their `arena` are found (`E0406`, `E0407`, `E0408`). Examples are an element read through `v.data` after `v.clear()`, `[r, r]` with an owned `r`, and an object that is freed while another variable still points into it.
+3. More uses of freed memory, double frees and values that outlive their `arena` are found (`E0406`, `E0407`, `E0408`). Examples are an element read through `v.data` after `v.clear()`, `[r, r]` with an owned `r`, and an object that is freed while another variable still points into it. `a[0] = b[0]` with two pointers to structs that own memory is refused too, because both would own the same text. It ended with a double free. Copy the fields instead, as in `a.name = b.name;`.
 
 4. A `Result` that nothing looks at is an error (`E0325`). Write `let _ = f();` to ignore it.
 

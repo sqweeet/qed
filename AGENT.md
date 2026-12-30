@@ -145,9 +145,12 @@ src/
 │       ├── stmt.rs            # Инструкции, блоки, defer, return
 │       ├── loops.rs           # Циклы: инварианты, continue, break
 │       ├── induction.rs       # Неотрицательные счётчики без инварианта
+│       ├── infer.rs           # Инварианты циклов, которых никто не писал: догадки, оставшиеся после проверки
+│       ├── explain.rs         # Что известно в строке (`--facts`), чего не хватило доказательству, список `assert`
 │       ├── join.rs            # Слияние состояний после ветвления
 │       ├── expr.rs            # Вычисление выражений, выделение памяти
 │       ├── arith.rs           # Машинная арифметика и сравнения
+│       ├── product.rs         # Произведения и частные двух неизвестных
 │       ├── difference.rs      # Сравнение разностей, которые могут переполниться
 │       ├── access.rs          # Границы срезов и сырых указателей
 │       ├── call.rs            # Вызовы: requires, эффекты, ensures
@@ -373,7 +376,7 @@ cargo test && cargo build --release
 # 4. После правок src/memory/: случайные программы под контролем каждого free (macOS и Linux)
 python3 tests/ownership.py --cases 200
 python3 tests/views.py --cases 200
-python3 tests/prover_fuzz.py --seed 1 --cases 2000 --native 0.05   # вердикты прувера против настоящих запусков (генератор: fuzzgen.py, язык: fuzzlang.py)
+python3 tests/prover_fuzz.py --seed 1 --cases 2000 --native 0.05   # вердикты прувера против настоящих запусков (генераторы: fuzzgen.py, fuzzshapes.py, язык: fuzzlang.py)
 ```
 
 *и коммить плиз каждую фичу адекватно там чтобы воркало и типо fix(): .... ну ты понял
