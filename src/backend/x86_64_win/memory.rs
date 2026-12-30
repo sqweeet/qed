@@ -103,9 +103,7 @@ impl Codegen {
             self.ins("test r8, r8");
             self.ins(&format!("jz {}", zskip));
             self.ins("mov rdx, qword ptr [rax + 8]"); // len
-            if elem_size == 8 {
-                self.ins("shl rdx, 3");
-            }
+            self.ins(&format!("imul rdx, rdx, {elem_size}"));
             self.ins("mov r10, r8");
             self.ins("lea r11, [r10 + rdx]");
             self.line(&format!("{}:", zloop));
@@ -240,7 +238,7 @@ impl Codegen {
         let load = match ty {
             Type::Float => "movsd xmm0, qword ptr",
             Type::F32 => "movss xmm0, dword ptr",
-            Type::U8 => "movzx rax, byte ptr",
+            Type::U8 | Type::Narrow(Narrow::U8) => "movzx rax, byte ptr",
             Type::Narrow(Narrow::I8) => "movsx rax, byte ptr",
             Type::Narrow(Narrow::I16) => "movsx rax, word ptr",
             Type::Narrow(Narrow::U16) => "movzx eax, word ptr",
@@ -276,6 +274,7 @@ impl Codegen {
     pub(super) fn emit_narrow(&mut self, n: Narrow) {
         self.ins(match n {
             Narrow::I8 => "movsx rax, al",
+            Narrow::U8 => "movzx eax, al",
             Narrow::I16 => "movsx rax, ax",
             Narrow::U16 => "movzx eax, ax",
             Narrow::I32 => "movsxd rax, eax",

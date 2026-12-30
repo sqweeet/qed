@@ -1,0 +1,3 @@
+extern struct V { x: f32; y: f32; }
+extern fn flip(v: V) -> V;
+fn twice(f: fn(V) -> V, v: V) -> V { return f(f(v)); }

@@ -5356,6 +5356,8 @@ mod enum_rows;
 mod show;
 #[path = "integration/ranges.rs"]
 mod ranges;
+#[path = "integration/closures.rs"]
+mod closures;
 #[path = "integration/function_values.rs"]
 mod function_values;
 #[path = "integration/type_calls.rs"]
@@ -5399,6 +5401,10 @@ mod solver_stability;
 mod prover_audit;
 #[path = "integration/prover_replay.rs"]
 mod prover_replay;
+#[path = "integration/natural_fields.rs"]
+mod natural_fields;
+#[path = "integration/foreign_pointers.rs"]
+mod foreign_pointers;
 #[path = "integration/prover_places.rs"]
 mod prover_places;
 #[path = "integration/memory_audit.rs"]
@@ -5416,5 +5422,7 @@ mod interfaces;
 mod tuples;
 #[path = "integration/narrow.rs"]
 mod narrow;
+#[path = "integration/cstruct.rs"]
+mod cstruct;
 #[path = "integration/given_operands.rs"]
 mod given_operands;

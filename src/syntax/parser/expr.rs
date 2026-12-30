@@ -109,6 +109,9 @@ impl<'a> Parser<'a> {
         if self.check(&TokenKind::Move) {
             let span = self.advance().span;
             let expr = self.nested(Self::parse_unary)?;
+            if let ExprKind::Function { function, .. } = expr.kind {
+                return Ok(Expr { kind: ExprKind::Function { function, is_move: true }, span });
+            }
             return Ok(Expr {
                 kind: ExprKind::Move(Box::new(expr)),
                 span,

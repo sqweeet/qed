@@ -1,0 +1,6 @@
+extern fn watch(p: ptr, n: int) -> void;
+extern fn wiped() -> bool;
+struct Row { a: int; b: int; c: int; }
+fn rows() { let a = make Row[9]; a[8].c = 5; a[3].b = 6; watch(a.ptr, a.len * size_of<Row>()); }
+fn narrow() { let a = make i32[33]; a[32] = 7; a[9] = 1; watch(a.ptr, a.len * size_of<i32>()); }
+fn main() { rows(); println(wiped()); narrow(); println(wiped()); }

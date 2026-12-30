@@ -55,15 +55,18 @@ pub enum Library {
     Text,
     /// `std.sort` for slices and `Vec`.
     Lists,
+    /// `std.list` for slices and `Vec`.
+    Each,
 }
 
 impl Library {
-    const ALL: [Self; 2] = [Self::Text, Self::Lists];
+    const ALL: [Self; 3] = [Self::Text, Self::Lists, Self::Each];
 
     fn path(self) -> Option<PathBuf> {
         let file = match self {
             Self::Text => "std/str.qed",
             Self::Lists => "std/sort.qed",
+            Self::Each => "std/list.qed",
         };
         fs::canonicalize(find_std_file(file)?).ok()
     }
@@ -73,7 +76,7 @@ impl Library {
 pub struct Program {
     pub modules: Vec<LoadedModule>,
     /// The numbers of the modules in `Library::ALL` that the program has.
-    pub library: [Option<usize>; 2],
+    pub library: [Option<usize>; 3],
     /// True iff any module (transitively, including aliases/selective imports)
     /// resolved `net` from the canonical standard library rather than a local
     /// or project module.

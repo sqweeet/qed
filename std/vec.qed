@@ -181,6 +181,7 @@ impl<T> Vec<T> {
     {
         self.reserve(1);
         let len = self.len;
+        assert(len < MAX_CAP, "Vec capacity overflow");
         let data = self.data;
         let i = len;
         while i > idx {
@@ -243,6 +244,7 @@ impl<T> Vec<T> {
         let from = other.data;
         let to = self.data;
         let len = self.len;
+        assert(count <= MAX_CAP && len <= MAX_CAP, "Vec capacity overflow");
         for i in 0..count {
             to[len + i] = from[i];
         }

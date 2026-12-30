@@ -27,7 +27,7 @@ fn items<T>(s: *Set<T>) -> *Vec<T> {
 impl<T> Set<T> {
     fn insert(self, own k: T) -> bool {
         if self.map.insert(k, true) {
-            self.len = self.len + 1;
+            self.len = self.map.len;
             return true;
         }
         return false;
@@ -39,7 +39,7 @@ impl<T> Set<T> {
 
     fn remove(self, k: T) -> bool {
         if self.map.remove(k) {
-            self.len = self.len - 1;
+            self.len = self.map.len;
             return true;
         }
         return false;
@@ -48,7 +48,7 @@ impl<T> Set<T> {
     // Removes the item at a position from first or next.
     fn remove_at(self, i: int) {
         self.map.remove_at(i);
-        self.len = self.len - 1;
+        self.len = self.map.len;
     }
 
     fn is_empty(self) -> bool {
