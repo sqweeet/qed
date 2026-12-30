@@ -249,3 +249,27 @@ fn main() { let made = new S { a: 0, b: 0, d: make int[0] }; }
 "#;
     assert_eq!(counterexample(source), "n = -1, q.b = 0");
 }
+
+/// The loop checks its invariant twice at one place. `n = 0` passes the first
+/// time and fails the second, so it says nothing about the entry.
+#[test]
+fn a_counterexample_for_an_invariant_is_about_the_right_check() {
+    let entry = r#"
+fn f(n: int) {
+    let i = 3;
+    while i < 4 invariant n != 5 { n += 5; i += 1; }
+}
+fn main() { f(1); }
+"#;
+    assert!(counterexample(entry).contains("n = 5"), "{}", counterexample(entry));
+    let kept = r#"
+fn f(n: int) requires n >= 0 {
+    let i = 0;
+    while i < n invariant i < 1 { i += 1; }
+}
+fn main() { f(0); }
+"#;
+    let text = verify(kept, VerifyMode::Hybrid).unwrap_err().to_string();
+    assert!(text.contains("invariant (preserved)"), "{text}");
+    assert_eq!(counterexample(kept), "n = 1, i = 1");
+}

@@ -10,7 +10,7 @@ use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
 
 use crate::prover::walk::{each_expr, each_stmt, own_exprs};
 
-use super::obligation::Claim;
+use super::obligation::{Claim, PRESERVED};
 use super::{induction, FnVerifier, SymState, SymVal};
 
 /// A loop whose body is being verified.
@@ -95,7 +95,7 @@ impl<'a> FnVerifier<'a> {
         if let Some(step) = this.step {
             self.verify_stmt(step, state)?;
         }
-        self.check_invariants(this, "invariant (preserved)", state)?;
+        self.check_invariants(this, PRESERVED, state)?;
         if let Some(mut guesses) = self.known.last_mut().map(|known| std::mem::take(&mut known.head)) {
             self.keep_proven(&mut guesses, state);
             self.known.last_mut().into_iter().for_each(|known| known.head = std::mem::take(&mut guesses));

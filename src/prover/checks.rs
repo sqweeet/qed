@@ -21,6 +21,9 @@ pub(super) enum Check {
     Variant,
     /// Index in the list of contracts of the loop, callee or function.
     Invariant(usize),
+    /// The same after an iteration. The program has one check for both, but a
+    /// counterexample is about one of them.
+    Preserved(usize),
     Requires(usize),
     Ensures(usize),
 }

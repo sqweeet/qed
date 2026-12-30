@@ -171,7 +171,7 @@ impl<'a> Machine<'a> {
         body: &'a [TStmt],
         span: Span,
     ) -> Run<Flow> {
-        self.invariants(invariants, span)?;
+        self.invariants(invariants, span, Check::Invariant)?;
         loop {
             if let Some(cond) = cond {
                 if !self.test(cond)? {
@@ -187,14 +187,14 @@ impl<'a> Machine<'a> {
             if let Some(step) = step {
                 self.stmt(step)?;
             }
-            self.invariants(invariants, span)?;
+            self.invariants(invariants, span, Check::Preserved)?;
         }
     }
 
-    fn invariants(&mut self, invariants: &'a [TContract], span: Span) -> Run<()> {
+    fn invariants(&mut self, invariants: &'a [TContract], span: Span, check: fn(usize) -> Check) -> Run<()> {
         for (i, inv) in invariants.iter().enumerate() {
             let holds = self.test(&inv.expr)?;
-            self.require(holds, span, Check::Invariant(i))?;
+            self.require(holds, span, check(i))?;
         }
         Ok(())
     }

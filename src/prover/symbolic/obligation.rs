@@ -1,5 +1,6 @@
 //! What a statement has to prove, and what happens when it cannot.
 use crate::diagnostics::{CompileError, Span};
+use crate::prover::checks::Check;
 use crate::prover::linear::Form;
 use crate::prover::replay::{Inputs, Replay, Site};
 use crate::prover::report::{ObligationStatus, ProofObligation};
@@ -12,6 +13,9 @@ use crate::syntax::ast::{BinOp, Type};
 use crate::syntax::reserved::is_made_up;
 
 use super::{FnVerifier, SymState, SymVal};
+
+/// The kind of the claim that an iteration keeps an invariant.
+pub(super) const PRESERVED: &str = "invariant (preserved)";
 
 pub(super) enum Claim<'t> {
     Prove { text: &'t str, message: Option<&'t str> },
@@ -199,7 +203,11 @@ impl<'a> FnVerifier<'a> {
         let mut allowed = Vec::new();
         if let ProveOutcome::Disproven(model) = &outcome {
             if self.refutes(model, &claim, state, &goal) {
-                if let Some(values) = self.replay(model, state, &goal, site) {
+                let failing = match (site.1, &claim) {
+                    (Check::Invariant(i), Claim::Contract { kind: PRESERVED, .. }) => (site.0, Check::Preserved(i)),
+                    _ => site,
+                };
+                if let Some(values) = self.replay(model, state, &goal, failing) {
                     return Err(self.refuted(&claim, values, span));
                 }
             }
