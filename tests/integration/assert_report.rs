@@ -93,8 +93,8 @@ fn asserts_of_the_program_still_count_next_to_the_library() {
     let key = r#"
 struct K { n: int; }
 impl K {
-    fn equals(self: *K, o: *K) -> bool { assert(o.n >= 0, "mine"); return self.n == o.n; }
-    fn hash(self: *K) -> int { return 1; }
+    fn equals(self, o: K) -> bool { assert(o.n < 9, "mine"); return self.n == o.n; }
+    fn hash(self) -> int { return 1; }
 }
 fn main() { let m = new_map<K, int>(); m[K { n: 1 }] = 1; println(m.len); }
 "#;
