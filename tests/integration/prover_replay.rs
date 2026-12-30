@@ -114,7 +114,7 @@ fn f(a: int[]) -> int
     let sum = 0;
     let i = 0;
     while i < a.len {
-        if sum < 100 { sum += i; }
+        sum = 100 - sum;
         i += 1;
     }
     return sum;

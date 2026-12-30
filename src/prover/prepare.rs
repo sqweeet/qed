@@ -60,7 +60,7 @@ impl Copies<'_> {
         self.func.slot_types.push(expr.ty.clone());
         self.func.slot_names.push(match &expr.kind {
             TExprKind::LoadLocal(param) => self.func.slot_names[*param].clone(),
-            _ => "__entry".into(),
+            _ => "__qed_entry".into(),
         });
         let kind = TExprKind::LoadLocal(slot);
         let value = std::mem::replace(expr, TExpr { kind, ..expr.clone() });
@@ -193,7 +193,7 @@ impl Temps<'_> {
         }
         let slot = self.types.len();
         self.types.push(expr.ty.clone());
-        self.names.push("__temp".into());
+        self.names.push("__qed_temp".into());
         let span = expr.span;
         let load = TExpr { kind: TExprKind::LoadLocal(slot), ty: expr.ty.clone(), span };
         let value = std::mem::replace(expr, load);

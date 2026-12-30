@@ -69,7 +69,7 @@ impl Parser<'_> {
         }
         self.expect_kind(&TokenKind::Semicolon, "E0233", "expected ';' after the method")?;
         let body = Block { stmts: Vec::new(), span };
-        Ok(FunctionDecl { name, type_params: Vec::new(), bounds: Vec::new(), params, return_type, requires, ensures, body, span })
+        Ok(FunctionDecl { strict: false, name, type_params: Vec::new(), bounds: Vec::new(), params, return_type, requires, ensures, body, span })
     }
 
     /// After `impl Shape`: `for Circle` makes `Shape` an interface, and

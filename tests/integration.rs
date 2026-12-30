@@ -5413,6 +5413,16 @@ mod solver_stability;
 
 #[path = "integration/prover_audit.rs"]
 mod prover_audit;
+#[path = "integration/prover_attacks.rs"]
+mod prover_attacks;
+#[path = "integration/assert_report.rs"]
+mod assert_report;
+#[path = "integration/prover_patterns.rs"]
+mod prover_patterns;
+#[path = "integration/prover_control.rs"]
+mod prover_control;
+#[path = "integration/prover_enums.rs"]
+mod prover_enums;
 #[path = "integration/prover_replay.rs"]
 mod prover_replay;
 #[path = "integration/natural_fields.rs"]

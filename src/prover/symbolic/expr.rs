@@ -61,6 +61,12 @@ impl<'a> FnVerifier<'a> {
                         self.oblige(state, goal, Claim::Cast { ty: to_ty }, span, site)?;
                     }
                 }
+                if let (SymVal::Lin(number), Some(_)) = (&val, self.world.enums.range(from_ty)) {
+                    // The range alone does not tell about gaps.
+                    if number.as_const().is_none() {
+                        state.assume(self.world.enums.is_variant(from_ty, Some(number)).unwrap_or(Form::True));
+                    }
+                }
                 self.cast(state, val, from_ty, to_ty)
             }
             TExprKind::Call { callee_key, args, by_index, .. } => {
@@ -90,14 +96,14 @@ impl<'a> FnVerifier<'a> {
                     from = SymVal::Opaque;
                 }
                 self.access(state, &from, &at, elem_ty, *is_slice, (span, Check::Load))?;
-                self.place(state, &from, "__elem", &expr.ty)
+                self.place(state, &from, "__qed_elem", &expr.ty)
             }
             TExprKind::FieldLoad { base, offset, field_ty } => {
                 let owner = self.eval(base, state)?;
                 self.check_not_null(&owner, span)?;
                 match owner {
                     SymVal::Obj(obj) => self.load_field(state, obj, *offset, field_ty),
-                    owner => self.place(state, &owner, "__field", field_ty),
+                    owner => self.place(state, &owner, "__qed_field", field_ty),
                 }
             }
             TExprKind::SliceLen { slice } => {
@@ -105,7 +111,7 @@ impl<'a> FnVerifier<'a> {
                 self.check_not_null(&val, span)?;
                 match val {
                     SymVal::Slice(len) => SymVal::Lin(len),
-                    _ => SymVal::Lin(self.symbol("__len".into(), (0, MAX_BYTES), Origin::Lost)),
+                    _ => SymVal::Lin(self.symbol("__qed_len".into(), (0, MAX_BYTES), Origin::Lost)),
                 }
             }
             TExprKind::SlicePtr { slice } => {
@@ -215,7 +221,7 @@ impl<'a> FnVerifier<'a> {
             self.oblige(state, goal, Claim::Length, expr.span, (expr.span, Check::Length))?;
         }
         let Some(len) = len else {
-            return Ok(self.symbol("__len".into(), (0, max), Origin::Lost));
+            return Ok(self.symbol("__qed_len".into(), (0, max), Origin::Lost));
         };
         let limit = Form::le(&len, &LinExpr::constant(max));
         if !self.proven(state, &limit) {

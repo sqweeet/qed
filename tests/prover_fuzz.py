@@ -20,8 +20,8 @@ import subprocess
 import tempfile
 
 from fuzzgen import Gen
-from fuzzlang import (MAX, MIN, WIDTHS, OutOfFuel, P, S, Block, If, Loop, Plain, Prove, Return, Run, Slice, Trap, Vec,
-                      const, narrow)
+from fuzzlang import (FUEL, MAX, MIN, REPLAY_FUEL, WIDTHS, OutOfFuel, P, S, Block, If, Loop, Plain, Prove, Return, Run,
+                      Slice, Trap, Vec, const, narrow)
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = '.exe' if os.name == 'nt' else ''
@@ -113,11 +113,11 @@ def clone(args):
     return Args([one(v) for v in args], args.globals)
 
 
-def attempt(func, args, profiling=False):
+def attempt(func, args, profiling=False, fuel=FUEL):
     """The check that stopped the function, if any. 'unknown' if it takes too
     many steps or too much memory to run here."""
     try:
-        func.call(Run(profiling, args.globals), args)
+        func.call(Run(profiling, args.globals, fuel), args)
     except Trap as t:
         return t.args[0]
     except (OutOfFuel, RecursionError):
@@ -241,6 +241,42 @@ def drop(check):
     return True
 
 
+def refuted_checks(checks, error, path):
+    """The checks that an error of the prover is about."""
+    here = [c for (n, _, _), cs in checks.items() if n == error['line'] and error['file'] == path.name for c in cs]
+    # One return may have several postconditions.
+    here = [c for c in here if c.cond is not None and f"'{c.cond.text}'" in error['message']] or here
+    # An invariant may hold on entry and never after a pass of the loop.
+    return [c for c in here if c.kind in error['message']] or here
+
+
+def doubt(rng, here, error):
+    """What is wrong with a refutation: None if the check fails here too, or
+    if its values cannot be tried here."""
+    func, model = here[0].func, error.get('counterexample')
+    if model is None:
+        # It fails each time the program gets there, which may be never.
+        for c in here:
+            c.passed = 0
+        for _ in range(200):
+            args = arguments(rng, func)
+            if args:
+                attempt(func, args)
+        return ('error', json.dumps(error)) if any(c.passed for c in here) else None
+    ended = False
+    for _ in range(60):
+        args = from_model(rng, func, model)
+        if args and func.accepts(args):
+            stop = attempt(func, clone(args), fuel=REPLAY_FUEL)
+            if stop in here:
+                return None
+            ended |= stop != 'unknown'
+    # An array of this size cannot be made here.
+    if ended and all(v <= 5000 for k, v in model.items() if k.endswith('.len')):
+        return 'counterexample', f'line {error["line"]}: {error["message"]} {model}'
+    return None
+
+
 def case(job):
     qedc, seed, native, root = job
     rng = random.Random(seed)
@@ -266,43 +302,16 @@ def case(job):
         if data['ok']:
             break
         error = data['errors'][0]
-        line, model = error['line'], error.get('counterexample')
-        here = [c for (n, _, _), cs in checks.items() if n == line and error['file'] == path.name for c in cs]
-        # One return may have several postconditions.
-        here = [c for c in here if c.cond is not None and f"'{c.cond.text}'" in error['message']] or here
+        here = refuted_checks(checks, error, path)
         if not here or not 'E0400' <= error['code'] <= 'E0405' and error['code'] not in ('E0314', 'E0319'):
             stats['rejected'] += 1
             if error['code'] not in ('E0406', 'E0407', 'E0301'):
                 found.append(('error', seed, json.dumps(error), source))
             return stats, found
         stats['refuted'] += 1
-        func = here[0].func
-        if model is None:
-            # It fails each time the program gets there, which may be never.
-            for c in here:
-                c.passed = 0
-            for _ in range(200):
-                args = arguments(rng, func)
-                if args:
-                    attempt(func, args)
-            if any(c.passed for c in here):
-                found.append(('error', seed, json.dumps(error), source))
-            if not drop(here[0]):
-                stats['rejected'] += 1
-                return stats, found
-            continue
-        ended = False
-        for _ in range(60):
-            args = from_model(rng, func, model)
-            if args and func.accepts(args):
-                stop = attempt(func, clone(args))
-                if stop in here:
-                    break
-                ended |= stop != 'unknown'
-        else:
-            # An array of this size cannot be made here.
-            if ended and all(v <= 5000 for k, v in model.items() if k.endswith('.len')):
-                found.append(('counterexample', seed, f'line {line}: {error["message"]} {model}', source))
+        bug = doubt(rng, here, error)
+        if bug:
+            found.append((bug[0], seed, bug[1], source))
         if not drop(here[0]):
             stats['rejected'] += 1
             return stats, found
@@ -329,7 +338,7 @@ def case(job):
     for key, cs in checks.items():
         status = verdicts.get(key)
         failed, passed = sum(c.failed for c in cs), sum(c.passed for c in cs)
-        if key[1] == 'assert':
+        if key[1] == 'assert' and status is None:
             continue
         if status is None and failed + passed:
             found.append(('unvisited', seed, f'line {key[0]}: {key[1]}', source))
@@ -404,7 +413,7 @@ def run_native(qedc, rng, funcs, path, seed):
         lines.append('    }')
         expected.append((trap, want))
     lines += ['    return 0;', '}']
-    source, _ = render(funcs, [WRITER] * writable + lines)
+    source, checks = render(funcs, [WRITER] * writable + lines)
     # Imports come first, and the line numbers of the checks move with them.
     source = 'import std.str as text; ' + source.replace('import std.str as text;\n', '')
     path.write_text(source, encoding='utf-8')
@@ -418,6 +427,13 @@ def run_native(qedc, rng, funcs, path, seed):
         # contracts hold for them, so nothing else is wrong with this program.
         if error['code'] in ('E0406', 'E0407'):
             return []
+        # `main` is another one than before, and so are the numbers it writes to
+        # fields. What the prover knows about their signs may lead it to a
+        # counterexample that it did not find before.
+        here = refuted_checks(checks, error, path)
+        if here and 'E0400' <= error['code'] <= 'E0405':
+            bug = doubt(rng, here, error)
+            return [(bug[0], seed, bug[1], source)] if bug else []
         return [('build', seed, str(error), source)]
     found = []
     for i, (trap, want) in enumerate(expected):

@@ -4,6 +4,7 @@ mod enums;
 mod fields;
 mod foreign;
 mod hash;
+mod library;
 pub mod linear;
 mod prepare;
 mod puns;
@@ -14,11 +15,12 @@ mod symbolic;
 pub(crate) mod walk;
 
 use crate::diagnostics::CompileError;
-use crate::sema::ir::{CheckedProgram, TFunction};
+use crate::sema::ir::{CheckedProgram, TFunction, TStmt};
 
 use checks::Checks;
 use effects::World;
 use solver::Solver;
+use walk::each_stmt;
 
 pub(crate) use puns::conversions;
 pub use report::{ObligationStatus, ProofObligation, TestCase, VerificationReport};
@@ -29,14 +31,43 @@ pub enum VerifyMode {
     Strict,
 }
 
+fn has_loop(body: &[TStmt]) -> bool {
+    let mut found = false;
+    each_stmt(body, &mut |stmt| found |= matches!(stmt, TStmt::While { .. } | TStmt::For { .. }));
+    found
+}
+
 /// `keep_checks` leaves every check in the program, also the proven ones.
 pub fn verify_program(
     program: &mut CheckedProgram,
     mode: VerifyMode,
     keep_checks: bool,
 ) -> Result<VerificationReport, CompileError> {
+    verify(program, mode, keep_checks, None).1
+}
+
+/// A function and what is known at a line of it.
+pub type Facts = (String, Vec<String>);
+
+/// What is known in front of a line, also if the program has an error. None if
+/// no statement starts there.
+pub fn facts_at(program: &mut CheckedProgram, file: &str, line: usize) -> Option<Vec<Facts>> {
+    let here = |func: &TFunction| func.file == file && symbolic::has_statement(func, line);
+    if !program.functions.iter().chain(&program.tests).any(here) {
+        return None;
+    }
+    Some(verify(program, VerifyMode::Hybrid, false, Some((file.to_string(), line))).0)
+}
+
+fn verify(
+    program: &mut CheckedProgram,
+    mode: VerifyMode,
+    keep_checks: bool,
+    asked: Option<(String, usize)>,
+) -> (Vec<Facts>, Result<VerificationReport, CompileError>) {
     let CheckedProgram { functions, tests, struct_layouts, func_registry, enum_tags, statics, .. } = program;
     functions.iter_mut().for_each(|func| prepare::keep_entry_values(func, struct_layouts));
+    library::claim_closure_calls(functions, tests);
     let mut world = World::new(func_registry, struct_layouts, enum_tags, functions, tests);
     world.statics = statics.iter().map(|data| (data.sym.as_str(), data.values.len())).collect();
     world.enums.find_sources(func_registry, functions, tests, mode == VerifyMode::Hybrid);
@@ -51,20 +82,54 @@ pub fn verify_program(
     let mut natural = None;
     let mut report = VerificationReport::new();
     let mut checks = Vec::with_capacity(functions.len() + tests.len());
+    let mut facts = Vec::new();
+    let mut spare = symbolic::SPARE;
     for func in functions.iter().chain(tests.iter()) {
-        let verify = |solver: &mut Solver| {
+        let skip = asked.as_ref().is_some_and(|(file, line)| func.file != *file || !symbolic::has_statement(func, *line));
+        if skip {
+            checks.push(Checks::default());
+            continue;
+        }
+        let verify = |work: usize, solver: &mut Solver| {
             let mut found = VerificationReport::new();
-            let checks = symbolic::verify_function(func, &world, &summaries, &bodies, mode, solver, &mut found);
+            found.asked = asked.clone();
+            let checks = symbolic::verify_function(func, &world, &summaries, &bodies, mode, work, solver, &mut found);
             (checks, found)
         };
-        let mut best = verify(&mut solver);
-        if best.0.is_err() || best.1.runtime_count() > 0 {
+        let open = |(checks, found): &(Result<_, _>, VerificationReport)| checks.is_err() || found.open_count() > (0, 0);
+        let mut best = verify(0, &mut solver);
+        if open(&best) {
             // What the whole program knows about its fields takes time to find.
             if *natural.get_or_insert_with(|| world.find_natural(&all, statics, &summaries, &mut solver)) {
-                best = verify(&mut solver);
+                best = verify(0, &mut solver);
             }
         }
-        checks.push(best.0?);
+        if open(&best) && has_loop(&func.body) {
+            // So does the search for invariants that nobody wrote.
+            let asks = best.0.is_err() || asked.is_some() || mode == VerifyMode::Strict || best.1.leaves_a_claim();
+            let work = if asks { symbolic::WORK } else { spare.clamp(symbolic::QUICK, symbolic::WORK) };
+            let before = solver.left();
+            let next = verify(work, &mut solver);
+            if !asks {
+                spare = spare.saturating_sub(before.saturating_sub(solver.left()));
+            }
+            let better = match (&best.0, &next.0) {
+                // Of two errors, the one that knows more names what is missing.
+                (Err(_), _) => true,
+                (Ok(_), Ok(_)) => next.1.open_count() < best.1.open_count(),
+                _ => false,
+            };
+            // An answer has to tell all that is known.
+            if better || asked.is_some() {
+                best = next;
+            }
+        }
+        facts.append(&mut best.1.facts);
+        match best.0 {
+            Ok(kept) => checks.push(kept),
+            Err(_) if asked.is_some() => checks.push(Checks::default()),
+            Err(error) => return (facts, Err(error)),
+        }
         report.obligations.append(&mut best.1.obligations);
         report.raw_accesses.extend(best.1.raw_accesses);
     }
@@ -73,5 +138,5 @@ pub fn verify_program(
         let checks = if keep_checks { Checks::default() } else { checks };
         checks.apply(&mut func.body, &func.ensures, func_registry, &func.file);
     }
-    Ok(report)
+    (facts, Ok(report))
 }

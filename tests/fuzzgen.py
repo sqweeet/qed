@@ -2,6 +2,7 @@
 from fuzzlang import (CMP, INT_OPS, MAX, MIN, WIDTHS, Block, Check, Contract, Defer, E, Func, If, Invariant, Loop,
                       OutOfFuel, P, Plain, Prove, Return, S, Slice, Trap, Vec, binary, both, compare, const, either,
                       narrow, quot, wrap)
+from fuzzshapes import Shapes
 
 
 def need(k):
@@ -10,7 +11,7 @@ def need(k):
     return max(k, 0)
 
 
-class Gen:
+class Gen(Shapes):
     def __init__(self, rng):
         self.rng, self.count, self.funcs = rng, 0, []
 
@@ -116,9 +117,11 @@ class Gen:
         return self.learned(scope)
 
     def learned(self, scope):
-        a, b = self.leaf(scope, False), self.leaf(scope, False)
+        return self.tight(self.leaf(scope, False), self.leaf(scope, False))
+
+    def limit(self, a, b, below):
         node = E('', None)
-        seen, below = [], self.rng.random() < 0.5
+        seen = []
         node.text = None
 
         def watch(f):
@@ -158,6 +161,8 @@ class Gen:
         slices, structs, values = self.of(scope, 'int[]'), self.of(scope, 'S'), self.of(scope, 'P')
         if rng.random() < 0.16:
             return self.newer(scope)
+        if rng.random() < 0.15:
+            return rng.choice([lambda: self.grid(scope), lambda: self.ratio(scope), lambda: self.twins(scope, depth)])()
         if pick < 0.13:
             return [self.let(scope, 'int', self.number(scope))]
         if pick < 0.27 and ints:
