@@ -109,7 +109,7 @@ impl FnChecker<'_> {
 
     /// The memory pass moves the parts out of these variables if they own them.
     fn matched_slot(&mut self, ty: &Type) -> usize {
-        let name = if self.is_tuple(ty) { format!("{TUPLE_VAR}match") } else { "__match".to_string() };
+        let name = if self.is_tuple(ty) { format!("{TUPLE_VAR}match") } else { "__qed_match".to_string() };
         self.alloc_anon_slot(&name, ty.clone())
     }
 

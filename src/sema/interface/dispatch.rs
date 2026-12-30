@@ -17,7 +17,7 @@ use super::Member;
 /// No parameter has a name with a space.
 const OBJECT: &str = "__object ";
 /// The variant of an interface that no type has. Nothing converts to it.
-pub(in crate::sema) const NOBODY: &str = "__nobody";
+pub(in crate::sema) const NOBODY: &str = "__qed_nobody";
 
 pub(super) fn values(decl: &InterfaceDecl, members: &[Member]) -> (EnumDecl, ImplDecl) {
     let mut variants: Vec<EnumVariant> = members

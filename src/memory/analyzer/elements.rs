@@ -35,8 +35,8 @@ impl Analyzer<'_> {
         if base.span != index.span {
             return None;
         }
-        let data = direct_local(base).filter(|slot| self.slots.names[*slot] == "__for_data")?;
-        let container = (0..data).rev().find(|slot| self.slots.names[*slot] == "__for_iter")?;
+        let data = direct_local(base).filter(|slot| self.slots.names[*slot] == "__qed_for_data")?;
+        let container = (0..data).rev().find(|slot| self.slots.names[*slot] == "__qed_for_iter")?;
         Some(Visit { container, element: *slot })
     }
 

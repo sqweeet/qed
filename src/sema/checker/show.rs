@@ -17,7 +17,7 @@ use super::FnChecker;
 
 /// Starts the name of such a function. `depth` counts down in it, so a chain
 /// of objects ends with `...`.
-pub(crate) const SHOW: &str = "__show_";
+pub(crate) const SHOW: &str = "__qed_show_";
 const MAX_DEPTH: i64 = 100;
 
 impl FnChecker<'_> {

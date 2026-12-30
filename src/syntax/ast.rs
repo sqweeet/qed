@@ -324,7 +324,7 @@ pub struct TestDecl {
 }
 
 /// Names of functions written as values, followed by the line.
-pub const FN_VALUE: &str = "__fn_";
+pub const FN_VALUE: &str = "__qed_fn_";
 
 #[derive(Debug, Clone)]
 pub struct Block {

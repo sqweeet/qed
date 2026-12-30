@@ -16,11 +16,11 @@ use super::ir::{CheckedProgram, ConstVal};
 use super::types::canonical_struct_key as function_key;
 
 /// Names that no program can write by accident.
-const START: &str = "__start";
-const STARTED: &str = "__started";
+const START: &str = "__qed_start";
+const STARTED: &str = "__qed_started";
 
 fn setter(name: &str) -> String {
-    format!("__init_{name}")
+    format!("__qed_init_{name}")
 }
 
 /// The modules in the order in which their variables get values: every module
@@ -88,7 +88,7 @@ fn alias(module: usize) -> String {
     format!("__m{module}")
 }
 
-/// `if __started == 0 { __started = 1; ... }`
+/// `if __qed_started == 0 { __qed_started = 1; ... }`
 fn add_guard(ast: &mut ModuleAst, calls: Vec<(usize, String, Span)>) {
     let span = calls[0].2;
     let expr = |kind| Expr { kind, span };

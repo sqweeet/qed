@@ -65,18 +65,18 @@ impl ClosureType {
     pub(super) fn call(&self, symbol: &str) -> FunctionDecl {
         let span = Span::dummy();
         let param = |name: String, ty: Type| Param { name, ty, is_owned: false, default: None, span };
-        let names: Vec<String> = (0..self.params.len()).map(|at| format!("__arg{at}")).collect();
+        let names: Vec<String> = (0..self.params.len()).map(|at| format!("__qed_arg{at}")).collect();
         let args = || names.iter().map(|name| var(name, span));
         let arms = self.variants.iter().map(|source| {
             let (bound, call) = match source {
                 Source::Empty => (Some("_"), None),
                 Source::Pointer => {
-                    let callee = Box::new(var("__to", span));
-                    (Some("__to"), Some(ExprKind::CallValue { callee, args: args().collect() }))
+                    let callee = Box::new(var("__qed_to", span));
+                    (Some("__qed_to"), Some(ExprKind::CallValue { callee, args: args().collect() }))
                 }
                 Source::Function { module, name } => (None, Some((module, name, args().collect::<Vec<_>>())).map(to_call)),
                 Source::Closure { module, name, .. } => {
-                    (Some("__env"), Some((module, name, [var("__env", span)].into_iter().chain(args()).collect())).map(to_call))
+                    (Some("__qed_env"), Some((module, name, [var("__qed_env", span)].into_iter().chain(args()).collect())).map(to_call))
                 }
             };
             let stmts = match call {
@@ -104,8 +104,8 @@ impl ClosureType {
             let pattern = MatchPattern::Any(vec![PatternPart { value, end: None, inclusive: false, inner: None }]);
             MatchArm { pattern, body: block(stmts, span), span }
         });
-        let ask = Stmt::Match { scrutinee: var("__closure", span), arms: arms.collect(), span };
-        let own = param("__closure".to_string(), closure_type(symbol));
+        let ask = Stmt::Match { scrutinee: var("__qed_closure", span), arms: arms.collect(), span };
+        let own = param("__qed_closure".to_string(), closure_type(symbol));
         FunctionDecl {
             bounds: Vec::new(),
             name: call_name(symbol),

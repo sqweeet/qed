@@ -39,7 +39,7 @@ impl FnChecker<'_> {
             Type::Enum(key, _) => self.find_enum_def_by_key(key).cloned(),
             _ => None,
         };
-        let slot = self.alloc_anon_slot("__match", ty.clone());
+        let slot = self.alloc_anon_slot("__qed_match", ty.clone());
         let matched = TExpr { kind: TExprKind::LoadLocal(slot), ty, span };
         let mut checked = Vec::with_capacity(arms.len());
         let mut covered = HashSet::new();

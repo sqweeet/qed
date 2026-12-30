@@ -470,8 +470,8 @@ impl<'a> FnChecker<'a> {
         }
 
         self.push_scope();
-        let start_slot = self.alloc_anon_slot("__range_start", Type::Int);
-        let end_slot = self.alloc_anon_slot("__range_end", Type::Int);
+        let start_slot = self.alloc_anon_slot("__qed_range_start", Type::Int);
+        let end_slot = self.alloc_anon_slot("__qed_range_end", Type::Int);
         let var_slot = self.declare_var(var, Type::Int, span)?;
 
         let mut tinvs = vec![TContract {
@@ -675,11 +675,11 @@ impl<'a> FnChecker<'a> {
         };
 
         self.push_scope();
-        let iter_slot = self.alloc_anon_slot("__for_iter", titer.ty.clone());
-        let len_slot = self.alloc_anon_slot("__for_len", Type::Int);
-        let idx_slot = self.alloc_anon_slot("__for_idx", Type::Int);
+        let iter_slot = self.alloc_anon_slot("__qed_for_iter", titer.ty.clone());
+        let len_slot = self.alloc_anon_slot("__qed_for_len", Type::Int);
+        let idx_slot = self.alloc_anon_slot("__qed_for_idx", Type::Int);
         let data_slot = match kind {
-            IterKind::Vec { .. } => Some(self.alloc_anon_slot("__for_data", Type::Ptr)),
+            IterKind::Vec { .. } => Some(self.alloc_anon_slot("__qed_for_data", Type::Ptr)),
             _ => None,
         };
         // Fix the concrete data pointer type for Vec iteration.
@@ -736,7 +736,7 @@ impl<'a> FnChecker<'a> {
                 ty: Type::Bool,
                 span,
             },
-            raw_text: "0 <= __for_idx && __for_idx <= __for_len".to_string(),
+            raw_text: "0 <= __qed_for_idx && __qed_for_idx <= __qed_for_len".to_string(),
             span,
             runtime_check: false,
             counter: Some(idx_slot),
