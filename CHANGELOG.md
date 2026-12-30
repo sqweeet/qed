@@ -96,6 +96,7 @@ fn main() { names.push("a"); println(names); }   // ["a"]
 - An unproven check says which fact is missing, reports list unproven `assert`s, and `qedc verify file.qed --facts <line>` shows what is known in front of a line.
 - The work of the prover for one function has a fixed limit. Checks beyond it run in the program.
 - An `int` field that no statement can make negative, such as `Vec.len`, is known to be at least 0.
+- An enum value is known to be one of its variants, so `table[color as int]` proves.
 
 **Examples**: [chess](examples/chess/README.md), [gzip](examples/gzip/README.md), a [path tracer](examples/raytracer/README.md), an [SQL database](examples/database/README.md) and [Rill](examples/rill/README.md), a scripting language.
 
@@ -108,6 +109,7 @@ fn main() { names.push("a"); println(names); }   // ["a"]
 - Prover: after a proven `prove(...)` whose condition called a function that never returns, or divided by a value that may be 0, a later false `prove` could count as proven.
 - Prover: a counterexample could describe a state that never comes up, and a correct program was refused. The compiler now runs the function on the values before it reports them. If it cannot confirm the failure, the check runs in the program, or `--strict` reports it as not proven.
 - Prover: a typed pointer from C may lead inside a known object. Proofs that ignored this were wrong.
+- Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - Type inference now finds the same enum type that the program writes out.
 - Function values work in shared libraries and in `test` blocks.

@@ -61,6 +61,12 @@ impl<'a> FnVerifier<'a> {
                         self.oblige(state, goal, Claim::Cast { ty: to_ty }, span, site)?;
                     }
                 }
+                if let (SymVal::Lin(number), Some(_)) = (&val, self.world.enums.range(from_ty)) {
+                    // The range alone does not tell about gaps.
+                    if number.as_const().is_none() {
+                        state.assume(self.world.enums.is_variant(from_ty, Some(number)).unwrap_or(Form::True));
+                    }
+                }
                 self.cast(state, val, from_ty, to_ty)
             }
             TExprKind::Call { callee_key, args, by_index, .. } => {

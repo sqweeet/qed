@@ -38,7 +38,8 @@ impl FnVerifier<'_> {
         match ty {
             ty if ty.is_integer() => SymVal::Lin(self.symbol(name, MachineInt::of(ty).bounds(), origin)),
             Type::Enum(_, _) if !ty.is_data_enum_with(&self.world.layouts) => {
-                SymVal::Lin(self.symbol(name, MachineInt::I64.bounds(), origin))
+                let range = self.world.enums.range(ty).unwrap_or(MachineInt::I64.bounds());
+                SymVal::Lin(self.symbol(name, range, origin))
             }
             Type::Slice(elem) => {
                 let range = (0, MAX_BYTES / self.elem_bytes(elem));
