@@ -69,7 +69,7 @@ fn main() {
         mine[0] = 8;
         println(mine, copy([1, 2, 3]), grow([1, 2, 3]));
         println(word("like"), word(""), word("lik"), word("ü\t\"q\""));
-        println(applied(sum), applied(bump), applied(through_raw));
+        println(sum([-5, 6, -7]), applied(sum), applied(bump), applied(through_raw));
         let sorted = [3, 1, 2];
         sorted.sort();
         println(sorted, [3, 1, 2].contains(3), [3, 1, 2].map(fn(x: int) -> int { return x * 2; }));

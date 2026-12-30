@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::sema::ir::{Static, StaticValue, TExpr, TExprKind};
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{Type, UnaryOp};
 
 use super::summary::Summary;
 use super::value::{Held, Loan, Root};
@@ -47,6 +47,14 @@ fn value(e: &TExpr, elem: &Type) -> Option<StaticValue> {
         (TExprKind::IntLit(n), Type::U8 | Type::Narrow(_)) => StaticValue::Word(elem.wrap_int(*n)),
         (TExprKind::FloatLit(x), Type::Float) => StaticValue::Word(x.to_bits() as i64),
         (TExprKind::FloatLit(x), Type::F32) => StaticValue::Word(i64::from((*x as f32).to_bits())),
+        (TExprKind::Unary { op: UnaryOp::Neg, expr }, _) => match (value(expr, elem)?, elem) {
+            (StaticValue::Word(bits), Type::Float) => StaticValue::Word((-f64::from_bits(bits as u64)).to_bits() as i64),
+            (StaticValue::Word(bits), Type::F32) => {
+                StaticValue::Word(i64::from((-f32::from_bits(bits as u32)).to_bits()))
+            }
+            (StaticValue::Word(n), _) => StaticValue::Word(elem.wrap_int(n.wrapping_neg())),
+            _ => return None,
+        },
         _ => return None,
     })
 }
