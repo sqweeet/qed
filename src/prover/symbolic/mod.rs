@@ -35,6 +35,7 @@ use super::VerifyMode;
 
 use arith::Term;
 use difference::MachineInt;
+pub(super) use infer::{QUICK, WORK};
 use infer::{Inference, Known};
 use loops::Loop;
 use objects::Object;
@@ -50,14 +51,14 @@ pub(super) fn verify_function(
     summaries: &Summaries,
     bodies: &Bodies,
     mode: VerifyMode,
-    infer: bool,
+    work: usize,
     solver: &mut Solver,
     report: &mut VerificationReport,
 ) -> Result<Checks, CompileError> {
     let mode = if func.strict { VerifyMode::Strict } else { mode };
     let mut verifier = FnVerifier::new(func, world, summaries, mode, solver, report);
     verifier.machine = Some(Machine::new(world, bodies));
-    verifier.inference = Inference::allowed(infer);
+    verifier.inference = Inference::allowed(work);
     let mut state = SymState::default();
     verifier.parameters(&mut state, func);
     verifier.inputs = verifier.solver.symbol_count();

@@ -87,23 +87,24 @@ fn verify(
             checks.push(Checks::default());
             continue;
         }
-        let verify = |infer: bool, solver: &mut Solver| {
+        let verify = |work: usize, solver: &mut Solver| {
             let mut found = VerificationReport::new();
             found.asked = asked.clone();
-            let checks = symbolic::verify_function(func, &world, &summaries, &bodies, mode, infer, solver, &mut found);
+            let checks = symbolic::verify_function(func, &world, &summaries, &bodies, mode, work, solver, &mut found);
             (checks, found)
         };
         let open = |(checks, found): &(Result<_, _>, VerificationReport)| checks.is_err() || found.runtime_count() > 0;
-        let mut best = verify(false, &mut solver);
+        let mut best = verify(0, &mut solver);
         if open(&best) {
             // What the whole program knows about its fields takes time to find.
             if *natural.get_or_insert_with(|| world.find_natural(&all, statics, &summaries, &mut solver)) {
-                best = verify(false, &mut solver);
+                best = verify(0, &mut solver);
             }
         }
         if open(&best) && has_loop(&func.body) {
             // So does the search for invariants that nobody wrote.
-            let next = verify(true, &mut solver);
+            let asks = best.0.is_err() || asked.is_some() || mode == VerifyMode::Strict || best.1.leaves_a_claim();
+            let next = verify(if asks { symbolic::WORK } else { symbolic::QUICK }, &mut solver);
             let better = match (&best.0, &next.0) {
                 // Of two errors, the one that knows more names what is missing.
                 (Err(_), _) => true,

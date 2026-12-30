@@ -81,6 +81,14 @@ impl VerificationReport {
             .count()
     }
 
+    /// Something the program states about itself is not proven.
+    pub(super) fn leaves_a_claim(&self) -> bool {
+        self.obligations.iter().any(|o| {
+            let stated = ["prove", "ensures", "invariant"].iter().any(|kind| o.kind.starts_with(kind));
+            stated && o.status == ObligationStatus::RuntimeChecked
+        })
+    }
+
     pub fn disproven_count(&self) -> usize {
         self.obligations
             .iter()

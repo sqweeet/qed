@@ -13,8 +13,11 @@ use super::loops::Loop;
 use super::{FnVerifier, SymState, SymVal};
 
 /// Solver work for the guesses of one function, see `Solver::left`. After that
-/// its other loops get none.
-const WORK: usize = 400_000;
+/// its other loops get none. The first is for a function that has to be proven
+/// or states something unproven, the second for one that only lacks proofs of
+/// checks nobody wrote: a build should not wait long to remove a few of them.
+pub(in crate::prover) const WORK: usize = 400_000;
+pub(in crate::prover) const QUICK: usize = 20_000;
 /// Tries for one loop. Real ones settle in three.
 const ROUNDS: usize = 8;
 /// Variables that are related to each other, and values that bound them.
@@ -52,8 +55,8 @@ pub(super) struct Inference {
 }
 
 impl Inference {
-    pub(super) fn allowed(on: bool) -> Self {
-        Self { work: if on { WORK } else { 0 }, trying: 0, floor: 0 }
+    pub(super) fn allowed(work: usize) -> Self {
+        Self { work, trying: 0, floor: 0 }
     }
 }
 
