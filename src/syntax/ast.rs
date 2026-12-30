@@ -36,6 +36,9 @@ pub enum Type {
 /// The structs of `std/tuple.qed` are called `__Tuple2` and so on.
 pub const TUPLE: &str = "__Tuple";
 
+/// Ends the program, unless the program has something else with this name.
+pub const PANIC: &str = "panic";
+
 /// Variables that hold a tuple only to take it apart. No program can write
 /// such a name.
 pub const TUPLE_VAR: &str = "__tuple ";

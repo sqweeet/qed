@@ -4,9 +4,11 @@ use crate::prover::linear::Form;
 use crate::prover::replay::{Inputs, Replay, Site};
 use crate::prover::report::{ObligationStatus, ProofObligation};
 use crate::prover::solver::{Counterexample, ProveOutcome};
+use crate::prover::walk::each_expr;
 use crate::prover::VerifyMode;
+use crate::sema::ir::{TExpr, TExprKind};
 use crate::sema::names::is_written;
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{BinOp, Type};
 
 use super::{FnVerifier, SymState, SymVal};
 
@@ -134,9 +136,24 @@ impl Claim<'_> {
     }
 }
 
-impl FnVerifier<'_> {
-    /// Proves a goal or leaves its check in the program. Either way the goal
-    /// holds afterwards, except for a cast: the checks are in every `match`.
+/// Could the evaluation end the program or never end?
+fn may_stop(cond: &TExpr) -> bool {
+    let mut found = false;
+    each_expr(cond, &mut |e| {
+        found |= match &e.kind {
+            TExprKind::Binary { op: BinOp::Div | BinOp::Mod, rhs, .. } => {
+                e.ty.is_integer() && !matches!(rhs.kind, TExprKind::IntLit(divisor) if divisor != 0)
+            }
+            TExprKind::IndexLoad { is_slice, .. } => *is_slice,
+            TExprKind::Call { .. } | TExprKind::CallIndirect { .. } => true,
+            TExprKind::NewArray { .. } | TExprKind::MakeSlice { .. } => true,
+            _ => false,
+        }
+    });
+    found
+}
+
+impl<'a> FnVerifier<'a> {
     pub(super) fn oblige(
         &mut self,
         state: &mut SymState,
@@ -145,13 +162,27 @@ impl FnVerifier<'_> {
         span: Span,
         site: Site,
     ) -> Result<(), CompileError> {
+        self.is_kept(state, goal, claim, span, site).map(drop)
+    }
+
+    /// Proves a goal or leaves its check in the program. Either way the goal
+    /// holds afterwards, except for a cast: the checks are in every `match`.
+    /// True if the program certainly keeps the check.
+    fn is_kept(
+        &mut self,
+        state: &mut SymState,
+        goal: Form,
+        claim: Claim,
+        span: Span,
+        site: Site,
+    ) -> Result<bool, CompileError> {
         // Nothing stops the program right after a cast that is wrong.
         let holds_after = !matches!(claim, Claim::Cast { .. });
         if !self.is_recording() {
             if holds_after {
                 state.assume(goal);
             }
-            return Ok(());
+            return Ok(false);
         }
         let outcome = self.prove(state, &goal);
         self.checks.visit(site.0, site.1, matches!(outcome, ProveOutcome::Proven));
@@ -162,7 +193,7 @@ impl FnVerifier<'_> {
                 // the step a later proof needs.
                 state.assume(goal);
             }
-            return Ok(());
+            return Ok(false);
         }
         let mut allowed = Vec::new();
         if let ProveOutcome::Disproven(model) = &outcome {
@@ -189,6 +220,30 @@ impl FnVerifier<'_> {
         }
         if holds_after {
             state.assume(goal);
+        }
+        Ok(true)
+    }
+
+    /// `oblige` for the condition of a `prove`. Once it is proven, the program
+    /// does not evaluate it. A call in it that never returns, or a check in it
+    /// that would stop the program, then tells nothing about what follows.
+    pub(super) fn oblige_apart(
+        &mut self,
+        state: &mut SymState,
+        cond: &'a TExpr,
+        claim: Claim,
+        site: Site,
+    ) -> Result<(), CompileError> {
+        let before = may_stop(cond).then(|| state.clone());
+        let goal = self.eval(cond, state)?.form();
+        let Some(mut before) = before else { return self.oblige(state, goal, claim, site.0, site) };
+        before.skipped = true;
+        if self.unreachable(state) {
+            // Certainly no value: that is not a proof.
+            *state = before.clone();
+        }
+        if !self.is_kept(state, goal, claim, site.0, site)? {
+            *state = before;
         }
         Ok(())
     }

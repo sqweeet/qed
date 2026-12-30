@@ -17,6 +17,7 @@ mod map;
 mod matching;
 mod moves;
 mod narrow;
+mod panic;
 mod pattern;
 mod place;
 mod print;

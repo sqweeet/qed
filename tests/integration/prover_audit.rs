@@ -764,3 +764,21 @@ fn main() {
 }
 "#, "5 3\n7 3\n1\n0\n");
 }
+
+/// The program does not evaluate a condition that is proven, so what stopping
+/// in it would mean for the code after it must not be kept.
+#[test]
+fn a_proven_condition_tells_nothing_about_its_evaluation() {
+    refuses("prove_never_returns", "E0400", r#"
+fn absurd() -> int ensures false { while true {} }
+fn main() { let x = 1; prove(absurd() == 7); prove(x == 2); println(x); }
+"#);
+    refuses("prove_divides", "E0404", r#"
+fn f(x: int) { prove(10 / x == 10 / x); prove(x != 0); println(x); }
+fn main() { f(0); }
+"#);
+    traps("prove_divides_later", r#"
+fn f(x: int) { prove(10 / x == 10 / x); println("f"); prove(x != 0); println(x); }
+fn main() { f(0); }
+"#, "f\n");
+}

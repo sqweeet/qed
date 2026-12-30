@@ -12,6 +12,7 @@ mod interface;
 pub mod ir;
 pub(crate) mod mono;
 pub mod names;
+mod no_value;
 pub(crate) mod types;
 pub mod visit;
 
