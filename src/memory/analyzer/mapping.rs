@@ -6,7 +6,7 @@ use std::rc::Rc;
 use crate::sema::ir::TExpr;
 
 use super::super::release::Release;
-use super::super::summary::{param_of, Summary};
+use super::super::summary::param_of;
 use super::super::types::{add_types, TyId, ANY};
 use super::super::value::{Held, Loan, Reach, Root, Val};
 use super::place::{Place, Trusted};
@@ -118,11 +118,11 @@ impl Analyzer<'_> {
     pub(super) fn released_places(
         &self,
         release: &Release,
-        summary: &Summary,
+        released: &[TyId],
         args: &Args,
     ) -> Vec<(Loan, Vec<TyId>)> {
         let mut out: Vec<(Loan, Vec<TyId>)> = Vec::new();
-        for ty in summary.released_types(release) {
+        for &ty in released {
             let mut found = Val::none();
             self.map_loan(&release.place(ty), args, None, &mut found);
             for loan in found.loans {

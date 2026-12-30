@@ -9,16 +9,13 @@ use crate::sema::ir::TExpr;
 use crate::syntax::ast::Type;
 
 use super::super::part::Within;
-use super::super::release::Release;
 use super::super::spot::Fresh;
-use super::super::state::{add_drop, Ending, Except, Fate};
+use super::super::state::{add_drop, Except};
 use super::super::summary::{param_of, Exit, Summary};
-use super::super::types::{TyId, ANY, UNKNOWN};
+use super::super::types::{ANY, UNKNOWN};
 use super::super::value::{Cause, Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::super::walk::direct_local;
-use super::borrow::Released;
 use super::mapping::Args;
-use super::place::Trusted;
 use super::Analyzer;
 
 impl Analyzer<'_> {
@@ -58,7 +55,9 @@ impl Analyzer<'_> {
                     true => Except::default(),
                     false => Except { slot: direct_local(source), id: args.vals[index].id },
                 };
-                for (at, types) in self.released_places(&release, summary, &args) {
+                let released = summary.released_types(&release);
+                for (at, types) in self.released_places(&release, &released, &args) {
+                    self.note_releaser(&at, &release, &released, &args);
                     releases.push((at, types, except));
                     if release.via && at.reach.is_tied() && !behind.contains(&(index, at.root)) {
                         behind.push((index, at.root));
@@ -73,7 +72,7 @@ impl Analyzer<'_> {
             }
         }
         for (at, types, except) in releases {
-            self.release_at(at, &types, Cause::Changed, span, except);
+            self.release_by_call(at, &types, Cause::Changed, span, except);
         }
         self.call_losses(summary, &args, &behind, span);
         for fresh in replaced() {
@@ -126,7 +125,9 @@ impl Analyzer<'_> {
             }
             let mut unknown = Val::none();
             for loan in found.loans.into_iter().filter(|l| !l.reach.is_tied()) {
-                self.read_unknown(loan, &mut unknown);
+                if !self.only_same_object(read, &loan, args) {
+                    self.read_unknown(loan, &mut unknown);
+                }
             }
             self.note_use(&unknown);
         }
@@ -140,62 +141,6 @@ impl Analyzer<'_> {
             self.note_raw_take(&found);
         }
         self.check_clashes(summary, args, callee)
-    }
-
-    /// The callee uses some memory after it released other memory. That is an
-    /// error if the arguments make both the same.
-    fn check_clashes(&mut self, summary: &Summary, args: &Args, callee: &str) -> Result<(), CompileError> {
-        for clash in &summary.clashes {
-            let Some(index) = param_of(&clash.used).filter(|i| *i < args.vals.len()) else { continue };
-            let Some(owner) = args.vals.get(clash.by.param) else { continue };
-            let same_pointer = args.vals[index].id != 0 && args.vals[index].id == owner.id;
-            let is_copy = self.ctx.types.is_owner_id(clash.used.ty);
-            if clash.used.reach == Reach::Whole && same_pointer && !clash.by.via && !is_copy {
-                // An object is never a part of itself, but a plain pointer in
-                // it may lead back to its owner.
-                continue;
-            }
-            for (at, types) in self.released_places(&clash.by, summary, args) {
-                let doubt = match at.root {
-                    Root::Param(param) => {
-                        self.doubt_of(Release { param, via: !at.reach.is_tied(), field: at.field })
-                    }
-                    _ => 0,
-                };
-                let mut nodes = self.trusted_nodes(&at);
-                nodes.extend(self.nodes_of(&clash.by, args.sources[clash.by.param]));
-                if clash.nodes {
-                    nodes.push(clash.used.ty);
-                }
-                let mut used = Val::none();
-                let any_node = types.iter().any(|ty| self.ctx.types.is_link(*ty));
-                let trusted = Trusted { root: at.root, nodes: nodes.clone(), any_node };
-                self.map_loan(&clash.used, args, Some(&trusted), &mut used);
-                if is_copy {
-                    used = self.copied(used, &self.ctx.types.name(clash.used.ty));
-                }
-                let released =
-                    Released { at, types: &types, doubt, nodes: Vec::new(), table: self.ctx.types };
-                let fates: Vec<Fate> = used.loans.iter().map(|l| released.loan(l)).collect();
-                for (loan, fate) in used.loans.iter().zip(fates) {
-                    match fate {
-                        Fate::Keep => {}
-                        Fate::End | Fate::EndIn(_) => {
-                            let alone = clash.by.param == index;
-                            return Err(self.argument_conflict_error(args.sources[index], at.root, callee, alone));
-                        }
-                        Fate::Doubt(doubt) => self.note_loan_use(&Loan { doubt, ..*loan }, nodes.contains(&loan.ty)),
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The object of an argument may be a part of something. Then its own type
-    /// tells which nodes it leads to, see `Types::trusted_nodes`.
-    fn nodes_of(&self, release: &Release, source: &TExpr) -> Vec<TyId> {
-        self.ctx.types.trusted_nodes(&source.ty, release.field.filter(|_| !release.via))
     }
 
     /// The callee stores strings it does not own through this pointer.

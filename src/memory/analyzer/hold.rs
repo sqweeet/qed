@@ -11,7 +11,7 @@ use super::super::release::Move;
 use super::super::spot::Fresh;
 use super::super::types::{TyId, UNKNOWN};
 use super::super::value::{Held, Loan, Reach, Root, Val, BEYOND};
-use super::place::field_in;
+
 use super::within::within;
 use super::Analyzer;
 
@@ -217,7 +217,7 @@ impl Analyzer<'_> {
             self.loops.iter_mut().for_each(|l| _ = l.stores.insert(spot));
         }
         if entry.offset != Some(BEYOND) {
-            entry.offset = field_in(target, entry.offset);
+            entry.offset = self.field_in(target, entry.offset);
         }
         if let Some(loan) = entry.loan.as_mut().filter(|l| l.root == target.root) {
             loan.root = Root::Holder;
