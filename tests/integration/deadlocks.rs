@@ -226,3 +226,51 @@ fn main() {{
     let run = Command::new(&bin).output().unwrap();
     assert_eq!((run.status.code(), &*String::from_utf8_lossy(&run.stdout)), (Some(0), "C goes on\n"));
 }
+
+/// The report prints the places that the locks and waits kept, maybe long after
+/// the call. So no text of the program, which may end, gets in there.
+#[test]
+fn no_call_gives_its_place_itself() {
+    use super::prover_audit::verify;
+    let head = format!("{HEAD}import std.thread as th;\nfn name(i: int) -> str {{ return f\"a_long_dynamic_name_{{i}}\"; }}\nfn same(s: int, i: int) -> int {{ return i; }}\nfn nothing(s: int, i: int) {{ }}\n");
+    let setup = "let m = new_mutex(1); let c: *Channel<int> = new_channel(1);";
+    let calls = [
+        ("m.lock(#)", "expects 0 argument(s), got 1"),
+        ("m.reset(2, #)", "expects 1 argument(s), got 2"),
+        ("m.is_poisoned(#)", "expects 0 argument(s), got 1"),
+        ("c.send(1, #)", "expects 1 argument(s), got 2"),
+        ("c.recv(#)", "expects 0 argument(s), got 1"),
+        ("spawn(fn() -> int { return 1; }).join(#)", "expects 0 argument(s), got 1"),
+        ("start(fn() { }).join(#)", "expects 0 argument(s), got 1"),
+        ("parallel_for(3, 1, nothing, #)", "expects 3 argument(s), got 4"),
+        ("parallel_for<int>(3, 1, nothing, #)", "expects 3 argument(s), got 4"),
+        ("parallel_map(3, 1, same, #)", "expects 3 argument(s), got 4"),
+        ("th.parallel_map<int, int>(3, 1, same, #)", "expects 3 argument(s), got 4"),
+        ("locked(m)", "expects 0 argument(s), got 1"),
+    ];
+    let rejects = |body: &str, code: &str, message: &str| {
+        let source = format!("{head}fn locked<T>(m: *T) {{ m.lock(name(1)); }}\nfn main() {{ {setup} {body}; }}\n");
+        match verify(&source, VerifyMode::Hybrid) {
+            Ok(_) => panic!("accepted: {body}"),
+            Err(e) => assert!(e.code == code && e.message.contains(message), "{body}: {e}"),
+        }
+    };
+    for (call, message) in calls {
+        // A text that lasts is no exception.
+        rejects(&call.replace('#', "name(1)"), "E0318", message);
+        rejects(&call.replace('#', "\"main.qed:1\""), "E0318", message);
+    }
+    rejects("let f = m.lock", "E0313", "no field 'lock'");
+    rejects("let f = parallel_for", "E0309", "parallel_for");
+    rejects("th.c_lock(th.c_mutex(), name(1))", "E0420", "may call its C functions");
+    rejects("let f = th.c_lock", "E0420", "cannot be used as a value");
+
+    // Wrapped, the place is that of the call in the function.
+    runs("place_wrapped", r#"
+fn main() {
+    let m = new_mutex(20);
+    let read = fn(m: *Mutex<int>) -> int { return m.lock().value; };
+    println(read(m) + read(m));
+}
+"#, "40\n");
+}

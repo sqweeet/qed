@@ -9,10 +9,18 @@ use super::FnChecker;
 /// parameter `at: str = __qed_caller` got from the caller.
 const AT: &str = "__qed_panic";
 const CALLER: &str = "__qed_caller";
-/// The same as plain `file:line`.
+/// The same as plain `file:line`. No call can give this argument itself.
 const PLACE: &str = "__qed_place";
 /// The values of these defaults until `check_args` knows the call.
 const MARKS: [(&str, &str); 2] = [(CALLER, "\0caller"), (PLACE, "\0place")];
+
+impl FunctionDecl {
+    /// Is the last parameter the place of the call?
+    pub(in crate::sema) fn has_place(&self) -> bool {
+        let default = self.params.last().and_then(|p| p.default.as_ref());
+        default.is_some_and(|value| matches!(&value.kind, ExprKind::Var(name) if name == PLACE))
+    }
+}
 
 impl FnChecker<'_> {
     /// The statement for a call of `panic`. None if it is something else, like

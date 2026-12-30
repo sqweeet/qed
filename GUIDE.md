@@ -810,7 +810,7 @@ There is one case the compiler does not check. If you take single nodes out of a
 | `E0407` | Double free, freeing a borrowed value or a literal, freeing a value of an `arena` |
 | `E0408` | Returning an arena-allocated value or storing it into a variable declared outside the `arena` |
 | `E0410` | Changing or releasing a container while a `for` loop goes over it, also through a call |
-| `E0420` | A value that another part of the program may reach crosses to a [thread](#threads), or a handle of `std/thread` or `std/tcp` is opened outside of its module |
+| `E0420` | A value that another part of the program may reach crosses to a [thread](#threads), or a handle of `std/thread` or `std/tcp` is opened outside of its module, or a C function of `std/thread` is called there |
 
 ### `str` Ownership & Returning `str`
 
@@ -1328,6 +1328,7 @@ RUNTIME CONTRACT VIOLATION: deadlock: these wait for each other
 
 - A circle of `lock()`, `join()` and parallel loops is found while other threads go on. A channel is never part of a circle, because anybody with a handle could use it.
 - `every thread waits` means that all threads of the program are in `lock()`, `send()`, `recv()`, `join()` or at the end of a parallel loop, and none of them can go on.
+- The compiler puts the places in. A call cannot give one: `m.lock("here")` has too many arguments (`E0318`).
 - There is no false alarm. A thread that sleeps, computes, reads a file, waits for a socket or runs C code counts as one that may still help. For the same reason only circles are found in a program that declares its own `extern` functions or links C files: C code may have threads that nobody counted.
 
 #### Work that may fail
