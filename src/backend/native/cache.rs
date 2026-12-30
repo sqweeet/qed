@@ -187,7 +187,7 @@ impl Cache {
 
 impl Text<'_> {
     pub fn lookup(&self) -> Option<PathBuf> {
-        if !self.object.is_file() {
+        if !is_object(&self.object) {
             return None;
         }
         touch(&self.object);
@@ -229,7 +229,7 @@ impl Entry<'_> {
             }
         }
         let object = self.object(&state);
-        if !object.is_file() {
+        if !is_object(&object) {
             return None;
         }
         touch(&object);
@@ -292,6 +292,11 @@ fn find_program(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .flat_map(|dir| [dir.join(name), dir.join(format!("{name}.exe"))])
         .find(|p| p.is_file())
+}
+
+/// A crash or a full disk may leave an empty file behind.
+fn is_object(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
 fn touch(path: &Path) {

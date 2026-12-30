@@ -168,6 +168,11 @@ fn builds_without_a_cache_give_the_same_program() {
         fs::remove_file(object).unwrap();
     }
     assert_eq!(p.qedc(&["run", "main.qed"], &[]), first);
+    // What a full disk leaves behind.
+    for object in p.objects() {
+        fs::write(object, "").unwrap();
+    }
+    assert_eq!(p.qedc(&["run", "main.qed"], &[]), first);
     // A cache directory that cannot exist.
     p.write("file", "");
     let blocked = p.0 .0.join("file/cache");

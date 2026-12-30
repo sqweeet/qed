@@ -40,5 +40,56 @@ QED is slower in these places:
 - `trees`: the time goes to malloc and free, as in C. Go was 3% faster here and 20% in an
   earlier run on the same machine.
 - `sieve`: 5% behind, less than the spread between runs.
-- Build time of programs that use much of std: `json` takes 585 ms and Go 158 ms.
-  Most of it is the C compiler at -O3.
+- Build time of programs that use much of std, see below.
+
+## Build times
+
+```sh
+python3 benchmarks/vs_go/build.py json map_str --before OLD_QEDC
+```
+
+Medians of 7 rounds in ms on the same machine with 4 processors. "First" starts with an
+empty cache, "new" had another program with the same imports built before, "again"
+changes nothing and "edit" changes one number. `--quick` compiles like `qedc run`
+and `qedc test`. "Before" is commit 481764c.
+
+| Program | Compiler | First | New | Again | Edit |
+|---|---|---:|---:|---:|---:|
+| json | before | 632 | 602 | 604 | 621 |
+| json | `qedc build` | 578 | 587 | 81 | 578 |
+| json | `qedc build --quick` | 488 | 193 | 81 | 195 |
+| json | Go | 4787 | 167 | 160 | 164 |
+| lines | before | 436 | 440 | 434 | 430 |
+| lines | `qedc build` | 414 | 416 | 96 | 411 |
+| lines | `qedc build --quick` | 416 | 200 | 97 | 199 |
+| lines | Go | 3823 | 147 | 113 | 138 |
+| map_str | before | 282 | 245 | 242 | 238 |
+| map_str | `qedc build` | 262 | 228 | 45 | 231 |
+| map_str | `qedc build --quick` | 288 | 132 | 45 | 129 |
+| map_str | Go | 3802 | 125 | 112 | 121 |
+| sorting | before | 317 | 315 | 320 | 320 |
+| sorting | `qedc build` | 310 | 310 | 43 | 311 |
+| sorting | `qedc build --quick` | 317 | 143 | 45 | 143 |
+| sorting | Go | 3804 | 161 | 113 | 152 |
+| strings | before | 275 | 215 | 214 | 217 |
+| strings | `qedc build` | 268 | 208 | 51 | 206 |
+| strings | `qedc build --quick` | 272 | 148 | 51 | 147 |
+| strings | Go | 3850 | 129 | 118 | 132 |
+| println | before | 236 | 35 | 36 | 36 |
+| println | `qedc build` | 249 | 38 | 19 | 37 |
+| println | `qedc build --quick` | 242 | 38 | 19 | 38 |
+| println | Go | 4367 | 144 | 127 | 137 |
+
+A program from `--quick` may be slower: up to 7% was seen in `lines` and 3% in
+`output`, while `json` was 10% faster. The table at the top is for `qedc build`.
+
+## Where `trees` and `map_str` lose time
+
+`trees` spends its time in glibc. With `GLIBC_TUNABLES=glibc.malloc.tcache_count=30000`
+it takes 956 instead of 1687 ms, because each thread then keeps more freed blocks.
+The variable works for any program on Linux and needs no other build.
+
+`map_str` waits for memory: the table, the entry, the text of the key and the
+value are four places, and Go needs two, because a map shares the text with the
+caller and keeps the value next to the key. A C model that keeps the address of the
+key in the table was 8 to 10% faster, less than the spread of this program.
