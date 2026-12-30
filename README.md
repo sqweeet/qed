@@ -201,6 +201,7 @@ fn post_name(endpoint: str, untrusted: str) -> int {
 - [gzip](examples/gzip/README.md): packs and unpacks real `.gz` files.
 - [Word indexer](examples/indexer/README.md): finds words in a folder with several threads.
 - [SQL database](examples/database/README.md): B-trees on disk, a write-ahead log with crash recovery and a shell.
+- [HTTP server](examples/server/README.md): keep-alive, worker threads, closures as handlers, JSON and clean shutdown.
 - [Path tracer](examples/raytracer/README.md): renders OBJ scenes to PNG.
 - [Rill](examples/rill/README.md): a scripting language with a bytecode machine and garbage collector.
 

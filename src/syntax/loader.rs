@@ -30,6 +30,7 @@ pub struct NativeModules {
     pub fmt: bool,
     pub os: bool,
     pub thread: bool,
+    pub tcp: bool,
 }
 
 impl NativeModules {
@@ -42,6 +43,7 @@ impl NativeModules {
             "fmt" => self.fmt = true,
             "os" => self.os = true,
             "thread" => self.thread = true,
+            "tcp" => self.tcp = true,
             _ => {}
         }
     }

@@ -127,6 +127,9 @@ fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: Staged) -> Re
     if job.modules.net && !job.link_flags.iter().any(|f| f == "-lcurl") {
         cmd.arg("-lcurl");
     }
+    if job.modules.tcp && job.target == Target::X86_64Windows {
+        cmd.arg("-lws2_32");
+    }
     if job.modules.thread && job.target != Target::X86_64Windows {
         cmd.arg("-pthread");
     }

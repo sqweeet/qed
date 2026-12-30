@@ -808,7 +808,7 @@ There is one case the compiler does not check. If you take single nodes out of a
 | `E0407` | Double free, freeing a borrowed value or a literal, freeing a value of an `arena` |
 | `E0408` | Returning an arena-allocated value or storing it into a variable declared outside the `arena` |
 | `E0410` | Changing or releasing a container while a `for` loop goes over it, also through a call |
-| `E0420` | A value that another part of the program may reach crosses to a [thread](#threads) |
+| `E0420` | A value that another part of the program may reach crosses to a [thread](#threads), or a handle of `std/thread` or `std/tcp` is opened outside of its module |
 
 ### `str` Ownership & Returning `str`
 
@@ -1067,11 +1067,12 @@ fn ascending(a: ptr, b: ptr) -> int {
 | **`std/thread`** | [Threads](#threads): `spawn`, `start`, `join`, `*Mutex<T>`, `*Channel<T>`, `*AtomicInt`, `parallel_for`, `parallel_map`, `cpu_count() -> int` |
 | **`std/random`** | `range(start, end)`, `unit()`, `choice<T>(items)`. |
 | **`std/fs`** | [Directory operations and copying](#files-paths-time-and-random-selection), `exists(path: str) -> bool`, `read_file(path: str) -> str` *(owned, `""` on error)*, `try_read_file(path: str) -> Result<str, IoError>`, `write_file(path: str, content: str) -> bool`, `append_file(path: str, content: str) -> bool`, `try_write_file` and `try_append_file` `-> Result<int, WriteError>` *(bytes written, or `NotFound`, `Denied`, `NoSpace`, `Failed`)*, plus C wrappers: `fopen(path: str, mode: str) -> ptr`, `fclose(file: ptr) -> i32`, `fseek(file: ptr, offset: int, whence: i32) -> i32`, `ftell(file: ptr) -> int`, `fread(buf: ptr, size: int, count: int, file: ptr) -> int`, `fwrite(buf: ptr, size: int, count: int, file: ptr) -> int`. The read functions accept pipes and devices such as `/dev/stdin`. |
-| **`std/os`** | [Programs and environment](#programs-and-environment): `args() -> *Vec<str>`, `env(name: str) -> Option<str>`, `getenv_or(name: str, fallback: str) -> str`, `set_env(name: str, value: str) -> bool`, `unset_env(name: str) -> bool`, `cwd() -> str`, `set_cwd(path: str) -> bool`, `run(command: str[]) -> Result<*Output, RunError>`, `run_vec(command: *Vec<str>, input: str) -> Result<*Output, RunError>`, `exit(code: int)`, `unix_time() -> int` |
+| **`std/os`** | [Programs and environment](#programs-and-environment): `args() -> *Vec<str>`, `env(name: str) -> Option<str>`, `getenv_or(name: str, fallback: str) -> str`, `set_env(name: str, value: str) -> bool`, `unset_env(name: str) -> bool`, `cwd() -> str`, `set_cwd(path: str) -> bool`, `run(command: str[]) -> Result<*Output, RunError>`, `run_vec(command: *Vec<str>, input: str) -> Result<*Output, RunError>`, `exit(code: int)`, `unix_time() -> int`, [`catch_stop() -> bool`, `stop_requested() -> bool`](#stopping-a-program) |
 | **`std/io`** | [Streams](#streams): `next_line() -> Option<str>`, `read_all() -> str`, `read_all_bytes() -> u8[]`, `read_line(max_len: int) -> str`, `write(s)`, `write_byte(b: u8)`, `flush() -> bool`, `eprint(s)`, `eprintln(s)`, `Reader` from `open(path)`, `Writer` from `stdout()`, `create(path)` and `append(path)`. |
 | **`std/url`** | `encode(s: str) -> str` (component encoding, uppercase `%HH` over UTF-8 bytes, unreserved `A-Za-z0-9-._~`), `decode(s: str) -> Result<str, DecodeError>` (strict percent/UTF-8/NUL/NUL-free checks, `+` stays plus), `param(base: str, name: str, value: str) -> str` (appends `name=value` before `#`, respecting existing `?`/`&`) |
 | **`std/utf8`** | internal shared validator: `is_valid(p: *u8, n: int) -> bool` (strict RFC 3629 UTF-8 validation) |
 | **`std/json`** | [Reading and writing JSON](#json): `parse(text: str) -> *Document`, getters by JSON Pointer path or by node, `quote(text: str) -> str`, and `new_writer() -> *Writer`. |
+| **`std/tcp`** | [Servers and clients over TCP](#tcp-connections): `listen(host, port)`, `connect(host, port, timeout_ms)`, `Listener`, `Conn`, `NetError`. No libcurl needed. |
 | **`std/net`** | [Binary HTTP and file transfers](#binary-http) plus text requests with `Response { status: int; own body: str; error: str; own headers: str; }` with `ok() -> bool` and `header(name: str) -> str` (case-insensitive, last value trimmed, missing => empty owned string); `get(url: str) -> *Response`, `post_json(url: str, body: str) -> *Response` (10 s timeout, `Content-Type: application/json`), `request(method: str, url: str, headers: str[], body: str, timeout_ms: int) -> *Response`. Methods: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`; HTTP/HTTPS only; no redirect following; 4 MiB in-memory response and 64 KiB header limits; stable error strings `invalid_argument`, `invalid_url`, `invalid_header`, `timeout`, `tls`, `too_large`, `invalid_text`, `network`. `invalid_url` covers malformed schemes/hosts/brackets and invalid ports (including libcurl `CURLE_URL_MALFORMAT`); TLS error classification uses named libcurl `CURLE_SSL*`/`CURLE_PEER_FAILED_VERIFICATION` constants. Uses the system libcurl through a small built-in C adapter; programs resolving the canonical `std/net` are linked with `-lcurl` automatically (no manual C file/flag). `QED_NET_CA_FILE` optionally selects a local CA file for TLS; certificate and hostname verification stay enabled. |
 | **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>()`, `with_capacity<T>(n)`, `from_slice<T>(items: T[])` *(copies strings)*, `extend_slice<T>(v, items)`, `index_of<T>(v, x) -> int`, `contains<T>(v, x) -> bool`. Methods: `push(own x)`, `get(i)` or `v[i]`, `set(i, own x)` or `v[i] = x`, `check_index(i)` *(returns `i`, requires it in range)*, `first()`, `last()`, `pop()`, `insert(i, own x)`, `remove(i)` *(keeps the order)*, `swap_remove(i)` *(O(1))*, `swap(i, j)`, `reverse()`, `extend(own other: *Vec<T>)`, `reserve(extra)`, `truncate(n)`, `is_empty()`, `clear()` |
 
@@ -1088,6 +1089,50 @@ Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqr
 - `split(s, sep)` keeps empty pieces, and an empty `sep` gives the whole text. `lines(s)` drops `\n` and `\r\n` and adds no empty line after a final line break. `words(s)` splits at runs of whitespace. All three return `*Vec<str>`.
 - `join(parts, sep)` takes a `*Vec<str>`, `join_slice(parts, sep)` takes a `str[]`.
 - `parse_int` and `parse_float` accept a whole decimal number or return `ParseError.Empty`, `Invalid` or `Overflow`. `to_int` and `to_float` stop at the first unexpected byte, like C.
+
+### TCP connections
+
+`std/tcp` opens connections in both directions. A complete HTTP server built on it is in [`examples/server`](examples/server/README.md).
+
+```qed
+import std.tcp { listen, Listener, NetError };
+
+fn answer_one(l: *Listener) -> Result<void, NetError> {
+    let c = l.accept()?;
+    c.set_deadline(5000);              // for all reads and writes from here on together
+    let buf = make u8[1024];
+    let n = c.read(buf)?;              // 0 is the end: the other side sends no more
+    c.write_bytes(buf[..n])?;
+    return Ok;                         // `c` is closed here
+}
+
+match listen("127.0.0.1", 8080) {
+    Ok(l) => { let _ = answer_one(l); }
+    Err(e) => println("cannot listen:", e),
+}
+```
+
+- `listen(host, port)`: port `0` lets the system choose one, `l.port()` tells which. The host `""` means every address of the machine. `l.accept_for(ms)` gives `Err(Timeout)` if nobody comes, which leaves time to look at something else.
+- `connect(host, port, timeout_ms)` tries every address of the name. The timeout does not cover the name lookup.
+- `c.read(buf)` waits for at least one byte and may return fewer than fit. `c.read_at(buf, start)` fills the rest of a buffer. `c.write(text)`, `c.write_bytes(data)` and `c.write_buf(builder)` send everything or fail.
+- **Set a deadline.** Without one a client that stays silent holds the thread forever. `set_deadline(ms)` counts from the call, so a client that sends one byte per second does not get around it. `clear_deadline()` removes it.
+- `c.wait_readable(ms)` tells if there is something to read. `c.finish()` ends only the direction of writing. `c.peer()` is the address of the other side.
+- `NetError` is `Timeout`, `Closed`, `Refused`, `InUse`, `Denied`, `NotFound` or `Failed`. A broken connection is an error and never ends the program with a signal.
+- A `Listener` or a `Conn` closes itself when its owner drops it, like the handles of `std/thread`, and may move to another thread. `close()` does it earlier. One connection is for one thread at a time, and `clone()` is an error (`E0317`).
+- There is no TLS and no waiting for many connections at once. Use one thread for each connection that is being served.
+- When the output goes to a file or a pipe, `println` collects it. Call `io.flush()` before waiting for clients, or a log shows nothing until the program ends.
+
+### Stopping a program
+
+Ctrl+C and `SIGTERM` end a program at once. After `os.catch_stop()` they only set a flag, and the program finishes its work:
+
+```qed
+os.catch_stop();
+while !os.stop_requested() { serve_next(); }
+println("bye");
+```
+
+Calls that wait do not end early, so give them a timeout. A second signal ends the program at once. On Windows this covers Ctrl+C, Ctrl+Break and closing the console.
 
 ### Hash maps
 

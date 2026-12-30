@@ -90,7 +90,7 @@ impl Uses {
 
 /// The module `std/thread`, if the program uses it: `m3`.
 pub fn thread_module(program: &CheckedProgram) -> Option<&str> {
-    program.struct_layouts.iter().find(|(_, l)| l.release.is_some()).and_then(|(key, _)| Some(key.split_once("::")?.0))
+    program.struct_layouts.iter().find(|(key, l)| l.release.is_some() && key.ends_with("::AtomicInt")).and_then(|(key, _)| Some(key.split_once("::")?.0))
 }
 
 fn add(used: &mut Used, place: Place, access: Access) {

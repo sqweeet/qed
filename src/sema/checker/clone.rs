@@ -20,6 +20,9 @@ use super::FnChecker;
 /// Starts the name of such a function.
 pub(crate) const CLONE: &str = "__qed_clone_";
 
+/// What a closure and a connection have in common.
+const ONE_OWNER: &str = "has one owner";
+
 impl<'a> FnChecker<'a> {
     /// None if the type has a method `clone` of its own, which comes first.
     pub(super) fn check_clone(&mut self, value: &TExpr, span: Span) -> Result<Option<TExpr>, CompileError> {
@@ -33,9 +36,11 @@ impl<'a> FnChecker<'a> {
             return Ok(Some(value.clone()));
         }
         if let Some(problem) = self.clone_problem(&ty, &mut Vec::new()) {
-            return Err(self
-                .err("E0317", span, format!("a '{ty}' cannot be cloned: {problem}"))
-                .with_hint("a slice `T[]` knows its length; or give the type around the pointer a method `fn clone(self)`"));
+            let hint = match problem.ends_with(ONE_OWNER) {
+                true => "move it to where it is needed, or share it behind a `Mutex`",
+                false => "a slice `T[]` knows its length; or give the type around the pointer a method `fn clone(self)`",
+            };
+            return Err(self.err("E0317", span, format!("a '{ty}' cannot be cloned: {problem}")).with_hint(hint));
         }
         if ty == Type::Str && self.sigs[self.module.id].contains_key("clone_str_val") {
             return self.local_helper_call("clone_str_val", vec![value.clone()], ty, span).map(Some);
@@ -129,7 +134,7 @@ impl<'a> FnChecker<'a> {
     /// Why no copy of the type can be made.
     fn clone_problem(&self, ty: &Type, seen: &mut Vec<Type>) -> Option<String> {
         if closure_name(ty).is_some() {
-            return Some("a closure has one owner".to_string());
+            return Some(format!("a closure {ONE_OWNER}"));
         }
         if !self.has_one_owner(ty) || seen.contains(ty) || self.own_clone(ty).is_some_and(|sig| sig.return_type == *ty) {
             return None;
@@ -147,7 +152,13 @@ impl<'a> FnChecker<'a> {
                 let def = self.enums.values().find(|def| def.canonical_key == *key)?;
                 return def.payloads.iter().flatten().find_map(|payload| self.clone_problem(payload, seen));
             }
-            Type::Pointer(object) if object.is_value_struct() => object,
+            Type::Pointer(object) if object.is_value_struct() => {
+                // A copy would end the same thread or connection again.
+                if self.layout_of(object).release.is_some() {
+                    return Some(format!("a handle {ONE_OWNER}"));
+                }
+                object
+            }
             Type::Pointer(_) => return Some(format!("a '{ty}' does not know how many elements it leads to")),
             object => object,
         };
