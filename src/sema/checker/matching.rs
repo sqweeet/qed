@@ -289,6 +289,45 @@ impl FnChecker<'_> {
             )),
         }
     }
+
+    /// `Some(x)` on a value that is no enum with payloads. Checked as a value it
+    /// would only say that `x` is unknown.
+    pub(super) fn reject_variant_of_other(&self, part: &PatternPart, ty: &Type, scrutinee: Option<&Expr>) -> Result<(), CompileError> {
+        if matches!(ty, Type::Enum(key, _) if self.find_enum_def_by_key(key).is_some_and(|def| def.is_data)) {
+            return Ok(());
+        }
+        let (base, variant, args) = match &part.value.kind {
+            ExprKind::FieldAccess { base, field } => (base, field, &[][..]),
+            ExprKind::MethodCall { base, name, args, .. } => (base, name, args.as_slice()),
+            _ => return Ok(()),
+        };
+        let ExprKind::Var(owner) = &base.kind else { return Ok(()) };
+        let named = match args {
+            [Expr { kind: ExprKind::Var(name), .. }] if !self.is_constant_name(name) => Some(name.as_str()),
+            _ => None,
+        };
+        let is_known = matches!((owner.as_str(), variant.as_str()), ("Option", "Some" | "None") | ("Result", "Ok" | "Err"));
+        let is_new = named.is_some_and(|name| self.lookup_var(name).is_none());
+        if self.lookup_var(owner).is_some() || !(is_known || is_new || part.inner.is_some()) {
+            return Ok(());
+        }
+        let prefix = if is_known { String::new() } else { format!("{owner}.") };
+        let inside = match (named, &part.inner) {
+            (Some(name), _) => format!("({name})"),
+            (None, None) if args.is_empty() => String::new(),
+            _ => "(...)".to_string(),
+        };
+        let message = format!("'{prefix}{variant}{inside}' is a pattern for '{owner}', but this value has the type '{ty}'");
+        let name = named.filter(|name| *name != "_").unwrap_or("value");
+        let hint = match scrutinee.map(|value| &value.kind) {
+            _ if *ty == Type::Void => "the call returns nothing that could be matched".to_string(),
+            Some(ExprKind::MethodCall { name: method, .. }) if method == "pop" => {
+                format!("'pop' gives the element itself; check the length first: `while v.len > 0 {{ let {name} = v.pop(); ... }}`")
+            }
+            _ => format!("the value is there in any case, so no pattern is needed: `let {name} = ...;`"),
+        };
+        Err(self.err("E0319", part.value.span, message).with_hint(hint))
+    }
 }
 
 pub(super) fn compare(op: BinOp, lhs: TExpr, rhs: TExpr) -> TExpr {
