@@ -198,12 +198,17 @@ pub(super) fn unchecked_index(index: &mut TExpr) -> &mut TExpr {
 }
 
 pub(super) fn is_check(index: &TExpr) -> bool {
-    is_lookup(index) || matches!(&index.kind, TExprKind::Call { callee_key, .. } if callee_key.ends_with("__check_index"))
+    is_lookup(index) || is_own_call(index, "__check_index")
 }
 
 /// True if the index is the position of a key, which takes a search.
 pub(super) fn is_lookup(index: &TExpr) -> bool {
-    matches!(&index.kind, TExprKind::Call { callee_key, .. } if callee_key.ends_with("__position"))
+    is_own_call(index, "__position")
+}
+
+/// The program may have methods with these names too, and call them in an index.
+fn is_own_call(index: &TExpr, method: &str) -> bool {
+    matches!(&index.kind, TExprKind::Call { callee_key, by_index: true, .. } if callee_key.ends_with(method))
 }
 
 fn load(base: TExpr, index: TExpr, elem_ty: Type, is_slice: bool, span: Span) -> TExpr {

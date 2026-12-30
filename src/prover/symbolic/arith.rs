@@ -30,7 +30,7 @@ impl FnVerifier<'_> {
         if let Some(known) = self.terms.get(&term) {
             return known.clone();
         }
-        let sym = self.symbol("__term".into(), range, origin);
+        let sym = self.symbol("__qed_term".into(), range, origin);
         self.terms.insert(term, sym.clone());
         sym
     }

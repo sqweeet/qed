@@ -9,6 +9,7 @@ use crate::prover::VerifyMode;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::sema::names::is_written;
 use crate::syntax::ast::{BinOp, Type};
+use crate::syntax::reserved::is_made_up;
 
 use super::{FnVerifier, SymState, SymVal};
 
@@ -407,5 +408,5 @@ fn describe(values: &[(String, i64)]) -> Option<String> {
 
 /// A program can use the name. The compiler makes others up.
 pub(super) fn is_visible(name: &str) -> bool {
-    !name.starts_with("__") && !name.contains(' ')
+    !is_made_up(name) && !name.contains(' ')
 }

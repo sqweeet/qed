@@ -56,7 +56,7 @@ impl<'a> FnVerifier<'a> {
             // The contract of the callee is all a caller may rely on. A closure
             // has no way to state one.
             let origin = if is_closure_call(key) { Origin::Lost } else { Origin::Result };
-            self.havoc_value(&format!("__ret_{}", callee.display_name), ret_ty, origin)
+            self.havoc_value(&format!("__qed_ret_{}", callee.display_name), ret_ty, origin)
         });
 
         if let Some(slot) = callee.result_slot {
@@ -104,7 +104,7 @@ impl<'a> FnVerifier<'a> {
             } else if matches!(arg.ty, Type::Slice(_) | Type::Str)
                 && is_replaced(self.world, arg, &args[i + 1..])
             {
-                val = self.fresh("__arg".into(), &arg.ty, Origin::Lost);
+                val = self.fresh("__qed_arg".into(), &arg.ty, Origin::Lost);
             }
             vals.push(val);
         }
@@ -125,7 +125,7 @@ impl<'a> FnVerifier<'a> {
                 }
                 _ if early.same(&late) => {}
                 _ => {
-                    let lost = self.fresh("__arg".into(), &ty, Origin::Lost);
+                    let lost = self.fresh("__qed_arg".into(), &ty, Origin::Lost);
                     state.fields.insert((copy, offset), lost);
                 }
             }
@@ -143,7 +143,7 @@ impl<'a> FnVerifier<'a> {
     ) -> Result<SymVal, CompileError> {
         let vals = self.arguments(args, params, state)?;
         self.call_effects(state, &vals, args, effects);
-        Ok(self.fresh("__ret".into(), ret_ty, Origin::Lost))
+        Ok(self.fresh("__qed_ret".into(), ret_ty, Origin::Lost))
     }
 
     pub(super) fn call_effects(&mut self, state: &mut SymState, vals: &[SymVal], args: &[TExpr], effects: &Effects) {

@@ -157,3 +157,19 @@ fn at(a: int[], i: int) -> int
 fn main() { let a = make int[3]; println(at(a, 1)); }
 "#);
 }
+
+#[test]
+fn names_of_the_program_may_begin_with_two_underscores() {
+    let source = r#"
+fn f(__n: int, k: int) -> int {
+    let __twice = __n;
+    prove(__twice != 5 || k > 0);
+    return __n;
+}
+fn main() { println(f(1, 1)); }
+"#;
+    let (ok, out) = qedc(source, &[]);
+    assert!(!ok && out.contains("counterexample: __n = 5, k = 0, __twice = 5"), "{out}");
+    let (_, out) = qedc(source, &["--facts", "4"]);
+    assert!(out.contains("__twice == __n") && !out.contains("__qed_"), "{out}");
+}

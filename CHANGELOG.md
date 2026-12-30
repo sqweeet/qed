@@ -109,6 +109,7 @@ fn main() { names.push("a"); println(names); }   // ["a"]
 - Prover: after a proven `prove(...)` whose condition called a function that never returns, or divided by a value that may be 0, a later false `prove` could count as proven.
 - Prover: a counterexample could describe a state that never comes up, and a correct program was refused. The compiler now runs the function on the values before it reports them. If it cannot confirm the failure, the check runs in the program, or `--strict` reports it as not proven.
 - Prover: a typed pointer from C may lead inside a known object. Proofs that ignored this were wrong.
+- The compiler crashed on `a[c.position()].x = 1` if the program had a method named `position` or `check_index`.
 - Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - Type inference now finds the same enum type that the program writes out.
