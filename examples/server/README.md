@@ -8,7 +8,7 @@ curl -H 'Content-Type: application/json' -d '{"title":"buy milk"}' http://127.0.
 qedc test examples/server/main.qed
 ```
 
-Options: `--host`, `--port` (0 lets the system choose), `--workers`, `--root` (the static files), `--timeout` in milliseconds, `--quiet`. Ctrl+C or `SIGTERM` stops it: requests that have arrived are answered first.
+Options: `--host`, `--port` (0 lets the system choose), `--workers` (twice the processors), `--connections` (open at once, 10,000), `--root` (the static files), `--timeout` in milliseconds, `--quiet`. Ctrl+C or `SIGTERM` stops it: requests that have begun are answered first.
 
 | Path | Methods |
 | --- | --- |
@@ -20,17 +20,17 @@ Options: `--host`, `--port` (0 lets the system choose), `--workers`, `--root` (t
 | File | Contents |
 | --- | --- |
 | `http/request.qed` | Strict parser for the request line and headers |
-| `http/input.qed` | Reads requests and bodies, by length or in chunks, with limits |
+| `http/input.qed` | Reads requests and bodies as far as they have arrived, with limits |
 | `http/response.qed`, `http/date.qed` | Builds responses |
 | `http/router.qed` | Paths with parameters, closures as handlers |
-| `http/server.qed` | Accepts, hands connections to workers, keep-alive and shutdown |
+| `http/server.qed` | Accepts, workers, parked connections, keep-alive and shutdown |
 | `http/files.qed` | Static files with `ETag` |
 | `app/store.qed` | The notes, without threads or HTTP |
 | `app/routes.qed` | Handlers and middleware |
 
 ## How it works
 
-One thread accepts connections and sends them through a channel to a fixed number of workers. A closure belongs to one thread, so every worker builds its own router. The store is shared behind a mutex, the counters are atomic. A middleware takes a handler and returns a new one:
+One thread accepts connections and parks them in a `Waiter`. A small pool of workers takes those that can go on. A worker never waits for a client: it parks a connection that is idle, has sent half a request or does not read its answer, and keeps only the bytes that are left over. A closure belongs to one thread, so every worker builds its own router. The store is shared behind a mutex, the counters are atomic. A middleware takes a handler and returns a new one:
 
 ```qed
 r.on("PATCH", "/api/notes/:id", watched(app, with_json(change_note(app.store.clone()))));
@@ -40,7 +40,8 @@ Every read and write has a deadline for the whole head, body or answer, so a cli
 
 ## Limits
 
-- A connection occupies its worker while it is open. When others wait, a connection is closed after its current answer, or after 50 ms of silence. For thousands of open connections put a proxy in front.
+- A handler that takes long holds its worker, and there are only a few. Start more with `--workers` if handlers wait for something.
+- Beyond `--connections` a client gets 503. The limit of open files of the system may be lower: then new clients wait until others leave.
 - No TLS, no HTTP/2, no compression and no ranges. Files and bodies are held in memory.
 - A failed `assert`, a broken contract or a `panic` in a handler ends the whole program, not only the request.
 - The store is lost when the program ends and takes 10,000 notes at most.

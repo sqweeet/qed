@@ -3,17 +3,18 @@
 import std.io;
 import std.os;
 import std.tcp;
+import std.thread { cpu_count };
 import "http/input.qed" { usual_limits };
 import "http/server.qed" { Options, serve };
 import "app/routes.qed" { new_app, routes };
 
-const USAGE: str = "usage: server [--host H] [--port N] [--workers N] [--root DIR] [--timeout MS] [--quiet]";
+const USAGE: str = "usage: server [--host H] [--port N] [--workers N] [--connections N] [--root DIR] [--timeout MS] [--quiet]";
 
 fn main() -> int {
     let host = f"127.0.0.1";
     let port = 8080;
     let root = f"examples/server/site";
-    let options = Options { workers: 512, queue: 1024, limits: usual_limits() };
+    let options = Options { workers: 2 * cpu_count(), connections: 10000, limits: usual_limits() };
     let log = true;
 
     let args = os.args();
@@ -26,11 +27,12 @@ fn main() -> int {
         match name {
             "--host" => { host = value; }
             "--root" => { root = value; }
-            "--port" | "--workers" | "--timeout" => {
+            "--port" | "--workers" | "--connections" | "--timeout" => {
                 let Ok(n) = value.parse_int() else { eprintln(USAGE); return 2; };
                 if n < 0 || n > 65535 || n == 0 && name != "--port" { eprintln(USAGE); return 2; }
                 if name == "--port" { port = n; }
                 if name == "--workers" { options.workers = n; }
+                if name == "--connections" { options.connections = n; }
                 if name == "--timeout" {
                     options.limits.head_ms = n;
                     options.limits.body_ms = n;
