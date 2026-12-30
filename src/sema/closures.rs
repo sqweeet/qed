@@ -294,6 +294,7 @@ impl Monomorphizer {
             function: name.clone(),
             env: has_env.then(|| env_var.clone()),
             whole: variant(&symbol, source.variant(), vec![var(&env_var, span)], span),
+            open: Vec::new(),
         };
         Walker::new(&mut inside).function(&mut function);
         let new = if has_env {
