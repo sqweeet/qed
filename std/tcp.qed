@@ -1,0 +1,187 @@
+// QED Standard Library: TCP connections and servers.
+//
+// A `Listener` and a `Conn` have one owner and close themselves when they end.
+// They may move to another thread.
+
+import std.result { Result };
+
+extern "qed_tcp_listen" fn c_listen(host: str, port: int, error: *int) -> ptr;
+extern "qed_tcp_accept" fn c_accept(core: ptr, forever: bool, ms: int, error: *int) -> ptr;
+extern "qed_tcp_port" fn c_port(core: ptr) -> int;
+extern "qed_tcp_connect" fn c_connect(host: str, port: int, ms: int, error: *int) -> ptr;
+extern "qed_tcp_deadline" fn c_deadline(core: ptr, forever: bool, ms: int);
+extern "qed_tcp_wait" fn c_wait(core: ptr, ms: int) -> bool;
+extern "qed_tcp_read" fn c_read(core: ptr, to: ptr, n: int) -> int;
+extern "qed_tcp_write" fn c_write(core: ptr, from: ptr, n: int) -> int;
+extern "qed_tcp_finish" fn c_finish(core: ptr);
+extern "qed_tcp_peer" fn c_peer(core: ptr) -> ptr;
+extern "qed_tcp_close" fn c_close(core: ptr);
+extern "qed_tcp_free" fn c_free(object: ptr);
+
+enum NetError {
+    Timeout,
+    Closed,     // the other side is gone
+    Refused,    // nobody listens there
+    InUse,      // another program has the port
+    Denied,
+    NotFound,   // no such host
+    Failed,
+}
+
+struct Listener {
+    core: ptr;
+    release: fn(ptr) -> void;
+}
+
+struct Conn {
+    core: ptr;
+    release: fn(ptr) -> void;
+}
+
+fn error_of(code: int) -> NetError {
+    if code == 1 { return NetError.Timeout; }
+    if code == 2 { return NetError.Closed; }
+    if code == 3 { return NetError.Refused; }
+    if code == 4 { return NetError.InUse; }
+    if code == 5 { return NetError.Denied; }
+    if code == 6 { return NetError.NotFound; }
+    return NetError.Failed;
+}
+
+fn release_listener(raw: ptr) {
+    c_close((raw as *Listener).core);
+    c_free(raw);
+}
+
+fn release_conn(raw: ptr) {
+    c_close((raw as *Conn).core);
+    c_free(raw);
+}
+
+fn adopt_text(own p: *u8) -> str {
+    return p as str;
+}
+
+// Listens on an address of this computer: "127.0.0.1" for local clients only,
+// "" for everybody. The system picks a free port for 0, see `port()`.
+fn listen(host: str, port: int) -> Result<*Listener, NetError> {
+    let error = new int[1];
+    let core = c_listen(host, port, error);
+    if core == null {
+        return Result.Err(error_of(error[0]));
+    }
+    return Result.Ok(new Listener { core: core, release: release_listener });
+}
+
+// Connects to a server. The limit of `timeout_ms` does not include finding the
+// address of the host; 0 means no limit.
+fn connect(host: str, port: int, timeout_ms: int) -> Result<*Conn, NetError> {
+    let error = new int[1];
+    let core = c_connect(host, port, timeout_ms, error);
+    if core == null {
+        return Result.Err(error_of(error[0]));
+    }
+    return Result.Ok(new Conn { core: core, release: release_conn });
+}
+
+impl Listener {
+    // Waits for the next client.
+    fn accept(self) -> Result<*Conn, NetError> {
+        return self.accepted(true, 0);
+    }
+
+    // The same, with `Timeout` after `ms` milliseconds.
+    fn accept_for(self, ms: int) -> Result<*Conn, NetError> {
+        return self.accepted(false, ms);
+    }
+
+    fn accepted(self, forever: bool, ms: int) -> Result<*Conn, NetError> {
+        let error = new int[1];
+        let core = c_accept(self.core, forever, ms, error);
+        if core == null {
+            return Result.Err(error_of(error[0]));
+        }
+        return Result.Ok(new Conn { core: core, release: release_conn });
+    }
+
+    fn port(self) -> int {
+        return c_port(self.core);
+    }
+
+    fn close(own self) {
+    }
+}
+
+impl Conn {
+    // Every read and write from now on has to be done in `ms` milliseconds
+    // together, or it gives `Timeout`. Nothing works any more after 0.
+    fn set_deadline(self, ms: int) {
+        c_deadline(self.core, false, ms);
+    }
+
+    // From now on calls wait for as long as it takes, as in a new connection.
+    fn clear_deadline(self) {
+        c_deadline(self.core, true, 0);
+    }
+
+    // Reads what is there, at least one byte, and waits if there is nothing.
+    // `Ok(0)` is the end: the other side sends no more. An empty buffer also
+    // gives 0.
+    fn read(self, to: u8[]) -> Result<int, NetError> {
+        return self.read_at(to, 0);
+    }
+
+    // The same, into the part of the buffer from `start` on.
+    fn read_at(self, to: u8[], start: int) -> Result<int, NetError>
+        requires start >= 0 && start <= to.len
+    {
+        let room = to.len - start;
+        if room == 0 {
+            return Result.Ok(0);
+        }
+        let n = c_read(self.core, __qed_offset(to.ptr as ptr, start), room);
+        if n < 0 {
+            return Result.Err(error_of(0 - n));
+        }
+        return Result.Ok(n);
+    }
+
+    // Writes all of it.
+    fn write(self, text: str) -> Result<int, NetError> {
+        return self.written(c_write(self.core, text as ptr, text.len), text.len);
+    }
+
+    fn write_bytes(self, data: u8[]) -> Result<int, NetError> {
+        return self.written(c_write(self.core, data.ptr as ptr, data.len), data.len);
+    }
+
+    // Everything in a builder, also bytes that are no text.
+    fn write_buf(self, from: *StrBuf) -> Result<int, NetError> {
+        return self.written(c_write(self.core, from.data as ptr, from.len), from.len);
+    }
+
+    fn written(self, code: int, n: int) -> Result<int, NetError> {
+        if code != 0 {
+            return Result.Err(error_of(code));
+        }
+        return Result.Ok(n);
+    }
+
+    // Whether there is something to read, or the end, within `ms`.
+    fn wait_readable(self, ms: int) -> bool {
+        return c_wait(self.core, ms);
+    }
+
+    // Tells the other side that nothing more comes. Reading still works.
+    fn finish(self) {
+        c_finish(self.core);
+    }
+
+    // The address of the other side, such as "127.0.0.1:50412".
+    fn peer(self) -> str {
+        return adopt_text(c_peer(self.core) as *u8);
+    }
+
+    fn close(own self) {
+    }
+}

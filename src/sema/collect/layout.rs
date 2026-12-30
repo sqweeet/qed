@@ -248,7 +248,7 @@ impl Pending<'_> {
                 layout.live_elems = Some((data, len, elem));
             }
         }
-        if path.ends_with("/std/thread.qed") || path == "std/thread.qed" {
+        if ["std/thread.qed", "std/tcp.qed"].iter().any(|std| path == *std || path.ends_with(&format!("/{std}"))) {
             layout.release = offset("release");
             layout.is_copyable &= layout.release.is_none();
         }
