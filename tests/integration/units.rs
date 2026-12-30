@@ -274,3 +274,88 @@ fn a_real_link_error_is_reported_once() {
         assert_eq!(said(), new, "{flags:?}");
     }
 }
+
+const FAILING: &str = r#"
+fn short(n: int) -> int { if n % 3 == 0 { panic("short"); } return n + 1; }
+fn index(d: int[], i: int) -> int { return d[i]; }
+fn long(n: int, x: float) -> float {
+    let (a, b, c, y) = (n, n * 3, n ^ 5, x);
+    for i in 0..n { a += b; b ^= c + i; c = c * 7 + a; y = y * 1.5 + (a % 10) as float; }
+    println("long", a, b, c);
+    println(100 / (b % 3));
+    return y;
+}
+"#;
+
+const ATTEMPTS: &str = r#"
+import failing as failing;
+import shapes as shapes;
+import other as other;
+import std.thread { attempt, spawn, new_mutex, parallel_map };
+
+struct Total { sum: int; x: float; }
+
+// What changes before, between and after the jumps stays in registers.
+fn around(rounds: int) -> int {
+    let (a, b, c, d, e, f, lost) = (1, 2, 3, 4, 5, 6, 0);
+    let (x, y, z) = (0.5, 1.25, 3.0);
+    let total = Total { sum: 0, x: 1.0 };
+    for i in 0..rounds {
+        a += b; b ^= i; c += a * 3; x = x + 0.25; y = y * 1.01;
+        let n = a + i;
+        match attempt(move fn() -> int { return failing.short(n) + failing.short(i + 1); }) {
+            Ok(v) => { d += v; total.sum += d; }
+            Err(why) => { lost += 1; e += why.len; total.x += x; }
+        }
+        f = f * 31 + d; z += x;
+        if attempt(move fn() -> float { return failing.long(i % 5, 0.5); }).is_err() { lost += 1; c -= f; }
+        if attempt(move fn() -> int { return failing.index([1, 2, 3], i % 5); }).is_err() { lost += 1; }
+    }
+    println(a, b, c, d, e, f, lost);
+    println(x, y, z, total.sum, total.x);
+    return lost;
+}
+fn nested(depth: int) -> int {
+    let (before, text) = (depth * 7, f"depth {depth}");
+    let r = attempt(move fn() -> int {
+        if depth == 0 { return failing.short(0); }
+        let got = nested(depth - 1);
+        if depth % 2 == 0 { return failing.short(3 * depth); }
+        return got + failing.short(1);
+    });
+    println(text, before);
+    match r { Ok(v) => { return v; } Err(e) => { return before; } }
+}
+fn main() {
+    println(around(40), nested(6));
+    println(spawn(fn() -> int { return around(9) + nested(3); }).join());
+    let out = parallel_map(200, [5, 0, 2], fn(d: int[], i: int) -> int {
+        let mark = i * 3;
+        match attempt(move fn() -> int { return failing.short(mark / 3) * 2; }) { Ok(v) => { return v + mark; } Err(e) => { return mark; } }
+    });
+    let sum = 0;
+    for v in out { sum = sum * 3 + v; }
+    println(sum, shapes.pad_all() ^ other.far_all());
+    let m = new_mutex(1);
+    let n = m.clone();
+    println(attempt(move fn() -> int { let g = n.lock(); g.value = failing.short(9); return 1; }).is_err(), m.is_poisoned());
+}
+"#;
+
+/// The jump out of a failed work crosses functions of several units, and what
+/// its caller keeps in registers comes back.
+#[test]
+fn a_failure_in_another_unit_comes_back_to_its_attempt() {
+    let p = Program::new();
+    p.write("failing.qed", &(FAILING.to_string() + &padding("fill", 24)));
+    p.write("main.qed", &ATTEMPTS.replace("sum, shapes", "sum, failing.fill_all(), shapes"));
+    let run = |flags: &[&str]| p.qedc(&[&["run", "main.qed"], flags].concat(), &[]);
+    let split = run(&[]);
+    assert!(split.ends_with("true true\n"), "{split}");
+    assert!(p.objects().len() >= 5, "{:?}", p.objects());
+    assert_eq!(run(&["--no-opt"]), split);
+    assert_eq!(run(&["--backend", "asm"]), split);
+    p.qedc(&["build", "main.qed", "-o", "app.bin"], &[]);
+    let whole = Command::new(p.0 .0.join("app.bin")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&whole.stdout).replace("\r\n", "\n"), split);
+}
