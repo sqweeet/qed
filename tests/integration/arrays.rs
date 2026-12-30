@@ -164,3 +164,22 @@ fn mistakes_have_a_hint() {
         ("fn f() { let q = made(); q.n._0 = 4; }", "E0313", "cannot be changed"),
     ]);
 }
+
+/// The value needs temporaries. The nested struct was saved like one more
+/// operand, and the write went into that copy.
+#[test]
+fn a_write_into_a_nested_struct_is_not_lost() {
+    check_all("arrays_targets", include_str!("arrays/targets.qed"), &lines(include_str!("arrays/targets.txt")));
+    let source = "extern struct C { x: i16; tag: u8; }
+extern struct R { id: u8; cells: C[3]; }
+extern struct H { rows: R[2]; cell: C; }
+fn main() {
+    let r = new H { rows: [R { id: 1, cells: [C { x: 1, tag: 1 }; 3] }; 2], cell: C { x: 1, tag: 9 } };
+    let a = H { rows: r.rows, cell: C { x: 5, tag: 136 } };
+    a.cell.tag = r.rows[1].cells[0].tag;
+    println(a.cell);
+    a.rows[1].cells[2].tag += r.rows[0].cells[1].tag;
+    println(a.rows[1]);
+}\n";
+    check_all("arrays_nested_target", source, "C { x: 5, tag: 1 }\nR { id: 1, cells: [C { x: 1, tag: 1 }, C { x: 1, tag: 1 }, C { x: 1, tag: 2 }] }\n");
+}

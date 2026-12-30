@@ -45,6 +45,7 @@ fn main() {
 
 ### Fixed
 
+- A write into a nested struct was lost when its value came from a slice of a slice: after `d.c.tag = s[0..1][0].tag;`, `d.c.tag` had its old value, although the prover counted on the new one.
 - A contract that calls a function with its own `requires` checked the inner one with the arguments of the outer call. `requires get(q, i + 5) == 1` could run `get` with an index that it forbids, and a valid call could stop with a violation. Contracts more than three calls deep were not checked at all.
 
 ## 0.3 (Unreleased)
