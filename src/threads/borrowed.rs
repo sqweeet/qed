@@ -150,7 +150,7 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 let targets = self.threads.targets(&callee.ty).to_vec();
                 given.contains(&true) && targets.into_iter().any(|f| self.uses(f, &given).result.is_some())
             }
-            // An owner gets its own copy of a string.
+            // An owner, as an `own` field, gets its own copy of a string.
             TExprKind::ArrayLit { elem_ty: Type::Str, arena_slot: None, .. } => false,
             TExprKind::NewStruct { field_inits, .. } => {
                 let owned = |at: &usize| match e.ty.pointee() {
