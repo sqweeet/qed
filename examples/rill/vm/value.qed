@@ -1,0 +1,60 @@
+// Values of the machine. Everything larger than a number lies in the heap and
+// is named by its number there, so a value is plain data without an owner.
+
+enum Value {
+    // A global that has no value yet, and an entry of a map that was removed.
+    Missing,
+    Nil,
+    Bool(bool),
+    Int(int),
+    Float(float),
+    Str(int),
+    List(int),
+    Map(int),
+    Struct(int),
+    Closure(int),
+    Range(int),
+    Regex(int),
+    Cell(int),
+    // A function that comes with the language: its place in the table.
+    Native(int),
+}
+
+// A text and its hash, or -1 before anybody asked for it.
+struct Text { own bytes: u8[]; hash: int; }
+
+struct Cell { value: Value; }
+
+struct RangeValue { from: int; to: int; }
+
+struct ClosureValue { proto: int; own cells: Value[]; }
+
+struct StructValue { shape: int; own fields: Value[]; }
+
+impl Value {
+    fn type_name(self) -> str {
+        return match self {
+            Value.Missing | Value.Cell(_) => "nothing",
+            Value.Nil => "nil",
+            Value.Bool(_) => "bool",
+            Value.Int(_) => "int",
+            Value.Float(_) => "float",
+            Value.Str(_) => "str",
+            Value.List(_) => "list",
+            Value.Map(_) => "map",
+            Value.Struct(_) => "struct",
+            Value.Closure(_) | Value.Native(_) => "fn",
+            Value.Range(_) => "range",
+            Value.Regex(_) => "regex",
+        };
+    }
+
+    // The value as a float, if it is a number.
+    fn number(self) -> Option<float> {
+        return match self {
+            Value.Int(n) => Some(n as float),
+            Value.Float(x) => Some(x),
+            _ => None,
+        };
+    }
+}

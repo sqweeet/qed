@@ -15,6 +15,20 @@ pub(super) fn elf_sym(sym: &str) -> String {
     }
 }
 
+/// The part of a 64-bit register with that many bytes.
+fn sized_reg(reg: &str, bytes: usize) -> String {
+    match (reg, bytes) {
+        (_, 8) => reg.to_string(),
+        ("rax", 4) => "eax".into(),
+        ("rax", 2) => "ax".into(),
+        ("rax", 1) => "al".into(),
+        ("r10", 4) => "r10d".into(),
+        ("r10", 2) => "r10w".into(),
+        ("r10", 1) => "r10b".into(),
+        _ => unreachable!("no part of {reg} is used for copies"),
+    }
+}
+
 impl Codegen {
     /// An instruction that names a C symbol, in AT&T syntax. In Intel syntax
     /// `call far` is another instruction, and `rax` or `offset` are not names.
@@ -173,7 +187,7 @@ impl Codegen {
         self.emit_rbp_addr(dst, off);
     }
 
-    /// Copies `size` bytes (multiple of 8) from `[src]` to `[dst]` using `tmp`.
+    /// Copies `size` bytes from `[src]` to `[dst]` using `tmp`.
     /// `tmp` must not alias `src` or `dst`.
     pub(super) fn emit_copy_bytes_with(&mut self, dst: &str, src: &str, size: usize, tmp: &str) {
         let mut off = 0usize;
@@ -183,9 +197,17 @@ impl Codegen {
             } else {
                 format!(" + {}", off)
             };
-            self.ins(&format!("mov {}, qword ptr [{}{}]", tmp, src, disp));
-            self.ins(&format!("mov qword ptr [{}{}], {}", dst, disp, tmp));
-            off += 8;
+            // An extern struct may end with less than a word.
+            let (width, bytes) = match size - off {
+                8.. => ("qword", 8),
+                4.. => ("dword", 4),
+                2.. => ("word", 2),
+                _ => ("byte", 1),
+            };
+            let part = sized_reg(tmp, bytes);
+            self.ins(&format!("mov {part}, {width} ptr [{src}{disp}]"));
+            self.ins(&format!("mov {width} ptr [{dst}{disp}], {part}"));
+            off += bytes;
         }
     }
 

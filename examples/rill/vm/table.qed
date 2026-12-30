@@ -1,0 +1,118 @@
+// The hash table behind maps. Entries stay in the order they were added; an
+// index with open addressing finds them.
+import vm.value { Value };
+
+struct Entry { hash: int; key: Value; value: Value; }
+
+struct Table {
+    own entries: *Vec<Entry>;
+    // Places in `entries`, or EMPTY. Removed entries keep their place until the
+    // table is built again.
+    own index: int[];
+    live: int;
+}
+
+const EMPTY = -1;
+
+fn new_table() -> *Table { return new Table { entries: new_vec(), index: [], live: 0 }; }
+
+impl Table {
+    fn remove(self, i: int)
+        requires i >= 0 && i < self.entries.len
+    {
+        // The hash stays, so searches still pass over this place.
+        self.entries[i].key = Value.Missing;
+        self.entries[i].value = Value.Nil;
+        self.live -= 1;
+    }
+
+    fn clear(self) {
+        self.entries.clear();
+        self.index = [];
+        self.live = 0;
+    }
+
+    // Drops removed entries and makes room for more.
+    fn rebuild(self) {
+        let size = 8;
+        while size * 3 < (self.live + 1) * 4 * 2 { size *= 2; }
+        let kept: *Vec<Entry> = new_vec();
+        let index = make int[size];
+        for i in 0..size { index[i] = EMPTY; }
+        for e in self.entries {
+            if e.key == Value.Missing { continue; }
+            let at = e.hash & (size - 1);
+            while index[at] != EMPTY { at = (at + 1) & (size - 1); }
+            index[at] = kept.len;
+            kept.push(e);
+        }
+        self.entries = kept;
+        self.index = index;
+    }
+}
+
+// The slot of the index with this key, or the free one where it belongs. `same`
+// compares keys with equal hashes; `context` is what it needs for that.
+fn slot_of<C>(t: *Table, hash: int, key: Value, context: *C, same: fn(*C, Value, Value) -> bool) -> int
+    requires t.index.len > 0
+{
+    let mask = t.index.len - 1;
+    let at = hash & mask;
+    while true {
+        let i = t.index[at];
+        if i == EMPTY { return at; }
+        let e = t.entries[i];
+        if e.hash == hash && same(context, e.key, key) { return at; }
+        at = (at + 1) & mask;
+    }
+    return 0;
+}
+
+// The place of a key in the entries, or EMPTY.
+fn find<C>(t: *Table, hash: int, key: Value, context: *C, same: fn(*C, Value, Value) -> bool) -> int {
+    if t.index.len == 0 { return EMPTY; }
+    return t.index[slot_of(t, hash, key, context, same)];
+}
+
+fn insert<C>(t: *Table, hash: int, key: Value, value: Value, context: *C, same: fn(*C, Value, Value) -> bool) {
+    if (t.entries.len + 1) * 4 > t.index.len * 3 { t.rebuild(); }
+    if t.index.len == 0 { return; }
+    let at = slot_of(t, hash, key, context, same);
+    let i = t.index[at];
+    if i != EMPTY { t.entries[i].value = value; return; }
+    t.index[at] = t.entries.len;
+    t.entries.push(Entry { hash: hash, key: key, value: value });
+    t.live += 1;
+}
+
+fn hash_int(n: int) -> int {
+    let h = n * 0x9E3779B97F4A7C1;
+    return (h ^ (h >> 29)) & 0x7FFFFFFFFFFFFFFF;
+}
+
+fn hash_bytes(bytes: u8[]) -> int {
+    let h = 1469598103934665603;
+    for b in bytes { h = (h ^ (b as int)) * 1099511628211; }
+    return (h ^ (h >> 31)) & 0x7FFFFFFFFFFFFFFF;
+}
+
+struct NoContext { n: int; }
+
+test "a table keeps its order" {
+    let t = new_table();
+    let c = new NoContext { n: 0 };
+    let same = fn(c: *NoContext, a: Value, b: Value) -> bool { return a == b; };
+    for i in 0..1000 { insert(t, hash_int(i), Value.Int(i), Value.Int(i * i), c, same); }
+    for i in 0..1000 step 3 {
+        let at = find(t, hash_int(i), Value.Int(i), c, same);
+        assert(at >= 0, "there");
+        t.remove(at);
+    }
+    assert(find(t, hash_int(3), Value.Int(3), c, same) == EMPTY, "removed");
+    for i in 1000..3000 { insert(t, hash_int(i), Value.Int(i), Value.Nil, c, same); }
+    let last = -1;
+    for e in t.entries {
+        if let Value.Int(n) = e.key { assert(n > last, "order"); last = n; }
+    }
+    assert(t.live == 2666 && last == 2999, "count");
+}

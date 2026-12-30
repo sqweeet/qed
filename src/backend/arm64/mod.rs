@@ -331,7 +331,7 @@ impl Codegen {
         let mut cursor = 0usize;
         for (i, ty) in func.slot_types.iter().enumerate() {
             if ty.is_value_aggregate(&self.layouts) {
-                let size = ty.size_bytes_with(&self.layouts);
+                let size = ty.slot_bytes_with(&self.layouts);
                 slot_rels[i] = Some(cursor);
                 cursor += size;
             }

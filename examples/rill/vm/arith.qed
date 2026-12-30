@@ -1,0 +1,114 @@
+// Operators on values. Whole numbers wrap at 64 bits.
+import std.math;
+import code.chunk { Op };
+import vm.value { Value };
+import vm.heap { Heap };
+import vm.buffer { new_buffer };
+
+fn symbol(op: Op) -> str {
+    return match op {
+        Op.Add => "+", Op.Sub => "-", Op.Mul => "*", Op.Div => "/", Op.Mod => "%",
+        Op.Less => "<", Op.LessEqual => "<=", Op.Greater => ">", Op.GreaterEqual => ">=",
+        Op.BitAnd => "&", Op.BitOr => "|", Op.BitXor => "^", Op.ShiftLeft => "<<", Op.ShiftRight => ">>",
+        _ => "?",
+    };
+}
+
+fn cannot_join(op: Op, a: Value, b: Value) -> str {
+    return f"'{symbol(op)}' cannot join {a.type_name()} and {b.type_name()}";
+}
+
+fn arithmetic(heap: *Heap, op: Op, a: Value, b: Value) -> Result<Value, str> {
+    if let Value.Int(x) = a { if let Value.Int(y) = b { return whole(op, x, y); } }
+    if op == Op.Add {
+        if let Value.Str(x) = a { if let Value.Str(y) = b { return Ok(joined_texts(heap, heap.texts.get(x).bytes, heap.texts.get(y).bytes)); } }
+        if let Value.List(x) = a { if let Value.List(y) = b { return Ok(joined_lists(heap, heap.lists.get(x), heap.lists.get(y))); } }
+    }
+    let Some(x) = a.number() else { return Err(cannot_join(op, a, b)); };
+    let Some(y) = b.number() else { return Err(cannot_join(op, a, b)); };
+    return match op {
+        Op.Add => Ok(Value.Float(x + y)),
+        Op.Sub => Ok(Value.Float(x - y)),
+        Op.Mul => Ok(Value.Float(x * y)),
+        Op.Div => Ok(Value.Float(x / y)),
+        Op.Mod => Ok(Value.Float(math.fmod(x, y))),
+        _ => Err(cannot_join(op, a, b)),
+    };
+}
+
+fn whole(op: Op, x: int, y: int) -> Result<Value, str> {
+    return match op {
+        Op.Add => Ok(Value.Int(x + y)),
+        Op.Sub => Ok(Value.Int(x - y)),
+        Op.Mul => Ok(Value.Int(x * y)),
+        Op.Div => if y == 0 { Err("division by zero") } else if y == -1 { Ok(Value.Int(0 - x)) } else { Ok(Value.Int(x / y)) },
+        Op.Mod => if y == 0 { Err("division by zero") } else if y == -1 { Ok(Value.Int(0)) } else { Ok(Value.Int(x % y)) },
+        Op.BitAnd => Ok(Value.Int(x & y)),
+        Op.BitOr => Ok(Value.Int(x | y)),
+        Op.BitXor => Ok(Value.Int(x ^ y)),
+        // Only the lowest six bits of the distance count.
+        Op.ShiftLeft => Ok(Value.Int(x << (y & 63))),
+        Op.ShiftRight => Ok(Value.Int(x >> (y & 63))),
+        _ => Err("this is no operator for numbers"),
+    };
+}
+
+fn joined_texts(heap: *Heap, left: u8[], right: u8[]) -> Value {
+    let out = make u8[left.len + right.len];
+    for i in 0..left.len { out[i] = left[i]; }
+    for i in 0..right.len { out[left.len + i] = right[i]; }
+    return heap.new_text(out);
+}
+
+fn joined_lists(heap: *Heap, left: *Vec<Value>, right: *Vec<Value>) -> Value {
+    let out = left.clone();
+    for item in right { out.push(item); }
+    return heap.new_list(out);
+}
+
+// Less than zero, zero or more, like the order of the two values.
+fn compare(heap: *Heap, op: Op, a: Value, b: Value) -> Result<int, str> {
+    if let Value.Int(x) = a {
+        if let Value.Int(y) = b { return Ok(if x < y { -1 } else if x > y { 1 } else { 0 }); }
+    }
+    if let Value.Str(x) = a {
+        if let Value.Str(y) = b { return Ok(compare_texts(heap.texts.get(x).bytes, heap.texts.get(y).bytes)); }
+    }
+    let Some(x) = a.number() else { return Err(cannot_join(op, a, b)); };
+    let Some(y) = b.number() else { return Err(cannot_join(op, a, b)); };
+    return Ok(if x < y { -1 } else if x > y { 1 } else if x == y { 0 } else { NO_ORDER });
+}
+
+// The answer of `compare` for a NaN, which has no order.
+const NO_ORDER = 2;
+
+fn compare_texts(a: u8[], b: u8[]) -> int {
+    let shorter = if a.len < b.len { a.len } else { b.len };
+    for i in 0..shorter {
+        if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 }; }
+    }
+    return if a.len < b.len { -1 } else if a.len > b.len { 1 } else { 0 };
+}
+
+fn in_order(op: Op, order: int) -> bool {
+    if order == NO_ORDER { return false; }
+    return match op {
+        Op.Less => order < 0,
+        Op.LessEqual => order <= 0,
+        Op.Greater => order > 0,
+        _ => order >= 0,
+    };
+}
+
+fn one_operand(op: Op, v: Value) -> Result<Value, str> {
+    match op {
+        Op.Not => if let Value.Bool(b) = v { return Ok(Value.Bool(!b)); } else { return Err(f"'not' needs a bool, but this is {v.type_name()}"); }
+        Op.Invert => if let Value.Int(n) = v { return Ok(Value.Int(~n)); } else { return Err(f"'~' needs an int, but this is {v.type_name()}"); }
+        _ => {}
+    }
+    return match v {
+        Value.Int(n) => Ok(Value.Int(0 - n)),
+        Value.Float(x) => Ok(Value.Float(-x)),
+        _ => Err(f"'-' needs a number, but this is {v.type_name()}"),
+    };
+}

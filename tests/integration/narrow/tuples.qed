@@ -1,0 +1,21 @@
+import std/vec { Vec, new_vec };
+import std/map { Map, new_map };
+extern struct Rgb { r: u8; g: u8; b: u8; }
+enum Ev { Key((i16, bool)), Pix(Rgb), At((f32, f32)), No }
+fn divmod(a: i32, b: i32) -> (i32, u8) { return (a / b, (a % b) as u8); }
+fn kind(p: (i16, u8)) -> str {
+    return match p { (-32768, _) => "min", (0, 0..=9) => "digit", (1 | 2, 255) => "end", (x, 7) => f"seven {x}", _ => "none" };
+}
+fn ev(e: Ev) { match e { Ev.Key((k, true)) => { println("down", k); }, Ev.Key((k, false)) => { println("up", k); }, Ev.Pix(c) => { println(c.g, c); }, Ev.At((x, y)) => { println(x * y); }, Ev.No => { println("no"); } } }
+fn main() {
+    let (q, r) = divmod(-100, 7);
+    println(q, r);
+    println(kind((-32768, 3)), kind((0, 9)), kind((0, 10)), kind((2, 255)), kind((-5, 7)));
+    let t: (i8, f32, u32, Rgb) = (-3, 0.1, 4294967295, Rgb { r: 1, g: 2, b: 3 });
+    println(t, t.3.b, size_of<(u8, i16)>(), size_of<(Rgb, f32)>());
+    let ts: (u8, i16)[] = [(255, -1), (0, 32767)]; ts[1].1 += 1; ts[0].0 += 1;
+    println(ts);
+    ev(Ev.Key((-7, true))); ev(Ev.Key((7, false))); ev(Ev.Pix(t.3)); ev(Ev.At((0.5, 0.1))); ev(Ev.No);
+    let m = new_map<(i16, u8), f32>(); m.insert((-1, 1), 0.3); println(m.get((-1, 1)), m.get((-1, 2)));
+    let v = new_vec<(Rgb, bool)>(); v.push((t.3, true)); println(v.get(0), (1 as i32, 0.1 as f32) == (1 as i32, 0.1 as f32));
+}

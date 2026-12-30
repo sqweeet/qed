@@ -1,0 +1,116 @@
+// The methods of texts. A text is a row of bytes that never changes.
+import lib.registry { Method, MethodInfo };
+import lib.arguments { int_arg, text_arg, part_of, search, cut };
+import vm.value { Value };
+import vm.buffer { new_buffer };
+import vm.machine { Machine };
+
+const MAX_TEXT = 2000000000;
+
+fn is_space(b: u8) -> bool { return b == ' ' || (b >= '\t' && b <= '\r'); }
+
+fn matches_at(bytes: u8[], what: u8[], at: int) -> bool {
+    if at < 0 || at + what.len > bytes.len { return false; }
+    for i in 0..what.len { if bytes[at + i] != what[i] { return false; } }
+    return true;
+}
+
+fn text_method(m: *Machine, info: MethodInfo, at: int, base: int, given: int) -> Result<Value, str>
+    requires at >= 0 && at < m.heap.texts.items.len
+{
+    let bytes = m.heap.texts.get(at).bytes;
+    let name = info.name;
+    match info.id {
+        Method.Len => return Ok(Value.Int(bytes.len)),
+        Method.Contains => return Ok(Value.Bool(search(bytes, text_arg(m, base, 0, name)?, 0) >= 0)),
+        Method.IndexOf => {
+            let start = if given == 2 { int_arg(m, base, 1, name)? } else { 0 };
+            return Ok(Value.Int(search(bytes, text_arg(m, base, 0, name)?, start)));
+        }
+        Method.Slice => {
+            let from = cut(int_arg(m, base, 0, name)?, bytes.len);
+            let to = if given == 2 { cut(int_arg(m, base, 1, name)?, bytes.len) } else { bytes.len };
+            return Ok(m.heap.new_text(part_of(bytes, from, to)));
+        }
+        Method.Reverse => {
+            let out = make u8[bytes.len];
+            for i in 0..bytes.len { out[i] = bytes[bytes.len - 1 - i]; }
+            return Ok(m.heap.new_text(out));
+        }
+        Method.Split => return split(m, bytes.clone(), text_arg(m, base, 0, name)?),
+        Method.Trim => {
+            let from = 0;
+            let to = bytes.len;
+            while from < to && is_space(bytes[from]) { from += 1; }
+            while to > from && is_space(bytes[to - 1]) { to -= 1; }
+            return Ok(m.heap.new_text(part_of(bytes, from, to)));
+        }
+        Method.Upper | Method.Lower => {
+            let out = make u8[bytes.len];
+            for i, b in bytes {
+                out[i] = if info.id == Method.Upper && b >= 'a' && b <= 'z' { b - 32 }
+                    else if info.id == Method.Lower && b >= 'A' && b <= 'Z' { b + 32 }
+                    else { b };
+            }
+            return Ok(m.heap.new_text(out));
+        }
+        Method.StartsWith => return Ok(Value.Bool(matches_at(bytes, text_arg(m, base, 0, name)?, 0))),
+        Method.EndsWith => {
+            let what = text_arg(m, base, 0, name)?;
+            return Ok(Value.Bool(matches_at(bytes, what, bytes.len - what.len)));
+        }
+        Method.Replace => {
+            let what = text_arg(m, base, 0, name)?;
+            let with = text_arg(m, base, 1, name)?;
+            if what.len == 0 { return Err("'replace' needs a text to look for"); }
+            let out = new_buffer();
+            let from = 0;
+            while true {
+                let next = search(bytes, what, from);
+                if next < 0 { break; }
+                out.add_part(bytes, from, next);
+                out.add_all(with);
+                from = next + what.len;
+            }
+            out.add_part(bytes, from, bytes.len);
+            return Ok(m.heap.new_text(out.finish()));
+        }
+        Method.Repeat => {
+            let n = int_arg(m, base, 0, name)?;
+            if n < 0 { return Err(f"a text cannot be repeated {n} times"); }
+            if bytes.len > 0 && n > MAX_TEXT / bytes.len { return Err("the repeated text is too long"); }
+            let out = new_buffer();
+            for _i in 0..n { if bytes.len == 0 { break; } out.add_all(bytes); }
+            return Ok(m.heap.new_text(out.finish()));
+        }
+        Method.Bytes => {
+            let items: *Vec<Value> = new_vec();
+            for b in bytes { items.push(Value.Int(b as int)); }
+            return Ok(m.heap.new_list(items));
+        }
+        Method.Code => {
+            let i = if given == 1 { int_arg(m, base, 0, name)? } else { 0 };
+            if i < 0 || i >= bytes.len { return Err(f"the index {i} is outside of a text with {bytes.len} elements"); }
+            return Ok(Value.Int(bytes[i] as int));
+        }
+        _ => return Err(f"a text has no method '{name}'"),
+    }
+}
+
+// An empty separator gives the single bytes.
+fn split(m: *Machine, bytes: u8[], by: u8[]) -> Result<Value, str> {
+    let items: *Vec<Value> = new_vec();
+    if by.len == 0 {
+        for i in 0..bytes.len { items.push(m.heap.new_text(part_of(bytes, i, i + 1))); }
+        return Ok(m.heap.new_list(items));
+    }
+    let from = 0;
+    while true {
+        let next = search(bytes, by, from);
+        if next < 0 { break; }
+        items.push(m.heap.new_text(part_of(bytes, from, next)));
+        from = next + by.len;
+    }
+    items.push(m.heap.new_text(part_of(bytes, from, bytes.len)));
+    return Ok(m.heap.new_list(items));
+}

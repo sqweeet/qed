@@ -94,7 +94,7 @@ fn kind(ty: &Type) -> char {
 /// Numbers that are packed in a slice have kinds of their own there.
 fn element(ty: &Type) -> char {
     match ty {
-        Type::U8 => 'u',
+        Type::U8 | Type::Narrow(Narrow::U8) => 'u',
         Type::Narrow(Narrow::I8) => 'a',
         Type::Narrow(Narrow::I16) => 'h',
         Type::Narrow(Narrow::U16) => 'H',

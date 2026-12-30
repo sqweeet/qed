@@ -1,4 +1,4 @@
-//! The large programs in `examples/`: chess, gzip and raytracer. Every backend
+//! The large programs in `examples/`: chess, gzip, raytracer and rill. Every backend
 //! has to print the same bytes, and their own `test` blocks have to pass.
 use super::*;
 use std::process::Output;
@@ -37,6 +37,7 @@ fn project_unit_tests() {
     unit_tests("examples/gzip/format.qed", false, 8);
     unit_tests("examples/raytracer/png.qed", false, 10);
     unit_tests("examples/raytracer/render.qed", false, 6);
+    unit_tests("examples/rill/main.qed", false, 12);
 }
 
 /// The parts that are proven completely.
@@ -119,5 +120,31 @@ fn raytracer_draws_the_same_everywhere() {
     assert_eq!(images[0][..8], *b"\x89PNG\r\n\x1a\n");
     assert_eq!(images[0][16..24], [0, 0, 0, 40, 0, 0, 0, 32]);
     assert!(images.iter().all(|i| *i == images[0]), "the images differ");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The scripts in `examples/rill/tests` with the output next to them, and the
+/// interactive mode with typed lines.
+#[test]
+fn rill_runs_the_same_everywhere() {
+    let dir = temp_test_dir("rill");
+    let tests = Path::new("examples/rill/tests");
+    let expected = |name: &str| text(&fs::read(tests.join(format!("{name}.txt"))).unwrap());
+    for (mode, bin) in build(&dir, "rill") {
+        for (name, code) in [("language", 0), ("memory", 0), ("mistakes", 1), ("trace", 1)] {
+            let out = Command::new(&bin).arg(format!("{name}.rill")).current_dir(tests).output().unwrap();
+            assert_eq!(text(&out.stdout), expected(name), "{mode} {name}");
+            assert_eq!(out.status.code(), Some(code), "{mode} {name}");
+        }
+        let typed = fs::File::open(tests.join("repl.in")).unwrap();
+        let out = Command::new(&bin).stdin(typed).output().unwrap();
+        assert_eq!(text(&out.stdout), expected("repl"), "{mode} repl");
+        // `a + a + ...` is a tree as high as it is long.
+        let long = dir.join("long.rill");
+        for (terms, code) in [(400, 0), (100_000, 1)] {
+            fs::write(&long, format!("let a = 1; println({});", vec!["a"; terms].join(" + "))).unwrap();
+            assert_eq!(run(&bin, &[long.to_str().unwrap()]).status.code(), Some(code), "{mode} {terms}");
+        }
+    }
     let _ = fs::remove_dir_all(&dir);
 }
