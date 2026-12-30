@@ -46,7 +46,10 @@ impl Analyzer<'_> {
         let (source, at) = self.inner_field(base, offset).unwrap_or((base, offset));
         // A struct stored by value is changed where it is.
         let inline = types.is_owner(&source.ty);
-        let parts = self.sequence_by(&[source, value], &|index| index == 0 && inline, out);
+        let in_place = source.ty.is_value_aggregate(types.layouts);
+        let kinds: (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> bool) =
+            (&|index| index == 0 && inline, &|index| index == 0 && in_place);
+        let parts = self.sequence_places(&[source, value], kinds, out);
         self.replaced_field = None;
         let [object, val] = <[Res; 2]>::try_from(parts?).expect("two operands");
         let object = self.keep_temp(object, out);
