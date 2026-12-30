@@ -365,6 +365,7 @@ cargo test && cargo build --release
 
 # 4. После правок src/memory/: случайные программы под контролем каждого free (macOS и Linux)
 python3 tests/ownership.py --cases 200
+python3 tests/views.py --cases 200
 python3 tests/prover_fuzz.py --seed 1 --cases 2000 --native 0.05   # вердикты прувера против настоящих запусков (генератор: fuzzgen.py, язык: fuzzlang.py)
 ```
 

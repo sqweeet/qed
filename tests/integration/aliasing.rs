@@ -149,3 +149,19 @@ fn slices_of_module_variables_share_memory_with_raw_views() {
 fn numbers_at_odd_addresses() {
     check_all("alias_unaligned", include_str!("aliasing/unaligned.qed"), &lines(include_str!("aliasing/unaligned.txt")));
 }
+
+/// C returns a pointer into an object it was given, as a type with other slices.
+#[test]
+fn a_typed_pointer_from_c_may_lead_into_its_argument() {
+    check_c("alias_from_c", r#"
+struct A { own s: int[]; n: int; }
+struct B { own s: float[]; n: int; }
+extern fn view(p: *A) -> *B;
+fn spin(a: *A, b: *B) -> int {
+    let sum = 0;
+    for i in 0..a.s.len { a.s[i] = 0; b.s[i] = 1.0; sum += a.s[i] >> 52; }
+    return sum;
+}
+fn main() { let a = new A { s: make int[4], n: 1 }; println(spin(a, view(a))); }
+"#, "void *view(void *p) { return p; }\n", "4092\n");
+}
