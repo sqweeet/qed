@@ -18,7 +18,7 @@ use crate::syntax::loader::{LoadedModule, Program};
 use super::mono::subst_type;
 
 mod contract;
-mod dispatch;
+pub(super) mod dispatch;
 
 /// A module and a name in it.
 pub(super) type Item = (usize, String);
