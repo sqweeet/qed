@@ -179,7 +179,7 @@ fn main() {
 
 **Prover**
 
-- The report counts every `assert` and `panic` of the program that may stop it. `Q.E.D.` appears only if the program itself has no check left. Asserts inside the standard library, such as the one for a missing key of `m[key]`, are counted on a line below it. Raw pointer accesses that nothing checks are counted next to it. `--strict` still accepts `assert`. [Guide](GUIDE.md#hybrid-vs---strict-mode)
+- The report counts every `assert` and `panic` of the program that may stop it, and every call of `unwrap()` or `expect()`. `Q.E.D.` appears only if the program itself has no check left. Asserts inside the standard library, such as the one for a missing key of `m[key]`, are counted on a line below it. Raw pointer accesses that nothing checks are counted next to it. `--strict` still accepts `assert`. [Guide](GUIDE.md#hybrid-vs---strict-mode)
 - The number in a cast to an enum has to be a variant.
 - Proofs are found faster, and shifts by a constant and more counters are understood.
 - `--keep-checks` leaves the runtime checks of proven facts in the program, to test the prover.
@@ -269,7 +269,7 @@ How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs t
 
 - **Interfaces:** a generic type can have an interface only as a bound, not as a value. The `impl` stands in the module of the type. There is no conversion back to the concrete type. A caller knows only the contract of the interface.
 - **Tuples:** `<` and `sort()` are not defined for them. C functions cannot take them.
-- **Closures:** they cannot be compared or cloned, and C callbacks take only functions without captures. The prover does not know what a closure returns.
+- **Closures:** they cannot be compared or cloned, and C callbacks take only functions without captures. The prover does not know what a closure returns. If a closure reads a string, it cannot be called in the statement that replaces this string inside another closure of the same type: with `let r = fn() -> int { return s.len; };`, the statement `s = s + f"{r()}";` there is `E0406`. Call it before: `let n = r(); s = s + f"{n}";`. Outside of a closure the statement compiles. [Guide](GUIDE.md#borrowed-values)
 - **Threads:** two threads that wait for each other are not detected. A failed check in any thread ends the whole program. The prover knows only the type of a value that comes from `lock()`, `load()` or `recv()`.
 - **TCP:** no TLS and no waiting for many connections at once: a server needs a thread for each open connection. The timeout of `connect` does not cover the name lookup.
 - **`extern struct`:** no inline arrays, unions, bit fields or packed structs. Passing one by value needs the C backend; `--safe` and `--backend asm` report `E0328`.

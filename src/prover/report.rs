@@ -6,7 +6,8 @@ use crate::diagnostics::escape_json;
 pub enum ObligationStatus {
     Proven,
     RuntimeChecked,
-    /// An `assert` that may stop the program. Strict mode allows it.
+    /// An `assert`, `panic`, `unwrap` or `expect` of the program that may stop
+    /// it. Strict mode allows it.
     Asserted,
     /// The same inside of the standard library.
     LibraryCheck,

@@ -68,6 +68,7 @@ fn verify(
     let CheckedProgram { functions, tests, struct_layouts, func_registry, enum_tags, statics, .. } = program;
     functions.iter_mut().for_each(|func| prepare::keep_entry_values(func, struct_layouts));
     library::claim_closure_calls(functions, tests);
+    let unwraps = library::find_unwraps(functions);
     let mut world = World::new(func_registry, struct_layouts, enum_tags, functions, tests);
     world.statics = statics.iter().map(|data| (data.sym.as_str(), data.values.len())).collect();
     world.enums.find_sources(func_registry, functions, tests, mode == VerifyMode::Hybrid);
@@ -131,6 +132,7 @@ fn verify(
             Err(error) => return (facts, Err(error)),
         }
         report.obligations.append(&mut best.1.obligations);
+        report.obligations.append(&mut library::unwraps_of(func, &unwraps));
         report.raw_accesses.extend(best.1.raw_accesses);
     }
 
