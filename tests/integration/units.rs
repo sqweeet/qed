@@ -101,16 +101,20 @@ impl Program {
     }
 
     fn qedc(&self, args: &[&str], vars: &[(&str, &str)]) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_qedc"))
+        let out = self.output(args, vars);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+    }
+
+    fn output(&self, args: &[&str], vars: &[(&str, &str)]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_qedc"))
             .current_dir(&self.0 .0)
             .env_remove("CPATH")
             .env("QED_CACHE_DIR", self.0 .0.join("cache"))
             .envs(vars.iter().copied())
             .args(args)
             .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+            .unwrap()
     }
 
     fn objects(&self) -> Vec<PathBuf> {
@@ -214,4 +218,59 @@ fn a_build_compiles_one_text_and_keeps_its_object() {
     assert_eq!(p.objects().len(), objects);
     p.qedc(&["build", "main.qed", "-o", "app.bin", "--quick"], &[]);
     assert!(p.objects().len() >= objects + 4);
+}
+
+/// A crash can leave half of an object behind. The linker notices, and the
+/// build puts it right, also for C files and with one text.
+#[test]
+fn a_damaged_object_is_compiled_again() {
+    let p = Program::new();
+    p.write("native.c", "long long third(long long n) { return n / 3; }");
+    p.write("main.qed", &(MAIN.replace("println(ages.len", "println(third(9)); println(ages.len") + "extern fn third(n: int) -> int;\n"));
+    let whole = &["build", "main.qed", "native.c", "-o", "app.bin"][..];
+    let split = &[whole, &["--quick"]].concat()[..];
+    let asm = &[whole, &["--backend", "asm"]].concat()[..];
+    let mut first = None;
+    for args in [whole, split, asm] {
+        p.qedc(args, &[]);
+        let objects = p.objects();
+        let good: Vec<_> = objects.iter().map(|o| fs::read(o).unwrap()).collect();
+        for (object, bytes) in objects.iter().zip(&good) {
+            fs::write(object, &bytes[..bytes.len() / 2]).unwrap();
+        }
+        p.qedc(args, &[]);
+        let run = Command::new(p.0 .0.join("app.bin")).output().unwrap();
+        assert!(run.status.success(), "{args:?}: {run:?}");
+        assert_eq!(*first.get_or_insert(run.stdout.clone()), run.stdout, "{args:?}");
+        // Every object that this program uses is whole again.
+        let mended = objects.iter().zip(&good).filter(|(o, bytes)| fs::read(o).unwrap() == **bytes).count();
+        assert!(mended >= 2, "{args:?}: {mended}");
+        objects.iter().for_each(|o| fs::remove_file(o).unwrap());
+    }
+}
+
+/// Objects from the cache do not change what the linker says about a program
+/// that is wrong, and it says so once.
+#[test]
+fn a_real_link_error_is_reported_once() {
+    let p = Program::new();
+    p.write("main.qed", &(MAIN.replace("println(ages.len", "println(not_there(9)); println(ages.len") + "extern fn not_there(n: int) -> int;\n"));
+    for flags in [&[][..], &["--quick"]] {
+        let args = [&["build", "main.qed", "-o", "app.bin"], flags].concat();
+        let said = || {
+            let out = p.output(&args, &[]);
+            assert!(!out.status.success());
+            let text = String::from_utf8_lossy(&out.stderr).into_owned();
+            (text.matches("not_there").count(), text.matches("E0502").count(), text.lines().count())
+        };
+        let new = said();
+        assert!(new.0 > 0 && new.1 == 1, "{new:?}");
+        assert_eq!(said(), new, "{flags:?}");
+        // Damaged on top of that.
+        for object in p.objects() {
+            let bytes = fs::read(&object).unwrap();
+            fs::write(&object, &bytes[..bytes.len() / 2]).unwrap();
+        }
+        assert_eq!(said(), new, "{flags:?}");
+    }
 }

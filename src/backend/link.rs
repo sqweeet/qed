@@ -78,8 +78,8 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
         let mut cmd = cc.command();
         add_main(&mut cmd, cc, &main);
         cmd.args(inputs);
-        finish(cmd, job, cc, binary)?;
-        return Ok(());
+        finish(cmd, job, cc, &binary)?;
+        return binary.publish(job.output);
     }
 
     let (object, natives) = std::thread::scope(|scope| {
@@ -87,12 +87,9 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
         let object = compile(cc, &main, "-c", work.file("main.o"));
         (object, natives.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     });
-    let (object, natives) = (object?, natives?);
-    let mut cmd = cc.command();
-    cmd.arg(object);
-    cmd.args(natives.paths());
-    cmd.args(inputs);
-    finish(cmd, job, cc, binary)?;
+    let (object, mut natives) = (object?, natives?);
+    link(job, cc, Some(&object), &mut natives, &inputs, &binary)?;
+    binary.publish(job.output)?;
     if cc.debug && job.target == Target::Arm64Macos {
         // The debug data stays in the object files, which go away with us.
         let mut cmd = Command::new("dsymutil");
@@ -107,17 +104,32 @@ fn build_units(job: &LinkJob, cc: &Toolchain, texts: &[String], work: &Workdir) 
     let binary = staged_binary(job)?;
     let adapters = adapters(job);
     let (files, inputs) = native::split(job.extra_files);
-    let objects = Natives::build(cc, texts, &adapters, &files, work)?;
-    let mut cmd = cc.command();
-    cmd.args(objects.paths());
-    cmd.args(inputs);
-    finish(cmd, job, cc, binary)
+    let mut objects = Natives::build(cc, texts, &adapters, &files, work)?;
+    link(job, cc, None, &mut objects, &inputs, &binary)?;
+    binary.publish(job.output)
 }
 
 fn adapters(job: &LinkJob) -> Vec<embedded::Unit> {
     let mut modules = job.modules;
     modules.foreign |= !job.extra_files.is_empty() || !job.link_flags.is_empty();
     embedded::units(modules, job.code.uses_runtime())
+}
+
+/// A crash may have damaged an object in the cache. So if the linker fails,
+/// objects of earlier builds are compiled again, and only a difference is a
+/// reason to link once more.
+fn link(
+    job: &LinkJob, cc: &Toolchain, main: Option<&Path>, natives: &mut Natives, inputs: &[&Path], binary: &Staged,
+) -> Result<(), CompileError> {
+    let run = |natives: &Natives| {
+        let mut cmd = cc.command();
+        cmd.args(main).args(natives.paths()).args(inputs);
+        finish(cmd, job, cc, binary)
+    };
+    match run(natives) {
+        Err(_) if natives.repair(cc) => run(natives),
+        result => result,
+    }
 }
 
 fn staged_binary(job: &LinkJob) -> Result<Staged, CompileError> {
@@ -147,7 +159,7 @@ fn compile(cc: &Toolchain, main: &Path, mode: &str, out: PathBuf) -> Result<Path
     Ok(out)
 }
 
-fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: Staged) -> Result<(), CompileError> {
+fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: &Staged) -> Result<(), CompileError> {
     cmd.args(cc.strip_flags()).arg("-o").arg(binary.path());
     // On Linux, library flags must follow the objects that need them.
     cmd.args(job.link_flags);
@@ -160,8 +172,7 @@ fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: Staged) -> Re
     if job.modules.thread && job.target != Target::X86_64Windows {
         cmd.arg("-pthread");
     }
-    cc.run(cmd)?;
-    binary.publish(job.output)
+    cc.run(cmd).map(drop)
 }
 
 fn curl_hint(target: Target) -> &'static str {

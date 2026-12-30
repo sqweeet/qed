@@ -45,6 +45,7 @@ fn main() {
 
 - `qedc run`, `qedc test` and the new `qedc build --quick` cut the C of a program into parts by module, compile them in parallel and keep the objects in the cache. After an edit only the changed parts are compiled again. Such a program behaves the same and may be up to about 7% slower than one from plain `qedc build`, which still compiles one text: measure with that.
 - `qedc build` caches the object of the program, so a build without a change only links. [Guide](GUIDE.md#native-files-and-the-object-cache)
+- An object in the cache that a crash damaged is compiled again when the linker fails.
 - Checking and proving takes about a fifth less time.
 
 ## 0.3 (Unreleased)
