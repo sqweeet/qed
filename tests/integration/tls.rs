@@ -22,11 +22,13 @@ fn certificates(dir: &Path) {
         openssl(&format!("req -new -config subject.cnf -key {name}.key -out {name}.csr"));
     }
     openssl("x509 -req -in ca.csr -signkey ca.key -days 30 -extfile v3.cnf -extensions ca -out ca.pem");
-    for (name, days, names) in [("good", "30", "good"), ("other", "30", "other"), ("old", "-1", "good")] {
-        // `x509 -req` of some versions refuses a time in the past.
-        let days = if name == "old" { "-not_before 20200101000000Z -not_after 20200102000000Z".to_string() } else { format!("-days {days}") };
-        openssl(&format!("x509 -req -in {name}.csr -CA ca.pem -CAkey ca.key -set_serial 7 {days} -extfile v3.cnf -extensions {names} -out {name}.pem"));
+    for name in ["good", "other"] {
+        openssl(&format!("x509 -req -in {name}.csr -CA ca.pem -CAkey ca.key -set_serial 7 -days 30 -extfile v3.cnf -extensions {name} -out {name}.pem"));
     }
+    // `x509` takes a time in the past only since OpenSSL 3.4, `ca` always did.
+    fs::write(dir.join("issued.txt"), "").unwrap();
+    fs::write(dir.join("ca.cnf"), "[ca]\ndefault_ca=here\n[here]\ndatabase=issued.txt\nnew_certs_dir=.\nrand_serial=yes\ndefault_md=sha256\npolicy=any\n[any]\ncommonName=supplied\n").unwrap();
+    openssl("ca -batch -notext -config ca.cnf -in old.csr -cert ca.pem -keyfile ca.key -startdate 20200101000000Z -enddate 20200102000000Z -extfile v3.cnf -extensions good -out old.pem");
 }
 
 const HEAD: &str = r#"
