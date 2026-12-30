@@ -28,6 +28,12 @@ impl Journal {
         return t.put(key, value);
     }
 
+    // Like `put`, for a key that the tree does not have.
+    fn add(self, t: Tree, key: u8[], value: u8[]) -> Result<void, DbError> {
+        if self.recording { self.entries.push(new Entry { tree: t, key: key[..], old: None }); }
+        return t.put(key, value);
+    }
+
     fn delete(self, t: Tree, key: u8[]) -> Result<void, DbError> {
         self.note(t, key)?;
         if !t.delete(key)? { return Err(DbError.Corrupt("an entry to delete is missing")); }

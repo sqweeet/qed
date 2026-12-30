@@ -1,4 +1,5 @@
 // Splits SQL text into tokens.
+import binary;
 import error { DbError };
 
 enum TokenKind {
@@ -44,9 +45,8 @@ impl Lexer {
     }
 
     fn text_from(self, start: int) -> str {
-        let out = new_strbuf();
-        for i in start..self.at { out.append_byte(self.bytes[i]); }
-        return out.finish();
+        assert(start >= 0 && start <= self.at && self.at <= self.bytes.len);
+        return binary.text_at(self.bytes, start, self.at - start);
     }
 
     fn add(self, kind: TokenKind, own text: str, start: int) {
