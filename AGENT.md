@@ -127,6 +127,7 @@ src/
 │   ├── foreign.rs             # Типизированные указатели из C (результат, callback, запись в память) считаются приведениями
 │   ├── enums.rs               # Какие enum могут хранить число, которое не является вариантом
 │   ├── checks.rs              # Какие проверки остаются в программе; ставит флаги в IR после проверки
+│   ├── contracts.rs           # Контракты, которые проверяются при запуске, на любой глубине; `__qed_checked` проверяет и вызывает функцию, чей контракт ведёт к ней самой
 │   ├── library.rs             # Какие проверки, добавленные компилятором, относятся к std, а какие (`unwrap`, `expect`) — к вызывающей программе
 │   ├── walk.rs                # Обход IR по всем видам выражений и инструкций
 │   ├── report.rs              # ProofObligation, VerificationReport (текст + JSON)
@@ -384,6 +385,7 @@ cargo test && cargo build --release
 # 4. После правок src/memory/: случайные программы под контролем каждого free (macOS и Linux)
 python3 tests/ownership.py --cases 200
 python3 tests/views.py --cases 200
+python3 tests/targets.py --cases 40    # `цель = значение;` против того же через переменную: случайный путь и случайное значение
 python3 tests/prover_fuzz.py --seed 1 --cases 2000 --native 0.05   # вердикты прувера против настоящих запусков (генераторы: fuzzgen.py, fuzzshapes.py, язык: fuzzlang.py)
 python3 tests/array_fuzz.py --seed 1 --cases 60    # встроенные массивы: запись по индексу, через указатели и копии против модели на Python; ложное утверждение должно быть отвергнуто
 python3 tests/number_fuzz.py --seed 1 --cases 40   # случайная арифметика всех целых типов против той же программы на C; --runner добавляет другую цель

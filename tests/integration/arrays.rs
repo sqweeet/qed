@@ -183,3 +183,34 @@ fn main() {
 }\n";
     check_all("arrays_nested_target", source, "C { x: 5, tag: 1 }\nR { id: 1, cells: [C { x: 1, tag: 1 }, C { x: 1, tag: 1 }, C { x: 1, tag: 2 }] }\n");
 }
+
+/// The parameters of an inner contract are not those of the outer one.
+#[test]
+fn contracts_read_elements() {
+    const TYPES: &str = "import std/os;
+extern struct Q { k: int; n: int[3]; }
+fn none() -> int { return os.args().len; }
+fn first(q: *Q, r: *Q) requires q != null && r != null && r.n[0] == 1 { q.n[0] = 2; }
+fn at(q: *Q, i: int, j: int) requires q != null && q.n[i + j] >= 0 { println(\"at\", i + j); }
+fn both(q: *Q, i: int) requires q != null && small(q, q.n[i]) { println(\"both\"); }
+fn small(r: *Q, i: int) -> bool requires r != null && i >= 0 && i < 3 { return r.n[i] > 0; }
+";
+    let good = format!("{TYPES}fn main() {{
+    let q = new Q {{ k: 1, n: [1, 2, 3] }};
+    first(q, q); println(q.n[0]); at(q, none() + 1, none() + 1); both(q, none() + 1);
+    let i = none(); while i < 3 invariant i == 3 || small(q, i) {{ i += 1; }}
+    println(i);
+}}\n");
+    check_all("arrays_contracts", &good, "2\nat 2\nboth\n3\n");
+    let dir = temp_test_dir("arrays_contracts_stop");
+    for call in ["at(q, none() + 2, none() + 1)", "both(q, none() + 2)"] {
+        let source = format!("{TYPES}fn main() {{ let q = new Q {{ k: 1, n: [1, 2, 3] }}; {call}; println(\"no\"); }}\n");
+        fs::write(dir.join("main.qed"), source).unwrap();
+        for (mode, opts) in modes() {
+            let (code, out) = compile_and_run(&dir, "main.qed", opts);
+            assert!(code != 0 && !out.contains("no\n") && !out.contains("both"), "{call}, {mode}: {code} {out}");
+            assert!(out.contains("i >= 0 && i < 3"), "{call}, {mode}: {out}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
