@@ -13,6 +13,8 @@ pub struct LoadedModule {
     pub id: usize,
     pub path: PathBuf,
     pub display_name: String,
+    /// A part of the standard library that some module of the program uses.
+    pub is_library: bool,
     pub sym_prefix: String,
     pub source: String,
     pub ast: ModuleAst,
@@ -198,6 +200,8 @@ impl<'a> Loader<'a> {
             id,
             path: canonical.clone(),
             display_name: display_name.clone(),
+            // The first module is the program, wherever its file is.
+            is_library: id > 0 && in_library(&canonical),
             sym_prefix,
             source: source.clone(),
             ast,
@@ -345,6 +349,12 @@ fn resolve_import_path(
     } else {
         (p, false)
     }
+}
+
+/// Only the directory that the compiler uses counts, not any directory `std`.
+fn in_library(canonical: &Path) -> bool {
+    let known = find_std_file("std/option.qed").and_then(|file| fs::canonicalize(file).ok());
+    known.is_some_and(|file| file.parent() == canonical.parent())
 }
 
 fn find_std_file(rel_with_std_prefix: &str) -> Option<PathBuf> {

@@ -236,6 +236,8 @@ impl FnVerifier<'_> {
 
     /// An `assert` stays in the program and strict mode allows it, but the
     /// report has to say that it can stop the program, unless it always holds.
+    /// Those of the standard library are no claims of the program: they have
+    /// their own count.
     /// The ones in a `test` block are the test.
     pub(super) fn count_assert(&mut self, state: &mut SymState, goal: &Form, message: &str, span: Span) {
         if self.exits.is_some() || self.func.is_test {
@@ -243,6 +245,7 @@ impl FnVerifier<'_> {
         }
         let status = match self.prove(state, goal) {
             ProveOutcome::Proven => ObligationStatus::Proven,
+            _ if self.func.is_library => ObligationStatus::LibraryCheck,
             _ => ObligationStatus::Asserted,
         };
         let line = self.func.source.get(span.start..).and_then(|rest| rest.lines().next()).unwrap_or_default();

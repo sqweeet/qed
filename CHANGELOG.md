@@ -161,7 +161,7 @@ fn main() {
 
 **Prover**
 
-- The report counts what can still stop the program: every `assert` that does not always hold, also those of the standard library. `Q.E.D.` appears only if no check is left. Raw pointer accesses that nothing checks are counted next to it. `--strict` still accepts `assert`. [Guide](GUIDE.md#hybrid-vs---strict-mode)
+- The report counts every `assert` of the program that does not always hold. `Q.E.D.` appears only if the program itself has no check left. Asserts inside the standard library, such as the one for a missing key of `m[key]`, are counted on a line below it. Raw pointer accesses that nothing checks are counted next to it. `--strict` still accepts `assert`. [Guide](GUIDE.md#hybrid-vs---strict-mode)
 - The number in a cast to an enum has to be a variant.
 - Proofs are found faster, and shifts by a constant and more counters are understood.
 - `--keep-checks` leaves the runtime checks of proven facts in the program, to test the prover.
@@ -233,7 +233,7 @@ These programs still compile. Check them for the following places.
 
 9. Under `--strict`, a cast to an enum needs a proof that the number is a variant (`E0314`, `E0319`).
 
-`sort_by` and `sort_vec_by` take a `closure(T, T) -> int` now. Plain functions still fit. Tools that read the output of `qedc` should use `--json`: the text of the reports has changed, and `runtime_checked` now includes `asserts`.
+`sort_by` and `sort_vec_by` take a `closure(T, T) -> int` now. Plain functions still fit. Tools that read the output of `qedc` should use `--json`: the text of the reports has changed, and `runtime_checked` now includes `asserts`. The checks inside the standard library are in `library_checks`.
 
 How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs that the test suite compiles and 348 more from the tests, examples, libraries and documents of 0.2.0. We compared which programs they accept and what 500 of them print, and read the differences in output. We also compared 468 combinations of operators, and 850 programs that use words such as `loop`, `step` or `Vec` as their own names. Other programs may be affected in ways that these do not show.
 

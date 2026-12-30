@@ -4,6 +4,7 @@ mod enums;
 mod fields;
 mod foreign;
 mod hash;
+mod library;
 pub mod linear;
 mod prepare;
 mod puns;
@@ -36,6 +37,7 @@ pub fn verify_program(
 ) -> Result<VerificationReport, CompileError> {
     let CheckedProgram { functions, tests, struct_layouts, func_registry, enum_tags, statics, .. } = program;
     functions.iter_mut().for_each(|func| prepare::keep_entry_values(func, struct_layouts));
+    library::claim_closure_calls(functions, tests);
     let mut world = World::new(func_registry, struct_layouts, enum_tags, functions, tests);
     world.statics = statics.iter().map(|data| (data.sym.as_str(), data.values.len())).collect();
     world.enums.find_sources(func_registry, functions, tests, mode == VerifyMode::Hybrid);

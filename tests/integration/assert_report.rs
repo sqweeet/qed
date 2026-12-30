@@ -50,7 +50,7 @@ fn an_assert_that_may_stop_the_program_is_counted() {
 }
 
 #[test]
-fn a_check_that_the_compiler_or_the_library_adds_is_counted() {
+fn the_check_of_a_range_with_a_step_is_counted() {
     // The guard of `step`: proven for known ends, open for an unknown one.
     let known = verify("fn main() { for i in 0..10 step 3 { println(i); } }", VerifyMode::Strict).unwrap();
     assert_eq!((known.assert_count(), known.verdict()), (0, "Q.E.D."));
@@ -58,12 +58,81 @@ fn a_check_that_the_compiler_or_the_library_adds_is_counted() {
     let report = verify(open, VerifyMode::Strict).unwrap();
     assert_eq!((report.assert_count(), report.verdict()), (1, "OK (asserts remain)"));
     assert!(report.format_text("main").contains("a range with a step ends too close to the last int"));
+}
 
-    // `m[key]` stops if the key is missing.
-    let map = "import std.map { new_map };\nfn main() { let m = new_map<str, int>(); m[\"a\"] = 1; println(m[\"b\"]); }";
+/// Asserts in the library do not take `Q.E.D.` away, but the report names them.
+#[test]
+fn library_checks_have_a_line_of_their_own() {
+    let map = "fn main() { let m = new_map<str, int>(); m[\"a\"] = 1; println(m[\"b\"]); }\n";
     let report = verify(map, VerifyMode::Strict).unwrap();
-    assert!(report.assert_count() > 0 && report.verdict() != "Q.E.D.", "{}", report.format_text("main"));
-    assert!(report.format_text("main").contains("no such key"), "{}", report.format_text("main"));
+    let count = report.library_check_count();
+    assert!(count > 0);
+    assert_eq!((report.runtime_count(), report.assert_count(), report.verdict()), (0, 0, "Q.E.D."));
+    let text = report.format_text("main");
+    assert!(text.contains("[LIBRARY] map.Map<str, int>.position: assert (i >= 0, \"Map.at: no such key\")"), "{text}");
+    let line = format!(" — Q.E.D.\n  {count} checks inside the standard library stay at run time\n");
+    assert!(text.ends_with(&line), "{text}");
+
+    let dir = TestDir(temp_test_dir("library_report"));
+    fs::write(dir.0.join("main.qed"), map).unwrap();
+    let (code, out, _) = qedc(&dir.0, &["verify", "main.qed", "--strict", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let counts = format!("\"runtime_checked\":0,\"asserts\":0,\"library_checks\":{count},\"disproven\":0,");
+    assert!(out.contains(&counts) && out.contains("\"status\":\"library_check\""), "{out}");
+    let (code, _, log) = qedc(&dir.0, &["build", "main.qed", "-o", "app.exe"]);
+    assert_eq!(code, 0, "{log}");
+    assert!(log.ends_with(&line), "{log}");
+    // The check is real: the key is missing.
+    let (code, out, log) = qedc(&dir.0, &["run", "main.qed", "--strict"]);
+    assert!(code != 0 && format!("{out}{log}").contains("no such key"), "{out}{log}");
+}
+
+/// No assert of the program may hide behind the library.
+#[test]
+fn asserts_of_the_program_still_count_next_to_the_library() {
+    let key = r#"
+struct K { n: int; }
+impl K {
+    fn equals(self: *K, o: *K) -> bool { assert(o.n >= 0, "mine"); return self.n == o.n; }
+    fn hash(self: *K) -> int { return 1; }
+}
+fn main() { let m = new_map<K, int>(); m[K { n: 1 }] = 1; println(m.len); }
+"#;
+    let closure = r#"
+fn main() { let k = 2; println([1].map(fn(x: int) -> int { assert(x < 9, "mine"); return x * k; })); }
+"#;
+    for source in [key, closure] {
+        let report = verify(source, VerifyMode::Strict).unwrap();
+        let text = report.format_text("main");
+        assert_eq!((report.assert_count(), report.verdict()), (1, "OK (asserts remain)"), "{text}");
+        assert!(report.library_check_count() > 0 && text.contains("\"mine\") [main.qed:"), "{text}");
+    }
+
+    // Only the directory of the library counts, not one with the same name.
+    let dir = TestDir(temp_test_dir("own_std"));
+    fs::create_dir(dir.0.join("std")).unwrap();
+    fs::write(dir.0.join("std/vec.qed"), "fn f(x: int) -> int { assert(x > 0); return x; }\n").unwrap();
+    fs::write(dir.0.join("main.qed"), "import \"std/vec.qed\" as mine;\nfn main() { println(mine.f(1)); }\n").unwrap();
+    fs::write(dir.0.join("std/main.qed"), "fn main() { let n = 1; for i in 0..3 { n += i; } assert(n * n > 3); }\n").unwrap();
+    for entry in ["main.qed", "std/main.qed"] {
+        let report = qed::verify_file(&dir.0.join(entry), VerifyMode::Strict, true).unwrap();
+        assert_eq!((report.assert_count(), report.library_check_count()), (1, 0), "{}", report.format_text(entry));
+    }
+}
+
+/// A moved closure stops its caller: the library or the program.
+#[test]
+fn a_closure_that_only_the_library_calls_is_its_check() {
+    let library = "fn main() { let k = 2; println([1, 2].map(fn(x: int) -> int => x * k)); }";
+    let report = verify(library, VerifyMode::Strict).unwrap();
+    let text = report.format_text("main");
+    assert_eq!((report.assert_count(), report.verdict()), (0, "Q.E.D."), "{text}");
+    assert!(text.contains("[LIBRARY] <closure(int) -> int>: assert (this closure was moved away)"), "{text}");
+
+    let own = "fn twice(f: closure(int) -> int) -> int { return f(f(1)); }\n\
+        fn main() { let k = 2; println(twice(fn(x: int) -> int => x * k), [1].map(fn(x: int) -> int => x * k)); }";
+    let report = verify(own, VerifyMode::Strict).unwrap();
+    assert_eq!((report.assert_count(), report.verdict()), (1, "OK (asserts remain)"), "{}", report.format_text("main"));
 }
 
 #[test]

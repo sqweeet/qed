@@ -132,6 +132,7 @@ fn with_body(module: &LoadedModule, checker: FnChecker, span: Span, body: Vec<TS
         name: String::new(),
         sym_name: String::new(),
         file: module.display_name.clone(),
+        is_library: module.is_library,
         source: module.source.clone(),
         span,
         is_entry_main: false,

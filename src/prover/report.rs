@@ -8,6 +8,8 @@ pub enum ObligationStatus {
     RuntimeChecked,
     /// An `assert` that may stop the program. Strict mode allows it.
     Asserted,
+    /// The same inside of the standard library.
+    LibraryCheck,
     Disproven,
 }
 
@@ -72,7 +74,23 @@ impl VerificationReport {
             .count()
     }
 
-    /// Everything that can still stop the program, for the end of a summary.
+    pub fn library_check_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| o.status == ObligationStatus::LibraryCheck)
+            .count()
+    }
+
+    /// The line below a summary for the checks that `Q.E.D.` does not cover.
+    pub fn library_note(&self) -> String {
+        match self.library_check_count() {
+            0 => String::new(),
+            1 => "\n  1 check inside the standard library stays at run time".into(),
+            n => format!("\n  {n} checks inside the standard library stay at run time"),
+        }
+    }
+
+    /// What the program itself leaves to run time, for the end of a summary.
     pub fn runtime_note(&self) -> String {
         let all = self.runtime_count() + self.assert_count();
         match self.assert_count() {
@@ -81,7 +99,8 @@ impl VerificationReport {
         }
     }
 
-    /// `Q.E.D.` only if nothing is left to the running program.
+    /// `Q.E.D.` only if every claim and check of the program itself is proven.
+    /// `library_note` and `unchecked_note` say what it does not cover.
     pub fn verdict(&self) -> &'static str {
         match (self.disproven_count(), self.runtime_count(), self.assert_count()) {
             (0, 0, 0) => "Q.E.D.",
@@ -114,6 +133,7 @@ impl VerificationReport {
             let tag = match o.status {
                 ObligationStatus::Proven => "[PROVEN] ",
                 ObligationStatus::RuntimeChecked | ObligationStatus::Asserted => "[RUNTIME]",
+                ObligationStatus::LibraryCheck => "[LIBRARY]",
                 ObligationStatus::Disproven => "[FAILED] ",
             };
             out.push_str(&format!(
@@ -126,12 +146,13 @@ impl VerificationReport {
             }
         }
         out.push_str(&format!(
-            "Summary: {} proven, {}, {} disproven{} — {}\n",
+            "Summary: {} proven, {}, {} disproven{} — {}{}\n",
             self.proven_count(),
             self.runtime_note(),
             self.disproven_count(),
             self.unchecked_note(),
-            self.verdict()
+            self.verdict(),
+            self.library_note()
         ));
         out
     }
@@ -144,6 +165,7 @@ impl VerificationReport {
                 let status = match o.status {
                     ObligationStatus::Proven => "proven",
                     ObligationStatus::RuntimeChecked | ObligationStatus::Asserted => "runtime_checked",
+                    ObligationStatus::LibraryCheck => "library_check",
                     ObligationStatus::Disproven => "disproven",
                 };
                 let ce = match &o.counterexample {
@@ -169,11 +191,12 @@ impl VerificationReport {
             })
             .collect();
         format!(
-            "{{\"ok\":{},\"proven\":{},\"runtime_checked\":{},\"asserts\":{},\"disproven\":{},\"unchecked_raw_accesses\":{},\"obligations\":[{}]}}",
+            "{{\"ok\":{},\"proven\":{},\"runtime_checked\":{},\"asserts\":{},\"library_checks\":{},\"disproven\":{},\"unchecked_raw_accesses\":{},\"obligations\":[{}]}}",
             self.disproven_count() == 0,
             self.proven_count(),
             self.runtime_count() + self.assert_count(),
             self.assert_count(),
+            self.library_check_count(),
             self.disproven_count(),
             self.raw_accesses.len(),
             items.join(",")
