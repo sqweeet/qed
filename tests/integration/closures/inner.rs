@@ -95,6 +95,12 @@ fn main() { let s = "a" + "b"; let t = s; let k = fn() { s = s + "1"; println(t)
 fn main() { let s = "a" + "b"; let t = s; let k = fn() { s = s + "1"; println(t); }; let h = new H { f: k }; let g = fn() { h.f(); }; g(); }"#,
         r#"struct H { f: closure() -> void; }
 fn main() { let s = "a" + "b"; let t = s; let k = fn() { s = s + "1"; println(t); }; let g = fn(f: closure() -> void) { f(); f(); }; let h = fn() { g(k); }; h(); }"#,
+        r#"fn main() {
+    let s = "a" + "b";
+    let f = fn(x: int) -> int { s = s + "1"; return x; };
+    let g = fn(x: int) -> int { s = s + f"{f(x)},"; return x; };
+    println(g(2)); println(s);
+}"#,
     ];
     for (index, source) in programs.iter().enumerate() {
         rejected(&format!("inner_release_{index}"), source, "E0406", &["may release"]);

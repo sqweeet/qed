@@ -18,6 +18,14 @@ fn c_and_qed_share_memory_through_pointers() {
         &lines(include_str!("cstruct/pointer.txt")));
 }
 
+/// Closures over pixels, points and headers. C does the same work, and the
+/// program compares the results.
+#[test]
+fn closures_and_c_agree_on_a_larger_program() {
+    check_c("cstruct_studio", include_str!("cstruct/studio.qed"), include_str!("cstruct/studio.c"),
+        &lines(include_str!("cstruct/studio.txt")));
+}
+
 /// Only the C backend knows how each system passes a struct in registers.
 /// The assembly backends must refuse, not guess.
 #[test]
