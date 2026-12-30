@@ -21,6 +21,7 @@ mod pattern;
 mod place;
 mod print;
 mod range;
+mod sealed;
 pub(crate) mod show;
 mod stmt;
 mod text;
