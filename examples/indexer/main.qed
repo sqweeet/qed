@@ -28,6 +28,7 @@ fn main() -> int {
         eprintln("usage: indexer <folder> <threads, 0 for all processors> <word>...");
         return 2;
     }
+    if !fs.is_dir(args[0]) { eprintln(f"{args[0]}: not a folder"); return 1; }
     let threads = args[1].parse_int().unwrap_or(0);
     if threads < 1 { threads = cpu_count(); }
     if threads > 1024 { threads = 1024; }

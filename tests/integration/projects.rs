@@ -197,6 +197,7 @@ fn indexer_finds_the_same_with_any_number_of_threads() {
             assert_eq!(out.status.code(), Some(0), "{mode} {threads}: {}", text(&out.stderr));
             assert_eq!(text(&out.stdout), expected, "{mode} {threads}");
         }
+        assert_eq!(run(&bin, &["examples/none", "2"]).status.code(), Some(1), "{mode}");
     }
     let _ = fs::remove_dir_all(&dir);
 }
