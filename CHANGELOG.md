@@ -139,7 +139,7 @@ fn main() {
     let b = a.clone();
     println(a, a == b);                       // [Point { x: 1, y: 2 }] true
     let word = "hi";
-    println(f"{3.14159:.2} {255:x} {[1, 2]:,} {word:>5}|");   // 3.14 ff 1,2    hi|
+    println(f"{3.14159:.2} {255:x} {[1, 2]:,} {word:>5}|");   // 3.14 ff 1, 2    hi|
 }
 ```
 
