@@ -4,7 +4,6 @@ use crate::diagnostics::{CompileError, Span};
 use crate::prover::checks::Check;
 use crate::prover::effects::Effects;
 use crate::prover::hash::HashSet;
-use crate::prover::linear::Form;
 use crate::prover::solver::Origin;
 use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
 
@@ -18,9 +17,8 @@ use super::{induction, FnVerifier, SymState, SymVal};
 pub(super) struct Loop<'a> {
     span: Span,
     invariants: &'a [TContract],
-    step: Option<&'a TStmt>,
-    body: &'a [TStmt],
-    has_break: bool,
+    pub(super) step: Option<&'a TStmt>,
+    pub(super) body: &'a [TStmt],
     /// Blocks deeper than this belong to the body.
     depth: usize,
 }
@@ -37,39 +35,26 @@ impl<'a> FnVerifier<'a> {
             }
             _ => return Ok(()),
         };
-        let this = Loop { span, invariants, step, body, has_break: false, depth: self.defers.len() };
+        let this = Loop { span, invariants, step, body, depth: self.defers.len() };
         self.check_invariants(&this, "invariant (entry)", state)?;
+        let before = (self.inference.work > 0).then(|| state.clone());
 
         let counter = cond.and_then(|cond| induction::counter(self, cond, body, step, state));
         self.forget_iterations(cond, body, step, state);
         state.skipped = true;
-        let mut exit = state.clone();
+        let mut head = state.clone();
         if let Some(counter) = counter {
-            counter.assume(&mut exit);
+            counter.assume(&mut head);
         }
-        self.assume_contracts(&mut exit, invariants);
-        // Evaluate the condition once, then split its post-state: it may write.
-        let guard = match cond {
-            Some(cond) => self.eval(cond, &mut exit)?.form(),
-            None => Form::True,
-        };
-        let mut iteration = exit.clone();
-        iteration.assume(guard.clone());
-        iteration.terminated = self.unreachable(&iteration);
-        exit.assume(guard.negate());
-        exit.terminated = self.unreachable(&exit);
-
-        self.loops.push(this);
-        let verified = self.verify_block(body, &mut iteration);
-        let has_break = self.loops.pop().is_some_and(|l| l.has_break);
-        verified?;
-        if !iteration.terminated {
-            self.next_iteration(&this, &mut iteration)?;
-        }
-
-        if has_break {
+        self.assume_contracts(&mut head, invariants);
+        let guesses = before.map_or(Vec::new(), |before| self.infer(&this, cond, &before, &head));
+        let (exit, known) = self.follow(&this, cond, guesses, false, &mut head)?;
+        if known.has_break {
             // A break bypasses both the back-edge and the false guard. Only
             // facts that survived every iteration hold on every exit.
+            let mut kept = known.breaks;
+            self.keep_proven(&mut kept, &exit);
+            self.assume_guesses(state, &kept);
             state.opaque = true;
         } else {
             *state = exit;
@@ -97,11 +82,16 @@ impl<'a> FnVerifier<'a> {
         Ok(())
     }
 
-    fn next_iteration(&mut self, this: &Loop<'a>, state: &mut SymState) -> Result<(), CompileError> {
+    pub(super) fn next_iteration(&mut self, this: &Loop<'a>, state: &mut SymState) -> Result<(), CompileError> {
         if let Some(step) = this.step {
             self.verify_stmt(step, state)?;
         }
-        self.check_invariants(this, "invariant (preserved)", state)
+        self.check_invariants(this, "invariant (preserved)", state)?;
+        if let Some(mut guesses) = self.known.last_mut().map(|known| std::mem::take(&mut known.head)) {
+            self.keep_proven(&mut guesses, state);
+            self.known.last_mut().into_iter().for_each(|known| known.head = std::mem::take(&mut guesses));
+        }
+        Ok(())
     }
 
     pub(super) fn verify_continue(&mut self, state: &mut SymState) -> Result<(), CompileError> {
@@ -114,10 +104,15 @@ impl<'a> FnVerifier<'a> {
     }
 
     pub(super) fn verify_break(&mut self, state: &mut SymState) -> Result<(), CompileError> {
-        if let Some(this) = self.loops.last_mut() {
-            this.has_break = true;
-            let depth = this.depth;
-            self.run_defers(depth, state)?;
+        if let Some(this) = self.loops.last().copied() {
+            self.run_defers(this.depth, state)?;
+        }
+        if let Some(mut guesses) = self.known.last_mut().map(|known| std::mem::take(&mut known.breaks)) {
+            self.keep_proven(&mut guesses, state);
+            self.known.last_mut().into_iter().for_each(|known| {
+                known.breaks = std::mem::take(&mut guesses);
+                known.has_break = true;
+            });
         }
         state.terminated = true;
         Ok(())

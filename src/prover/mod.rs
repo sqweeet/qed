@@ -51,16 +51,29 @@ pub fn verify_program(
     let mut report = VerificationReport::new();
     let mut checks = Vec::with_capacity(functions.len() + tests.len());
     for func in functions.iter().chain(tests.iter()) {
-        let verify = |solver: &mut Solver| {
+        let verify = |infer: bool, solver: &mut Solver| {
             let mut found = VerificationReport::new();
-            let checks = symbolic::verify_function(func, &world, &summaries, &bodies, mode, solver, &mut found);
+            let checks = symbolic::verify_function(func, &world, &summaries, &bodies, mode, infer, solver, &mut found);
             (checks, found)
         };
-        let mut best = verify(&mut solver);
-        if best.0.is_err() || best.1.runtime_count() > 0 {
+        let open = |(checks, found): &(Result<_, _>, VerificationReport)| checks.is_err() || found.runtime_count() > 0;
+        let mut best = verify(false, &mut solver);
+        if open(&best) {
             // What the whole program knows about its fields takes time to find.
             if *natural.get_or_insert_with(|| world.find_natural(&all, statics, &summaries, &mut solver)) {
-                best = verify(&mut solver);
+                best = verify(false, &mut solver);
+            }
+        }
+        if open(&best) {
+            // So does the search for invariants that nobody wrote.
+            let next = verify(true, &mut solver);
+            let better = match (&best.0, &next.0) {
+                (Err(_), Ok(_)) => true,
+                (Ok(_), Ok(_)) => next.1.runtime_count() < best.1.runtime_count(),
+                _ => false,
+            };
+            if better {
+                best = next;
             }
         }
         checks.push(best.0?);

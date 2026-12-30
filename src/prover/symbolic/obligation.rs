@@ -139,7 +139,7 @@ impl FnVerifier<'_> {
     ) -> Result<(), CompileError> {
         // Nothing stops the program right after a cast that is wrong.
         let holds_after = !matches!(claim, Claim::Cast { .. });
-        if self.exits.is_some() {
+        if !self.is_recording() {
             if holds_after {
                 state.assume(goal);
             }
@@ -227,7 +227,7 @@ impl FnVerifier<'_> {
         span: Span,
         site: Site,
     ) {
-        if self.exits.is_none() {
+        if self.is_recording() {
             self.checks.visit(site.0, site.1, true);
             self.record(&claim, span, ObligationStatus::Proven, None);
         }

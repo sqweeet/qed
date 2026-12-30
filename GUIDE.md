@@ -840,7 +840,7 @@ Even without writing contracts, the prover automatically checks:
 - **Hybrid mode (default):**
   - `Proven` → zero runtime overhead.
   - `Disproven` (with concrete counterexample) → **compile error**. The compiler runs the function on the values before it reports them, so the check really fails for them. A state that no input leads to is not a counterexample: a value that a loop, a call or a write through another pointer left unknown makes the obligation `Unknown`. If the function cannot be run here (it calls C code), it is an error only if the check fails for every value.
-  - `Unknown` (e.g. nonlinear math, floats, unannotated loops) → emits a fast runtime check.
+  - `Unknown` (e.g. the contents of slices, floats, products of three unknowns) → emits a fast runtime check.
 - **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
 
 ### Tips for `--strict` Proofs
@@ -852,7 +852,9 @@ Even without writing contracts, the prover automatically checks:
 - `ensures result.len == arr.len + 1` works on slice-returning functions and propagates to callers (`let ps = prefix_sums(data);`).
 - `assert(cond, "msg");` injects `cond` into subsequent path facts for the prover.
 - An `int` field that no statement of the program can make negative counts as `>= 0` everywhere, such as `v.len` of a `Vec` or a counter that starts at 0 and only goes down behind `if self.used > 0`. QED finds these fields itself by checking every write. One write that may store a negative number (or overflow, as `self.n += 1` without a bound), C code or a cast pointer that reaches the struct turns it off. Other facts about struct fields (`self.cap`) do not cross method boundaries; read into a local (`let cap = self.cap; if cap > 0 { ... }`) to refine with branch guards.
-- For manual `while` / `for` loops, any variable modified inside the loop loses its prior facts unless you state them in `invariant` clauses (`invariant` preservation is checked on both loop fallthrough and `continue;`).
+- Many loops need no `invariant`. Where a check would stay unproven, QED looks for bounds of the `int` variables that the loop changes, and for differences between them: `i <= j`, `kept <= i`, `k == i + j`, a variable that stays between 0 and a limit from a condition or a `%`. It uses only what it proves for the first iteration and for every way to the next one or out through `break`. So `partition`, `merge`, a two-pointer scan or insertion sort prove as written.
+- Everything else about a variable that a loop changes is forgotten, and so are struct fields and slice elements. State these facts in `invariant` clauses, checked before the loop, at the end of the body and at `continue;`.
+- A product of two unknowns has bounds when both factors do: `cells[y * w + x]` proves from `cells.len == w * h`, `x < w`, `y < h` and upper bounds of `w` and `h` (without them `w * h` may overflow). `a / b` and `a % b` with an unknown `b > 0` are related by `a == b * (a / b) + a % b`, and `x & mask` with a non-negative `mask` is in `0..=mask`.
 - You can attach contracts to `extern fn` declarations (e.g. `extern fn strlen(s: str) -> int ensures result >= 0;`) so the prover knows their postconditions.
 - Note: `qedc verify file.qed` only verifies generic `struct`/`impl`/`fn` templates once instantiated from a caller or `test` block.
 

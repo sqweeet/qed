@@ -11,6 +11,8 @@ use super::conj::Verdict;
 /// More rows than this in one elimination step give up on the group.
 const MAX_ROWS: usize = 450;
 const MAX_SPLITS: usize = 6;
+/// Fewer rows are not worth a search for weaker ones among them.
+const FEW_ROWS: usize = 24;
 
 /// `c + sum(terms) <= 0`, terms sorted by variable.
 #[derive(Debug, Clone)]
@@ -70,6 +72,34 @@ impl Row {
         }
         Some(Self { c: self.c.add(o.c)?, terms })
     }
+}
+
+/// Of the rows that bound the same sum only the closest bound says something.
+fn keep_strongest(rows: &mut Vec<Row>, signs: &mut HashMap<usize, (usize, usize)>) {
+    let mut best: HashMap<Vec<(usize, Rat)>, Rat> = HashMap::default();
+    for row in rows.iter_mut() {
+        // The same direction for each multiple of the sum.
+        let Some(unit) = row.terms.first().and_then(|(_, k)| if k.is_neg() { k.neg() } else { Some(*k) }) else { continue };
+        if let Some(scaled) = Rat::from_int(1).div(unit).and_then(|f| row.scale(f)) {
+            *row = scaled;
+        }
+        let bound = best.entry(row.terms.clone()).or_insert(row.c);
+        if bound.cmp_rat(row.c) == Some(Ordering::Less) {
+            *bound = row.c;
+        }
+    }
+    rows.retain(|row| {
+        // The first row with this bound stays. An unknown order keeps both.
+        let keep = match best.get(&row.terms) {
+            Some(bound) if *bound == row.c => best.remove(&row.terms).is_some(),
+            Some(bound) => bound.cmp_rat(row.c).is_none(),
+            None => false,
+        };
+        if !keep {
+            row.tally(signs, false);
+        }
+        keep
+    });
 }
 
 pub(super) fn check_rows(rows: &[LinExpr], depth: usize) -> Verdict {
@@ -134,6 +164,9 @@ fn solve(rows: &[LinExpr], depth: usize) -> Option<Verdict> {
                     return Some(Verdict::Unsat);
                 }
             }
+        }
+        if next.len() > FEW_ROWS {
+            keep_strongest(&mut next, &mut signs);
         }
         eliminated.push((v, pos, neg));
         current = next;

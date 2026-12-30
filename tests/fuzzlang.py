@@ -5,6 +5,8 @@ interpreter shares no code with the compiler. `Trap` names the check that failed
 """
 MIN, MAX = -(1 << 63), (1 << 63) - 1
 FUEL = 4000
+# What the compiler may spend on a counterexample, and more.
+REPLAY_FUEL = 400_000
 
 
 def wrap(n):
@@ -82,8 +84,8 @@ class Check:
 
 
 class Run:
-    def __init__(self, profiling=False, variables=None):
-        self.fuel, self.profiling = FUEL, profiling
+    def __init__(self, profiling=False, variables=None, fuel=FUEL):
+        self.fuel, self.profiling = fuel, profiling
         self.globals = dict(variables or {})
 
 
