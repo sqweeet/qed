@@ -1,0 +1,130 @@
+// The server: one thread accepts, and a fixed number of workers answer.
+//
+// The connections go to the workers through a channel. A closure belongs to one
+// thread, so every worker builds its own router from its own clone of the
+// application.
+
+import std.os;
+import std.time;
+import std.tcp { Listener, Conn, NetError };
+import std.thread { Channel, Task, new_channel, start };
+import "request.qed" { Request };
+import "input.qed" { Input, Limits, Trouble, new_input };
+import "response.qed" { Response, failure };
+import "router.qed" { Router };
+import "date.qed" { Clock, new_clock };
+
+struct Options {
+    workers: int;
+    queue: int;          // connections that may wait for a worker
+    limits: Limits;
+}
+
+// How often a waiting thread looks whether it has to stop.
+const LOOK_MS: int = 50;
+
+// Answers until the program is asked to stop, see `os.catch_stop`. Then the
+// workers finish the requests that have arrived.
+fn serve<A>(listener: *Listener, app: *A, routes: fn(*A) -> *Router, options: Options) {
+    let queue: *Channel<*Conn> = new_channel(max_one(options.queue));
+    let workers: *Vec<*Task> = new_vec();
+    for i in 0..max_one(options.workers) {
+        let mine = app.clone();
+        let jobs = queue.clone();
+        let limits = options.limits;
+        workers.push(start(move fn() {
+            let router = routes(mine);
+            let clock = new_clock();
+            while let Some(conn) = jobs.recv() { talk(conn, router, clock, jobs, limits); }
+        }));
+    }
+    while !os.stop_requested() {
+        match listener.accept_for(LOOK_MS) {
+            Ok(conn) => {
+                // Only this thread sends, so there is room if it sees room.
+                if queue.len() < max_one(options.queue) { queue.send(conn); } else { turn_away(conn); }
+            }
+            Err(e) => {
+                // Too many open files, for example. Connections that end help.
+                if e != NetError.Timeout { time.sleep_ms(LOOK_MS); }
+            }
+        }
+    }
+    queue.close();
+    while workers.len > 0 { workers.pop().join(); }
+}
+
+fn max_one(n: int) -> int
+    ensures result >= 1
+{
+    return if n < 1 { 1 } else { n };
+}
+
+fn turn_away(own conn: *Conn) {
+    conn.set_deadline(LOOK_MS);
+    let _ = conn.write("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+}
+
+// All requests of one connection.
+fn talk(own conn: *Conn, router: *Router, clock: *Clock, jobs: *Channel<*Conn>, limits: Limits) {
+    let input = new_input(conn, limits);
+    let out = new_strbuf();
+    let first = true;
+    while request_comes(input, jobs, limits, first) {
+        first = false;
+        let request = match read_request(input, limits) {
+            Ok(r) => r,
+            Err(Trouble.Gone) => return,
+            Err(Trouble.Refuse(status)) => {
+                refuse(input, status, clock, limits);
+                return;
+            }
+        };
+        let response = router.handle(request);
+        let keep = request.keeps_alive() && !os.stop_requested() && jobs.len() == 0;
+        out.clear();
+        response.encode(out, clock.date(), request.minor, keep, request.method == "HEAD");
+        input.conn.set_deadline(limits.write_ms);
+        if let Err(e) = input.conn.write_buf(out) { return; }
+        if !keep { break; }
+    }
+    leave(input);
+}
+
+fn read_request(input: *Input, limits: Limits) -> Result<*Request, Trouble> {
+    let request = input.read_head(limits)?;
+    input.read_body(request, limits)?;
+    return Ok(request);
+}
+
+// Waits for the next request. A silent connection has to go if the server stops,
+// and one that had an answer already also if another one waits for a worker.
+fn request_comes(input: *Input, jobs: *Channel<*Conn>, limits: Limits, first: bool) -> bool {
+    let end = time.monotonic_ms() + if first { limits.head_ms } else { limits.idle_ms };
+    while !input.has_more() {
+        if input.conn.wait_readable(LOOK_MS) { return true; }
+        if os.stop_requested() || !first && jobs.len() > 0 || time.monotonic_ms() >= end { return false; }
+    }
+    return true;
+}
+
+fn refuse(input: *Input, status: int, clock: *Clock, limits: Limits) {
+    let out = new_strbuf();
+    failure(status, "the request cannot be read").encode(out, clock.date(), 1, false, false);
+    input.conn.set_deadline(limits.write_ms);
+    if let Ok(n) = input.conn.write_buf(out) { leave(input); }
+}
+
+// Closing with bytes unread would reset the connection, and the client could
+// lose the answer. So the rest is read first, for a short time.
+fn leave(input: *Input) {
+    input.conn.finish();
+    input.conn.set_deadline(500);
+    let rest = make u8[4096];
+    for i in 0..256 {
+        match input.conn.read(rest) {
+            Ok(n) => { if n == 0 { return; } }
+            Err(e) => return,
+        }
+    }
+}
