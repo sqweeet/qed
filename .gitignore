@@ -13,3 +13,4 @@ editors/tree-sitter-qed/build/
 editors/zed/grammars/
 /examples/terminal/build/
 __pycache__/
+/examples/database/build/

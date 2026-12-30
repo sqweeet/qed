@@ -1,0 +1,65 @@
+// What natives and methods share: reading arguments and building results.
+// Arguments lie on the stack from `base` on; `i` counts from 0.
+import std.strbuf { StrBuf, new_strbuf };
+import vm.value { Value };
+import vm.heap { Heap };
+import vm.machine { Machine };
+
+fn wrong(i: int, name: str, want: str, v: Value) -> str {
+    return f"argument {i + 1} of '{name}' must be {want}, but this is {v.type_name()}";
+}
+
+fn int_arg(m: *Machine, base: int, i: int, name: str) -> Result<int, str> {
+    let v = m.stack[base + i];
+    let Value.Int(n) = v else { return Err(wrong(i, name, "an int", v)); };
+    return Ok(n);
+}
+
+fn float_arg(m: *Machine, base: int, i: int, name: str) -> Result<float, str> {
+    let v = m.stack[base + i];
+    let Some(x) = v.number() else { return Err(wrong(i, name, "a number", v)); };
+    return Ok(x);
+}
+
+fn text_arg(m: *Machine, base: int, i: int, name: str) -> Result<u8[], str> {
+    let v = m.stack[base + i];
+    let Value.Str(at) = v else { return Err(wrong(i, name, "a str", v)); };
+    return Ok(m.heap.texts.get(at).bytes.clone());
+}
+
+// Bytes as a text of the host, which ends at a zero byte.
+fn host_text(bytes: u8[]) -> str {
+    let out = new_strbuf();
+    for b in bytes { if b == 0 { break; } out.append_byte(b); }
+    return out.finish();
+}
+
+fn part_of(bytes: u8[], from: int, to: int) -> u8[] {
+    let n = if to > from { to - from } else { 0 };
+    let out = make u8[n];
+    for i in 0..n { out[i] = bytes[from + i]; }
+    return out;
+}
+
+// The first place of `what` at or after `start`, or -1.
+fn search(bytes: u8[], what: u8[], start: int) -> int {
+    let at = if start < 0 { 0 } else { start };
+    while at + what.len <= bytes.len {
+        let k = 0;
+        while k < what.len && bytes[at + k] == what[k] { k += 1; }
+        if k == what.len { return at; }
+        at += 1;
+    }
+    return -1;
+}
+
+// Borders of a slice: negative ones count from the end, and all are cut to fit.
+fn cut(index: int, len: int) -> int {
+    let at = if index < 0 { index + len } else { index };
+    return if at < 0 { 0 } else if at > len { len } else { at };
+}
+
+fn list_value(heap: *Heap) -> Value {
+    let items: *Vec<Value> = new_vec();
+    return heap.new_list(items);
+}

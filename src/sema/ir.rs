@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::diagnostics::Span;
+use crate::sema::closures::closure_name;
 use crate::syntax::ast::{BinOp, FmtSpec, Narrow, Type, UnaryOp};
 
 #[derive(Debug, Clone)]
@@ -111,6 +112,7 @@ impl Type {
     fn belongs_to_slice(&self, layouts: &HashMap<String, StructLayout>) -> bool {
         match self {
             Type::Str | Type::Slice(_) => true,
+            _ if closure_name(self).is_some() => true,
             Type::Enum(key, _) => layouts.get(key).is_some_and(|l| {
                 // A value of an interface owns its object everywhere.
                 l.is_interface && !l.is_copyable

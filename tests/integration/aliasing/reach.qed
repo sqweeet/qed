@@ -28,7 +28,7 @@ struct Ops { f: fn(int) -> int; }
 fn main() {
     println(start_value, hook(1)); hook = table_b; println(hook(1));
     for s in shapes { s.grow(2); println(s.area()); }
-    println(spawn(from_thread, 21).join());
+    println(spawn(fn() -> int { return from_thread(21); }).join());
     let a = [3, 1, 2]; qsort(a.ptr as ptr, 3, 8, cmp); println(a);
     println(parallel_map(3, 10, item));
     let o = Ops { f: fn(x: int) -> int { return table_a(x) * 3; } }; println(o.f(1));

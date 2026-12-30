@@ -1,0 +1,153 @@
+// The tree that the parser builds. The binder fills in the numbers called `slot`.
+import value { Value, Kind };
+
+enum Op { Or, And, Eq, Ne, Lt, Le, Gt, Ge, Like, Concat, Add, Sub, Mul, Div, Rem }
+
+impl Op {
+    fn text(self) -> str {
+        return match self {
+            Op.Or => "OR", Op.And => "AND", Op.Eq => "=", Op.Ne => "<>", Op.Lt => "<", Op.Le => "<=",
+            Op.Gt => ">", Op.Ge => ">=", Op.Like => "LIKE", Op.Concat => "||", Op.Add => "+",
+            Op.Sub => "-", Op.Mul => "*", Op.Div => "/", Op.Rem => "%",
+        };
+    }
+
+    fn is_comparison(self) -> bool {
+        return self as int >= Op.Eq as int && self as int <= Op.Ge as int;
+    }
+
+    // `a < b` is `b > a`.
+    fn swapped(self) -> Op {
+        return match self {
+            Op.Lt => Op.Gt, Op.Le => Op.Ge, Op.Gt => Op.Lt, Op.Ge => Op.Le, _ => self,
+        };
+    }
+}
+
+enum Expr {
+    Literal(Value),
+    Column(*Column),
+    Binary(*Binary),
+    Not(*Unary),
+    Negate(*Unary),
+    IsNull(*Test),
+    In(*InList),
+    Case(*Case),
+    Call(*Call),
+}
+
+struct Column { own table: str; own name: str; slot: int; }
+struct Unary { own value: Expr; }
+struct Binary { op: Op; own left: Expr; own right: Expr; }
+struct Test { own value: Expr; negated: bool; }
+struct InList { own value: Expr; own items: *Vec<Expr>; negated: bool; }
+struct Arm { own when: Expr; own then: Expr; }
+struct Case { own arms: *Vec<Arm>; own otherwise: Expr; }
+
+// `slot` is the place of the result if the call is an aggregate.
+struct Call {
+    own name: str;
+    own args: *Vec<Expr>;
+    star: bool;
+    distinct: bool;
+    slot: int;
+}
+
+fn binary(op: Op, own left: Expr, own right: Expr) -> Expr {
+    return Expr.Binary(new Binary { op: op, left: left, right: right });
+}
+
+impl Expr {
+    // The expression as SQL, also the name of a column of the result.
+    fn show(self) -> str {
+        return match self {
+            Expr.Literal(v) => show_literal(v),
+            Expr.Column(c) => if c.table == "" { c.name.clone() } else { c.table + "." + c.name },
+            Expr.Binary(b) => f"({b.left.show()} {b.op.text()} {b.right.show()})",
+            Expr.Not(u) => f"NOT {u.value.show()}",
+            Expr.Negate(u) => f"-{u.value.show()}",
+            Expr.IsNull(t) => t.value.show() + if t.negated { " IS NOT NULL" } else { " IS NULL" },
+            Expr.In(l) => l.value.show() + if l.negated { " NOT IN (" } else { " IN (" } + show_list(l.items) + ")",
+            Expr.Case(c) => {
+                let out = new_strbuf();
+                out.append("CASE");
+                for arm in c.arms { out.append(f" WHEN {arm.when.show()} THEN {arm.then.show()}"); }
+                out.append(f" ELSE {c.otherwise.show()} END");
+                out.finish()
+            }
+            Expr.Call(c) => {
+                let inside = if c.star { "*" } else { show_list(c.args) };
+                f"{c.name}({if_distinct(c.distinct)}{inside})"
+            }
+        };
+    }
+}
+
+fn if_distinct(on: bool) -> str { return if on { "DISTINCT " } else { "" }; }
+
+fn show_literal(v: Value) -> str {
+    if let Value.Text(text) = v { return "'" + text.replace("'", "''") + "'"; }
+    return v.show();
+}
+
+fn show_list(items: *Vec<Expr>) -> str {
+    let out = new_strbuf();
+    for i, e in items {
+        if i > 0 { out.append(", "); }
+        out.append(e.show());
+    }
+    return out.finish();
+}
+
+// --- statements ---
+
+struct ColumnDef {
+    own name: str;
+    kind: Kind;
+    not_null: bool;
+    unique: bool;
+    primary: bool;
+}
+
+struct CreateTable { own name: str; own columns: *Vec<ColumnDef>; if_not_exists: bool; own source: str; }
+struct CreateIndex { own name: str; own table: str; own columns: *Vec<str>; unique: bool; own source: str; }
+struct Drop { own name: str; if_exists: bool; }
+
+struct TableRef { own name: str; own alias: str; }
+struct JoinClause { own table: TableRef; outer: bool; own on: Expr; }
+struct Output { own value: Expr; own name: str; }
+struct OrderTerm { own value: Expr; descending: bool; }
+
+// `outputs` is empty for `*`, `limit` is NULL when missing.
+struct Select {
+    distinct: bool;
+    own outputs: *Vec<Output>;
+    own tables: *Vec<JoinClause>;       // `on` of the first one is TRUE
+    own filter: Expr;
+    own groups: *Vec<Expr>;
+    own having: Expr;
+    own terms: *Vec<OrderTerm>;
+    own limit: Expr;
+    own offset: Expr;
+}
+
+// Either `rows` or `select` has the new values.
+struct Insert { own table: str; own columns: *Vec<str>; own rows: *Vec<*Vec<Expr>>; own select: *Select; }
+struct Assignment { own column: str; own value: Expr; }
+struct Update { own table: str; own changes: *Vec<Assignment>; own filter: Expr; }
+struct Delete { own table: str; own filter: Expr; }
+
+enum Statement {
+    CreateTable(*CreateTable),
+    CreateIndex(*CreateIndex),
+    DropTable(*Drop),
+    DropIndex(*Drop),
+    Insert(*Insert),
+    Select(*Select),
+    Explain(*Select),
+    Update(*Update),
+    Delete(*Delete),
+    Begin,
+    Commit,
+    Rollback,
+}

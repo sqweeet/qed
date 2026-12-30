@@ -1,0 +1,375 @@
+// Statements, declarations and types. Expressions are in expressions.qed.
+import syntax.source { Pos, Source, Problem, problem, problem_with_hint, new_source };
+import syntax.token { Tok, Token };
+import syntax.lexer { tokenize };
+import syntax.ast {
+    Expr, ExprKind, BinaryOp, Stmt, StmtKind, Block, Function, Param, Capture, Let, Assign, Return,
+    IfStmt, While, For, FnDecl, FieldDecl, StructDecl, TypeExpr, TypeKind, MapTypeExpr, FnTypeExpr, stmt,
+};
+import syntax.expressions { parse_expr };
+
+// How deep expressions and blocks may lie inside of each other.
+const MAX_NESTING = 200;
+// `a + b + c + ...` is a tree that leans to the left. The later stages walk it
+// with recursion, so its height has a limit too.
+const MAX_HEIGHT = 500;
+
+struct Parser {
+    own tokens: *Vec<Token>;
+    at: int;
+    depth: int;
+    // The height of what was parsed last, and of what lies beside it.
+    height: int;
+    // False in the head of `if`, `while` and `for`, where `{` starts the body.
+    allow_new: bool;
+    own problems: *Vec<*Problem>;
+}
+
+impl Parser {
+    fn pos(self) -> Pos { return self.tokens[self.at].pos; }
+
+    fn is(self, kind: Tok) -> bool { return self.tokens[self.at].kind == kind; }
+
+    fn next_is(self, kind: Tok) -> bool {
+        return self.at + 1 < self.tokens.len && self.tokens[self.at + 1].kind == kind;
+    }
+
+    fn step(self) {
+        if self.at + 1 < self.tokens.len { self.at += 1; }
+    }
+
+    fn take(self, kind: Tok) -> bool {
+        if !self.is(kind) { return false; }
+        self.step();
+        return true;
+    }
+
+    fn unexpected(self, wanted: str) -> *Problem {
+        let found = self.tokens[self.at].kind.describe();
+        return problem(self.pos(), f"expected {wanted}, found {found}");
+    }
+
+    fn expect(self, kind: Tok, wanted: str) -> Result<void, *Problem> {
+        if self.take(kind) { return Ok; }
+        return Err(self.unexpected(wanted));
+    }
+
+    fn name(self, wanted: str) -> Result<str, *Problem> {
+        if let Tok.Name(text) = self.tokens[self.at].kind {
+            let copy = text.clone();
+            self.step();
+            return Ok(copy);
+        }
+        return Err(self.unexpected(wanted));
+    }
+
+    fn enter(self) -> Result<void, *Problem> {
+        if self.depth >= MAX_NESTING {
+            return Err(problem_with_hint(self.pos(), "this code is nested too deeply",
+                "move a part of it into a function or a variable"));
+        }
+        self.depth += 1;
+        return Ok;
+    }
+
+    fn leave(self) { self.depth -= 1; }
+
+    // Something was put on top of what was parsed last.
+    fn grow(self) -> Result<void, *Problem> {
+        self.height += 1;
+        if self.height <= MAX_HEIGHT { return Ok; }
+        return Err(problem_with_hint(self.pos(), "this expression is too long", "use a loop or several variables"));
+    }
+
+    // Goes back to the parts beside this one: the higher of both counts.
+    fn beside(self, other: int) { if other > self.height { self.height = other; } }
+
+    // Goes to the start of the next statement after an error.
+    fn recover(self) {
+        let braces = 0;
+        while !self.is(Tok.End) {
+            if self.is(Tok.Semicolon) && braces == 0 { self.step(); return; }
+            if self.is(Tok.LeftBrace) { braces += 1; }
+            if self.is(Tok.RightBrace) {
+                self.step();
+                braces -= 1;
+                if braces <= 0 { return; }
+                continue;
+            }
+            self.step();
+        }
+    }
+}
+
+fn parse_type(p: *Parser) -> Result<*TypeExpr, *Problem> {
+    let pos = p.pos();
+    p.enter()?;
+    defer p.leave();
+    if p.take(Tok.LeftBracket) {
+        let first = parse_type(p)?;
+        if p.take(Tok.Colon) {
+            let value = parse_type(p)?;
+            p.expect(Tok.RightBracket, "']'")?;
+            return Ok(new TypeExpr { pos: pos, kind: TypeKind.Map(new MapTypeExpr { key: first, value: value }) });
+        }
+        p.expect(Tok.RightBracket, "']' or ':'")?;
+        return Ok(new TypeExpr { pos: pos, kind: TypeKind.List(first) });
+    }
+    if p.take(Tok.Fn) {
+        p.expect(Tok.LeftParen, "'('")?;
+        let params: *Vec<*TypeExpr> = new_vec();
+        while !p.is(Tok.RightParen) {
+            params.push(parse_type(p)?);
+            if !p.take(Tok.Comma) { break; }
+        }
+        p.expect(Tok.RightParen, "')'")?;
+        let result: *TypeExpr = null;
+        if p.take(Tok.Arrow) { result = parse_type(p)?; }
+        return Ok(new TypeExpr { pos: pos, kind: TypeKind.Fn(new FnTypeExpr { params: params, result: result }) });
+    }
+    if p.take(Tok.Nil) { return Ok(new TypeExpr { pos: pos, kind: TypeKind.Named("nil") }); }
+    return Ok(new TypeExpr { pos: pos, kind: TypeKind.Named(p.name("a type")?) });
+}
+
+fn optional_type(p: *Parser, mark: Tok) -> Result<*TypeExpr, *Problem> {
+    if p.take(mark) { return parse_type(p); }
+    return Ok(null);
+}
+
+// The part after `fn name`: parameters, result and body.
+fn parse_function(p: *Parser, pos: Pos, own name: str) -> Result<*Function, *Problem> {
+    p.expect(Tok.LeftParen, "'('")?;
+    let params: *Vec<*Param> = new_vec();
+    while !p.is(Tok.RightParen) {
+        let at = p.pos();
+        let param = p.name("the name of a parameter")?;
+        for other in params {
+            if other.name == param { return Err(problem(at, f"there are two parameters called '{param}'")); }
+        }
+        let ty = optional_type(p, Tok.Colon)?;
+        params.push(new Param { pos: at, name: param, ty: ty, decl: -1, check: 0 });
+        if !p.take(Tok.Comma) { break; }
+    }
+    p.expect(Tok.RightParen, "')'")?;
+    if params.len > 200 { return Err(problem(pos, "a function takes at most 200 parameters")); }
+    let result = optional_type(p, Tok.Arrow)?;
+    let at = p.pos();
+    let body: *Block = null;
+    if p.take(Tok.FatArrow) {
+        // `fn(x) => x + 1` is short for a body with one return.
+        let value = parse_expr(p)?;
+        body = new Block { pos: at, stmts: new_vec() };
+        body.stmts.push(stmt(at, StmtKind.Return(new Return { value: value, check: 0 })));
+    } else {
+        body = parse_block(p)?;
+    }
+    return Ok(new Function {
+        pos: pos, name: name, params: params, result: result, body: body,
+        captures: new_vec(), slots: 0,
+    });
+}
+
+fn parse_block(p: *Parser) -> Result<*Block, *Problem> {
+    let pos = p.pos();
+    p.enter()?;
+    defer p.leave();
+    p.expect(Tok.LeftBrace, "'{'")?;
+    let outer = p.allow_new;
+    p.allow_new = true;
+    defer p.allow_new = outer;
+    let stmts: *Vec<*Stmt> = new_vec();
+    while !p.is(Tok.RightBrace) {
+        if p.is(Tok.End) { return Err(problem(pos, "this '{' has no matching '}'")); }
+        stmts.push(parse_stmt(p)?);
+    }
+    p.step();
+    return Ok(new Block { pos: pos, stmts: stmts });
+}
+
+fn parse_head(p: *Parser) -> Result<*Expr, *Problem> {
+    let outer = p.allow_new;
+    p.allow_new = false;
+    let value = parse_expr(p);
+    p.allow_new = outer;
+    return value;
+}
+
+fn parse_if(p: *Parser, pos: Pos) -> Result<*Stmt, *Problem> {
+    let cond = parse_head(p)?;
+    let yes = parse_block(p)?;
+    let no: *Stmt = null;
+    if p.is(Tok.Else) {
+        p.step();
+        let at = p.pos();
+        if p.take(Tok.If) {
+            p.enter()?;
+            no = parse_if(p, at)?;
+            p.leave();
+        } else {
+            no = stmt(at, StmtKind.Block(parse_block(p)?));
+        }
+    }
+    return Ok(stmt(pos, StmtKind.If(new IfStmt { cond: cond, yes: yes, no: no })));
+}
+
+fn parse_for(p: *Parser, pos: Pos) -> Result<*Stmt, *Problem> {
+    let name = p.name("the name of the loop variable")?;
+    let second = "";
+    if p.take(Tok.Comma) { second = p.name("the name of the second loop variable")?; }
+    p.expect(Tok.In, "'in'")?;
+    let source = parse_head(p)?;
+    let body = parse_block(p)?;
+    return Ok(stmt(pos, StmtKind.For(new For {
+        name: name, second: second, source: source, body: body,
+        decl: -1, second_decl: -1, state: 0,
+    })));
+}
+
+fn parse_struct(p: *Parser, pos: Pos) -> Result<*Stmt, *Problem> {
+    let name = p.name("the name of the struct")?;
+    p.expect(Tok.LeftBrace, "'{'")?;
+    let out = new StructDecl { name: name, fields: new_vec(), methods: new_vec(), decl: -1 };
+    while !p.take(Tok.RightBrace) {
+        let at = p.pos();
+        if p.take(Tok.Fn) {
+            let method = p.name("the name of the method")?;
+            let made = parse_function(p, at, method)?;
+            if made.params.len == 0 || made.params[0].name != "self" {
+                return Err(problem_with_hint(at, "the first parameter of a method is 'self'", f"write fn {made.name}(self, ...)"));
+            }
+            for other in out.methods {
+                if other.name == made.name { return Err(problem(at, f"there are two methods called '{made.name}'")); }
+            }
+            out.methods.push(made);
+            p.take(Tok.Semicolon);
+            continue;
+        }
+        let field = p.name("a field, a method or '}'")?;
+        for other in out.fields {
+            if other.name == field { return Err(problem(at, f"there are two fields called '{field}'")); }
+        }
+        let ty = optional_type(p, Tok.Colon)?;
+        out.fields.push(new FieldDecl { pos: at, name: field, ty: ty });
+        if !p.take(Tok.Comma) && !p.is(Tok.RightBrace) && !p.is(Tok.Fn) {
+            return Err(p.unexpected("',' or '}'"));
+        }
+    }
+    return Ok(stmt(pos, StmtKind.Struct(out)));
+}
+
+fn assign_op(kind: Tok) -> Option<Option<BinaryOp>> {
+    return match kind {
+        Tok.Assign => Some(None),
+        Tok.PlusAssign => Some(Some(BinaryOp.Add)),
+        Tok.MinusAssign => Some(Some(BinaryOp.Sub)),
+        Tok.StarAssign => Some(Some(BinaryOp.Mul)),
+        Tok.SlashAssign => Some(Some(BinaryOp.Div)),
+        Tok.PercentAssign => Some(Some(BinaryOp.Mod)),
+        _ => None,
+    };
+}
+
+fn can_assign(e: *Expr) -> bool {
+    return match e.kind {
+        ExprKind.Name(_) | ExprKind.Index(_) | ExprKind.Field(_) => true,
+        _ => false,
+    };
+}
+
+fn parse_stmt(p: *Parser) -> Result<*Stmt, *Problem> {
+    let pos = p.pos();
+    match p.tokens[p.at].kind {
+        Tok.LeftBrace => return Ok(stmt(pos, StmtKind.Block(parse_block(p)?))),
+        Tok.If => { p.step(); return parse_if(p, pos); }
+        Tok.For => { p.step(); return parse_for(p, pos); }
+        Tok.Struct => { p.step(); return parse_struct(p, pos); }
+        Tok.While => {
+            p.step();
+            let cond = parse_head(p)?;
+            let body = parse_block(p)?;
+            return Ok(stmt(pos, StmtKind.While(new While { cond: cond, body: body })));
+        }
+        Tok.Fn => {
+            // `fn (` starts a function without a name, which is an expression.
+            if !p.next_is(Tok.LeftParen) {
+                p.step();
+                let name = p.name("the name of the function")?;
+                let made = parse_function(p, pos, name)?;
+                p.take(Tok.Semicolon);
+                return Ok(stmt(pos, StmtKind.Fn(new FnDecl { function: made, decl: -1 })));
+            }
+        }
+        Tok.Let => {
+            p.step();
+            let name = p.name("the name of the variable")?;
+            let ty = optional_type(p, Tok.Colon)?;
+            p.expect(Tok.Assign, "'='")?;
+            let value = parse_expr(p)?;
+            p.expect(Tok.Semicolon, "';'")?;
+            return Ok(stmt(pos, StmtKind.Let(new Let { name: name, ty: ty, value: value, decl: -1, check: 0 })));
+        }
+        Tok.Return => {
+            p.step();
+            let value: *Expr = null;
+            if !p.is(Tok.Semicolon) { value = parse_expr(p)?; }
+            p.expect(Tok.Semicolon, "';'")?;
+            return Ok(stmt(pos, StmtKind.Return(new Return { value: value, check: 0 })));
+        }
+        Tok.Break => {
+            p.step();
+            p.expect(Tok.Semicolon, "';'")?;
+            return Ok(stmt(pos, StmtKind.Break));
+        }
+        Tok.Continue => {
+            p.step();
+            p.expect(Tok.Semicolon, "';'")?;
+            return Ok(stmt(pos, StmtKind.Continue));
+        }
+        _ => {}
+    }
+    let value = parse_expr(p)?;
+    let at = p.pos();
+    if let Some(op) = assign_op(p.tokens[p.at].kind) {
+        p.step();
+        if !can_assign(value) {
+            return Err(problem_with_hint(value.pos, "nothing can be assigned to this expression",
+                "the left side is a variable, a field or an element"));
+        }
+        let right = parse_expr(p)?;
+        p.expect(Tok.Semicolon, "';'")?;
+        return Ok(stmt(at, StmtKind.Assign(new Assign { target: value, op: op, value: right, check: 0 })));
+    }
+    p.expect(Tok.Semicolon, "';'")?;
+    return Ok(stmt(pos, StmtKind.Expr(value)));
+}
+
+// The whole program as the body of a function, or everything that is wrong.
+fn parse_program(source: *Source) -> Result<*Function, *Vec<*Problem>> {
+    let problems: *Vec<*Problem> = new_vec();
+    let stmts: *Vec<*Stmt> = new_vec();
+    match tokenize(source) {
+        Err(e) => { problems.push(e); return Err(problems); }
+        Ok(tokens) => {
+            let p = new Parser { tokens: tokens, at: 0, depth: 0, height: 0, allow_new: true, problems: new_vec() };
+            while !p.is(Tok.End) {
+                p.height = 0;
+                match parse_stmt(p) {
+                    Ok(s) => stmts.push(s),
+                    Err(e) => {
+                        problems.push(e);
+                        if problems.len >= 20 { break; }
+                        p.recover();
+                        p.depth = 0;
+                        p.allow_new = true;
+                    }
+                }
+            }
+        }
+    }
+    if problems.len > 0 { return Err(problems); }
+    let start = Pos { line: 1, col: 1 };
+    return Ok(new Function {
+        pos: start, name: "main", params: new_vec(), result: null,
+        body: new Block { pos: start, stmts: stmts }, captures: new_vec(), slots: 0,
+    });
+}

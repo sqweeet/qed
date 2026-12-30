@@ -1,6 +1,8 @@
 mod checks;
 mod effects;
 mod enums;
+mod fields;
+mod foreign;
 mod hash;
 pub mod linear;
 mod prepare;
@@ -12,7 +14,7 @@ mod symbolic;
 pub(crate) mod walk;
 
 use crate::diagnostics::CompileError;
-use crate::sema::ir::CheckedProgram;
+use crate::sema::ir::{CheckedProgram, TFunction};
 
 use checks::Checks;
 use effects::World;
@@ -45,10 +47,26 @@ pub fn verify_program(
     let mut solver = Solver::default();
     let summaries = symbolic::compute_summaries(functions, &world, &mut solver);
     let bodies = functions.iter().chain(tests.iter()).map(|func| (func.sym_name.as_str(), func)).collect();
+    let all: Vec<&TFunction> = functions.iter().chain(tests.iter()).collect();
+    let mut natural = None;
     let mut report = VerificationReport::new();
     let mut checks = Vec::with_capacity(functions.len() + tests.len());
     for func in functions.iter().chain(tests.iter()) {
-        checks.push(symbolic::verify_function(func, &world, &summaries, &bodies, mode, &mut solver, &mut report)?);
+        let verify = |solver: &mut Solver| {
+            let mut found = VerificationReport::new();
+            let checks = symbolic::verify_function(func, &world, &summaries, &bodies, mode, solver, &mut found);
+            (checks, found)
+        };
+        let mut best = verify(&mut solver);
+        if best.0.is_err() || best.1.runtime_count() > 0 {
+            // What the whole program knows about its fields takes time to find.
+            if *natural.get_or_insert_with(|| world.find_natural(&all, statics, &summaries, &mut solver)) {
+                best = verify(&mut solver);
+            }
+        }
+        checks.push(best.0?);
+        report.obligations.append(&mut best.1.obligations);
+        report.raw_accesses.extend(best.1.raw_accesses);
     }
 
     for (func, checks) in functions.iter_mut().chain(tests).zip(checks) {

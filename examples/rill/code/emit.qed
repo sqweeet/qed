@@ -1,0 +1,126 @@
+// Compiles expressions. Each one leaves its value on the stack.
+import syntax.source { Pos };
+import syntax.ast { Expr, ExprKind, BinaryOp, UnaryOp, Binary, NewExpr };
+import check.types { Type };
+import code.chunk { Op, Const, Order };
+import code.compile { Builder, compile_function };
+
+fn binary_code(op: BinaryOp) -> Op {
+    return match op {
+        BinaryOp.Add => Op.Add,
+        BinaryOp.Sub => Op.Sub,
+        BinaryOp.Mul => Op.Mul,
+        BinaryOp.Div => Op.Div,
+        BinaryOp.Mod => Op.Mod,
+        BinaryOp.Equal => Op.Equal,
+        BinaryOp.NotEqual => Op.NotEqual,
+        BinaryOp.Less => Op.Less,
+        BinaryOp.LessEqual => Op.LessEqual,
+        BinaryOp.Greater => Op.Greater,
+        BinaryOp.GreaterEqual => Op.GreaterEqual,
+        BinaryOp.BitAnd => Op.BitAnd,
+        BinaryOp.BitOr => Op.BitOr,
+        BinaryOp.BitXor => Op.BitXor,
+        BinaryOp.ShiftLeft => Op.ShiftLeft,
+        BinaryOp.ShiftRight => Op.ShiftRight,
+        BinaryOp.And => Op.And,
+        BinaryOp.Or => Op.Or,
+    };
+}
+
+fn emit_expr(b: *Builder, e: *Expr) {
+    let pos = e.pos;
+    match e.kind {
+        ExprKind.Nil => { b.emit(pos, Op.Nil, 0, 0); }
+        ExprKind.Bool(v) => { b.emit(pos, if v { Op.True } else { Op.False }, 0, 0); }
+        ExprKind.Int(n) => { b.emit(pos, Op.Int, n, 0); }
+        ExprKind.Float(x) => { b.emit(pos, Op.Const, b.program.constant(Const.Float(x)), 0); }
+        ExprKind.Text(s) => { b.emit(pos, Op.Const, b.program.constant(Const.Text(s)), 0); }
+        ExprKind.Template(parts) => {
+            for part in parts { emit_expr(b, part); }
+            b.emit(pos, Op.Template, parts.len, 0);
+        }
+        ExprKind.Name(n) => b.load(pos, n.decl, n.capture),
+        ExprKind.List(items) => {
+            for item in items { emit_expr(b, item); }
+            b.emit(pos, Op.List, items.len, 0);
+        }
+        ExprKind.Dict(entries) => {
+            for entry in entries {
+                emit_expr(b, entry.key);
+                emit_expr(b, entry.value);
+            }
+            b.emit(pos, Op.Map, entries.len, 0);
+        }
+        ExprKind.Unary(u) => {
+            emit_expr(b, u.value);
+            let op = match u.op {
+                UnaryOp.Negate => Op.Negate,
+                UnaryOp.Not => Op.Not,
+                UnaryOp.Invert => Op.Invert,
+            };
+            b.emit(pos, op, 0, 0);
+        }
+        ExprKind.Binary(x) => {
+            emit_expr(b, x.left);
+            if x.op == BinaryOp.And || x.op == BinaryOp.Or {
+                let jump = b.emit(pos, binary_code(x.op), 0, 0);
+                emit_expr(b, x.right);
+                // The right side is the result, so it has to be a bool as well.
+                b.emit(pos, Op.Check, 2, b.program.name(f"the right side of '{x.op.symbol()}'"));
+                b.land(jump);
+                return;
+            }
+            emit_expr(b, x.right);
+            b.emit(pos, binary_code(x.op), 0, 0);
+        }
+        ExprKind.Range(x) => {
+            emit_expr(b, x.left);
+            emit_expr(b, x.right);
+            b.emit(pos, Op.Range, 0, 0);
+        }
+        ExprKind.If(i) => {
+            emit_expr(b, i.cond);
+            let no = b.emit(i.cond.pos, Op.JumpIfFalse, 0, 0);
+            emit_expr(b, i.yes);
+            let end = b.emit(pos, Op.Jump, 0, 0);
+            // Only one of the two values is there.
+            b.height -= 1;
+            b.land(no);
+            emit_expr(b, i.no);
+            b.land(end);
+        }
+        ExprKind.Call(c) => {
+            emit_expr(b, c.callee);
+            for arg in c.args { emit_expr(b, arg); }
+            b.emit(pos, Op.Call, c.args.len, 0);
+        }
+        ExprKind.Method(m) => {
+            emit_expr(b, m.object);
+            for arg in m.args { emit_expr(b, arg); }
+            b.emit(pos, Op.CallMethod, m.args.len, b.program.name(m.name));
+        }
+        ExprKind.Index(i) => {
+            emit_expr(b, i.object);
+            emit_expr(b, i.index);
+            b.emit(pos, Op.Index, 0, 0);
+        }
+        ExprKind.Field(f) => {
+            emit_expr(b, f.object);
+            b.emit(pos, Op.Field, b.program.name(f.name), 0);
+        }
+        ExprKind.Lambda(f) => { b.emit(pos, Op.Closure, compile_function(b.world, b.program, f), 0); }
+        ExprKind.New(n) => emit_struct(b, n, pos),
+    }
+}
+
+fn emit_struct(b: *Builder, n: *NewExpr, pos: Pos) {
+    let Type.Struct(id) = b.world.decls[n.decl].ty else { return; };
+    let order: *Vec<int> = new_vec();
+    for f in n.fields {
+        emit_expr(b, f.value);
+        order.push(b.world.structs[id].fields.index_of(f.name));
+    }
+    b.program.orders.push(new Order { shape: id, fields: order });
+    b.emit(pos, Op.NewStruct, b.program.orders.len - 1, n.fields.len);
+}

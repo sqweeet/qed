@@ -1,0 +1,353 @@
+// Ordered map from bytes to bytes in pages of the database. Tables and indexes are such trees.
+// The root stays in the same page for the whole life of a tree.
+import binary;
+import error { DbError };
+import node;
+import pager { Pager, Page };
+import wal { PAGE_SIZE };
+
+// A page that became too full: `right` is new and holds the keys from `key` on.
+struct Split {
+    own key: u8[];
+    right: int;
+}
+
+const OVERFLOW_DATA: int = PAGE_SIZE - 4;
+// Pages with fewer bytes look for a neighbour to merge with.
+const UNDERFULL: int = PAGE_SIZE / 3;
+
+fn create_tree(pager: *Pager) -> Result<int, DbError> {
+    let root = pager.allocate()?;
+    let page = pager.fetch_mut(root)?;
+    defer page.release();
+    node.init(page.data, node.LEAF);
+    return Ok(root);
+}
+
+struct Tree {
+    pager: *Pager;
+    root: int;
+}
+
+fn tree(pager: *Pager, root: int) -> Tree { return Tree { pager: pager, root: root }; }
+
+impl Tree {
+    // --- values ---
+
+    fn make_cell(self, key: u8[], value: u8[]) -> Result<u8[], DbError> {
+        let inline = node.is_inline(key.len, value.len);
+        let cell = make u8[node.CELL_HEADER + key.len + if inline { value.len } else { 4 }];
+        binary.put_u16(cell, 0, key.len);
+        binary.put_u32(cell, 2, value.len);
+        for i, b in key { cell[node.CELL_HEADER + i] = b; }
+        let at = node.CELL_HEADER + key.len;
+        if inline {
+            for i, b in value { cell[at + i] = b; }
+        } else {
+            binary.put_u32(cell, at, self.write_overflow(value)?);
+        }
+        return Ok(cell);
+    }
+
+    // Long values lie in a chain of pages: number of the next page, then data.
+    fn write_overflow(self, value: u8[]) -> Result<int, DbError> {
+        let next = 0;
+        let start = (value.len - 1) / OVERFLOW_DATA * OVERFLOW_DATA;
+        while start >= 0 {
+            let number = self.pager.allocate()?;
+            let page = self.pager.fetch_mut(number)?;
+            defer page.release();
+            binary.put_u32(page.data, 0, next);
+            let end = if start + OVERFLOW_DATA < value.len { start + OVERFLOW_DATA } else { value.len };
+            for i in start..end { page.data[4 + i - start] = value[i]; }
+            next = number;
+            start -= OVERFLOW_DATA;
+        }
+        return Ok(next);
+    }
+
+    fn free_overflow(self, first: int) -> Result<void, DbError> {
+        let number = first;
+        while number != 0 {
+            let page = self.pager.fetch(number)?;
+            let next = binary.get_u32(page.data, 0);
+            page.release();
+            self.pager.give_back(number)?;
+            number = next;
+        }
+        return Ok;
+    }
+
+    fn value_at(self, page: u8[], index: int) -> Result<u8[], DbError> {
+        let cell = node.slot(page, index);
+        let keys = node.key_len(page, cell);
+        let len = node.value_len(page, cell);
+        let at = cell + node.CELL_HEADER + keys;
+        if node.is_inline(keys, len) { return Ok(page[at..at + len]); }
+        let value = make u8[len];
+        let number = binary.get_u32(page, at);
+        let done = 0;
+        while done < len {
+            if number == 0 { return Err(DbError.Corrupt("a long value ends too early")); }
+            let part = self.pager.fetch(number)?;
+            defer part.release();
+            let size = if len - done < OVERFLOW_DATA { len - done } else { OVERFLOW_DATA };
+            for i in 0..size { value[done + i] = part.data[4 + i]; }
+            done += size;
+            number = binary.get_u32(part.data, 0);
+        }
+        return Ok(value);
+    }
+
+    fn free_value(self, page: u8[], index: int) -> Result<void, DbError> {
+        let cell = node.slot(page, index);
+        let keys = node.key_len(page, cell);
+        if node.is_inline(keys, node.value_len(page, cell)) { return Ok; }
+        return self.free_overflow(binary.get_u32(page, cell + node.CELL_HEADER + keys));
+    }
+
+    // --- lookup ---
+
+    fn get(self, key: u8[]) -> Result<Option<u8[]>, DbError> {
+        let number = self.root;
+        loop {
+            let page = self.pager.fetch(number)?;
+            defer page.release();
+            if node.is_leaf(page.data) {
+                let index = node.lower_bound(page.data, key);
+                if !node.matches(page.data, index, key) { return Ok(None); }
+                return Ok(Some(self.value_at(page.data, index)?));
+            }
+            number = node.child(page.data, node.child_index(page.data, key));
+        }
+    }
+
+    // --- insert ---
+
+    // Adds a pair or replaces the value of a key.
+    fn put(self, key: u8[], value: u8[]) -> Result<void, DbError> {
+        if key.len > node.MAX_KEY {
+            return Err(DbError.Constraint(f"a key has {key.len} bytes, the limit is {node.MAX_KEY}"));
+        }
+        let split = self.put_into(self.root, key, value)?;
+        match split {
+            Some(s) => self.grow_root(s.key, s.right)?,
+            None => {}
+        }
+        return Ok;
+    }
+
+    fn put_into(self, number: int, key: u8[], value: u8[]) -> Result<Option<Split>, DbError> {
+        let page = self.pager.fetch_mut(number)?;
+        defer page.release();
+        let data = page.data;
+        if node.is_leaf(data) {
+            let index = node.lower_bound(data, key);
+            if node.matches(data, index, key) {
+                self.free_value(data, index)?;
+                node.remove_cell(data, index);
+            }
+            return self.add_cell(data, index, self.make_cell(key, value)?);
+        }
+        let index = node.child_index(data, key);
+        let child = node.child(data, index);
+        let Some(split) = self.put_into(child, key, value)? else { return Ok(None); };
+        // The left half keeps its page, so the old pointer leads to the right half now.
+        node.set_child(data, index, split.right);
+        return self.add_cell(data, index, node.branch_cell(split.key, child));
+    }
+
+    fn add_cell(self, data: u8[], index: int, own cell: u8[]) -> Result<Option<Split>, DbError> {
+        if node.fits(data, cell.len) {
+            node.insert_cell(data, index, cell);
+            return Ok(None);
+        }
+        let leaf = node.is_leaf(data);
+        let cells = node.cells(data);
+        let appends = index == cells.len;
+        cells.insert(index, move cell);
+        let middle = if appends && leaf { cells.len - 1 } else { half(cells) };
+
+        let number = self.pager.allocate()?;
+        let page = self.pager.fetch_mut(number)?;
+        defer page.release();
+        let last = node.child(data, node.count(data));
+        let key = node.key_of(cells[middle]);
+        node.init(page.data, if leaf { node.LEAF } else { node.BRANCH });
+        node.init(data, if leaf { node.LEAF } else { node.BRANCH });
+        for i in 0..middle { node.insert_cell(data, i, cells[i]); }
+        // The middle key of a branch moves up, its child becomes the last one on the left.
+        let first = if leaf { middle } else { middle + 1 };
+        for i in first..cells.len { node.insert_cell(page.data, i - first, cells[i]); }
+        if !leaf {
+            node.set_child(data, middle, binary.get_u32(cells[middle], 2));
+            node.set_child(page.data, cells.len - first, last);
+        }
+        return Ok(Some(Split { key: key, right: number }));
+    }
+
+    // Moves the root into a new page and puts a branch with two children in its place.
+    fn grow_root(self, key: u8[], right: int) -> Result<void, DbError> {
+        let left = self.pager.allocate()?;
+        let copy = self.pager.fetch_mut(left)?;
+        defer copy.release();
+        let root = self.pager.fetch_mut(self.root)?;
+        defer root.release();
+        binary.copy(copy.data, 0, root.data, 0, PAGE_SIZE);
+        node.init(root.data, node.BRANCH);
+        node.insert_cell(root.data, 0, node.branch_cell(key, left));
+        node.set_child(root.data, 1, right);
+        return Ok;
+    }
+
+    // --- delete ---
+
+    // False when the tree does not have the key.
+    fn delete(self, key: u8[]) -> Result<bool, DbError> {
+        let found = self.delete_from(self.root, key)?;
+        let root = self.pager.fetch(self.root)?;
+        defer root.release();
+        if !node.is_leaf(root.data) && node.count(root.data) == 0 {
+            // One child is left: it takes the place of the root.
+            let only = node.child(root.data, 0);
+            let page = self.pager.fetch(only)?;
+            root.dirty = true;
+            binary.copy(root.data, 0, page.data, 0, PAGE_SIZE);
+            page.release();
+            self.pager.give_back(only)?;
+        }
+        return Ok(found);
+    }
+
+    fn delete_from(self, number: int, key: u8[]) -> Result<bool, DbError> {
+        let page = self.pager.fetch(number)?;
+        defer page.release();
+        let data = page.data;
+        if node.is_leaf(data) {
+            let index = node.lower_bound(data, key);
+            if !node.matches(data, index, key) { return Ok(false); }
+            page.dirty = true;
+            self.free_value(data, index)?;
+            node.remove_cell(data, index);
+            return Ok(true);
+        }
+        let index = node.child_index(data, key);
+        let found = self.delete_from(node.child(data, index), key)?;
+        if found && self.is_underfull(node.child(data, index))? {
+            let left = if index > 0 { index - 1 } else { 0 };
+            if self.merge(data, left)? { page.dirty = true; }
+        }
+        return Ok(found);
+    }
+
+    fn is_underfull(self, number: int) -> Result<bool, DbError> {
+        let page = self.pager.fetch(number)?;
+        defer page.release();
+        return Ok(node.used_bytes(page.data) < UNDERFULL);
+    }
+
+    // Joins child `index` of a branch with the next one if both fit into one page.
+    fn merge(self, parent: u8[], index: int) -> Result<bool, DbError> {
+        if index >= node.count(parent) { return Ok(false); }
+        let left_page = self.pager.fetch(node.child(parent, index))?;
+        defer left_page.release();
+        let right_page = self.pager.fetch(node.child(parent, index + 1))?;
+        let left = left_page.data;
+        let right = right_page.data;
+        let separator = node.key_at(parent, index);
+        let size = node.used_bytes(right)
+            + if node.is_leaf(left) { 0 } else { node.CELL_HEADER + separator.len + 2 };
+        if node.free_bytes(left) < size {
+            right_page.release();
+            return Ok(false);
+        }
+        left_page.dirty = true;
+        if !node.is_leaf(left) {
+            let n = node.count(left);
+            node.insert_cell(left, n, node.branch_cell(separator, node.child(left, n)));
+        }
+        let start = node.count(left);
+        for i in 0..node.count(right) { node.insert_cell(left, start + i, node.cell_at(right, i)); }
+        if !node.is_leaf(left) {
+            node.set_child(left, node.count(left), node.child(right, node.count(right)));
+        }
+        right_page.release();
+        self.pager.give_back(right_page.number)?;
+        node.set_child(parent, index + 1, left_page.number);
+        node.remove_cell(parent, index);
+        return Ok(true);
+    }
+
+    // Gives back every page of the tree except the root, which becomes an empty leaf.
+    fn clear(self) -> Result<void, DbError> {
+        self.free_below(self.root)?;
+        let root = self.pager.fetch_mut(self.root)?;
+        defer root.release();
+        node.init(root.data, node.LEAF);
+        return Ok;
+    }
+
+    fn free_below(self, number: int) -> Result<void, DbError> {
+        let page = self.pager.fetch(number)?;
+        defer page.release();
+        let data = page.data;
+        if node.is_leaf(data) {
+            for i in 0..node.count(data) { self.free_value(data, i)?; }
+            return Ok;
+        }
+        for i in 0..=node.count(data) {
+            let child = node.child(data, i);
+            self.free_below(child)?;
+            self.pager.give_back(child)?;
+        }
+        return Ok;
+    }
+
+    fn drop(self) -> Result<void, DbError> {
+        self.clear()?;
+        return self.pager.give_back(self.root);
+    }
+
+    // --- checks ---
+
+    // Verifies order and structure and returns the number of keys.
+    fn check(self) -> Result<int, DbError> {
+        let low: u8[] = [];
+        return self.check_page(self.root, low, None);
+    }
+
+    fn check_page(self, number: int, low: u8[], high: Option<u8[]>) -> Result<int, DbError> {
+        let page = self.pager.fetch(number)?;
+        defer page.release();
+        let data = page.data;
+        let total = 0;
+        let below = low[..];
+        for i in 0..node.count(data) {
+            let key = node.key_at(data, i);
+            if binary.compare(below, key) > 0 {
+                return Err(DbError.Corrupt(f"keys of page {number} are out of order"));
+            }
+            if let Some(limit) = high {
+                if binary.compare(key, limit) >= 0 {
+                    return Err(DbError.Corrupt(f"page {number} has a key of its neighbour"));
+                }
+            }
+            if !node.is_leaf(data) { total += self.check_page(node.child(data, i), below, Some(key[..]))?; }
+            below = move key;
+        }
+        if node.is_leaf(data) { return Ok(node.count(data)); }
+        return Ok(total + self.check_page(node.child(data, node.count(data)), below, high)?);
+    }
+}
+
+// The cell that starts the right half when the bytes are divided evenly.
+fn half(cells: *Vec<u8[]>) -> int {
+    let total = 0;
+    for cell in cells { total += cell.len + 2; }
+    let left = 0;
+    for i in 0..cells.len - 1 {
+        left += cells[i].len + 2;
+        if left * 2 >= total { return if i == 0 { 1 } else { i }; }
+    }
+    return cells.len - 1;
+}

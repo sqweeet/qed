@@ -13,6 +13,7 @@ use crate::syntax::ast::Type;
 
 use super::checks::Check;
 use super::effects::World;
+use super::symbolic::part_name;
 use memory::{Kind, Memory, Value};
 
 /// Statements and calls that one function may spend on its counterexamples.
@@ -207,8 +208,13 @@ impl<'a> Machine<'a> {
                 let Some(id) = self.world.struct_id(ty) else { return Err(Stop::Unknown) };
                 let obj = self.memory.allocate(Kind::Unset);
                 for (field, ty, offset) in &self.world.structs[id].fields {
+                    if *ty == Type::Int && self.world.is_natural(id, *offset) {
+                        let value = given.number(part_name(name, field), 0, i64::MAX);
+                        self.store((obj, *offset), ty, Value::Int(value))?;
+                        continue;
+                    }
                     // An access to what cannot be made up ends the run.
-                    if let Ok(value) = self.input(given, &format!("{name}.{field}"), ty, depth) {
+                    if let Ok(value) = self.input(given, &part_name(name, field), ty, depth) {
                         self.store((obj, *offset), ty, value)?;
                     }
                 }

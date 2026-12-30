@@ -121,7 +121,7 @@ pub(super) fn element(ty: &Type) -> &'static str {
         },
         Type::Slice(_) => "erow",
         Type::Str | Type::Ptr | Type::Pointer(_) | Type::Fn { .. } | Type::Null => "eptr",
-        Type::Void | Type::Struct(..) | Type::Generic(..) => unreachable!("no scalar: {ty}"),
+        Type::Void | Type::Struct(..) | Type::Generic(..) | Type::Closure { .. } => unreachable!("no scalar: {ty}"),
     }
 }
 

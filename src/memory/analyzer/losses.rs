@@ -24,6 +24,8 @@ struct Lost<'t> {
     fresh: &'t BTreeSet<usize>,
     /// `Val::id` of that object if the root may have others like it.
     only: u32,
+    /// The lost value may be in the root again, inside another object.
+    back: bool,
     table: &'t Types<'t>,
 }
 
@@ -36,7 +38,16 @@ impl Ending for Lost<'_> {
     fn entry(&self, place: Root, held: &Held) -> Fate {
         match &held.within {
             Some(within) if place == self.root && held.is_own() => {
-                match self.table.harm(within, false, (&self.loss, self.fresh)) {
+                // What has left is known in its new place, see `held_by_part`.
+                if !self.back && self.table.leaves_target(within, &self.loss) {
+                    return Fate::Keep;
+                }
+                // The new value of a field says nothing about the old one, which
+                // another object of the root may have now.
+                let nothing = BTreeSet::new();
+                let is_kept = self.back && self.table.moves_place(within, &self.loss);
+                let fresh = if is_kept { &nothing } else { self.fresh };
+                match self.table.harm(within, false, (&self.loss, fresh)) {
                     Harm::Broken if self.only != 0 => Fate::EndIn(self.only),
                     Harm::Broken => Fate::End,
                     _ => Fate::Keep,
@@ -68,7 +79,7 @@ impl Analyzer<'_> {
                 self.note_lost_via(loan.root, (&loss, &fresh));
                 continue;
             }
-            self.lose_at(loan.root, (loss, &fresh), only_object(object, loan), cause, span);
+            self.lose_at(loan.root, (loss, &fresh), (only_object(object, loan), false), cause, span);
             if !moved {
                 self.note_freed(&self.callers(loan.root), part);
             }
@@ -79,13 +90,13 @@ impl Analyzer<'_> {
         &mut self,
         root: Root,
         (loss, fresh): (Loss, &BTreeSet<usize>),
-        only: u32,
+        (only, back): (u32, bool),
         cause: Cause,
         span: Span,
     ) {
         self.note_lost(root, loss, fresh);
         let dead = Rc::new(Dead { owner: self.root_name(root), cause, span });
-        self.end_loans(&Lost { root, loss, fresh, only, table: self.ctx.types }, &dead, Except::default());
+        self.end_loans(&Lost { root, loss, fresh, only, back, table: self.ctx.types }, &dead, Except::default());
     }
 
     fn note_lost(&mut self, root: Root, loss: Loss, fresh: &BTreeSet<usize>) {
@@ -109,10 +120,10 @@ impl Analyzer<'_> {
         if let Root::Param(_) = root {
             // `ParamEffect::drops` tells the caller.
             let dead = Rc::new(Dead { owner: self.root_name(root), cause, span });
-            let lost = Lost { root, loss, fresh, only: 0, table: self.ctx.types };
+            let lost = Lost { root, loss, fresh, only: 0, back: true, table: self.ctx.types };
             return self.end_loans(&lost, &dead, Except::default());
         }
-        self.lose_at(root, (loss, fresh), 0, cause, span);
+        self.lose_at(root, (loss, fresh), (0, true), cause, span);
     }
 
     fn chain_loss(&self, object: &Type, field: usize, outer: bool) -> Option<Loss> {
@@ -169,6 +180,8 @@ impl Analyzer<'_> {
     pub(super) fn call_losses(&mut self, summary: &Summary, args: &Args, behind: &[(usize, Root)], span: Span) {
         for (index, (effect, val)) in summary.params.iter().zip(&args.vals).enumerate() {
             let is_exact = self.exact_root(val).is_some();
+            // Two arguments may belong to one root.
+            let back = effect.escapes || summary.moves.iter().any(|m| m.from == index);
             for loan in &val.loans {
                 if !loan.reach.is_tied() {
                     effect.losses.iter().for_each(|loss| self.note_lost_via(loan.root, loss));
@@ -183,13 +196,13 @@ impl Analyzer<'_> {
                     if loss.out && !summary.puts_back(index) {
                         self.note_lost(loan.root, loss, fresh);
                     } else {
-                        self.lose_at(loan.root, (Loss { out: false, ..loss }, fresh), only, Cause::Changed, span);
+                        self.lose_at(loan.root, (Loss { out: false, ..loss }, fresh), (only, back), Cause::Changed, span);
                     }
                 }
                 for (field, fresh) in effect.drops.iter().filter(|_| !is_exact) {
                     let outer = loan.reach == Reach::Whole;
                     if let Some(loss) = self.chain_loss(&args.sources[index].ty, *field, outer) {
-                        self.lose_at(loan.root, (loss, fresh), only, Cause::Changed, span);
+                        self.lose_at(loan.root, (loss, fresh), (only, back), Cause::Changed, span);
                     }
                 }
                 let callers = self.callers(loan.root);
@@ -197,7 +210,7 @@ impl Analyzer<'_> {
             }
             for (_, root) in behind.iter().filter(|(i, _)| *i == index) {
                 for (loss, fresh) in &effect.losses_via {
-                    self.lose_at(*root, (*loss, fresh), 0, Cause::Changed, span);
+                    self.lose_at(*root, (*loss, fresh), (0, true), Cause::Changed, span);
                 }
             }
             if val.is_owned() {

@@ -6,6 +6,7 @@
 use std::fmt::Write;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::closure_name;
 use crate::sema::infer::{module_id, to_source, Written};
 use crate::sema::ir::*;
 use crate::sema::mono::mangle_type;
@@ -67,6 +68,7 @@ impl FnChecker<'_> {
             return format!("{start} {DEEP} {}", elements("i < value.len"));
         }
         match ty {
+            _ if closure_name(ty).is_some() => "return \"closure\";".to_string(),
             Type::Slice(_) => format!("{DEEP} {}", elements("true")),
             Type::Enum(key, _) => self.show_enum(key, DEEP),
             Type::Pointer(object) => {

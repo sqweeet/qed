@@ -52,9 +52,9 @@ impl<'t, 'a> Borrows<'t, 'a> {
     /// May a value of this type lead to memory?
     fn leads(&self, ty: &Type) -> bool {
         match ty {
-            Type::Str | Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Null | Type::Generic(..) => true,
+            Type::Str | Type::Ptr | Type::Pointer(_) | Type::Slice(_) | Type::Null => true,
             Type::Struct(Some(home), name) => self.inside(&format!("{home}::{name}")),
-            Type::Struct(None, _) => true,
+            Type::Struct(None, _) | Type::Generic(..) | Type::Closure { .. } => true,
             Type::Enum(key, _) => self.inside(key),
             // Every type by name, so that a new one has to be thought about.
             Type::Int | Type::U8 | Type::Float | Type::Bool | Type::Void | Type::Narrow(_) | Type::F32 | Type::Fn { .. } => false,
@@ -116,6 +116,10 @@ impl<'t, 'a> Borrows<'t, 'a> {
         if !self.leads(&e.ty) {
             return false;
         }
+        // What is taken out of an object is no longer a part of it.
+        if e.taken_place().is_some() {
+            return false;
+        }
         match &e.kind {
             TExprKind::LoadLocal(slot) | TExprKind::Move { slot } => marks.slots.contains(slot),
             TExprKind::StrBuild { .. } | TExprKind::NewArray { .. } | TExprKind::MakeSlice { .. } => false,
@@ -131,7 +135,7 @@ impl<'t, 'a> Borrows<'t, 'a> {
                     None => true,
                 }
             }
-            TExprKind::CallIndirect { callee, args } if e.taken_place().is_none() => {
+            TExprKind::CallIndirect { callee, args } => {
                 let given = self.given(args, marks);
                 let targets = self.threads.targets(&callee.ty).to_vec();
                 given.contains(&true) && targets.into_iter().any(|f| self.uses(f, &given).result.is_some())

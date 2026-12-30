@@ -1,0 +1,245 @@
+// Gives every column and every aggregate of a query its place in the frame.
+//
+// The frame is one list of values that all expressions of a query read. It has the columns of
+// every joined table and the row number after them, then the outputs, then the aggregates.
+import ast { Expr, Column, Call, Select, Output };
+import catalog { Catalog, Table };
+import error { DbError };
+import functions;
+import value { Value };
+
+struct Source {
+    own alias: str;
+    table: *Table;
+    first: int;             // place of its first column
+    own needed: *Vec<bool>; // the columns that some expression reads
+}
+
+struct Aggregate { call: *Call; }
+
+struct Scope {
+    own sources: *Vec<*Source>;
+    own aliases: *Vec<str>;         // names of the outputs, usable in HAVING and ORDER BY
+    own aggregates: *Vec<Aggregate>;
+    first_output: int;
+    outputs: int;
+}
+
+// What an expression may contain.
+enum Place { Row, Group, Result }
+
+fn new_scope() -> *Scope {
+    return new Scope {
+        sources: new_vec<*Source>(), aliases: new_vec<str>(), aggregates: new_vec<Aggregate>(),
+        first_output: 0, outputs: 0,
+    };
+}
+
+impl Scope {
+    fn add(self, table: *Table, alias: str) -> Result<void, DbError> {
+        for s in self.sources {
+            if s.alias == alias { return Err(DbError.Schema(f"two tables have the name {alias}")); }
+        }
+        let needed: *Vec<bool> = new_vec();
+        for _ in 0..table.columns.len { needed.push(false); }
+        self.sources.push(new Source { alias: alias, table: table, first: self.first_output, needed: needed });
+        self.first_output += table.width();
+        return Ok;
+    }
+
+    fn frame_size(self) -> int { return self.first_output + self.outputs + self.aggregates.len; }
+
+    // -1 if no table has such a column.
+    fn find(self, c: *Column) -> Result<int, DbError> {
+        let found = -1;
+        for s in self.sources {
+            if c.table != "" && c.table != s.alias { continue; }
+            let at = s.table.find_column(c.name);
+            if at < 0 && c.name == "rowid" { at = s.table.columns.len; }
+            if at < 0 { continue; }
+            if found >= 0 { return Err(DbError.Schema(f"ambiguous column: {c.name}")); }
+            if at < s.needed.len { s.needed[at] = true; }
+            found = s.first + at;
+        }
+        return Ok(found);
+    }
+
+    fn alias_slot(self, name: str) -> int {
+        for i, alias in self.aliases {
+            if alias == name { return self.first_output + i; }
+        }
+        return -1;
+    }
+
+    fn bind_column(self, c: *Column, place: Place) -> Result<void, DbError> {
+        if place == Place.Result && c.table == "" {
+            c.slot = self.alias_slot(c.name);
+            if c.slot >= 0 { return Ok; }
+        }
+        c.slot = self.find(c)?;
+        if c.slot >= 0 { return Ok; }
+        let name = if c.table == "" { c.name.clone() } else { c.table + "." + c.name };
+        return Err(DbError.Schema(f"no such column: {name}"));
+    }
+
+    fn bind_call(self, c: *Call, place: Place) -> Result<void, DbError> {
+        if !functions.is_aggregate(c.name, c.args.len) {
+            if c.star || c.distinct { return Err(DbError.Schema(f"{c.name}() is no aggregate")); }
+            functions.check_call(c.name, c.args.len)?;
+            return self.bind_all(c.args, place);
+        }
+        if place == Place.Row { return Err(DbError.Schema(f"{c.name}() is not possible here")); }
+        if c.args.len != 1 && !(c.star && c.name == "count") {
+            return Err(DbError.Schema(f"wrong number of arguments for {c.name}()"));
+        }
+        self.bind_all(c.args, Place.Row)?;
+        c.slot = self.first_output + self.outputs + self.aggregates.len;
+        self.aggregates.push(Aggregate { call: c });
+        return Ok;
+    }
+
+    fn bind_all(self, items: *Vec<Expr>, place: Place) -> Result<void, DbError> {
+        for e in items { self.bind(e, place)?; }
+        return Ok;
+    }
+
+    fn bind(self, e: Expr, place: Place) -> Result<void, DbError> {
+        match e {
+            Expr.Literal(_) => { return Ok; }
+            Expr.Column(c) => { return self.bind_column(c, place); }
+            Expr.Binary(b) => {
+                self.bind(b.left, place)?;
+                return self.bind(b.right, place);
+            }
+            Expr.Not(u) => { return self.bind(u.value, place); }
+            Expr.Negate(u) => { return self.bind(u.value, place); }
+            Expr.IsNull(t) => { return self.bind(t.value, place); }
+            Expr.In(l) => {
+                self.bind(l.value, place)?;
+                return self.bind_all(l.items, place);
+            }
+            Expr.Case(c) => {
+                for arm in c.arms {
+                    self.bind(arm.when, place)?;
+                    self.bind(arm.then, place)?;
+                }
+                return self.bind(c.otherwise, place);
+            }
+            Expr.Call(c) => { return self.bind_call(c, place); }
+        }
+    }
+}
+
+// --- queries ---
+
+fn bind_select(q: *Select, catalog: *Catalog) -> Result<*Scope, DbError> {
+    let scope = new_scope();
+    for i, join in q.tables {
+        scope.add(catalog.table(join.table.name)?, join.table.alias)?;
+        scope.bind(join.on, Place.Row)?;
+        if i == 0 && join.outer { return Err(DbError.Syntax("the first table cannot be an outer one")); }
+    }
+    if q.outputs.is_empty() { expand_star(q, scope)?; }
+    scope.outputs = q.outputs.len;
+    scope.bind(q.filter, Place.Row)?;
+    for out in q.outputs { scope.bind(out.value, Place.Group)?; }
+    for e in q.groups {
+        if output_of(q, e, scope)? < 0 { scope.bind(e, Place.Row)?; }
+    }
+    for out in q.outputs { scope.aliases.push(if out.name != "" { out.name.clone() } else { "" }); }
+    scope.bind(q.having, Place.Result)?;
+    for term in q.terms {
+        if position(q, term.value)? < 0 { scope.bind(term.value, Place.Result)?; }
+    }
+    return Ok(scope);
+}
+
+fn expand_star(q: *Select, scope: *Scope) -> Result<void, DbError> {
+    if scope.sources.is_empty() { return Err(DbError.Schema("* needs a table")); }
+    for s in scope.sources {
+        for c in s.table.columns {
+            q.outputs.push(Output {
+                value: Expr.Column(new Column { table: s.alias, name: c.name, slot: -1 }), name: c.name,
+            });
+        }
+    }
+    return Ok;
+}
+
+// `ORDER BY 2` means the second output. -1 for every other expression.
+fn position(q: *Select, e: Expr) -> Result<int, DbError> {
+    if let Expr.Literal(v) = e {
+        if let Value.Int(n) = v {
+            if n < 1 || n > q.outputs.len { return Err(DbError.Schema(f"there is no output {n}")); }
+            return Ok(n - 1);
+        }
+    }
+    return Ok(-1);
+}
+
+// GROUP BY may name an output by its number or, if no column has that name, by its alias.
+fn output_of(q: *Select, e: Expr, scope: *Scope) -> Result<int, DbError> {
+    let at = position(q, e)?;
+    if at < 0 {
+        if let Expr.Column(c) = e {
+            if c.table != "" || scope.find(c)? >= 0 { return Ok(-1); }
+            for i, out in q.outputs {
+                if out.name == c.name { at = i; break; }
+            }
+        }
+    }
+    if at >= 0 && has_aggregate(q.outputs[at].value) {
+        return Err(DbError.Schema("GROUP BY cannot use an aggregate"));
+    }
+    return Ok(at);
+}
+
+fn has_aggregate(e: Expr) -> bool {
+    return match e {
+        Expr.Literal(_) => false,
+        Expr.Column(_) => false,
+        Expr.Binary(b) => has_aggregate(b.left) || has_aggregate(b.right),
+        Expr.Not(u) => has_aggregate(u.value),
+        Expr.Negate(u) => has_aggregate(u.value),
+        Expr.IsNull(t) => has_aggregate(t.value),
+        Expr.In(l) => has_aggregate(l.value) || any_aggregate(l.items),
+        Expr.Case(c) => {
+            let found = has_aggregate(c.otherwise);
+            for arm in c.arms { found = found || has_aggregate(arm.when) || has_aggregate(arm.then); }
+            found
+        }
+        Expr.Call(c) => c.slot >= 0 || any_aggregate(c.args),
+    };
+}
+
+fn any_aggregate(items: *Vec<Expr>) -> bool {
+    for e in items { if has_aggregate(e) { return true; } }
+    return false;
+}
+
+// The largest place that an expression reads, -1 for a constant.
+fn last_slot(e: Expr) -> int {
+    return match e {
+        Expr.Literal(_) => -1,
+        Expr.Column(c) => c.slot,
+        Expr.Binary(b) => larger(last_slot(b.left), last_slot(b.right)),
+        Expr.Not(u) => last_slot(u.value),
+        Expr.Negate(u) => last_slot(u.value),
+        Expr.IsNull(t) => last_slot(t.value),
+        Expr.In(l) => larger(last_slot(l.value), last_of(l.items)),
+        Expr.Case(c) => {
+            let last = last_slot(c.otherwise);
+            for arm in c.arms { last = larger(last, larger(last_slot(arm.when), last_slot(arm.then))); }
+            last
+        }
+        Expr.Call(c) => larger(c.slot, last_of(c.args)),
+    };
+}
+
+fn last_of(items: *Vec<Expr>) -> int {
+    let last = -1;
+    for e in items { last = larger(last, last_slot(e)); }
+    return last;
+}
+
+fn larger(a: int, b: int) -> int { return if a > b { a } else { b }; }

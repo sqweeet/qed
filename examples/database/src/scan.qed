@@ -1,0 +1,313 @@
+// Reads the rows of the joined tables into the frame, one combination after the other.
+import std.math { floor, ceil };
+import binary;
+import btree { Tree, tree };
+import cursor;
+import cursor { Cursor };
+import error { DbError };
+import evaluate { evaluate, holds };
+import pager { Pager };
+import plan { Plan, Level, Condition, Bound, Access };
+import record;
+import value { Value, Kind, hash_key };
+
+// The rows of a table by the values of some columns. Rows with equal values form a chain.
+struct HashTable {
+    own values: *Vec<Value>;        // all rows, one after the other
+    own next: *Vec<int>;            // the next row of the chain, or -1
+    own tail: *Vec<int>;            // the last row, only for the first one of a chain
+    own heads: *Map<str, int>;
+}
+
+// The state of one table.
+struct Reader {
+    level: *Level;
+    pager: *Pager;
+    own needed: bool[];             // up to the last column that is read
+    own cursor: *Cursor;            // null if the path has no cursor
+    own prefix: u8[];               // every key starts with it
+    own stop: u8[];                 // the walk ends after keys that start with this
+    own hash: *HashTable;
+    single: int;                    // the row to read by its number, if `is_single`
+    is_single: bool;
+    chain: int;                     // position in the hash table
+    done: bool;
+    matched: bool;
+}
+
+struct Join {
+    own readers: *Vec<*Reader>;
+    constant: *Vec<Condition>;
+    started: bool;
+}
+
+fn open_join(plan: *Plan, pager: *Pager) -> *Join {
+    let readers: *Vec<*Reader> = new_vec();
+    for level in plan.levels {
+        readers.push(new Reader {
+            level: level, pager: pager, needed: needed_columns(level.source.needed), cursor: null,
+            prefix: [], stop: [], hash: null, single: 0, is_single: false, chain: -1, done: true, matched: false,
+        });
+    }
+    return new Join { readers: readers, constant: plan.constant, started: false };
+}
+
+fn needed_columns(all: *Vec<bool>) -> bool[] {
+    let count = 0;
+    for i, wanted in all { if wanted { count = i + 1; } }
+    let out = make bool[count];
+    for i in 0..count { out[i] = all[i]; }
+    return out;
+}
+
+fn all_hold(conditions: *Vec<Condition>, frame: *Vec<Value>) -> Result<bool, DbError> {
+    for c in conditions { if !holds(c.value, frame)? { return Ok(false); } }
+    return Ok(true);
+}
+
+impl Join {
+    // Puts the next combination of rows into the frame. False at the end.
+    fn next(self, frame: *Vec<Value>) -> Result<bool, DbError> {
+        let last = self.readers.len - 1;
+        let at = last;
+        if !self.started {
+            self.started = true;
+            if !all_hold(self.constant, frame)? { return Ok(false); }
+            if last < 0 { return Ok(true); }
+            self.readers[0].open(frame)?;
+            at = 0;
+        }
+        while at >= 0 {
+            if !self.readers[at].next(frame)? { at -= 1; continue; }
+            if at == last { return Ok(true); }
+            at += 1;
+            self.readers[at].open(frame)?;
+        }
+        return Ok(false);
+    }
+}
+
+impl Reader {
+    fn row_tree(self) -> Tree { return tree(self.pager, self.level.source.table.root); }
+
+    fn kind_of(self, column: int) -> Kind { return self.level.source.table.columns[column].kind; }
+
+    // Starts again for the current rows of the tables before this one.
+    fn open(self, frame: *Vec<Value>) -> Result<void, DbError> {
+        self.matched = false;
+        self.done = false;
+        self.is_single = false;
+        match self.level.access {
+            Access.Scan => {
+                self.stop = [];
+                self.cursor = cursor.first(self.row_tree())?;
+            }
+            Access.RowId => {
+                let v = evaluate(self.level.keys[0].value, frame)?.fit(Kind.Integer);
+                self.done = true;
+                if let Some(rowid) = v {
+                    if let Value.Int(n) = rowid { self.single = n; self.is_single = true; self.done = false; }
+                }
+            }
+            Access.RowRange => { return self.open_range(frame); }
+            Access.IndexEqual => { return self.open_index(frame); }
+            Access.IndexRange => { return self.open_index(frame); }
+            Access.Hash => {
+                if self.hash == null { self.hash = self.build_hash(frame)?; }
+                let key = self.keys(frame)?;
+                self.chain = if has_null(key) { -1 } else { self.hash.heads.get_or(hash_key(key), -1) };
+            }
+        }
+        return Ok;
+    }
+
+    fn keys(self, frame: *Vec<Value>) -> Result<*Vec<Value>, DbError> {
+        let out: *Vec<Value> = new_vec();
+        for k in self.level.keys { out.push(evaluate(k.value, frame)?); }
+        return Ok(out);
+    }
+
+    fn open_range(self, frame: *Vec<Value>) -> Result<void, DbError> {
+        let start: u8[] = [];
+        self.stop = [];
+        for b in self.level.low {
+            match limit_for(evaluate(b.value, frame)?, Kind.Integer, false) {
+                Limit.Empty => { self.done = true; return Ok; }
+                Limit.Open => {}
+                Limit.At(v) => { if let Value.Int(n) = v { start = record.row_key(n); } }
+            }
+        }
+        for b in self.level.high {
+            match limit_for(evaluate(b.value, frame)?, Kind.Integer, true) {
+                Limit.Empty => { self.done = true; return Ok; }
+                Limit.Open => {}
+                Limit.At(v) => { if let Value.Int(n) = v { self.stop = record.row_key(n); } }
+            }
+        }
+        self.cursor = cursor.seek(self.row_tree(), start)?;
+        return Ok;
+    }
+
+    fn open_index(self, frame: *Vec<Value>) -> Result<void, DbError> {
+        let index = self.level.index;
+        let values: *Vec<Value> = new_vec();
+        for i, k in self.level.keys {
+            // A value that the column cannot have, like 2.5 for an integer, matches nothing.
+            match evaluate(k.value, frame)?.fit(self.kind_of(index.columns[i])) {
+                Some(v) => {
+                    if v.is_null() { self.done = true; return Ok; }
+                    values.push(v.clone());
+                }
+                None => { self.done = true; return Ok; }
+            }
+        }
+        let start = record.index_key(values);
+        self.stop = start[..];
+        if self.level.low.len + self.level.high.len > 0 {
+            let kind = self.kind_of(index.columns[values.len]);
+            for b in self.level.low {
+                match limit_for(evaluate(b.value, frame)?, kind, false) {
+                    Limit.Empty => { self.done = true; return Ok; }
+                    Limit.Open => {}
+                    Limit.At(v) => {
+                        values.push(v.clone());
+                        start = record.index_key(values);
+                        values.pop();
+                    }
+                }
+            }
+            for b in self.level.high {
+                match limit_for(evaluate(b.value, frame)?, kind, true) {
+                    Limit.Empty => { self.done = true; return Ok; }
+                    Limit.Open => {}
+                    Limit.At(v) => { values.push(v.clone()); self.stop = record.index_key(values); }
+                }
+            }
+        }
+        self.cursor = cursor.seek(tree(self.pager, index.root), start)?;
+        return Ok;
+    }
+
+    // The next row that fits, or once a row of NULLs if an outer join finds none.
+    fn next(self, frame: *Vec<Value>) -> Result<bool, DbError> {
+        while !self.done {
+            if !self.read(frame)? { self.done = true; break; }
+            if !all_hold(self.level.on, frame)? { continue; }
+            self.matched = true;
+            if all_hold(self.level.filters, frame)? { return Ok(true); }
+        }
+        if !self.level.outer || self.matched { return Ok(false); }
+        self.matched = true;
+        let first = self.level.source.first;
+        for i in 0..self.level.source.table.width() { frame[first + i] = Value.Null; }
+        return all_hold(self.level.filters, frame);
+    }
+
+    // Puts the next row of the path into the frame.
+    fn read(self, frame: *Vec<Value>) -> Result<bool, DbError> {
+        let width = self.level.source.table.columns.len;
+        let first = self.level.source.first;
+        if self.is_single {
+            self.done = true;
+            return self.read_row(self.single, frame);
+        }
+        if self.level.access == Access.Hash {
+            if self.chain < 0 { return Ok(false); }
+            let start = self.chain * (width + 1);
+            for i in 0..=width { frame[first + i] = self.hash.values[start + i].clone(); }
+            self.chain = self.hash.next[self.chain];
+            return Ok(true);
+        }
+        let c = self.cursor;
+        if c.at_end() { return Ok(false); }
+        let key = c.key()?;
+        let len = if key.len < self.stop.len { key.len } else { self.stop.len };
+        if len > 0 && binary.compare(key[..len], self.stop) > 0 { return Ok(false); }
+        if key.len < 8 { return Err(DbError.Corrupt("a key is too short")); }
+        let rowid = record.rowid_of(key);
+        if self.level.index != null {
+            c.next()?;
+            if !self.read_row(rowid, frame)? { return Err(DbError.Corrupt("an index has a row that is missing")); }
+            return Ok(true);
+        }
+        if self.needed.len > 0 { record.decode(c.value()?, frame, first, self.needed)?; }
+        frame[first + width] = Value.Int(rowid);
+        c.next()?;
+        return Ok(true);
+    }
+
+    fn read_row(self, rowid: int, frame: *Vec<Value>) -> Result<bool, DbError> {
+        let source = self.level.source;
+        if let Some(data) = self.row_tree().get(record.row_key(rowid))? {
+            record.decode(data, frame, source.first, self.needed)?;
+            frame[source.first + source.table.columns.len] = Value.Int(rowid);
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+
+    fn build_hash(self, frame: *Vec<Value>) -> Result<*HashTable, DbError> {
+        let out = new HashTable {
+            values: new_vec<Value>(), next: new_vec<int>(), tail: new_vec<int>(), heads: new_map<str, int>(),
+        };
+        let first = self.level.source.first;
+        let width = self.level.source.table.columns.len;
+        let key: *Vec<Value> = new_vec();
+        let c = cursor.first(self.row_tree())?;
+        while !c.at_end() {
+            record.decode(c.value()?, frame, first, self.needed)?;
+            frame[first + width] = Value.Int(record.rowid_of(c.key()?));
+            c.next()?;
+            key.clear();
+            for column in self.level.columns { key.push(frame[first + column].clone()); }
+            if has_null(key) { continue; }
+            let row = out.next.len;
+            for i in 0..=width { out.values.push(frame[first + i].clone()); }
+            out.next.push(-1);
+            out.tail.push(row);
+            let name = hash_key(key);
+            let head = out.heads.get_or(name, -1);
+            if head < 0 { out.heads[name] = row; continue; }
+            out.next[out.tail[head]] = row;
+            out.tail[head] = row;
+        }
+        return Ok(out);
+    }
+}
+
+fn has_null(values: *Vec<Value>) -> bool {
+    for v in values { if v.is_null() { return true; } }
+    return false;
+}
+
+// Where a range of keys starts or ends.
+enum Limit {
+    At(Value),
+    Open,       // no limit
+    Empty,      // no row can match
+}
+
+// The nearest value of the column's type that lets every matching row through.
+fn limit_for(own v: Value, kind: Kind, up: bool) -> Limit {
+    match v {
+        Value.Null => { return Limit.Empty; }
+        Value.Text(text) => { return if kind == Kind.Text { Limit.At(Value.Text(text)) } else { Limit.Open }; }
+        Value.Int(n) => {
+            if kind == Kind.Text { return Limit.Open; }
+            return Limit.At(if kind == Kind.Real { Value.Real(n as float) } else { Value.Int(n) });
+        }
+        Value.Real(x) => {
+            if kind == Kind.Text { return Limit.Open; }
+            if kind == Kind.Real { return Limit.At(Value.Real(x)); }
+            if x > 9.0e18 || x < -9.0e18 { return Limit.Open; }
+            return Limit.At(Value.Int((if up { ceil(x) } else { floor(x) }) as int));
+        }
+    }
+}
+
+test "limits keep every row that can match" {
+    assert(limit_for(Value.Real(2.5), Kind.Integer, false) == Limit.At(Value.Int(2)));
+    assert(limit_for(Value.Real(2.5), Kind.Integer, true) == Limit.At(Value.Int(3)));
+    assert(limit_for(Value.Int(3), Kind.Text, true) == Limit.Open);
+    assert(limit_for(Value.Null, Kind.Text, true) == Limit.Empty);
+}

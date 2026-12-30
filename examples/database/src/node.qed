@@ -1,0 +1,167 @@
+// One page of a B-tree: a sorted list of cells.
+//
+//   0  kind: LEAF or BRANCH
+//   2  number of cells
+//   4  start of the cell area, which grows down from the end of the page
+//   6  unused bytes between the cells
+//   8  rightmost child of a branch
+//   12 offsets of the cells in key order
+//
+// Leaf cell:   key length, value length, key, value or its first overflow page.
+// Branch cell: key length, child, key. The child holds the keys below this key.
+import binary;
+import wal { PAGE_SIZE };
+
+const LEAF: int = 1;
+const BRANCH: int = 2;
+const SLOTS: int = 12;
+const CELL_HEADER: int = 6;
+// At least four cells fit into a page.
+const MAX_CELL: int = (PAGE_SIZE - SLOTS) / 4 - 2;
+const MAX_KEY: int = 900;
+
+fn init(page: u8[], kind: int) {
+    page[0] = kind as u8;
+    page[1] = 0;
+    binary.put_u16(page, 2, 0);
+    binary.put_u16(page, 4, PAGE_SIZE);
+    binary.put_u16(page, 6, 0);
+    binary.put_u32(page, 8, 0);
+}
+
+fn is_leaf(page: u8[]) -> bool { return page[0] == LEAF; }
+
+fn count(page: u8[]) -> int { return binary.get_u16(page, 2); }
+
+fn slot(page: u8[], index: int) -> int { return binary.get_u16(page, SLOTS + index * 2); }
+
+fn key_len(page: u8[], cell: int) -> int { return binary.get_u16(page, cell); }
+
+fn key_at(page: u8[], index: int) -> u8[] {
+    let cell = slot(page, index);
+    let start = cell + CELL_HEADER;
+    return page[start..start + key_len(page, cell)];
+}
+
+// The length of a value in a leaf.
+fn value_len(page: u8[], cell: int) -> int { return binary.get_u32(page, cell + 2); }
+
+fn is_inline(key_len: int, value_len: int) -> bool {
+    return CELL_HEADER + key_len + value_len <= MAX_CELL;
+}
+
+fn cell_size(page: u8[], cell: int) -> int {
+    let keys = key_len(page, cell);
+    if !is_leaf(page) { return CELL_HEADER + keys; }
+    let values = value_len(page, cell);
+    return CELL_HEADER + keys + if is_inline(keys, values) { values } else { 4 };
+}
+
+// Child number `index` of a branch. The last one is the rightmost child.
+fn child(page: u8[], index: int) -> int {
+    if index == count(page) { return binary.get_u32(page, 8); }
+    return binary.get_u32(page, slot(page, index) + 2);
+}
+
+fn set_child(page: u8[], index: int, number: int) {
+    let at = if index == count(page) { 8 } else { slot(page, index) + 2 };
+    binary.put_u32(page, at, number);
+}
+
+// The first cell whose key is not below `key`.
+fn lower_bound(page: u8[], key: u8[]) -> int {
+    let lo = 0;
+    let hi = count(page);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let cell = slot(page, mid);
+        if binary.compare_part(key, page, cell + CELL_HEADER, key_len(page, cell)) > 0 {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+fn matches(page: u8[], index: int, key: u8[]) -> bool {
+    if index >= count(page) { return false; }
+    let cell = slot(page, index);
+    return binary.compare_part(key, page, cell + CELL_HEADER, key_len(page, cell)) == 0;
+}
+
+// The child of a branch that leads to `key`.
+fn child_index(page: u8[], key: u8[]) -> int {
+    let index = lower_bound(page, key);
+    return if matches(page, index, key) { index + 1 } else { index };
+}
+
+fn free_bytes(page: u8[]) -> int {
+    let gap = binary.get_u16(page, 4) - SLOTS - count(page) * 2;
+    return gap + binary.get_u16(page, 6);
+}
+
+fn used_bytes(page: u8[]) -> int { return PAGE_SIZE - SLOTS - free_bytes(page); }
+
+fn fits(page: u8[], size: int) -> bool { return free_bytes(page) >= size + 2; }
+
+// Puts a cell at position `index`. The caller has checked that it fits.
+fn insert_cell(page: u8[], index: int, cell: u8[]) {
+    let n = count(page);
+    if binary.get_u16(page, 4) - SLOTS - n * 2 < cell.len + 2 { compact(page); }
+    let at = binary.get_u16(page, 4) - cell.len;
+    for i, b in cell { page[at + i] = b; }
+    let from = SLOTS + index * 2;
+    binary.shift(page, from + 2, from, (n - index) * 2);
+    binary.put_u16(page, from, at);
+    binary.put_u16(page, 2, n + 1);
+    binary.put_u16(page, 4, at);
+}
+
+fn remove_cell(page: u8[], index: int) {
+    let n = count(page);
+    let size = cell_size(page, slot(page, index));
+    binary.put_u16(page, 6, binary.get_u16(page, 6) + size);
+    let from = SLOTS + index * 2;
+    binary.shift(page, from, from + 2, (n - index - 1) * 2);
+    binary.put_u16(page, 2, n - 1);
+}
+
+fn cell_at(page: u8[], index: int) -> u8[] {
+    let cell = slot(page, index);
+    return page[cell..cell + cell_size(page, cell)];
+}
+
+// All cells as separate buffers, in key order.
+fn cells(page: u8[]) -> *Vec<u8[]> {
+    let out: *Vec<u8[]> = new_vec();
+    for i in 0..count(page) { out.push(cell_at(page, i)); }
+    return out;
+}
+
+// Moves the cells together so that the free bytes form one gap.
+fn compact(page: u8[]) {
+    let old = page[..];
+    let top = PAGE_SIZE;
+    for i in 0..count(page) {
+        let cell = slot(old, i);
+        let size = cell_size(old, cell);
+        top -= size;
+        for k in 0..size { page[top + k] = old[cell + k]; }
+        binary.put_u16(page, SLOTS + i * 2, top);
+    }
+    binary.put_u16(page, 4, top);
+    binary.put_u16(page, 6, 0);
+}
+
+fn branch_cell(key: u8[], child: int) -> u8[] {
+    let cell = make u8[CELL_HEADER + key.len];
+    binary.put_u16(cell, 0, key.len);
+    binary.put_u32(cell, 2, child);
+    for i, b in key { cell[CELL_HEADER + i] = b; }
+    return cell;
+}
+
+fn key_of(cell: u8[]) -> u8[] {
+    return cell[CELL_HEADER..CELL_HEADER + binary.get_u16(cell, 0)];
+}

@@ -3,6 +3,7 @@ mod keep;
 mod expr;
 mod args;
 pub(crate) mod clone;
+mod closure;
 pub(crate) mod equal;
 mod foreign;
 mod generic;
@@ -31,6 +32,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
+use crate::syntax::captures::Captures;
 use crate::syntax::loader::LoadedModule;
 
 use super::infer::Generics;
@@ -68,6 +70,12 @@ pub struct FnChecker<'a> {
     pub(super) targets: Vec<value::Target>,
     /// Statements that an expression waits for, by the slot of its value.
     pub(super) setups: HashMap<usize, Vec<TStmt>>,
+    /// The variable that gets the value of this expression.
+    pub(super) naming: Option<String>,
+    /// What the function values in this function use.
+    pub captures: Captures,
+    /// The functions of variables that always hold the same closure.
+    pub(super) fixed: HashMap<usize, String>,
     /// Variables that the branches of a value fill directly.
     pub(super) filled: HashSet<usize>,
 }
@@ -92,6 +100,9 @@ impl<'a> FnChecker<'a> {
             defer_depth: 0,
             targets: Vec::new(),
             setups: HashMap::new(),
+            naming: None,
+            captures: Captures::new(),
+            fixed: HashMap::new(),
             filled: HashSet::new(),
         }
     }
@@ -163,7 +174,7 @@ impl<'a> FnChecker<'a> {
             (Type::Pointer(_), Type::Ptr) => {
                 Some(format!("cast raw pointer explicitly with `as {}`", expected))
             }
-            _ => self.interface_hint(expected, actual),
+            _ => self.interface_hint(expected, actual).or_else(|| closure::closure_hint(expected, actual)),
         }
     }
 
