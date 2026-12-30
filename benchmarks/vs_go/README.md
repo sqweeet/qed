@@ -8,7 +8,7 @@ python3 benchmarks/vs_go/run.py --rounds 7
 python3 benchmarks/vs_go/run.py map_str json --before OLD_QEDC --before-std OLD_STD
 ```
 
-Times are medians in ms on an Intel Xeon at 2.90 GHz (4 virtual CPUs), Linux
+Times are medians in ms on an Intel Xeon at 2.90 GHz (2 virtual CPUs), Linux
 6.1, gcc 15.2 and Go 1.27.5. "Before" is the compiler at commit d0bb39a.
 
 | Program | Before | QED | Go | C |
