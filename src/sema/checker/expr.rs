@@ -1007,6 +1007,7 @@ impl<'a> FnChecker<'a> {
         let Some(layout) = self.struct_layouts.get(&key).cloned() else {
             return Err(self.err("E0307", span, format!("unknown struct '{}'", name)));
         };
+        self.keep_unbuilt(&Type::Struct(Some(format!("m{target_mod}")), name.to_string()), span)?;
 
         let mut seen: HashMap<String, ()> = HashMap::new();
         let mut field_inits: Vec<(usize, Type, TExpr)> = Vec::new();
@@ -1160,6 +1161,9 @@ impl<'a> FnChecker<'a> {
                 return Err(self.err("E0316", span, "'free' expects exactly 1 argument"));
             }
             let ta = self.check_expr(&args[0])?;
+            if let TExprKind::FieldLoad { base, offset, .. } = &ta.kind {
+                self.keep_sealed(&base.ty, *offset, args[0].span)?;
+            }
             let is_slice = matches!(ta.ty, Type::Slice(_));
             if !ta.ty.is_pointer_like() && !is_slice {
                 return Err(self.err(

@@ -385,7 +385,7 @@ outer: for y in 0..h {
 
 ```qed
 if let Some(user) = find(name) { println(user.name); } else { println("nobody"); }
-while let Some(job) = queue.pop() { run(job); }
+while let Some(job) = jobs.recv() { run(job); }     // a channel; `pop()` of a Vec gives the element itself
 let size = if let Some(text) = word { text.len } else { 0 };
 ```
 
@@ -649,7 +649,7 @@ fn work() -> int {
       keep = move tmp; // old `keep` freed; `tmp` moved out safely
   }
   ```
-- **`move a.b`:** takes the value out of an `own` field and leaves `null` there (an empty slice for `T[]`). An enum field gets its first variant without a payload, such as `None`, or else its first variant with a number, set to zero; if every variant holds memory, the move is an error. A plain field gives `E0321`: it has no ownership to give away.
+- **`move a.b`:** takes the value out of an `own` field and leaves `null` there (an empty slice for `T[]`). An enum field gets its first variant without a payload, such as `None`, or else its first variant with a number, set to zero; if every variant holds memory, the move is an error. A plain field gives `E0321`: it has no ownership to give away. So does an enum of numbers without a variant equal to 0, because no variant could stay there.
 - **Returning an owned local:** `return buf;` automatically moves ownership to the caller (no drop inside the returning function).
 - **Temporaries and unused results** are freed too: the operands of `a + b` and `f"..."`, the result of a call that nobody stores, an argument built inside a call.
 - **Order:** operands, arguments and elements are evaluated from left to right. An argument that a later argument of the same call releases is an error (`E0406`).
@@ -783,6 +783,7 @@ There is one case the compiler does not check. If you take single nodes out of a
 - `m[key]` on a `Map` is `m.at(key)`: a missing key stops the program, so ask `m.contains(key)` or use `get` when it may be missing. `m[key] = value` inserts or replaces, `m[key] += 1` needs an existing key. `m[key].x = 5` changes a struct where it lies, and `m.take(key)` removes the entry and returns `Some(value)`, or `None`.
 - `v[i]` is `v.get(i)`, and `v[i] = x` is `v.set(i, x)`. The prover treats `v[i]` and `s[i]` (a byte of a text) like the index of a slice: an index that is always out of range is an error, and one that may be gets a runtime check (an error with `--strict`). A call that you write out, `v.get(i)`, has a `requires`, so it is an error if some input of the function breaks it. An element that is a struct by value can be changed in place: `v[i].x = 5`, `v[i].move_by(2)`. `let p = v[i]` copies such a struct. This also works in containers of containers: `grid[y][x].on = true`. A write that would only reach a copy nobody sees, like `make_point().x = 5`, is `E0301`.
 - `new_vec<T>()` establishes `len == 0`; `get`/`set` require `0 <= idx < self.len`; `pop` requires `self.len > 0`.
+- The fields of `Vec`, `Map`, `Set` and `StrBuf` can be read everywhere (`v.len`, `v.data` for a C call), but only the standard library writes, moves or frees them or builds these structs from a literal (`E0313`), since every index check relies on them. One exception: `v.len = n` shortens a `Vec` or the text of a `StrBuf`. It requires `0 <= n && n <= v.len`, proven or checked like every `requires`. If the elements own memory (`Vec<str>`, `Vec<*Node>`), use `truncate(n)`, `clear()` or `pop()`. Structs of your own are not affected.
 - Verified effect summaries make `push` prove `len == old_len+1`, `pop` prove `len == old_len-1`, `clear` prove `len == 0`, and `set`/`get` preserve `len` across aliases (facts are invalidated by unknown calls, loop exits, and conflicting joins).
 - `get` borrows an element (mutating/clearing/moving the container while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, and `clear`/drop destroy exactly the live `0..len` range. `own data: *T` by itself only frees the backing buffer; growth moves elements without freeing them.
 
@@ -875,6 +876,7 @@ Even without writing contracts, the prover automatically checks:
   - `Disproven` (with concrete counterexample) → **compile error**. The compiler runs the function on the values before it reports them, so the check really fails for them. A state that no input leads to is not a counterexample: a value that a loop, a call or a write through another pointer left unknown makes the obligation `Unknown`. If the function cannot be run here (it calls C code), it is an error only if the check fails for every value.
   - `Unknown` (e.g. nonlinear math, floats, unannotated loops) → emits a fast runtime check.
 - **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
+- **What stays at run time in both modes:** `assert` is a check of the running program, not an obligation. The prover relies on it in the code that follows, but does not try to prove it, and the reports do not count it: a program with `assert(x == 2);` is `Q.E.D.` and may still stop there. Use `prove` for what has to hold statically. A range with a `step` contains such a check: it stops if the end is so close to the largest or smallest `int` that the counter would overflow.
 
 ### Tips for `--strict` Proofs
 
@@ -895,7 +897,7 @@ Even without writing contracts, the prover automatically checks:
 
 ### Import Syntax
 
-All of the following forms are supported (both `/` and `.` separators work identically):
+All of the following forms are supported (both `/` and `.` separators work identically). The lines are separate examples: one file may take a name such as `clamp_i` only once (`E0252`).
 
 ```qed
 import std/vec;                     // namespace import -> vec.new_vec<int>()
@@ -1291,7 +1293,7 @@ fn main() {
 
 - `E0420`: a value that crosses to another thread owns all it leads to: numbers, `str`, slices, `Vec`, `Map`, structs with `own` fields, enums of these, and handles. A plain `*T` or `str` field, a `ptr`, a raw array of owners (`own *S` from `new`) or a guard cannot cross. A closure crosses if everything it captured does, so it needs `move`; a variable that it shares with the code around it cannot cross, not even inside another closure. A closure that is not written directly in the call counts as every closure of its type in the program.
 - `E0421`: a function that may run in a thread does not use the variables of a module, also not through other functions, contracts or a function that C calls back. A call through a function value counts as a call of every function used as a value. Give the thread a copy, or a `clone()` of a handle that the variable holds; a parallel loop may borrow the variable as `shared`.
-- `E0422`: the body of a parallel loop only reads `shared` and what it captured. It may use the handles in them. Calling a closure that changes its own captures is a change. The result of `parallel_map` or `spawn` cannot be a part of the argument or of a capture; return a copy.
+- `E0422`: the body of a parallel loop only reads `shared` and what it captured. It may use the handles in them and open the files they name. Calling a closure that changes its own captures is a change. The result of `parallel_map` or `spawn` cannot be a part of the argument or of a capture; return a copy. A string that the result owns is copied for you, as in `(i, job.name)` or `new Row { name: job.name }` with an `own name: str`, and a thread may give a part of its argument away with `return move job.items;`.
 - The prover knows nothing about a value after `lock()`, `load()`, `recv()` or `len()` beyond its type, because another thread may have changed it.
 
 ### Binary data
@@ -1376,7 +1378,7 @@ Tests: 1 passed, 1 failed.
 
 ### Flags
 
-- `--strict` — require 100% static proofs (no runtime fallback checks).
+- `--strict` — require a static proof for every obligation (no runtime fallback checks). `assert` [still runs](#hybrid-vs---strict-mode).
 - `--filter <text>` — with `qedc test`: run only the tests whose names contain the text.
 - `--json` — output structured JSON diagnostics / verification report. When tests fail, the last line is `{"ok":false,"tests":{"passed":1,"failed":[{"name":"...","file":"...","line":7}]}}`. The type checker reports the first error of every function, so `errors` may hold several.
 - `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).
@@ -1412,6 +1414,6 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
 | `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0233` wrong declaration of an interface; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
-| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at; `E0326` a type does not have an interface, or a method does not fit it; `E0327` an interface used as something it is not, or a contract in it that names more than the parameters; `E0328` an `extern struct` passed by value in an assembly backend |
+| `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0313` unknown field, or a write to a field that belongs to the standard library; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at; `E0326` a type does not have an interface, or a method does not fit it; `E0327` an interface used as something it is not, or a contract in it that names more than the parameters; `E0328` an `extern struct` passed by value in an assembly backend |
 | `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it; `E0420` value that cannot cross to another thread; `E0421` module variable used in a thread; `E0422` parallel loop that changes what it shares, or a thread that returns a part of its argument |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |

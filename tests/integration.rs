@@ -2775,7 +2775,8 @@ fn main() {
         .expect_err("reading borrowed element after moving owner");
     assert_eq!(err.code, "E0406");
 
-    // Capacity calculation overflow traps before allocating.
+    // Capacity calculation overflow traps before allocating. Only std can
+    // make a Vec with such a length, so the calculation is called directly.
     fs::write(
         dir.join("cap.qed"),
         r#"
@@ -2788,10 +2789,21 @@ fn main() {
 "#,
     )
     .unwrap();
-    let rep = qed::verify_file(&dir.join("cap.qed"), VerifyMode::Hybrid, true).unwrap();
-    assert_eq!(rep.disproven_count(), 0);
-    let (code, _out) = compile_and_run(&dir, "cap.qed", BuildOptions::default());
-    assert_ne!(code, 0);
+    let err = qed::verify_file(&dir.join("cap.qed"), VerifyMode::Hybrid, true).expect_err("a Vec made by hand");
+    assert_eq!(err.code, "E0313");
+    for (name, grow) in [
+        ("cap_push", "vec.grown_cap(4611686018427387904, 4611686018427387904, 1);"),
+        ("cap_reserve", "let v = new_vec<int>(); v.push(1); v.reserve(4611686018427387904);"),
+    ] {
+        let file = format!("{name}.qed");
+        let source = format!("import std.vec;\nfn main() {{ {grow} println(\"grown\"); }}\n");
+        fs::write(dir.join(&file), source).unwrap();
+        let rep = qed::verify_file(&dir.join(&file), VerifyMode::Hybrid, true).unwrap();
+        assert_eq!(rep.disproven_count(), 0);
+        let (code, out) = compile_and_run(&dir, &file, BuildOptions::default());
+        assert_ne!(code, 0, "{name}");
+        assert!(!out.contains("grown"), "{name}: {out}");
+    }
 
     let bin = bin_path(&dir, "leak_bin");
     qed::compile_to_binary(
@@ -5424,8 +5436,13 @@ mod terminal_images;
 mod backend_audit;
 #[path = "integration/interfaces.rs"]
 mod interfaces;
+#[path = "integration/sealed.rs"]
+mod sealed;
 #[path = "integration/tuples.rs"]
 mod tuples;
+#[path = "integration/crossings.rs"]
+mod crossings;
+
 #[path = "integration/narrow.rs"]
 mod narrow;
 #[path = "integration/cstruct.rs"]

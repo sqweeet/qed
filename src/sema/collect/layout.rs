@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::closures::{CLOSURE, ENV};
-use crate::sema::ir::{EnumDef, StructLayout};
+use crate::sema::ir::{EnumDef, Container, Sealed, StructLayout};
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
 use crate::syntax::ast::{StructField, Type};
 use crate::syntax::loader::{LoadedModule, Program};
@@ -128,6 +128,7 @@ impl Pending<'_> {
             enum_variants: Vec::new(),
             map_drop: None,
             release: None,
+            sealed: None,
         };
         // Generated addresses and byte lengths use signed machine offsets.
         let add_size = |size: usize, extra: usize| {
@@ -242,6 +243,7 @@ impl Pending<'_> {
             Some((_, Type::Pointer(inner), _)) => Some((**inner).clone()),
             _ => None,
         };
+        layout.sealed = self.sealed();
         let path = self.module.path.to_string_lossy().replace('\\', "/");
         if path.ends_with("/std/vec.qed") || path == "std/vec.qed" {
             if let (Some(data), Some(len), Some(elem)) = (offset("data"), offset("len"), pointee("data")) {
@@ -260,5 +262,16 @@ impl Pending<'_> {
                 layout.map_drop = Some((k, v, st, cap, kt, vt));
             }
         }
+    }
+    fn sealed(&self) -> Option<Sealed> {
+        let library = self.module.path.parent().filter(|dir| dir.ends_with("std"))?;
+        let kind = match (self.module.path.file_name()?.to_str()?, self.name) {
+            ("vec.qed", name) if name.starts_with("Vec") => Container::Vec,
+            ("map.qed", name) if name.starts_with("Map") => Container::Map,
+            ("set.qed", name) if name.starts_with("Set") => Container::Set,
+            ("strbuf.qed", "StrBuf") => Container::Text,
+            _ => return None,
+        };
+        Some(Sealed { kind, library: library.to_path_buf() })
     }
 }

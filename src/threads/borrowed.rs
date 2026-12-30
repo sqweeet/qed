@@ -15,7 +15,12 @@ use super::{module, Threads};
 const READERS: &[(&str, &[usize])] = &[
     ("_memcpy", &[1]), ("_memmove", &[1]), ("_memcmp", &[0, 1]), ("_memchr", &[0]), ("_strlen", &[0]),
     ("_strcmp", &[0, 1]), ("_strncmp", &[0, 1]), ("_fwrite", &[0]), ("_qed_fmt_parse", &[0]),
+    ("_qed_os_run", &[0]), ("_qed_http_request", &[3]),
 ];
+
+/// C functions whose result is always memory of its own, never a part of what
+/// they were given. A `FILE*` does not lead to its path.
+const MAKERS: &[&str] = &["_fopen", "_qed_fs_read", "_qed_fs_dir_open", "_qed_os_get_env", "_qed_os_run"];
 
 /// Something that is not a mere read, and where.
 #[derive(Clone)]
@@ -116,7 +121,8 @@ impl<'t, 'a> Borrows<'t, 'a> {
         if !self.leads(&e.ty) {
             return false;
         }
-        // What is taken out of an object is no longer a part of it.
+        // `move job.list` leaves nothing behind. In a parallel loop it is a
+        // change of what the threads share, see `change`.
         if e.taken_place().is_some() {
             return false;
         }
@@ -130,6 +136,10 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 if !given.contains(&true) || module(callee_key) == self.threads.home && !callee_key.ends_with("lent") {
                     return false;
                 }
+                let target = self.threads.program.func_registry.get(callee_key);
+                if target.is_some_and(|f| f.is_extern && MAKERS.contains(&f.target_sym.as_str())) {
+                    return false;
+                }
                 match self.threads.functions.get(callee_key.as_str()).copied() {
                     Some(callee) => self.uses(callee, &given).result.is_some(),
                     None => true,
@@ -139,6 +149,16 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 let given = self.given(args, marks);
                 let targets = self.threads.targets(&callee.ty).to_vec();
                 given.contains(&true) && targets.into_iter().any(|f| self.uses(f, &given).result.is_some())
+            }
+            // An owner, as an `own` field, gets its own copy of a string.
+            TExprKind::ArrayLit { elem_ty: Type::Str, arena_slot: None, .. } => false,
+            TExprKind::NewStruct { field_inits, .. } => {
+                let owned = |at: &usize| match e.ty.pointee() {
+                    Type::Enum(..) => true,
+                    object => self.layout(object).is_some_and(|l| l.owned_fields.iter().any(|(o, _)| o == at)),
+                };
+                let kept: Vec<_> = field_inits.iter().filter(|(at, _, value)| value.ty != Type::Str || !owned(at)).collect();
+                kept.into_iter().any(|(_, _, value)| self.marked(value, marks))
             }
             _ => {
                 let mut found = false;
@@ -212,10 +232,7 @@ impl<'t, 'a> Borrows<'t, 'a> {
         match &e.kind {
             TExprKind::BuiltinFree { ptr_expr, .. } if self.marked(ptr_expr, marks) => here("frees a part of"),
             TExprKind::NewStruct { field_inits, .. } => {
-                let layout = match &e.ty {
-                    Type::Pointer(object) => self.layout(object),
-                    object => self.layout(object),
-                };
+                let layout = self.built(&e.ty);
                 let owned = |at: &usize| layout.is_none_or(|l| l.owned_fields.iter().any(|(o, _)| o == at));
                 let mut inits = field_inits.iter().filter(|(at, _, value)| owned(at) && value.ty != Type::Str);
                 if inits.any(|(_, _, value)| self.marked(value, marks)) { here("gives away a part of") } else { None }
@@ -255,6 +272,14 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 targets.into_iter().find_map(|f| self.uses(f, &given).change)
             }
             _ => None,
+        }
+    }
+
+    /// The layout of what a struct literal of this type makes.
+    fn built(&self, ty: &Type) -> Option<&'a crate::sema::ir::StructLayout> {
+        match ty {
+            Type::Pointer(object) => self.layout(object),
+            object => self.layout(object),
         }
     }
 
