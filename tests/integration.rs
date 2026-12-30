@@ -5438,6 +5438,9 @@ mod interfaces;
 mod sealed;
 #[path = "integration/tuples.rs"]
 mod tuples;
+#[path = "integration/crossings.rs"]
+mod crossings;
+
 #[path = "integration/narrow.rs"]
 mod narrow;
 #[path = "integration/cstruct.rs"]
