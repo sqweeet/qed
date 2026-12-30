@@ -2,6 +2,7 @@
 //! one way to fix the program.
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::is_closure;
 use crate::sema::collect::is_memory;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{Type, TUPLE};
@@ -294,6 +295,9 @@ impl Analyzer<'_> {
                     None => "null",
                 };
                 format!("write `move {name}` to take the value and leave {left} there")
+            }
+            (Some(name), Root::Param(index)) if is_closure(&self.func.params[index].2) => {
+                format!("the closure keeps '{name}' for its next call: give a copy away, `{name}.clone()`")
             }
             (Some(name), Root::Param(index)) if direct_local(source).is_some() => {
                 format!("declare the parameter as `own {name}`, so the caller gives '{}' away", self.func.params[index].0)
