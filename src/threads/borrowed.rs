@@ -147,19 +147,12 @@ impl<'t, 'a> Borrows<'t, 'a> {
                     None => true,
                 }
             }
-            // An `own` field takes a copy of a text.
-            TExprKind::NewStruct { field_inits, .. } => {
-                let layout = self.built(&e.ty);
-                let copied = |at: &usize| layout.is_some_and(|l| l.owned_fields.iter().any(|(o, _)| o == at));
-                let mut inits = field_inits.iter().filter(|(at, _, value)| value.ty != Type::Str || !copied(at));
-                inits.any(|(_, _, value)| self.marked(value, marks))
-            }
             TExprKind::CallIndirect { callee, args } => {
                 let given = self.given(args, marks);
                 let targets = self.threads.targets(&callee.ty).to_vec();
                 given.contains(&true) && targets.into_iter().any(|f| self.uses(f, &given).result.is_some())
             }
-            // An owner gets its own copy of a string.
+            // An owner, as an `own` field, gets its own copy of a string.
             TExprKind::ArrayLit { elem_ty: Type::Str, arena_slot: None, .. } => false,
             TExprKind::NewStruct { field_inits, .. } => {
                 let owned = |at: &usize| match e.ty.pointee() {
