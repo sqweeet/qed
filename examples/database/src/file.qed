@@ -1,0 +1,71 @@
+// A file with reads and writes at any offset. Needs a POSIX system.
+import std.fs as fs;
+import error { DbError };
+
+extern "open" fn c_open(path: str, flags: i32, ...) -> i32;
+extern "close" fn c_close(fd: i32) -> i32;
+extern "pread" fn c_pread(fd: i32, buf: ptr, count: int, offset: int) -> int;
+extern "pwrite" fn c_pwrite(fd: i32, buf: ptr, count: int, offset: int) -> int;
+extern "fsync" fn c_fsync(fd: i32) -> i32;
+extern "ftruncate" fn c_ftruncate(fd: i32, size: int) -> i32;
+extern "lseek" fn c_lseek(fd: i32, offset: int, whence: i32) -> int;
+extern "flock" fn c_flock(fd: i32, how: i32) -> i32;
+
+const READ_WRITE: int = 2;
+const SEEK_END: int = 2;
+const LOCK_EXCLUSIVE_NOW: int = 6;
+
+struct File {
+    fd: int;
+    own path: str;
+}
+
+// Opens a file for reading and writing and creates it when it is missing.
+fn open_file(path: str) -> Result<*File, DbError> {
+    if !fs.append_file(path, "") {
+        return Err(DbError.Io(f"cannot create {path}"));
+    }
+    let fd = c_open(path, READ_WRITE);
+    if fd < 0 { return Err(DbError.Io(f"cannot open {path}")); }
+    return Ok(new File { fd: fd, path: path });
+}
+
+impl File {
+    // Only one process may use a database at a time.
+    fn lock(self) -> Result<void, DbError> {
+        if c_flock(self.fd, LOCK_EXCLUSIVE_NOW) != 0 {
+            return Err(DbError.Busy(f"{self.path} is used by another process"));
+        }
+        return Ok;
+    }
+
+    fn size(self) -> int { return c_lseek(self.fd, 0, SEEK_END); }
+
+    // Fills `data` from `offset`. A short file is an error.
+    fn read_at(self, data: u8[], offset: int) -> Result<void, DbError> {
+        let got = c_pread(self.fd, data.ptr as ptr, data.len, offset);
+        if got != data.len { return Err(DbError.Io(f"cannot read {self.path} at {offset}")); }
+        return Ok;
+    }
+
+    fn write_at(self, data: u8[], offset: int) -> Result<void, DbError> {
+        let put = c_pwrite(self.fd, data.ptr as ptr, data.len, offset);
+        if put != data.len { return Err(DbError.Io(f"cannot write {self.path} at {offset}")); }
+        return Ok;
+    }
+
+    fn sync(self) -> Result<void, DbError> {
+        if c_fsync(self.fd) != 0 { return Err(DbError.Io(f"cannot sync {self.path}")); }
+        return Ok;
+    }
+
+    fn truncate(self, size: int) -> Result<void, DbError> {
+        if c_ftruncate(self.fd, size) != 0 { return Err(DbError.Io(f"cannot truncate {self.path}")); }
+        return Ok;
+    }
+
+    fn close(self) {
+        if self.fd >= 0 { c_close(self.fd); }
+        self.fd = -1;
+    }
+}

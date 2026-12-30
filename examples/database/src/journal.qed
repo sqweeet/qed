@@ -1,0 +1,52 @@
+// Undoes a single statement inside a transaction.
+//
+// Every change goes through the journal. While it records, it keeps what was there before.
+import btree { Tree };
+import error { DbError };
+
+struct Entry {
+    tree: Tree;
+    own key: u8[];
+    own old: Option<u8[]>;
+}
+
+struct Journal {
+    recording: bool;
+    own entries: *Vec<*Entry>;
+}
+
+fn new_journal() -> *Journal { return new Journal { recording: false, entries: new_vec<*Entry>() }; }
+
+impl Journal {
+    fn note(self, t: Tree, key: u8[]) -> Result<void, DbError> {
+        if self.recording { self.entries.push(new Entry { tree: t, key: key[..], old: t.get(key)? }); }
+        return Ok;
+    }
+
+    fn put(self, t: Tree, key: u8[], value: u8[]) -> Result<void, DbError> {
+        self.note(t, key)?;
+        return t.put(key, value);
+    }
+
+    fn delete(self, t: Tree, key: u8[]) -> Result<void, DbError> {
+        self.note(t, key)?;
+        if !t.delete(key)? { return Err(DbError.Corrupt("an entry to delete is missing")); }
+        return Ok;
+    }
+
+    fn start(self, recording: bool) {
+        self.entries.clear();
+        self.recording = recording;
+    }
+
+    fn undo(self) -> Result<void, DbError> {
+        while !self.entries.is_empty() {
+            let e = self.entries.pop();
+            match e.old {
+                Some(value) => e.tree.put(e.key, value)?,
+                None => { e.tree.delete(e.key)?; }
+            }
+        }
+        return Ok;
+    }
+}

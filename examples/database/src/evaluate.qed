@@ -1,0 +1,138 @@
+// Computes an expression for one row.
+//
+// The row is a list of values. The binder has given every column and every aggregate its place
+// in it. NULL follows three-valued logic: a comparison with NULL is NULL.
+import std.math { fmod };
+import ast { Expr, Op, Binary, InList, Case, Call };
+import error { DbError };
+import functions;
+import value { Value, from_bool, compare, add_ints, sub_ints, mul_ints };
+
+fn evaluate(e: Expr, row: *Vec<Value>) -> Result<Value, DbError> {
+    match e {
+        Expr.Literal(v) => { return Ok(v.clone()); }
+        Expr.Column(c) => { return Ok(row[c.slot].clone()); }
+        Expr.Binary(b) => { return binary(b, row); }
+        Expr.Not(u) => {
+            let v = evaluate(u.value, row)?;
+            return Ok(if v.is_null() { Value.Null } else { from_bool(!v.is_true()) });
+        }
+        Expr.Negate(u) => { return negate(evaluate(u.value, row)?); }
+        Expr.IsNull(t) => { return Ok(from_bool(evaluate(t.value, row)?.is_null() != t.negated)); }
+        Expr.In(list) => { return is_member(list, row); }
+        Expr.Case(c) => { return choose(c, row); }
+        Expr.Call(c) => {
+            if c.slot >= 0 { return Ok(row[c.slot].clone()); }
+            let args: *Vec<Value> = new_vec();
+            for a in c.args { args.push(evaluate(a, row)?); }
+            return functions.call(c.name, args);
+        }
+    }
+}
+
+// WHERE, ON and HAVING keep a row only if the condition is true, not NULL.
+fn holds(e: Expr, row: *Vec<Value>) -> Result<bool, DbError> {
+    // The usual comparison of a column copies no text.
+    if let Expr.Binary(b) = e {
+        if b.op == Op.And { return Ok(holds(b.left, row)? && holds(b.right, row)?); }
+        if b.op.is_comparison() {
+            if let Expr.Column(c) = b.left {
+                if let Expr.Literal(v) = b.right { return Ok(test_order(b.op, row[c.slot], v).is_true()); }
+                if let Expr.Column(d) = b.right { return Ok(test_order(b.op, row[c.slot], row[d.slot]).is_true()); }
+            }
+        }
+    }
+    return Ok(evaluate(e, row)?.is_true());
+}
+
+fn test_order(op: Op, a: Value, b: Value) -> Value {
+    if a.is_null() || b.is_null() { return Value.Null; }
+    let c = compare(a, b);
+    return from_bool(match op {
+        Op.Eq => c == 0,
+        Op.Ne => c != 0,
+        Op.Lt => c < 0,
+        Op.Le => c <= 0,
+        Op.Gt => c > 0,
+        _ => c >= 0,
+    });
+}
+
+fn binary(b: *Binary, row: *Vec<Value>) -> Result<Value, DbError> {
+    let left = evaluate(b.left, row)?;
+    if b.op == Op.And || b.op == Op.Or {
+        // The value that decides without the other side.
+        let decides = b.op == Op.Or;
+        if !left.is_null() && left.is_true() == decides { return Ok(from_bool(decides)); }
+        let right = evaluate(b.right, row)?;
+        if !right.is_null() && right.is_true() == decides { return Ok(from_bool(decides)); }
+        return Ok(if left.is_null() || right.is_null() { Value.Null } else { from_bool(!decides) });
+    }
+    let right = evaluate(b.right, row)?;
+    if left.is_null() || right.is_null() { return Ok(Value.Null); }
+    if b.op.is_comparison() { return Ok(test_order(b.op, left, right)); }
+    if b.op == Op.Concat { return Ok(Value.Text(left.show() + right.show())); }
+    if b.op == Op.Like { return Ok(from_bool(functions.like(left.show(), right.show()))); }
+    return arithmetic(b.op, left, right);
+}
+
+// Integers stay integers unless the result is too large. A division by zero gives NULL.
+fn arithmetic(op: Op, left: Value, right: Value) -> Result<Value, DbError> {
+    check_number(left)?;
+    check_number(right)?;
+    if let Value.Int(a) = left {
+        if let Value.Int(b) = right {
+            if op == Op.Div || op == Op.Rem {
+                if b == 0 { return Ok(Value.Null); }
+                if b != -1 { return Ok(Value.Int(if op == Op.Div { a / b } else { a % b })); }
+                if op == Op.Rem { return Ok(Value.Int(0)); }
+                if let Some(n) = sub_ints(0, a) { return Ok(Value.Int(n)); }
+            }
+            let exact = match op {
+                Op.Add => add_ints(a, b),
+                Op.Sub => sub_ints(a, b),
+                Op.Mul => mul_ints(a, b),
+                _ => None,
+            };
+            if let Some(n) = exact { return Ok(Value.Int(n)); }
+        }
+    }
+    let a = left.as_real();
+    let b = right.as_real();
+    return Ok(match op {
+        Op.Add => Value.Real(a + b),
+        Op.Sub => Value.Real(a - b),
+        Op.Mul => Value.Real(a * b),
+        Op.Div => if b == 0.0 { Value.Null } else { Value.Real(a / b) },
+        _ => if b == 0.0 { Value.Null } else { Value.Real(fmod(a, b)) },
+    });
+}
+
+fn check_number(v: Value) -> Result<void, DbError> {
+    if let Value.Text(text) = v { return Err(DbError.Type(f"'{text}' is not a number")); }
+    return Ok;
+}
+
+fn negate(v: Value) -> Result<Value, DbError> {
+    if v.is_null() { return Ok(Value.Null); }
+    return arithmetic(Op.Sub, Value.Int(0), v);
+}
+
+fn is_member(list: *InList, row: *Vec<Value>) -> Result<Value, DbError> {
+    let v = evaluate(list.value, row)?;
+    if v.is_null() { return Ok(Value.Null); }
+    let has_null = false;
+    for item in list.items {
+        let other = evaluate(item, row)?;
+        if other.is_null() { has_null = true; }
+        else if compare(v, other) == 0 { return Ok(from_bool(!list.negated)); }
+    }
+    return Ok(if has_null { Value.Null } else { from_bool(list.negated) });
+}
+
+fn choose(c: *Case, row: *Vec<Value>) -> Result<Value, DbError> {
+    for arm in c.arms {
+        if holds(arm.when, row)? { return evaluate(arm.then, row); }
+    }
+    return evaluate(c.otherwise, row);
+}
