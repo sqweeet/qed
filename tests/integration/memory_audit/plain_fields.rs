@@ -1,7 +1,9 @@
 //! Borrows in plain fields: of the object itself, through calls, and in parts
 //! that move to another owner.
 
+use super::super::{compile_and_run, temp_test_dir, TestDir};
 use super::{rejected, runs};
+use qed::BuildOptions;
 
 const HEAD: &str = r#"
 import std/vec { Vec, new_vec };
@@ -324,4 +326,25 @@ fn a_local_stored_in_a_plain_field_and_used_again() {
         r#"fn main() { let a = mk(1); { let b = mk(2); a.peer = b; println(b.name); } println(a.peer.name); }"#,
         &["points to freed memory", "'b' went out of scope"],
     );
+}
+
+#[test]
+fn an_object_stored_in_itself() {
+    good(
+        "own_peer",
+        r#"struct Ring { t: str; next: *Ring; }
+         fn ring() -> *Ring { let r = new Ring { t: "one", next: null }; r.next = r; return r; }
+         fn main() {
+             let a = mk(1); a.peer = a;
+             for i in 0..3 { let b = mk(i); b.peer = b; }
+             let r = ring(); println(r.next.next.t);
+         }"#,
+        "one\n",
+    );
+    // `y` is given to the object that its own field leads to.
+    let source = r#"struct Ring { t: str; next: *Ring; }
+        fn main() { let x = new Ring { t: "x", next: null }; let y = new Ring { t: "y", next: x }; y.next.next = y; println(x.next.t); }"#;
+    let dir = TestDir(temp_test_dir("path_through_itself"));
+    std::fs::write(dir.0.join("main.qed"), source).unwrap();
+    assert_eq!(compile_and_run(&dir.0, "main.qed", BuildOptions::default()), (0, "y\n".to_string()));
 }
