@@ -423,7 +423,7 @@ impl DropGlue {
     }
 }
 
-/// `object.release(object)`: a handle of `std/thread` ends itself.
+/// `object.release(object)`: a handle of `std/thread` or `std/tcp` ends itself.
 fn release_handle(object: TExpr, offset: usize) -> TStmt {
     let span = Span::dummy();
     let ty = Type::Fn { params: vec![Type::Ptr], ret: Box::new(Type::Void) };

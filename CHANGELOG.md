@@ -62,6 +62,21 @@ fn main() {
 }
 ```
 
+**TCP**: `std/tcp` has listeners and connections with deadlines, for clients and servers. Both close themselves. `os.catch_stop()` lets a program finish its work after Ctrl+C or `SIGTERM`. [Guide](GUIDE.md#tcp-connections)
+
+```qed
+import std.tcp { connect, listen, NetError };
+
+fn greet() -> Result<void, NetError> {
+    let server = listen("127.0.0.1", 0)?;
+    let client = connect("127.0.0.1", server.port(), 1000)?;
+    client.write("hi")?;                // both are closed here
+    return Ok;
+}
+
+fn main() { println(greet().is_ok()); }
+```
+
 **Narrow numbers**: `i8`, `i16`, `u16`, `i32`, `u32` and `f32` have their true size in memory. Integers wrap at their width.
 
 ```qed
@@ -175,7 +190,7 @@ fn main() {
 - An `int` field that no statement can make negative, such as `Vec.len`, is known to be at least 0.
 - An enum value is known to be one of its variants, so `table[color as int]` proves.
 
-**Examples**: [chess](examples/chess/README.md), [gzip](examples/gzip/README.md), a [path tracer](examples/raytracer/README.md), an [SQL database](examples/database/README.md) and [Rill](examples/rill/README.md), a scripting language, a [word indexer](examples/indexer/README.md) with threads, and [Lemma](examples/terminal/README.md), a terminal for macOS.
+**Examples**: [chess](examples/chess/README.md), [gzip](examples/gzip/README.md), a [path tracer](examples/raytracer/README.md), an [SQL database](examples/database/README.md) and [Rill](examples/rill/README.md), a scripting language, a [word indexer](examples/indexer/README.md) with threads, an [HTTP server](examples/server/README.md), and [Lemma](examples/terminal/README.md), a terminal for macOS.
 
 ### Fixed
 
@@ -256,6 +271,7 @@ How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs t
 - **Tuples:** `<` and `sort()` are not defined for them. C functions cannot take them.
 - **Closures:** they cannot be compared or cloned, and C callbacks take only functions without captures. The prover does not know what a closure returns.
 - **Threads:** two threads that wait for each other are not detected. A failed check in any thread ends the whole program. The prover knows only the type of a value that comes from `lock()`, `load()` or `recv()`.
+- **TCP:** no TLS and no waiting for many connections at once: a server needs a thread for each open connection. The timeout of `connect` does not cover the name lookup.
 - **`extern struct`:** no inline arrays, unions, bit fields or packed structs. Passing one by value needs the C backend; `--safe` and `--backend asm` report `E0328`.
 - **`arena`:** an array inside it does not free heap values that a nested block puts into it. They stay allocated until the program ends. Build such arrays outside of the `arena`, or use a `Vec`. The same happens to a copy `a[..]` of a slice whose enums own memory; use `a.clone()` there.
 - **`--strict`:** `assert` stays a runtime check; the report counts it. A range with a `step` contains such a check for ends close to the largest or smallest `int`, and so does every closure that uses variables around it, for the case that it was moved away. That check counts for the program only if the program itself calls such a closure, and for the standard library in `xs.map(f)`. Raw pointer accesses that are not proven are only counted.

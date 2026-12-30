@@ -5360,6 +5360,8 @@ mod lists;
 mod statics;
 #[path = "integration/threads.rs"]
 mod threads;
+#[path = "integration/tcp.rs"]
+mod tcp;
 #[path = "integration/rows.rs"]
 mod rows;
 #[path = "integration/enum_rows.rs"]

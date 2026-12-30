@@ -1,0 +1,197 @@
+// A request and its head: `GET /notes?limit=5 HTTP/1.1` and the headers.
+//
+// The parser is strict. What two servers could read in two ways is refused, so
+// a proxy in front of this one always agrees where a request ends.
+
+import std.url;
+
+struct Field {
+    own name: str;
+    own value: str;
+}
+
+struct Request {
+    own method: str;
+    own path: str;       // decoded, always starts with '/'
+    own query: str;      // after the '?', not decoded
+    own fields: *Vec<Field>;
+    own params: *Vec<Field>;   // what the router found for ':name'
+    body: u8[];
+    minor: int;          // HTTP/1.0 or HTTP/1.1
+}
+
+// The status for a request that cannot be answered in another way.
+const BAD: int = 400;
+
+impl Request {
+    // The first header with this name in any case, or "".
+    fn header(self, name: str) -> str {
+        for i in 0..self.fields.len {
+            if same_name(self.fields[i].name, name) { return self.fields[i].value; }
+        }
+        return "";
+    }
+
+    fn has_header(self, name: str) -> bool {
+        return self.fields.any(fn(f: Field) -> bool => same_name(f.name, name));
+    }
+
+    // `:id` of a route.
+    fn param(self, name: str) -> str {
+        for i in 0..self.params.len {
+            if self.params[i].name == name { return self.params[i].value; }
+        }
+        return "";
+    }
+
+    // A decoded value of the query. `None` if it is missing or malformed.
+    fn query_value(self, name: str) -> Option<str> {
+        for part in self.query.split("&") {
+            let at = part.find("=");
+            let key = if at < 0 { part.clone() } else { part.slice(0, at) };
+            if key != name { continue; }
+            if at < 0 { return Some(f""); }
+            let plain = part.slice(at + 1, part.len).replace("+", " ");
+            if let Ok(value) = url.decode(plain) { return Some(value.clone()); }
+            return None;
+        }
+        return None;
+    }
+
+    // Whether the client wants to send another request on this connection.
+    fn keeps_alive(self) -> bool {
+        if self.minor == 0 { return lists(self.header("Connection"), "keep-alive"); }
+        return !lists(self.header("Connection"), "close");
+    }
+}
+
+fn lower_byte(b: u8) -> u8 {
+    return if b >= 'A' && b <= 'Z' { b + 32 } else { b };
+}
+
+fn same_name(a: str, b: str) -> bool {
+    let p = a as *u8;
+    let q = b as *u8;
+    let i = 0;
+    while p[i] != 0 && lower_byte(p[i]) == lower_byte(q[i]) { i += 1; }
+    return p[i] == 0 && q[i] == 0;
+}
+
+// Whether a list such as `keep-alive, Upgrade` has this word.
+fn lists(value: str, word: str) -> bool {
+    return value.split(",").any(fn(part: str) -> bool => same_name(part.trim(), word));
+}
+
+fn text(from: u8[], start: int, end: int) -> str
+    requires start >= 0 && end <= from.len
+{
+    let out = strbuf_of(end - start);
+    for i in start..end { out.append_byte(from[i]); }
+    return out.finish();
+}
+
+fn strbuf_of(room: int) -> *StrBuf {
+    let out = new_strbuf();
+    if room > 0 { out.reserve(room); }
+    return out;
+}
+
+// The letters of a method and of a header name.
+fn is_token(b: u8) -> bool {
+    if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' { return true; }
+    return match b {
+        '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~' => true,
+        _ => false,
+    };
+}
+
+fn token_end(b: u8[], start: int, end: int) -> int
+    requires start >= 0 && end <= b.len
+{
+    let i = start;
+    while i < end && is_token(b[i])
+        invariant i >= start
+    {
+        i += 1;
+    }
+    return i;
+}
+
+// `head` is everything before the empty line, with the last line break.
+// The error is a status.
+fn parse_head(b: u8[], start: int, end: int) -> Result<*Request, int>
+    requires start >= 0 && start <= end && end <= b.len
+{
+    let line = line_end(b, start, end);
+    if line < 0 { return Err(BAD); }
+    let request = parse_first_line(b, start, line)?;
+    let at = line + 2;
+    while at < end {
+        let stop = line_end(b, at, end);
+        if stop < 0 { return Err(BAD); }
+        request.fields.push(parse_field(b, at, stop)?);
+        if request.fields.len > 100 { return Err(431); }
+        at = stop + 2;
+    }
+    let hosts = request.fields.count(fn(f: Field) -> bool => same_name(f.name, "Host"));
+    if hosts > 1 || hosts == 0 && request.minor > 0 { return Err(BAD); }
+    return Ok(request);
+}
+
+// The position of the '\r' that ends this line. A line break of another kind
+// or a control character in the line is an error, -1.
+fn line_end(b: u8[], start: int, end: int) -> int
+    requires start >= 0 && end <= b.len
+    ensures result == -1 || result >= start && result + 1 < b.len
+{
+    for i in start..end {
+        if b[i] == '\r' {
+            if i + 1 < end && b[i + 1] == '\n' { return i; }
+            return -1;
+        }
+        if b[i] < 32 && b[i] != '\t' || b[i] == 127 { return -1; }
+    }
+    return -1;
+}
+
+fn parse_first_line(b: u8[], start: int, end: int) -> Result<*Request, int>
+    requires start >= 0 && end <= b.len
+{
+    let method_end = token_end(b, start, end);
+    if method_end == start || method_end >= end || b[method_end] != ' ' { return Err(BAD); }
+    let target = method_end + 1;
+    let target_end = target;
+    let query = -1;
+    while target_end < end && b[target_end] > 32
+        invariant target_end >= target
+    {
+        if b[target_end] == '#' { return Err(BAD); }
+        if b[target_end] == '?' && query < 0 { query = target_end; }
+        target_end += 1;
+    }
+    if target >= target_end || b[target] != '/' { return Err(BAD); }
+    if end - target_end != 9 { return Err(BAD); }
+    let version = text(b, target_end + 1, end);
+    if version[..5] != "HTTP/" || version[6] != '.' { return Err(BAD); }
+    if version[..7] != "HTTP/1." { return Err(505); }
+    let path_end = if query < 0 { target_end } else { query };
+    let Ok(path) = url.decode(text(b, target, path_end)) else { return Err(BAD); };
+    return Ok(new Request {
+        method: text(b, start, method_end),
+        path: path.clone(),
+        query: if query < 0 { f"" } else { text(b, query + 1, target_end) },
+        fields: new_vec(),
+        params: new_vec(),
+        body: make u8[0],
+        minor: if version[7] == '0' { 0 } else { 1 },
+    });
+}
+
+fn parse_field(b: u8[], start: int, end: int) -> Result<Field, int>
+    requires start >= 0 && end <= b.len
+{
+    // A space before the ':' or at the start of the line is an error as well.
+    let colon = token_end(b, start, end);
+    if colon == start || colon >= end || b[colon] != ':' { return Err(BAD); }
+    return Ok(Field { name: text(b, start, colon), value: text(b, colon + 1, end).trim() });
+}

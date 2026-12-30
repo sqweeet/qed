@@ -2,13 +2,12 @@
 //! they lead to, and the handles of `std/thread`.
 
 use crate::diagnostics::CompileError;
-use crate::prover::walk::{each_expr, each_stmt, own_exprs};
 use crate::sema::closures::is_cell;
-use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFunction, TStmt};
+use crate::sema::ir::{StructLayout, TExpr};
 use crate::syntax::ast::Type;
 
 use super::closures::{result_of, variants};
-use super::{error, module, Entry, Threads};
+use super::{error, Entry, Threads};
 
 pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
     for entry in &threads.entries {
@@ -37,8 +36,7 @@ pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
             _ => {}
         }
     }
-    let program = threads.program;
-    program.functions.iter().chain(&program.tests).try_for_each(|func| private(threads, func))
+    Ok(())
 }
 
 /// A closure that is written where it is given brings only its own captures.
@@ -120,52 +118,4 @@ fn fields(threads: &Threads, object: &Type, layout: &StructLayout, seen: &mut Ve
         };
         problem.map(|why| if why.starts_with("the field") { why } else { format!("the field '{name}' of '{object}': {why}") })
     })
-}
-
-/// The fields of a handle keep it safe. Only the value of a `Guard` is for
-/// everybody.
-fn private(threads: &Threads, func: &TFunction) -> Result<(), CompileError> {
-    if module(&func.key) == threads.home {
-        return Ok(());
-    }
-    let handle = |ty: &Type| {
-        let object = if let Type::Pointer(object) = ty { object } else { ty };
-        let Type::Struct(Some(home), name) = object else { return None };
-        (home == threads.home).then(|| (object.clone(), name.starts_with("Guard")))
-    };
-    let home = |sym: &str| threads.by_symbol.get(sym).is_some_and(|f| module(&f.key) == threads.home);
-    let mut taken = None;
-    let mut found = None;
-    let mut note = |ty: &Type, offset: Option<usize>, span| {
-        let Some((object, is_guard)) = handle(ty) else { return };
-        if !(is_guard && offset == Some(0)) {
-            found.get_or_insert((object, span));
-        }
-    };
-    each_stmt(&func.body, &mut |stmt| {
-        if let TStmt::StoreField { base, offset, span, .. } = stmt {
-            note(&base.ty, Some(*offset), *span);
-        }
-        own_exprs(stmt, &mut |e| each_expr(e, &mut |e| match &e.kind {
-            TExprKind::FieldLoad { base, offset, .. } => note(&base.ty, Some(*offset), e.span),
-            // A call through a value would not be seen here.
-            TExprKind::FuncRef { target_sym } if home(target_sym) => {
-                taken.get_or_insert(e.span);
-            }
-            TExprKind::NewStruct { .. } => note(&e.ty, None, e.span),
-            // A pointer made by hand has none of the guarantees.
-            TExprKind::Cast { from_ty, to_ty, expr } if from_ty != to_ty && !matches!(expr.kind, TExprKind::NullLit) => {
-                note(from_ty, None, e.span);
-                note(to_ty, None, e.span);
-            }
-            _ => {}
-        }));
-    });
-    if let Some(span) = taken {
-        let message = "a function of 'std.thread' cannot be used as a value".to_string();
-        return Err(error(func, "E0420", span, message, "call it directly, or write a function that calls it"));
-    }
-    let Some((object, span)) = found else { return Ok(()) };
-    let message = format!("only 'std.thread' may look inside of '{object}'");
-    Err(error(func, "E0420", span, message, "use the functions and methods of the module"))
 }

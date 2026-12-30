@@ -1,0 +1,57 @@
+// Files of a directory.
+
+import std.bytes;
+import std.path;
+import "request.qed" { Request };
+import "response.qed" { Response, respond, failure, empty };
+
+// The file at `below`, a path without a '/' in front. Only plain names are
+// taken: no "..", nothing hidden and nothing that is special on Windows.
+fn file_reply(root: str, below: str, r: *Request) -> *Response {
+    let name = if below == "" || below.ends_with("/") { below + "index.html" } else { below.clone() };
+    if !plain_path(name) { return failure(404, "there is no such file"); }
+    let Ok(data) = bytes.read_file(path.join(root, name)) else { return failure(404, "there is no such file"); };
+    let tag = f"\"{fingerprint(data):016x}\"";
+    let fresh = r.header("If-None-Match").split(",").any(fn(t: str) -> bool => t.trim() == tag || t.trim() == "*");
+    let reply = if fresh { empty(304) } else { respond(200, kind_of(name), data) };
+    reply.set("ETag", tag);
+    reply.set("X-Content-Type-Options", "nosniff");
+    return reply;
+}
+
+fn plain_path(p: str) -> bool {
+    for part in p.split("/") {
+        if part == "" || part[0] == '.' || part.ends_with(".") { return false; }
+    }
+    for b in p {
+        if b < 32 || b == '\\' || b == ':' { return false; }
+    }
+    return true;
+}
+
+// FNV-1a, to notice that a file changed.
+fn fingerprint(data: u8[]) -> int {
+    let h = -3750763034362895579;
+    for b in data { h = (h ^ (b as int)) * 1099511628211; }
+    return h;
+}
+
+fn kind_of(name: str) -> str {
+    return match path.ext(name).lower() {
+        ".html" => "text/html; charset=utf-8",
+        ".css" => "text/css; charset=utf-8",
+        ".js" => "text/javascript; charset=utf-8",
+        ".json" => "application/json",
+        ".txt" | ".md" => "text/plain; charset=utf-8",
+        ".png" => "image/png",
+        ".jpg" | ".jpeg" => "image/jpeg",
+        ".svg" => "image/svg+xml",
+        ".ico" => "image/x-icon",
+        _ => "application/octet-stream",
+    };
+}
+
+test "only plain paths" {
+    for good in ["index.html", "a/b.c", "a..b"] { assert(plain_path(good)); }
+    for bad in ["", "..", "a/../b", "/etc", "a//b", ".git/config", "a\\b", "c:x", "a/"] { assert(!plain_path(bad)); }
+}
