@@ -682,6 +682,11 @@ rename(x, y);
 rename(x, x); // E0406: 'rename' may release 'x' and use it after that
 ```
 
+**Known limits.** Two harmless forms are refused with `E0406`, because the compiler cannot tell them from a real use after free:
+
+- **A closure called while a string is replaced.** A call to a closure counts as a call to every closure of the same type. With `let r = fn() -> int { return s.len; };`, the statement `s = s + f"{r()}";` in another closure of type `closure() -> int` is refused, although `r` only reads `s`. Call it in a statement before: `let n = r(); s = s + f"{n}";`.
+- **A list whose nodes lead to other objects through plain fields.** `fn walk(w: *N) { if w == null { return; } update(w.peer); walk(w.next); }` is refused if `update` prints the plain field `n.text` and then replaces a string of another object, as in `n.c.s = n.c.s + "1";`: the `text` of a later node may be that string. Declare the field as `own text: str`, so that every node has its own copy.
+
 ### Struct Field Ownership (`own` vs Raw `*T`)
 
 ```qed

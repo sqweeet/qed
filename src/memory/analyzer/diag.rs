@@ -201,6 +201,10 @@ impl Analyzer<'_> {
     ) -> CompileError {
         let place = self.quoted_place(source);
         let hint = match alone {
+            // The analyzer does not know which closure of that type it calls.
+            true if callee == "the closure" => "if it calls a closure in the statement that replaces the value, make that call \
+                 in a statement before: `let n = r();`; otherwise do not use the value after the release"
+                .to_string(),
             true if callee.contains('.') => format!("in '{callee}', do not use `self` after the release"),
             true => format!("in '{callee}', do not use the argument after the release"),
             false => "pass a copy, or make the call without this argument".to_string(),

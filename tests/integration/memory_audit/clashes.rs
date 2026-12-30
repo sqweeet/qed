@@ -240,3 +240,43 @@ fn use_first(n: *N) { println(n.t); n.c.s = n.c.s + "1"; }
         rejected(&format!("clash_list_{index}"), &source, "E0406", &["may release"]);
     }
 }
+
+/// Known limits of GUIDE.md, "Borrowing": both programs are harmless. What the
+/// guide and the hint tell to write instead has to work.
+#[test]
+fn known_limits_have_a_way_out() {
+    let closure = |statements: &str| {
+        format!(
+            r#"fn main() {{
+    let s = "a" + "b";
+    let r = fn() -> int {{ return s.len; }};
+    let f = fn() -> int {{ {statements} return 1; }};
+    println(f(), f());
+    println(s);
+}}
+"#
+        )
+    };
+    rejected("clash_limit_closure", &closure(r#"s = s + f"{r()}";"#), "E0406", &["may release", "`let n = r();`"]);
+    runs("clash_limit_closure", &closure(r#"let n = r(); s = s + f"{n}";"#), "1 1\nab23\n");
+
+    let list = |own: &str| {
+        format!(
+            r#"struct C {{ own s: str; }}
+struct N {{ c: *C; {own}text: str; own next: *N; peer: *N; }}
+fn update(n: *N) {{ println(n.text); n.c.s = n.c.s + "1"; }}
+fn walk(w: *N) {{ if w == null {{ return; }} update(w.peer); walk(w.next); }}
+fn main() {{
+    {VALUES}
+    let a = new N {{ c: c, text: "p", next: null, peer: null }};
+    let b = new N {{ c: d, text: u.clone(), next: null, peer: null }};
+    let w = new N {{ c: null, text: "", next: new N {{ c: null, text: "", next: null, peer: b }}, peer: a }};
+    walk(w);
+    println(c.s, d.s, u, a.text, b.text);
+}}
+"#
+        )
+    };
+    rejected("clash_limit_list", &list(""), "E0406", &["may release"]);
+    runs("clash_limit_list", &list("own "), "p\nqr\nab1 xy1 qr p qr\n");
+}
