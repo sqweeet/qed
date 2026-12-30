@@ -1,0 +1,222 @@
+// Which words are in which files, built by several threads.
+//
+// Readers take the next file, count its words, and split them into groups by
+// hash. Every group has a channel. When all files are read, each group is put
+// together on its own, so the threads never share a map.
+import std.bytes;
+import std.map { Map, new_map };
+import std.strbuf { StrBuf, new_strbuf };
+import std.thread { parallel_for, parallel_map, new_atomic, new_channel, AtomicInt, Channel };
+
+const GROUPS = 32;
+
+struct Posting { file: int; count: int; }
+
+struct Group { own words: *Map<str, *Vec<Posting>>; }
+
+struct Index {
+    // Group g is number g / n of the list g % n, for n lists.
+    own lists: *Vec<*Vec<*Group>>;
+    files: int;          // read, without binary and unreadable ones
+    words: int;
+}
+
+struct Totals { own next: *AtomicInt; own files: *AtomicInt; own words: *AtomicInt; }
+
+// What the readers share. They only read it: the rest goes through handles.
+struct Work {
+    own paths: *Vec<str>;
+    own lanes: *Vec<*Channel<*Group>>;
+    own totals: *Totals;
+}
+
+fn new_group() -> *Group { return new Group { words: new_map() }; }
+
+// ASCII letters in lower case, digits, `_`, and all bytes of other letters.
+// 0 for a byte between two words.
+fn letter(b: u8) -> u8 {
+    let c = b as int;
+    if c >= 'A' && c <= 'Z' { return (c + 32) as u8; }
+    if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c >= 128 { return b; }
+    return 0 as u8;
+}
+
+fn mix(hash: int, b: u8) -> int { return (hash ^ b as int) * 1099511628211; }
+
+fn group_of(hash: int) -> int
+    ensures result >= 0 && result < GROUPS
+{
+    return (hash >> 32 & 0x7FFFFFFF) % GROUPS;
+}
+
+impl Group {
+    fn count(self, word: str, file: int) {
+        let at = self.words.find(word);
+        if at < 0 {
+            let list: *Vec<Posting> = new_vec();
+            list.push(Posting { file: file, count: 1 });
+            self.words.insert(word.clone(), list);
+            return;
+        }
+        let list = self.words.value_at(at);
+        if list.len > 0 && list[list.len - 1].file == file {
+            list[list.len - 1].count += 1;
+        } else {
+            list.push(Posting { file: file, count: 1 });
+        }
+    }
+
+    // Takes everything out of `other`.
+    fn merge(self, own other: *Group) {
+        for (let i = other.words.first(); i >= 0; i = other.words.next(i)) {
+            let word = other.words.key_at(i);
+            let at = self.words.find(word);
+            if at < 0 {
+                self.words.insert(word.clone(), other.words.value_at(i).clone());
+            } else {
+                let list = self.words.value_at(at);
+                for p in other.words.value_at(i) { list.push(p); }
+            }
+        }
+    }
+}
+
+// Counts the words of a file and returns how many there are.
+fn read_words(data: u8[], file: int, groups: *Vec<*Group>) -> int
+    requires groups.len == GROUPS
+{
+    let word = new_strbuf();
+    let hash = 0;
+    let found = 0;
+    for i in 0..=data.len {
+        let b = if i < data.len { letter(data[i]) } else { 0 as u8 };
+        if b != 0 as u8 {
+            word.append_byte(b);
+            hash = mix(hash, b);
+            continue;
+        }
+        if word.len > 0 {
+            groups[group_of(hash)].count(word.to_str(), file);
+            found += 1;
+            word.clear();
+            hash = 0;
+        }
+    }
+    return found;
+}
+
+// One reader: takes files until none is left.
+fn read_files(work: *Work) {
+    let groups: *Vec<*Group> = new_vec();
+    for i in 0..GROUPS { groups.push(new_group()); }
+    loop {
+        let file = work.totals.next.add(1) - 1;
+        if file < 0 || file >= work.paths.len { break; }
+        match bytes.read_file(work.paths[file]) {
+            Ok(data) => {
+                if data.contains(0 as u8) { continue; }
+                work.totals.files.add(1);
+                work.totals.words.add(read_words(data, file, groups));
+            }
+            Err(e) => {}
+        }
+    }
+    // From the end, so that every group leaves the list as a whole.
+    while groups.len > 0 {
+        let group = groups.pop();
+        if groups.len < work.lanes.len { work.lanes[groups.len].send(group); }
+    }
+}
+
+// All parts of a group as one.
+fn collect(lane: *Channel<*Group>) -> *Group {
+    let all = new_group();
+    loop {
+        match lane.recv() {
+            Some(part) => { all.merge(part); }
+            None => { break; }
+        }
+    }
+    // The threads finish in any order.
+    for (let i = all.words.first(); i >= 0; i = all.words.next(i)) {
+        all.words.value_at(i).sort_by_key(fn(p: Posting) -> int => p.file);
+    }
+    return all;
+}
+
+fn build(own paths: *Vec<str>, threads: int) -> *Index
+    requires threads >= 1 && threads <= 1024
+{
+    let lanes: *Vec<*Channel<*Group>> = new_vec();
+    for i in 0..GROUPS { lanes.push(new_channel(threads)); }
+    let totals = new Totals { next: new_atomic(0), files: new_atomic(0), words: new_atomic(0) };
+    let work = new Work { paths: paths, lanes: lanes, totals: totals };
+
+    parallel_for(threads, work, fn(work: *Work, i: int) { read_files(work); });
+    // The lanes have room for one part of every reader, so all of them are in.
+    for lane in work.lanes { lane.close(); }
+    let lists = parallel_map(threads, work, fn(work: *Work, i: int) -> *Vec<*Group> {
+        let mine: *Vec<*Group> = new_vec();
+        for g in 0..work.lanes.len { if g % threads == i { mine.push(collect(work.lanes[g])); } }
+        return mine;
+    });
+    return new Index { lists: lists, files: work.totals.files.load(), words: work.totals.words.load() };
+}
+
+impl Index {
+    fn distinct(self) -> int {
+        let n = 0;
+        for list in self.lists { for g in list { n += g.words.len; } }
+        return n;
+    }
+
+    // The files with this word, those with the most first.
+    fn find(self, word: str) -> *Vec<Posting> {
+        let hash = 0;
+        let plain = new_strbuf();
+        for b in word.bytes() {
+            let c = letter(b);
+            plain.append_byte(c);
+            hash = mix(hash, c);
+        }
+        let out: *Vec<Posting> = new_vec();
+        let group = group_of(hash);
+        let n = self.lists.len;
+        if n == 0 || group / n >= self.lists[group % n].len { return out; }
+        let words = self.lists[group % n][group / n].words;
+        let at = words.find(plain.to_str());
+        if at >= 0 { for p in words.value_at(at) { out.push(p); } }
+        out.sort_by(fn(a: Posting, b: Posting) -> int => if a.count != b.count { b.count - a.count } else { a.file - b.file });
+        return out;
+    }
+}
+
+fn posting(file: int, count: int) -> Posting { return Posting { file: file, count: count }; }
+
+test "words are split and counted" {
+    let groups: *Vec<*Group> = new_vec();
+    for i in 0..GROUPS { groups.push(new_group()); }
+    assert(read_words("One two, ONE_x (one) 2nd\n".bytes(), 7, groups) == 5, "five words");
+    let lists: *Vec<*Vec<*Group>> = new_vec();
+    lists.push(groups);
+    let index = new Index { lists: lists, files: 1, words: 5 };
+    assert(index.distinct() == 4, "one, two, one_x, 2nd");
+    let found = index.find("ONE");
+    assert(found.len == 1 && found[0] == posting(7, 2), "in any case");
+    assert(index.find("three").len == 0 && index.find("").len == 0, "missing");
+}
+
+test "parts are put together in the order of the files" {
+    let lane: *Channel<*Group> = new_channel(3);
+    for file in [2, 0, 1] {
+        let part = new_group();
+        part.count("both", file);
+        if file == 1 { part.count("both", file); part.count("alone", file); }
+        lane.send(part);
+    }
+    lane.close();
+    let all = collect(lane);
+    let list = all.words.at("both");
+    assert(list.len == 3 && list[0] == posting(0, 1) && list[1] == posting(1, 2) && list[2] == posting(2, 1), "sorted");
+    assert(all.words.len == 2, "two words");
+}
