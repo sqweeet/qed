@@ -1,6 +1,8 @@
-//! The large programs in `examples/`: chess, gzip, raytracer and rill. Every backend
+//! The large programs in `examples/`: chess, gzip, indexer,
+//! raytracer and rill. Every backend
 //! has to print the same bytes, and their own `test` blocks have to pass.
 use super::*;
+use std::collections::{HashMap, HashSet};
 use std::process::Output;
 
 fn build(dir: &Path, project: &str) -> Vec<(&'static str, PathBuf)> {
@@ -35,6 +37,7 @@ fn unit_tests(file: &str, strict: bool, passed: usize) {
 fn project_unit_tests() {
     unit_tests("examples/chess/search.qed", false, 9);
     unit_tests("examples/gzip/format.qed", false, 8);
+    unit_tests("examples/indexer/index.qed", false, 2);
     unit_tests("examples/raytracer/png.qed", false, 10);
     unit_tests("examples/raytracer/render.qed", false, 6);
     unit_tests("examples/rill/main.qed", false, 12);
@@ -144,6 +147,55 @@ fn rill_runs_the_same_everywhere() {
         for (terms, code) in [(400, 0), (100_000, 1)] {
             fs::write(&long, format!("let a = 1; println({});", vec!["a"; terms].join(" + "))).unwrap();
             assert_eq!(run(&bin, &[long.to_str().unwrap()]).status.code(), Some(code), "{mode} {terms}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The files below a folder in the order of the indexer.
+fn files(folder: &str, into: &mut Vec<String>) {
+    let mut names: Vec<String> = fs::read_dir(folder).unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| !n.starts_with('.')).collect();
+    names.sort();
+    for path in names.into_iter().map(|n| format!("{folder}/{n}")) {
+        if Path::new(&path).is_dir() { files(&path, into); } else { into.push(path); }
+    }
+}
+
+/// The same answer from every backend and any number of threads, and the one
+/// of a simple count here.
+#[test]
+fn indexer_finds_the_same_with_any_number_of_threads() {
+    let asked = ["fn", "The", "self", "zebra_"];
+    let mut paths = Vec::new();
+    files("examples/rill", &mut paths);
+    let counted: Vec<(String, HashMap<String, usize>)> = paths.into_iter().map(|path| {
+        let data = fs::read(&path).unwrap();
+        assert!(!data.contains(&0), "{path}");
+        let mut words = HashMap::new();
+        for word in data.split(|b| !(b.is_ascii_alphanumeric() || *b == b'_' || *b >= 128)).filter(|w| !w.is_empty()) {
+            *words.entry(String::from_utf8_lossy(word).to_ascii_lowercase()).or_insert(0) += 1;
+        }
+        (path, words)
+    }).collect();
+    let all: HashSet<&String> = counted.iter().flat_map(|(_, words)| words.keys()).collect();
+    let total: usize = counted.iter().flat_map(|(_, words)| words.values()).sum();
+    let mut expected = format!("{} files, {total} words, {} different\n", counted.len(), all.len());
+    for word in asked {
+        let mut found: Vec<_> = counted.iter().filter_map(|(path, w)| Some((*w.get(&word.to_ascii_lowercase())?, path))).collect();
+        found.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+        expected += &format!("{word}: {} files\n", found.len());
+        for (count, path) in found.iter().take(5) { expected += &format!("  {count} {path}\n"); }
+    }
+
+    let dir = temp_test_dir("indexer");
+    for (mode, bin) in build(&dir, "indexer") {
+        for threads in ["1", "2", "7", "0"] {
+            let mut args = vec!["examples/rill", threads];
+            args.extend(asked);
+            let out = run(&bin, &args);
+            assert_eq!(out.status.code(), Some(0), "{mode} {threads}: {}", text(&out.stderr));
+            assert_eq!(text(&out.stdout), expected, "{mode} {threads}");
         }
     }
     let _ = fs::remove_dir_all(&dir);
