@@ -51,9 +51,7 @@ impl Uses {
         let threads = thread_module(program);
         let is_threads = |key: &str| key.split_once("::").is_some_and(|(module, _)| Some(module) == threads);
         let is_extern = |key: &&str| !is_threads(key) && program.func_registry.get(*key).is_some_and(|f| f.is_extern);
-        let has_callbacks = program.func_registry.iter().filter(|(key, _)| is_extern(&key.as_str())).any(|(_, f)| {
-            f.param_types.iter().chain([&f.return_type]).any(|ty| holds_function(ty, &program.struct_layouts))
-        });
+        let has_callbacks = calls_back(program).is_some();
         for (_, function) in direct.iter_mut().filter(|(key, _)| !is_threads(key)) {
             if function.calls_unknown || has_callbacks && function.calls.iter().any(is_extern) {
                 function.calls.extend(&taken);
@@ -86,6 +84,18 @@ impl Uses {
         static NOTHING: Used = Used::new();
         self.functions.get(key).unwrap_or(&NOTHING)
     }
+}
+
+/// A C function that may call functions of the program, except for those of
+/// `std/thread`.
+pub fn calls_back(program: &CheckedProgram) -> Option<&str> {
+    let threads = thread_module(program);
+    let outside = |key: &str| key.split_once("::").map(|(module, _)| module) != threads;
+    let mut found: Vec<&str> = program.func_registry.iter().filter(|(key, f)| f.is_extern && outside(key)).filter(|(_, f)| {
+        f.param_types.iter().chain([&f.return_type]).any(|ty| holds_function(ty, &program.struct_layouts))
+    }).map(|(_, f)| f.display_name.as_str()).collect();
+    found.sort_unstable();
+    found.first().copied()
 }
 
 /// The module `std/thread`, if the program uses it: `m3`.

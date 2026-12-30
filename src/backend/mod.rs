@@ -119,3 +119,16 @@ pub fn emit_asm(
     }
     asm
 }
+
+/// Does the program use `attempt` of `std/thread`? Then a failed check asks the
+/// runtime what ends: the program or only some work.
+fn contains_failures(program: &crate::sema::ir::CheckedProgram) -> bool {
+    use crate::prover::walk::{each_expr, each_stmt, own_exprs};
+    let mut found = false;
+    for func in program.functions.iter().chain(&program.tests) {
+        each_stmt(&func.body, &mut |stmt| own_exprs(stmt, &mut |e| each_expr(e, &mut |e| {
+            found |= matches!(&e.kind, crate::sema::ir::TExprKind::Call { target_sym, .. } if target_sym.trim_start_matches('_') == "qed_attempt");
+        })));
+    }
+    found
+}

@@ -5,6 +5,7 @@ use crate::diagnostics::CompileError;
 
 use super::borrowed::Borrows;
 use super::closures::{bodies, Body};
+use super::failures::ATTEMPT;
 use super::{error, Threads};
 
 pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
@@ -12,7 +13,7 @@ pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
     for entry in &threads.entries {
         let (body, parallel) = match entry.name.as_str() {
             "parallel_for" | "parallel_map" => (2, true),
-            "spawn" | "spawn_with" => (0, false),
+            "spawn" | "spawn_with" | ATTEMPT => (0, false),
             _ => continue,
         };
         for Body { func, has_captures } in bodies(threads, &entry.args[body]) {
@@ -29,7 +30,7 @@ pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
                     "return the results from `parallel_map`, or share a `*Mutex<T>`, a `*Channel<T>` or an `*AtomicInt`"));
             }
             if let (Some(span), true) = (found.result, entry.name != "parallel_for") {
-                let message = format!("'{}' returns a part of what it was given, which ends with the thread", func.name);
+                let message = format!("'{}' returns a part of what it was given, which ends with the {}", func.name, if entry.name == ATTEMPT { "work" } else { "thread" });
                 return Err(error(func, "E0422", span, message, "return a copy, for example with `.clone()`"));
             }
         }

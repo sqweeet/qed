@@ -70,7 +70,7 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
     }
 
     let binary = staged_binary(job)?;
-    let units = embedded::units(job.modules, job.code.uses_runtime());
+    let units = adapters(job);
     let (sources, inputs) = native::split(job.extra_files);
 
     if units.is_empty() && sources.is_empty() && !cc.debug {
@@ -105,13 +105,19 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
 /// Every unit has an object of its own, compiled now or in an earlier build.
 fn build_units(job: &LinkJob, cc: &Toolchain, texts: &[String], work: &Workdir) -> Result<(), CompileError> {
     let binary = staged_binary(job)?;
-    let adapters = embedded::units(job.modules, job.code.uses_runtime());
+    let adapters = adapters(job);
     let (files, inputs) = native::split(job.extra_files);
     let objects = Natives::build(cc, texts, &adapters, &files, work)?;
     let mut cmd = cc.command();
     cmd.args(objects.paths());
     cmd.args(inputs);
     finish(cmd, job, cc, binary)
+}
+
+fn adapters(job: &LinkJob) -> Vec<embedded::Unit> {
+    let mut modules = job.modules;
+    modules.foreign |= !job.extra_files.is_empty() || !job.link_flags.is_empty();
+    embedded::units(modules, job.code.uses_runtime())
 }
 
 fn staged_binary(job: &LinkJob) -> Result<Staged, CompileError> {

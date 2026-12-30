@@ -111,6 +111,8 @@ fn parts<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a
     }
     types.append(&mut g.c_structs.items);
     Parts {
+        // Every unit has to agree on what a failed check does.
+        switches: if super::contains_failures(program) { "#define QED_CONTAINED 1\n" } else { "" },
         prelude: PRELUDE,
         elements: alias::element_types(program, reached.iter().copied().chain(tests)),
         types,

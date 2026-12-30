@@ -65,6 +65,8 @@ impl Function {
 }
 
 pub(super) struct Parts {
+    /// What the prelude tests with `#ifdef`.
+    pub switches: &'static str,
     pub prelude: &'static str,
     /// The types of slice elements.
     pub elements: &'static str,
@@ -102,8 +104,7 @@ impl Parts {
     pub fn whole(&self) -> String {
         let functions: usize = self.functions.iter().map(|f| 2 * f.signature.len() + f.body.len() + 32).sum();
         let mut c = String::with_capacity(functions + self.prelude.len() + 4096);
-        c.push_str(HEAD);
-        c.push_str(self.prelude);
+        c.extend([HEAD, self.switches, self.prelude]);
         let types = |c: &mut String, named: &dyn Fn(&Item) -> bool| {
             self.types.iter().filter(|item| named(item)).for_each(|item| c.push_str(&item.text));
         };
@@ -300,7 +301,7 @@ impl Parts {
         for (storage, f) in copies().chain(shared()).chain(own()) {
             c.extend([storage, &f.signature, &f.body]);
         }
-        [HEAD, self.prelude, &renumbered(&c)].concat()
+        [HEAD, self.switches, self.prelude, &renumbered(&c)].concat()
     }
 }
 
