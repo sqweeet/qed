@@ -216,3 +216,27 @@ fn use_first(e: *E) { println(e.t); e.c.s = e.c.s + "1"; }
         rejected(&format!("clash_one_field_{index}"), &source, "E0406", &["may release"]);
     }
 }
+
+/// `w.next.peer` and `w.next.next.peer` are read from the same field of `w`,
+/// and that field has the type of both.
+#[test]
+fn objects_behind_a_list() {
+    let head = r#"struct N { c: *C; t: str; own next: *N; peer: *N; }
+fn use_first(n: *N) { println(n.t); n.c.s = n.c.s + "1"; }
+"#;
+    for (index, function) in [
+        "fn g(w: *N) { if w.next == null || w.next.next == null { return; } use_first(w.next.peer); use_first(w.next.next.peer); }",
+        "fn g(w: *N) { if w.next == null || w.next.next == null { return; } let p = w.next.peer; let q = w.next.next.peer; use_first(p); use_first(q); }",
+        "fn g(w: *N) { let at = w.next; while at != null { use_first(at.peer); at = at.next; } }",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = r#"let a = new N { c: c, t: u, next: null, peer: null }; let b = new N { c: d, t: c.s, next: null, peer: null };
+    let last = new N { c: null, t: "", next: null, peer: b };
+    let w = new N { c: null, t: "", next: new N { c: null, t: "", next: last, peer: a }, peer: null };
+    g(w);"#;
+        let source = format!("{TYPES}{head}{function}\nfn main() {{ {VALUES} {body} }}\n");
+        rejected(&format!("clash_list_{index}"), &source, "E0406", &["may release"]);
+    }
+}

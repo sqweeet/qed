@@ -12,6 +12,7 @@ use super::super::state::{Ending, Fate};
 use super::super::summary::{param_of, Summary};
 use super::super::types::{TyId, UNKNOWN};
 use super::super::value::{Loan, Reach, Root, Val};
+use super::super::walk::direct_field;
 use super::borrow::Released;
 use super::mapping::Args;
 use super::place::Trusted;
@@ -125,7 +126,12 @@ impl Analyzer<'_> {
         let field = self.type_of(loan.root).and_then(|root| self.ctx.types.pointee(root)).and_then(|layout| {
             layout.fields.iter().find(|(_, _, at)| Some(*at) == loan.field).map(|(_, field, _)| self.ctx.types.id(field))
         });
-        let is_exact = is_exact && field == Some(ty);
+        // `w.next.peer` has the field `next` too, whatever types these have. So
+        // only a field that is read straight from the parameter counts.
+        let is_direct = direct_field(args.sources[index]).is_some_and(|(slot, offset)| {
+            loan.field == Some(offset) && self.exact_root(&self.state.slot(slot)) == Some(loan.root)
+        });
+        let is_exact = is_exact && is_direct && field == Some(ty);
         (is_exact && self.is_as_before()).then_some(Loan { ty, doubt: 0, ..loan })
     }
 
