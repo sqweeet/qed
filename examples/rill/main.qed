@@ -1,0 +1,39 @@
+// Rill, a small scripting language.
+//
+//   rill                     the interactive mode
+//   rill script.rill [args]  runs a script
+//   rill --check script.rill only looks for mistakes
+import std.bytes;
+import std.os;
+import syntax.source { Source };
+import session { new_session };
+import repl { run_repl };
+
+fn main() -> int {
+    let args = os.args();
+    if args.len == 0 { run_repl(); return 0; }
+    let only_check = args[0] == "--check";
+    if only_check { args.remove(0); }
+    if args.len == 0 || args[0].starts_with("--") {
+        println("usage: rill [--check] [script.rill [arguments]]");
+        return 2;
+    }
+    let path = args.remove(0);
+    match bytes.read_file(path) {
+        Ok(text) => return run_file(new Source { name: path, text: text }, args, only_check),
+        Err(_) => { println(f"error: cannot read '{path}'"); return 2; }
+    }
+}
+
+fn run_file(source: *Source, args: *Vec<str>, only_check: bool) -> int {
+    let s = new_session(args.clone());
+    if only_check {
+        if let Err(message) = s.compile(source) { print(message); return 1; }
+        return 0;
+    }
+    let result = s.run(source);
+    let code = 0;
+    if let Err(message) = result { s.machine.out.write(message); code = 1; }
+    s.machine.out.flush();
+    return code;
+}

@@ -1,0 +1,9 @@
+before
+error: the index 2 is outside of a list with 2 elements
+  --> trace.rill:2:31
+   |
+ 2 | fn third(items) { return items[2]; }
+   |                               ^
+  in third, line 2
+  in last, line 4
+  in main, line 7

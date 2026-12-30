@@ -1,0 +1,23 @@
+import std/vec { Vec, new_vec };
+extern struct Rgb { r: u8; g: u8; b: u8; }
+extern struct V2 { x: f32; y: f32; }
+extern struct Mix { t: u8; n: i32; c: Rgb; on: bool; next: ptr; }
+let bg: Rgb = Rgb { r: 1, g: 2, b: 3 };
+let small: i16 = 32767;
+let ratio: f32 = 0.1;
+let pos: V2 = V2 { x: 1.5, y: -2 };
+let pal: Rgb[] = make Rgb[3];
+let mix: Mix = Mix { t: 255, n: -5, c: Rgb { r: 9, g: 8, b: 7 }, on: true, next: null };
+let after = 77;
+let list: *Vec<Rgb> = new_vec();
+let pair: (i32, Rgb) = (-1, Rgb { r: 4, g: 5, b: 6 });
+let bytes: int = size_of<Mix>() * 2;
+fn tick() { small += 1; ratio += 0.2; bg.g += 254; pos.x = ratio; pal[2].b = bg.g; mix.c.g -= 9; mix.t += 1; mix.on = !mix.on; list.push(bg); pair.1.g = 0; pair.0 -= 1; }
+fn copy() -> Rgb { let c = bg; c.r = 200; return c; }
+fn main() {
+    tick();
+    println(bg, small, ratio, pos, pal, mix.t, mix.n, mix.c, mix.on, after, list.get(0), pair, bytes);
+    let c = copy(); println(c, bg);
+    bg = c; pal[0] = bg; tick();
+    println(bg, small, ratio, pos, pal, mix.c, after, list.len, pair);
+}

@@ -101,8 +101,9 @@ impl Codegen {
                 }
             }
             TExprKind::FuncRef { target_sym } => {
-                self.ins(&format!("adrp x0, {}@PAGE", target_sym));
-                self.ins(&format!("add x0, x0, {}@PAGEOFF", target_sym));
+                // Through the table of the linker: the function may be in a shared library.
+                self.ins(&format!("adrp x0, {}@GOTPAGE", target_sym));
+                self.ins(&format!("ldr x0, [x0, {}@GOTPAGEOFF]", target_sym));
             }
             TExprKind::CallIndirect { callee, args } => {
                 let result = self.cur_expr_scratch.get(&(expr as *const TExpr as usize)).map(|(offset, _)| *offset);
@@ -417,7 +418,7 @@ impl Codegen {
                 ..
             } => {
                 if expr.ty.is_value_aggregate(&self.layouts) {
-                    let total = expr.ty.size_bytes_with(&self.layouts);
+                    let total = expr.ty.slot_bytes_with(&self.layouts);
                     let mut zoff = 0usize;
                     while zoff < total {
                         self.emit_expr_scratch_addr(expr, "x9");

@@ -1,0 +1,155 @@
+// How values look as text, and when two of them are equal.
+import code.chunk { Program };
+import vm.value { Value };
+import vm.heap { Heap };
+import vm.buffer { Buffer, new_buffer };
+import vm.table { EMPTY };
+
+// Values nested deeper than this are shown as `...`. That also ends the text of
+// a list that holds itself.
+const SHOW_DEPTH = 40;
+const EQUAL_DEPTH = 1000;
+
+fn show(heap: *Heap, program: *Program, v: Value) -> u8[] {
+    let out = new_buffer();
+    write_value(heap, program, v, false, SHOW_DEPTH, out);
+    return out.finish();
+}
+
+// `quoted` puts texts into quotes, as inside of a list.
+fn write_value(heap: *Heap, program: *Program, v: Value, quoted: bool, depth: int, out: *Buffer) {
+    if depth == 0 { out.add_text("..."); return; }
+    match v {
+        Value.Missing | Value.Cell(_) => out.add_text("nothing"),
+        Value.Nil => out.add_text("nil"),
+        Value.Bool(b) => out.add_text(if b { "true" } else { "false" }),
+        Value.Int(n) => out.add_text(f"{n}"),
+        Value.Float(x) => out.add_text(show_float(x)),
+        Value.Str(at) => {
+            let bytes = heap.texts.get(at).bytes;
+            if quoted { write_quoted(bytes, out); } else { out.add_all(bytes); }
+        }
+        Value.List(at) => {
+            let items = heap.lists.get(at);
+            out.add('[');
+            for i in 0..items.len {
+                if i > 0 { out.add_text(", "); }
+                write_value(heap, program, items[i], true, depth - 1, out);
+            }
+            out.add(']');
+        }
+        Value.Map(at) => {
+            let table = heap.maps.get(at);
+            let first = true;
+            out.add('{');
+            for i in 0..table.entries.len {
+                let e = table.entries[i];
+                if e.key == Value.Missing { continue; }
+                if !first { out.add_text(", "); }
+                first = false;
+                write_value(heap, program, e.key, true, depth - 1, out);
+                out.add_text(": ");
+                write_value(heap, program, e.value, true, depth - 1, out);
+            }
+            out.add('}');
+        }
+        Value.Struct(at) => {
+            let object = heap.structs.get(at);
+            let shape = program.shapes[object.shape];
+            out.add_text(shape.name);
+            out.add_text(" { ");
+            for i, name in shape.fields {
+                if i > 0 { out.add_text(", "); }
+                out.add_text(program.names[name]);
+                out.add_text(": ");
+                write_value(heap, program, object.fields[i], true, depth - 1, out);
+            }
+            out.add_text(" }");
+        }
+        Value.Closure(at) => out.add_text(f"<fn {program.protos[heap.closures.get(at).proto].name}>"),
+        Value.Native(_) => out.add_text("<fn native>"),
+        Value.Range(at) => {
+            let r = heap.ranges.get(at);
+            out.add_text(f"{r.from}..{r.to}");
+        }
+        Value.Regex(at) => {
+            out.add('/');
+            out.add_text(heap.regexes.get(at).source);
+            out.add('/');
+        }
+    }
+}
+
+// A float always looks like one: 2.0 and not 2.
+fn show_float(x: float) -> str {
+    let s = f"{x}";
+    for b in s.bytes() {
+        if (b < '0' || b > '9') && b != '-' { return s; }
+    }
+    return s + ".0";
+}
+
+fn write_quoted(bytes: u8[], out: *Buffer) {
+    out.add('"');
+    for b in bytes {
+        match b {
+            '"' => out.add_text("\\\""),
+            '\\' => out.add_text("\\\\"),
+            '\n' => out.add_text("\\n"),
+            '\t' => out.add_text("\\t"),
+            '\r' => out.add_text("\\r"),
+            _ => out.add(b),
+        }
+    }
+    out.add('"');
+}
+
+// Lists, maps and structs are equal if their contents are.
+fn equal(heap: *Heap, a: Value, b: Value, depth: int) -> Result<bool, str> {
+    if depth == 0 { return Err("these values are nested too deeply to compare"); }
+    match a {
+        Value.Int(x) => if let Value.Float(y) = b { return Ok(x as float == y); }
+        Value.Float(x) => if let Value.Int(y) = b { return Ok(x == y as float); }
+        Value.Str(x) => if let Value.Str(y) = b { return Ok(heap.same_text(x, y)); }
+        Value.Range(x) => if let Value.Range(y) = b {
+            let left = heap.ranges.get(x);
+            let right = heap.ranges.get(y);
+            return Ok(left.from == right.from && left.to == right.to);
+        }
+        Value.List(x) => if let Value.List(y) = b {
+            if x == y { return Ok(true); }
+            let left = heap.lists.get(x);
+            let right = heap.lists.get(y);
+            if left.len != right.len { return Ok(false); }
+            for i in 0..left.len {
+                if !equal(heap, left[i], right[i], depth - 1)? { return Ok(false); }
+            }
+            return Ok(true);
+        }
+        Value.Struct(x) => if let Value.Struct(y) = b {
+            if x == y { return Ok(true); }
+            let left = heap.structs.get(x);
+            let right = heap.structs.get(y);
+            if left.shape != right.shape { return Ok(false); }
+            for i in 0..left.fields.len {
+                if !equal(heap, left.fields[i], right.fields[i], depth - 1)? { return Ok(false); }
+            }
+            return Ok(true);
+        }
+        Value.Map(x) => if let Value.Map(y) = b {
+            if x == y { return Ok(true); }
+            let left = heap.maps.get(x);
+            let right = heap.maps.get(y);
+            if left.live != right.live { return Ok(false); }
+            for i in 0..left.entries.len {
+                let e = left.entries[i];
+                if e.key == Value.Missing { continue; }
+                let at = heap.find_key(y, e.key);
+                if at == EMPTY || !equal(heap, e.value, right.entries[at].value, depth - 1)? { return Ok(false); }
+            }
+            return Ok(true);
+        }
+        _ => {}
+    }
+    return Ok(a == b);
+}

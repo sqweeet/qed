@@ -254,6 +254,8 @@ pub struct StructDecl {
     pub type_params: Vec<String>,
     pub bounds: Vec<Bound>,
     pub fields: Vec<StructField>,
+    /// `extern struct`: the fields lie in memory as in C.
+    pub is_extern: bool,
     pub span: Span,
     /// The place of the program that made this instance of a generic struct:
     /// a module and a position in it.

@@ -307,12 +307,20 @@ impl<'a> World<'a> {
             for id in self.reachable(ty) {
                 self.all_fields(id, &mut eff.fields);
             }
-            if matches!(ty, Type::Ptr | Type::Pointer(_) | Type::Slice(_)) {
+            if self.holds_pointer(ty) {
                 eff.links = true;
                 self.punned_store(&mut eff);
             }
         }
         eff
+    }
+
+    /// A pointer, or a struct by value with one inside.
+    fn holds_pointer(&self, ty: &Type) -> bool {
+        match self.struct_id(ty) {
+            Some(id) => self.structs[id].fields.iter().any(|(_, ty, _)| self.holds_pointer(ty)),
+            None => matches!(ty, Type::Ptr | Type::Pointer(_) | Type::Slice(_)),
+        }
     }
 
     fn find_effects(&mut self, functions: &[TFunction], tests: &[TFunction]) {

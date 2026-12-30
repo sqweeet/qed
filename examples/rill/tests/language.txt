@@ -1,0 +1,17 @@
+fib 6765
+counter 7
+loop closures [0, 10, 20]
+Point { x: 16, y: 22 } true 16
+one 11 three 3 2 false 4 ["one", "three"]
+[1, 3, 5, 9] 9 [3, 5] true 3
+fig|pear|kiwi|banana ["pear", "kiwi"]
+10 [1, [2, "a\n"]] [1, 2, 3]
+["a", "b", "", "c"] x! CBA b<><>a
+3 is fig $ b xxx true A 65
+big 3 -3 1 3.5 1024 -6 2 7 5 2.0
+1 3 5 7 
+true ["ann@home.com", "ann", "home"] 2 home:ann, work:bob
+{"ok": false, "error": "the index 5 is outside of a list with 1 elements"}
+{"ok": false, "error": "division by zero"} {"ok": true, "value": 3}
+int float str list map nil fn Point 12 nil 1.5
+false true false 1 2 3 -2 3

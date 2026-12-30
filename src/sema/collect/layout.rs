@@ -16,6 +16,7 @@ struct Pending<'a> {
     fields: Vec<&'a StructField>,
     /// The resolved types of the fields.
     types: Vec<Type>,
+    is_extern: bool,
     data_enum: Option<&'a EnumDef>,
 }
 
@@ -55,7 +56,8 @@ pub(crate) fn build_struct_layouts(
             let key = canonical_struct_key(module.id, &sd.name);
             order.push(key.clone());
             pending.insert(key, Pending {
-                module, span: sd.span, name: &sd.name, fields: sd.fields.iter().collect(), types, data_enum: None,
+                module, span: sd.span, name: &sd.name, fields: sd.fields.iter().collect(), types,
+                is_extern: sd.is_extern, data_enum: None,
             });
         }
         for ed in &module.ast.enums {
@@ -64,7 +66,7 @@ pub(crate) fn build_struct_layouts(
                 order.push(def.canonical_key.clone());
                 pending.insert(def.canonical_key.clone(), Pending {
                     module, span: ed.span, name: &def.display_name, fields: Vec::new(), types: Vec::new(),
-                    data_enum: Some(def),
+                    is_extern: false, data_enum: Some(def),
                 });
             }
         }
@@ -118,6 +120,7 @@ impl Pending<'_> {
             owned_fields: Vec::new(),
             buffers: Vec::new(),
             size_bytes: 0,
+            c_align: None,
             live_elems: None,
             is_copyable: true,
             is_data_enum: self.data_enum.is_some(),
@@ -132,8 +135,11 @@ impl Pending<'_> {
                 .filter(|n| *n <= isize::MAX as usize)
                 .ok_or_else(|| self.error(format!("type '{}' size overflows", self.name)))
         };
+        if self.is_extern {
+            return self.c_layout(result, layouts);
+        }
         // Even u8 fields occupy a whole word inside QED aggregates.
-        let width = |ty: &Type| ty.size_bytes_with(layouts).max(8);
+        let width = |ty: &Type| ty.slot_bytes_with(layouts).max(8);
         if let Some(def) = self.data_enum {
             // Match the payloads requiring a destructor in memory::state.
             // An enum can move on its own, but a plain field copy cannot
@@ -180,6 +186,52 @@ impl Pending<'_> {
         }
         result.size_bytes = result.size_bytes.max(8);
         self.container_metadata(&mut result);
+        Ok(result)
+    }
+
+    /// Offsets, padding and size as the C compilers of all targets choose them.
+    fn c_layout(
+        &self, mut result: StructLayout, layouts: &HashMap<String, StructLayout>,
+    ) -> Result<StructLayout, CompileError> {
+        let problem = |span, message: String, hint: &str| {
+            Err(CompileError::with_span("E0301", &self.module.display_name, &self.module.source, span, message)
+                .with_hint(hint))
+        };
+        let mut align = 1;
+        for (StructField { name, is_owned, span, .. }, ty) in self.fields.iter().zip(&self.types) {
+            let field = format!("field '{}.{name}'", self.name);
+            if *is_owned {
+                return problem(*span, format!("{field} of an extern struct cannot own memory"),
+                    "C does not follow the ownership rules: free the memory by hand, or keep it in a plain struct");
+            }
+            let field_align = match ty {
+                Type::Int | Type::Float | Type::Str | Type::Ptr | Type::Pointer(_) => 8,
+                Type::Bool => 1,
+                Type::U8 | Type::Narrow(_) | Type::F32 => ty.elem_size_bytes(),
+                Type::Struct(..) => match ty.struct_layout(layouts).and_then(|l| l.c_align) {
+                    Some(align) => align,
+                    None => return problem(*span, format!("{field} has the type '{ty}', which has no C layout"),
+                        "declare that type as `extern struct` too, or use a pointer to it"),
+                },
+                Type::Enum(..) => return problem(*span, format!("{field} has the type '{ty}', but a C enum is an 'i32'"),
+                    "declare the field as `i32` and convert with `as`"),
+                Type::Slice(_) => return problem(*span, format!("{field} has the type '{ty}', which C does not know"),
+                    "use a pointer and a length: `data: *T; len: int;`"),
+                _ => return problem(*span, format!("{field} has the type '{ty}', which has no C layout"), "use `ptr`"),
+            };
+            let size = if *ty == Type::Bool { 1 } else { ty.size_bytes_with(layouts) };
+            let offset = result.size_bytes.next_multiple_of(field_align);
+            result.fields.push((name.clone(), ty.clone(), offset));
+            result.size_bytes = offset.checked_add(size).filter(|n| *n <= isize::MAX as usize)
+                .ok_or_else(|| self.error(format!("type '{}' size overflows", self.name)))?;
+            align = align.max(field_align);
+        }
+        if result.fields.is_empty() {
+            return problem(self.span, format!("extern struct '{}' has no fields", self.name),
+                "C has no empty structs: use `ptr` for a type that C keeps to itself");
+        }
+        result.size_bytes = result.size_bytes.next_multiple_of(align);
+        result.c_align = Some(align);
         Ok(result)
     }
 

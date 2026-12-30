@@ -46,7 +46,8 @@ pub(super) fn block(stmts: Vec<Stmt>, span: Span) -> Block {
 
 pub(super) fn struct_decl(name: String, fields: Vec<(String, Type, bool)>, span: Span) -> StructDecl {
     let fields = fields.into_iter().map(|(name, ty, is_owned)| StructField { name, ty, is_owned, is_buffer: false, span });
-    StructDecl { name, type_params: Vec::new(), bounds: Vec::new(), fields: fields.collect(), span, used_at: None }
+    let fields = fields.collect();
+    StructDecl { name, type_params: Vec::new(), bounds: Vec::new(), fields, span, used_at: None, is_extern: false }
 }
 
 impl ClosureType {

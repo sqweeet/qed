@@ -1,0 +1,17 @@
+72 0 4 8 16 24 28 32 34 36 40 44 48 56 64 3 
+true
+8 -2147483648 false 1.25 9 4294967295 -128 65535 0.1 Rgb { r: 3, g: 2, b: 1 } Inner { a: Rgb { r: 4, g: 200, b: 6 }, k: -12 } from C true
+false true false
+visit -2147483648 Inner { a: Rgb { r: 0, g: 200, b: 6 }, k: -12 }
+visit -3 Inner { a: Rgb { r: 1, g: 5, b: 6 }, k: -11 }
+visit -3 Inner { a: Rgb { r: 2, g: 5, b: 6 }, k: -11 }
+102 2 5
+Rgb { r: 4, g: 8, b: 12 } 6 3
+Rgb { r: 12, g: 255, b: 4 } Rgb { r: 3, g: 6, b: 9 } Rgb { r: 4, g: 255, b: 12 }
+9 250 Rgb { r: 1, g: 2, b: 3 } 4 -55 0
+10 Rgb { r: 9, g: 132, b: 7 } 32
+Some(Inner { a: Rgb { r: 7, g: 188, b: 7 }, k: -7 }) 10
+[Mix { name: "m1", c: Rgb { r: 1, g: 2, b: 3 }, ok: true, all: Inner { a: Rgb { r: 4, g: 5, b: 6 }, k: -11 } }, Mix { name: "x", c: Rgb { r: 3, g: 2, b: 1 }, ok: false, all: Inner { a: Rgb { r: 1, g: 2, b: 3 }, k: 1 } }] false -11
+[Some(Rgb { r: 1, g: 2, b: 3 }), None]
+-3 0.1 Pair { a: 1, b: 2, c: 3 }
+5 Rgb { r: 2, g: 2, b: 2 } [Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 2, g: 2, b: 2 }, Rgb { r: 255, g: 0, b: 0 }]

@@ -113,6 +113,7 @@ impl Variables {
             canonical_key: canonical_struct_key(module.id, name),
             display_name: name.to_string(),
             size_bytes: 0,
+            c_align: None,
             fields: Vec::new(),
             owned_fields: Vec::new(),
             buffers: Vec::new(),

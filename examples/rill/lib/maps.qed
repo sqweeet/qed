@@ -1,0 +1,45 @@
+// The methods of maps. A map keeps the order in which its keys were added.
+import lib.registry { Method, MethodInfo };
+import vm.value { Value };
+import vm.table { EMPTY };
+import vm.machine { Machine };
+
+fn map_method(m: *Machine, info: MethodInfo, at: int, base: int, given: int) -> Result<Value, str>
+    requires at >= 0 && at < m.heap.maps.items.len
+{
+    let table = m.heap.maps.get(at);
+    match info.id {
+        Method.Len => return Ok(Value.Int(table.live)),
+        Method.Has => return Ok(Value.Bool(m.heap.find_key(at, m.stack[base]) != EMPTY)),
+        Method.Get => {
+            let found = m.heap.find_key(at, m.stack[base]);
+            if found == EMPTY { return Ok(if given == 2 { m.stack[base + 1] } else { Value.Nil }); }
+            return Ok(table.entries[found].value);
+        }
+        Method.Remove => {
+            let found = m.heap.find_key(at, m.stack[base]);
+            if found == EMPTY { return Ok(Value.Nil); }
+            let old = table.entries[found].value;
+            table.remove(found);
+            return Ok(old);
+        }
+        Method.Keys | Method.Values => {
+            let out: *Vec<Value> = new_vec();
+            for e in table.entries {
+                if e.key == Value.Missing { continue; }
+                out.push(if info.id == Method.Keys { e.key } else { e.value });
+            }
+            return Ok(m.heap.new_list(out));
+        }
+        Method.Clone => {
+            let entries = table.entries.clone();
+            let copy = m.heap.new_map();
+            if let Value.Map(to) = copy {
+                for e in entries { if e.key != Value.Missing { m.heap.put(to, e.key, e.value); } }
+            }
+            return Ok(copy);
+        }
+        Method.Clear => { table.clear(); return Ok(Value.Nil); }
+        _ => return Err(f"a map has no method '{info.name}'"),
+    }
+}

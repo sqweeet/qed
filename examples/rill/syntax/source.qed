@@ -1,0 +1,83 @@
+// Source text, places in it and the problems reported about it.
+import std.strbuf { StrBuf, new_strbuf };
+
+const WIDTH = 100;
+
+struct Pos {
+    line: int;
+    col: int;
+}
+
+struct Problem {
+    pos: Pos;
+    own message: str;
+    own hint: str;
+}
+
+struct Source {
+    own name: str;
+    own text: u8[];
+}
+
+fn problem(pos: Pos, own message: str) -> *Problem {
+    return new Problem { pos: pos, message: message, hint: "" };
+}
+
+fn problem_with_hint(pos: Pos, own message: str, own hint: str) -> *Problem {
+    return new Problem { pos: pos, message: message, hint: hint };
+}
+
+fn new_source(name: str, text: str) -> *Source {
+    return new Source { name: name, text: text.bytes() };
+}
+
+impl Source {
+    // The text of a line without its line break. Lines count from 1.
+    fn line(self, number: int) -> str {
+        let out = new_strbuf();
+        let at = 1;
+        for b in self.text {
+            if b == '\n' {
+                if at == number { break; }
+                at += 1;
+            } else if at == number && b != '\r' {
+                out.append_byte(b);
+            }
+        }
+        return out.finish();
+    }
+
+    // The problem with its place, the line it is about and a mark under it.
+    fn describe(self, kind: str, pos: Pos, message: str, hint: str) -> str {
+        let out = new_strbuf();
+        out.append(f"{kind}: {message}\n");
+        out.append(f"  --> {self.name}:{pos.line}:{pos.col}\n");
+        let number = f"{pos.line}";
+        let margin = " ".repeat(number.len);
+        let line = self.line(pos.line);
+        // Of a very long line only the part around the place is shown.
+        let from = if pos.col > WIDTH { pos.col - WIDTH / 2 } else { 0 };
+        let to = if line.len - from > WIDTH { from + WIDTH } else { line.len };
+        let text = if from < to { line.slice(from, to) } else { "" };
+        out.append(f" {margin} |\n");
+        out.append(f" {number} | {text}\n");
+        out.append(f" {margin} | ");
+        for i in 0..pos.col - 1 - from {
+            out.append_byte(if i < text.len && text[i] == '\t' { '\t' } else { ' ' });
+        }
+        out.append("^\n");
+        if !hint.is_empty() { out.append(f" {margin} = help: {hint}\n"); }
+        return out.finish();
+    }
+
+    fn report(self, p: *Problem) -> str {
+        return self.describe("error", p.pos, p.message, p.hint);
+    }
+}
+
+test "a problem shows its line" {
+    let s = new_source("a.rill", "let a = 1;\nlet b = a $ 2;\n");
+    let p = problem_with_hint(Pos { line: 2, col: 11 }, "unexpected character '$'", "remove it");
+    let want = "error: unexpected character '$'\n  --> a.rill:2:11\n   |\n 2 | let b = a $ 2;\n   |           ^\n   = help: remove it\n";
+    assert(s.report(p) == want, "report");
+}

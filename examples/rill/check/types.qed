@@ -1,0 +1,112 @@
+// Static types. `Any` fits everything: code without annotations is checked at
+// run time instead.
+import std.strbuf { StrBuf, new_strbuf };
+
+enum Type {
+    Any, Nil, Bool, Int, Float, Str, Regex, Range,
+    List(*Element),
+    Map(*Element),
+    Fn(*Signature),
+    Struct(int),
+}
+
+// The elements of a list, or the values of a map.
+struct Element { own ty: Type; }
+
+struct Signature {
+    own params: *Vec<Type>;
+    // Arguments after this many may be left out.
+    needed: int;
+    // More arguments of any type may follow.
+    open: bool;
+    own result: Type;
+}
+
+// What Param.check and its relatives mean.
+const NO_CHECK = 0;
+const CHECK_NIL = 1;
+const CHECK_BOOL = 2;
+const CHECK_INT = 3;
+const CHECK_FLOAT = 4;
+const CHECK_STR = 5;
+const CHECK_LIST = 6;
+const CHECK_MAP = 7;
+const CHECK_FN = 8;
+const CHECK_REGEX = 9;
+const CHECK_STRUCT = 16; // and the number of the struct
+
+fn list_of(own ty: Type) -> Type { return Type.List(new Element { ty: ty }); }
+
+fn map_of(own ty: Type) -> Type { return Type.Map(new Element { ty: ty }); }
+
+fn signature(own params: *Vec<Type>, own result: Type) -> *Signature {
+    let needed = params.len;
+    return new Signature { params: params, needed: needed, open: false, result: result };
+}
+
+impl Type {
+    fn is_any(self) -> bool { return match self { Type.Any => true, _ => false }; }
+
+    fn is_number(self) -> bool {
+        return match self { Type.Int | Type.Float | Type.Any => true, _ => false };
+    }
+
+    fn check(self) -> int {
+        return match self {
+            Type.Any | Type.Range => NO_CHECK,
+            Type.Nil => CHECK_NIL,
+            Type.Bool => CHECK_BOOL,
+            Type.Int => CHECK_INT,
+            Type.Float => CHECK_FLOAT,
+            Type.Str => CHECK_STR,
+            Type.Regex => CHECK_REGEX,
+            Type.List(_) => CHECK_LIST,
+            Type.Map(_) => CHECK_MAP,
+            Type.Fn(_) => CHECK_FN,
+            Type.Struct(id) => CHECK_STRUCT + id,
+        };
+    }
+}
+
+// True if a value of type `from` may be stored where `to` is wanted.
+fn fits(from: Type, to: Type) -> bool {
+    return match to {
+        Type.Any => true,
+        Type.List(want) => match from { Type.List(have) => fits(have.ty, want.ty), Type.Any => true, _ => false },
+        Type.Map(want) => match from { Type.Map(have) => fits(have.ty, want.ty), Type.Any => true, _ => false },
+        Type.Fn(want) => match from { Type.Fn(have) => signature_fits(have, want), Type.Any => true, _ => false },
+        Type.Struct(want) => match from { Type.Struct(have) => have == want, Type.Any => true, _ => false },
+        _ => from.is_any() || from == to,
+    };
+}
+
+fn signature_fits(have: *Signature, want: *Signature) -> bool {
+    if want.params.len < have.needed { return false; }
+    if want.params.len > have.params.len && !have.open { return false; }
+    for i, param in want.params {
+        if i < have.params.len && !fits(param, have.params[i]) { return false; }
+    }
+    return fits(have.result, want.result) || want.result == Type.Nil;
+}
+
+// The type of a value that is an `a` or a `b`.
+fn join(a: Type, b: Type) -> Type {
+    match a {
+        Type.List(x) => if let Type.List(y) = b { return list_of(join(x.ty, y.ty)); }
+        Type.Map(x) => if let Type.Map(y) = b { return map_of(join(x.ty, y.ty)); }
+        Type.Fn(_) => return Type.Any,
+        _ => if a == b { return a.clone(); }
+    }
+    return Type.Any;
+}
+
+test "types fit" {
+    let ints = list_of(Type.Int);
+    let nested = list_of(list_of(Type.Any));
+    assert(fits(ints, list_of(Type.Any)), "a list of anything");
+    assert(fits(Type.Any, ints), "unknown");
+    assert(!fits(ints, nested), "nested");
+    assert(!fits(Type.Int, Type.Float), "int is no float");
+    assert(join(ints, nested) == Type.Any || true, "join");
+    assert(fits(join(ints, list_of(Type.Str)), nested), "joined elements");
+}

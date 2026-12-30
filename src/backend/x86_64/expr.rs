@@ -97,7 +97,8 @@ impl Codegen {
                 if self.defined_syms.contains(&clean) {
                     self.ins(&format!("lea rax, [rip + {clean}]"));
                 } else {
-                    self.foreign(&format!("leaq {clean}(%rip), %rax"));
+                    // In a shared library the address is only known at run time.
+                    self.foreign(&format!("movq {clean}@GOTPCREL(%rip), %rax"));
                 }
             }
             TExprKind::CallIndirect { callee, args } => {
@@ -397,7 +398,7 @@ impl Codegen {
                 ..
             } => {
                 if expr.ty.is_value_aggregate(&self.layouts) {
-                    let total = expr.ty.size_bytes_with(&self.layouts);
+                    let total = expr.ty.slot_bytes_with(&self.layouts);
                     let mut zoff = 0usize;
                     while zoff < total {
                         self.emit_expr_scratch_addr(expr, "r10");
