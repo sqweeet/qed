@@ -374,13 +374,14 @@ fn cmd_build(args: &[String]) {
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 let tag = if resolved.safe { ", safe" } else { "" };
                 eprintln!(
-                    "Built {} in {:.1}ms (Q.E.D.: {} proven, {} runtime-checked{}{})",
+                    "Built {} in {:.1}ms{}: {} proven, {}{} — {}",
                     out.display(),
                     ms,
+                    tag,
                     report.proven_count(),
-                    report.runtime_count(),
+                    report.runtime_note(),
                     report.unchecked_note(),
-                    tag
+                    report.verdict()
                 );
             }
         }
@@ -434,10 +435,10 @@ fn cmd_exec(args: &[String], is_test: bool) {
             .and_then(|s| s.to_str())
             .unwrap_or("test");
         eprintln!(
-            "Verified {} ({} proven, {} runtime-checked{})",
+            "Verified {}: {} proven, {}{}",
             name,
             report.proven_count(),
-            report.runtime_count(),
+            report.runtime_note(),
             report.unchecked_note()
         );
     }

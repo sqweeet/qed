@@ -6,6 +6,8 @@ use crate::diagnostics::escape_json;
 pub enum ObligationStatus {
     Proven,
     RuntimeChecked,
+    /// An `assert` that may stop the program. Strict mode allows it.
+    Asserted,
     Disproven,
 }
 
@@ -54,11 +56,39 @@ impl VerificationReport {
             .count()
     }
 
+    /// The obligations that are left to the running program. `assert_count` has
+    /// the checks that the program asked for.
     pub fn runtime_count(&self) -> usize {
         self.obligations
             .iter()
             .filter(|o| o.status == ObligationStatus::RuntimeChecked)
             .count()
+    }
+
+    pub fn assert_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| o.status == ObligationStatus::Asserted)
+            .count()
+    }
+
+    /// Everything that can still stop the program, for the end of a summary.
+    pub fn runtime_note(&self) -> String {
+        let all = self.runtime_count() + self.assert_count();
+        match self.assert_count() {
+            0 => format!("{all} runtime-checked"),
+            n => format!("{all} runtime-checked ({n} by assert)"),
+        }
+    }
+
+    /// `Q.E.D.` only if nothing is left to the running program.
+    pub fn verdict(&self) -> &'static str {
+        match (self.disproven_count(), self.runtime_count(), self.assert_count()) {
+            (0, 0, 0) => "Q.E.D.",
+            (0, 0, _) => "OK (asserts remain)",
+            (0, ..) => "OK (hybrid)",
+            _ => "FAILED",
+        }
     }
 
     pub fn disproven_count(&self) -> usize {
@@ -79,11 +109,11 @@ impl VerificationReport {
 
     pub fn format_text(&self, title: &str) -> String {
         let mut out = String::new();
-        out.push_str(&format!("Q.E.D. Verification Report ({}):\n", title));
+        out.push_str(&format!("Verification report ({}):\n", title));
         for o in &self.obligations {
             let tag = match o.status {
                 ObligationStatus::Proven => "[PROVEN] ",
-                ObligationStatus::RuntimeChecked => "[RUNTIME]",
+                ObligationStatus::RuntimeChecked | ObligationStatus::Asserted => "[RUNTIME]",
                 ObligationStatus::Disproven => "[FAILED] ",
             };
             out.push_str(&format!(
@@ -95,20 +125,13 @@ impl VerificationReport {
                 out.push_str(&format!("             counterexample: {}\n", parts.join(", ")));
             }
         }
-        let status_tail = if self.disproven_count() == 0 && self.runtime_count() == 0 {
-            "Q.E.D."
-        } else if self.disproven_count() == 0 {
-            "OK (hybrid)"
-        } else {
-            "FAILED"
-        };
         out.push_str(&format!(
-            "Summary: {} proven, {} runtime-checked, {} disproven{} — {}\n",
+            "Summary: {} proven, {}, {} disproven{} — {}\n",
             self.proven_count(),
-            self.runtime_count(),
+            self.runtime_note(),
             self.disproven_count(),
             self.unchecked_note(),
-            status_tail
+            self.verdict()
         ));
         out
     }
@@ -120,7 +143,7 @@ impl VerificationReport {
             .map(|o| {
                 let status = match o.status {
                     ObligationStatus::Proven => "proven",
-                    ObligationStatus::RuntimeChecked => "runtime_checked",
+                    ObligationStatus::RuntimeChecked | ObligationStatus::Asserted => "runtime_checked",
                     ObligationStatus::Disproven => "disproven",
                 };
                 let ce = match &o.counterexample {
@@ -146,10 +169,11 @@ impl VerificationReport {
             })
             .collect();
         format!(
-            "{{\"ok\":{},\"proven\":{},\"runtime_checked\":{},\"disproven\":{},\"unchecked_raw_accesses\":{},\"obligations\":[{}]}}",
+            "{{\"ok\":{},\"proven\":{},\"runtime_checked\":{},\"asserts\":{},\"disproven\":{},\"unchecked_raw_accesses\":{},\"obligations\":[{}]}}",
             self.disproven_count() == 0,
             self.proven_count(),
-            self.runtime_count(),
+            self.runtime_count() + self.assert_count(),
+            self.assert_count(),
             self.disproven_count(),
             self.raw_accesses.len(),
             items.join(",")

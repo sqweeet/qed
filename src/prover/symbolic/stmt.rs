@@ -78,8 +78,9 @@ impl<'a> FnVerifier<'a> {
             TStmt::Expr(expr) => {
                 self.eval(expr, state)?;
             }
-            TStmt::Assert { cond, .. } => {
+            TStmt::Assert { cond, message, span, .. } => {
                 let form = self.eval(cond, state)?.form();
+                self.count_assert(state, &form, message, *span);
                 state.assume(form);
                 state.terminated |= self.unreachable(state);
             }

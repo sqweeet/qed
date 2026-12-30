@@ -234,6 +234,29 @@ impl FnVerifier<'_> {
         state.assume(goal);
     }
 
+    /// An `assert` stays in the program and strict mode allows it, but the
+    /// report has to say that it can stop the program, unless it always holds.
+    /// The ones in a `test` block are the test.
+    pub(super) fn count_assert(&mut self, state: &mut SymState, goal: &Form, message: &str, span: Span) {
+        if self.exits.is_some() || self.func.is_test {
+            return;
+        }
+        let status = match self.prove(state, goal) {
+            ProveOutcome::Proven => ObligationStatus::Proven,
+            _ => ObligationStatus::Asserted,
+        };
+        let line = self.func.source.get(span.start..).and_then(|rest| rest.lines().next()).unwrap_or_default();
+        // The compiler writes some of them itself, for example for `step`.
+        let text = match line.split(';').next() {
+            Some(text) if text.starts_with("assert(") => {
+                let inside = text["assert(".len()..].trim_end();
+                inside.strip_suffix([')', ',']).unwrap_or(inside)
+            }
+            _ => message,
+        };
+        self.record_as("assert", text, span, status, None);
+    }
+
     /// Strict mode has to reject any counterexample. Hybrid mode has a runtime
     /// check to fall back on where the counterexample may never happen.
     fn refutes(
