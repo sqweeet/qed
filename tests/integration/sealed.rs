@@ -1,5 +1,6 @@
 //! Only the standard library writes the fields of `Vec`, `Map`, `Set` and
 //! `StrBuf`: `v.len = 100000; v[99999]` read beyond the buffer.
+use super::*;
 use super::backend_audit::check_all;
 use super::prover_audit::{proves, refuses, traps};
 
@@ -104,4 +105,26 @@ fn main() {
     println(v.len, v.cap, b.len);
 }
 "#, "9 2 77\n");
+}
+
+/// Only the library frees entries by their marks. A file of the program whose name ends
+/// like `map.qed` keeps the ordinary rules, whatever its structs look like.
+#[test]
+fn a_bitmap_of_the_program_is_not_a_map() {
+    let dir = TestDir(temp_test_dir("bitmap"));
+    let module = "struct MapTile { own keys: *str; own vals: *int; own states: *u8; cap: int; }\n\
+                  fn build() -> *MapTile {\n\
+                      let k = new str[2]; k[0] = \"a\"; k[1] = \"b\";\n\
+                      let v = new int[2]; let s = new u8[2]; s[0] = 1; s[1] = 1;\n\
+                      return new MapTile { keys: k, vals: v, states: s, cap: 1000000 };\n}\n";
+    for name in ["bitmap", "map", "tiles"] {
+        fs::write(dir.0.join(format!("{name}.qed")), module).unwrap();
+        let main = format!("import \"{name}.qed\";\nfn main() {{ let t = {name}.build(); println(t.keys[1], t.cap); }}\n");
+        fs::write(dir.0.join("main.qed"), main).unwrap();
+        for safe in [&[][..], &["--safe"]] {
+            let output = Command::new(env!("CARGO_BIN_EXE_qedc")).current_dir(&dir.0).args(["run", "main.qed"]).args(safe).output().unwrap();
+            assert!(output.status.success(), "{name} {safe:?}\n{}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "b 1000000\n", "{name} {safe:?}");
+        }
+    }
 }
