@@ -18,6 +18,7 @@ mod values;
 
 use crate::diagnostics::CompileError;
 use crate::sema::ir::{TContract, TFunction, TStmt};
+use crate::syntax::ast::Type;
 
 use super::checks::Checks;
 use super::effects::World;
@@ -33,6 +34,7 @@ use difference::MachineInt;
 use loops::Loop;
 use objects::Object;
 use state::{SymState, SymVal};
+pub(in crate::prover) use values::part_name;
 pub(super) use summary::{compute_summaries, Summaries};
 
 /// Verifies a function and says which of its checks have to stay.
@@ -55,6 +57,24 @@ pub(super) fn verify_function(
     Ok(verifier.checks)
 }
 
+/// The fields taken for natural numbers to which the function may write a
+/// negative one. None if it could not be followed.
+pub(super) fn negative_writes(
+    func: &TFunction,
+    world: &World,
+    summaries: &Summaries,
+    solver: &mut Solver,
+) -> Option<Vec<usize>> {
+    let mut report = VerificationReport::new();
+    let mut verifier = FnVerifier::new(func, world, summaries, VerifyMode::Hybrid, solver, &mut report);
+    verifier.negative = Some(Vec::new());
+    let mut state = SymState::default();
+    verifier.parameters(&mut state, func);
+    verifier.assume_contracts(&mut state, &func.requires);
+    verifier.verify_block(&func.body, &mut state).ok()?;
+    verifier.negative
+}
+
 struct FnVerifier<'a> {
     func: &'a TFunction,
     world: &'a World<'a>,
@@ -73,6 +93,9 @@ struct FnVerifier<'a> {
     /// The state and result at every exit, collected to build a summary.
     /// Obligations are assumed then: the function is verified separately.
     exits: Option<Vec<(SymState, Option<SymVal>)>>,
+
+    /// Collected by `negative_writes`.
+    negative: Option<Vec<usize>>,
 
     objects: Vec<Object>,
     /// Inline struct fields by `(object, offset)`.
@@ -115,6 +138,7 @@ impl<'a> FnVerifier<'a> {
             summaries,
             read_summaries: HashSet::default(),
             exits: None,
+            negative: None,
             objects: Vec::new(),
             inline: HashMap::default(),
             entry_objects: HashSet::default(),
@@ -124,6 +148,21 @@ impl<'a> FnVerifier<'a> {
             loops: Vec::new(),
             defers: Vec::new(),
             in_contract: false,
+        }
+    }
+
+    /// Looks at a value that is about to be written to a field.
+    fn watch_write(&mut self, state: &SymState, owner: &Type, offset: usize, val: &SymVal) {
+        if self.negative.is_none() {
+            return;
+        }
+        let Some(field) = self.world.owned_field(owner, offset).filter(|&f| self.world.is_natural_field(f)) else { return };
+        let natural = match val {
+            SymVal::Lin(e) => self.proven(state, &Form::le(&LinExpr::constant(0), e)),
+            _ => self.unreachable(state),
+        };
+        if let (false, Some(negative)) = (natural, &mut self.negative) {
+            negative.push(field);
         }
     }
 

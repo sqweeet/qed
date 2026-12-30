@@ -142,7 +142,7 @@ impl Solver {
 
     /// Settles a goal by the ranges of its unknowns alone. Most checks for
     /// machine overflow end here.
-    fn holds_by_range(&self, goal: &Form) -> bool {
+    pub fn holds_by_range(&self, goal: &Form) -> bool {
         match goal {
             Form::True => true,
             Form::Le(row) => self.upper_bound(&row.expr).is_some_and(|max| max <= 0),

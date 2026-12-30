@@ -1,7 +1,7 @@
 //! Applies the summary of a callee to the state of its caller.
 use crate::prover::effects::Effects;
 use crate::prover::hash::HashMap;
-use crate::prover::linear::LinExpr;
+use crate::prover::linear::{Form, LinExpr};
 use crate::prover::symbolic::objects::Identity;
 use crate::prover::symbolic::{FnVerifier, SymState, SymVal};
 use crate::sema::ir::TExpr;
@@ -97,7 +97,7 @@ impl<'a> FnVerifier<'a> {
         for (obj, offset, _, val) in after {
             // Every value describes the state after the call, so the order of
             // aliases does not matter.
-            val.into_iter().for_each(|val| drop(state.fields.insert((obj, offset), val)));
+            val.into_iter().for_each(|val| self.learn_field(state, obj, offset, val));
         }
         for &param in &scenario.exposed {
             self.expose(state, &vals[param]);
@@ -110,7 +110,7 @@ impl<'a> FnVerifier<'a> {
                 let obj = self.new_object(self.world.struct_id(target)?, Identity::New);
                 for (offset, known) in fields {
                     if let Some(val) = substitute(known, &inputs) {
-                        state.fields.insert((obj, *offset), val);
+                        self.learn_field(state, obj, *offset, val);
                     }
                 }
                 if *exposed {
@@ -120,6 +120,19 @@ impl<'a> FnVerifier<'a> {
             }
             Returned::Unknown => None,
         }
+    }
+
+    /// A field has this value now. The callee may have had a reason for it that
+    /// its summary does not tell, so say again that some fields are natural.
+    fn learn_field(&mut self, state: &mut SymState, obj: usize, offset: usize, val: SymVal) {
+        if let (SymVal::Lin(e), true) = (&val, self.world.is_natural(self.objects[obj].ty, offset)) {
+            let natural = Form::le(&LinExpr::constant(0), e);
+            // A fact that says nothing new only gets in the way.
+            if !self.solver.holds_by_range(&natural) {
+                state.assume(natural);
+            }
+        }
+        state.fields.insert((obj, offset), val);
     }
 
     fn read_place(&mut self, state: &mut SymState, vals: &[SymVal], place: &Place) -> Option<SymVal> {
