@@ -240,17 +240,19 @@ Targets (`--target`): `arm64-macos`, `x86_64-linux`, `x86_64-windows` (`win64`).
 
 ## Highlights
 
-- **Formal Verification** — `requires`, `ensures`, `invariant`, `prove`, div-by-zero, slice bounds & null-deref checks with concrete counterexamples (`--strict` for 100% static proofs).
+- **Formal Verification** — `requires`, `ensures`, `invariant`, `prove`, div-by-zero, slice bounds & null-deref checks with concrete counterexamples. `--strict` requires a static proof for every one of them; `assert` stays a runtime check.
 - **Zero-GC Memory** — lexical RAII auto-drop, `own` fields/params, `move`, `defer`, O(1) `arena` bump allocator, static UAF/double-free/escape checks.
 - **Native Speed** — programs are compiled through C at `-O3` by the system compiler. `--backend asm` selects qedc's own code generator, and `-g` adds QED lines for `lldb` and `gdb`.
-- **Direct C FFI** — `extern fn` (also variadic), QED functions as C callbacks, `.c` and `.m` files compiled in parallel and cached, `-l<lib>` / `-framework <Name>`.
+- **Everyday Language** — generics, tuples, enums with payloads and `match`, interfaces (static bounds and values), closures, `?` for errors, narrow numbers (`i8` to `u32`, `f32`).
+- **Threads** — `std/thread` with mutexes, atomics, channels and parallel loops. The compiler rejects data races between QED threads.
+- **Direct C FFI** — `extern fn` (also variadic), `extern struct` with the C layout, QED functions as C callbacks, `.c` and `.m` files compiled in parallel and cached, `-l<lib>` / `-framework <Name>`.
 - **Release Hardening (`--safe`)** — control-flow flattening, opaque predicates, MBA constants, encrypted strings, symbol stripping, stack/heap zeroing.
-- **Standard Library** — `std/math`, `std/str`, `std/strbuf`, `std/fmt`, `std/bytes`, `std/fs`, `std/io`, `std/path`, `std/os` (environment, running programs), `std/time`, `std/random`, `std/vec` (`Vec<T>`), `std/map`, `std/set`, `std/sort`, `std/list` (`map`, `filter`, `each`), `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
+- **Standard Library** — `std/math`, `std/str`, `std/strbuf`, `std/fmt`, `std/bytes`, `std/fs`, `std/io`, `std/path`, `std/os` (environment, running programs), `std/time`, `std/random`, `std/vec` (`Vec<T>`), `std/map`, `std/set`, `std/sort`, `std/list` (`map`, `filter`, `each`), `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), `std/thread`, `std/option`, `std/result`, plus short single-segment imports.
 - **LLM Tooling** — `qedc spec` and structured `--json` diagnostics (`code`, `file`, `line`, `col`, `hint`, `counterexample`).
 
 ## Documentation
 
-See [`GUIDE.md`](GUIDE.md) for the complete language reference (types, memory/ownership rules, formal verification, `qed.toml`, C FFI, standard library, `--safe`, and error codes).
+See [`GUIDE.md`](GUIDE.md) for the complete language reference (types, memory/ownership rules, formal verification, `qed.toml`, C FFI, standard library, `--safe`, and error codes). [`CHANGELOG.md`](CHANGELOG.md) lists what changed.
 
 ## License
 
