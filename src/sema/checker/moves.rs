@@ -22,13 +22,20 @@ impl FnChecker<'_> {
             }
             // `own v: T` is a plain number if `T` is.
             TExprKind::FieldLoad { base, offset, .. } => {
-                self.is_plain_field(&base.ty, *offset)
-                    || self.is_owned_field(&base.ty, *offset) && !place.ty.is_numeric() && place.ty != Type::Bool
+                let takes_nothing = place.ty.is_numeric() || place.ty == Type::Bool || self.has_no_empty_value(&place.ty);
+                if self.is_plain_field(&base.ty, *offset) {
+                    !takes_nothing && !self.holds_no_empty_value(&place.ty)
+                } else {
+                    self.is_owned_field(&base.ty, *offset) && !takes_nothing
+                }
             }
             TExprKind::IndexLoad { base, .. } => base.ty.owned_elements(self.struct_layouts).is_some(),
             _ => false,
         };
         if is_place {
+            if let TExprKind::FieldLoad { base, offset, .. } = &place.kind {
+                self.keep_sealed(&base.ty, *offset, span)?;
+            }
             return Ok(TExpr::take_place(place, span));
         }
         // In a generic function the same place may own its value for another type.
@@ -39,6 +46,20 @@ impl FnChecker<'_> {
         Err(self
             .err("E0321", inner.span, "'move' takes a local variable, an owned field, or an element of a slice like 'str[]' or 'T[][]'")
             .with_hint(self.how_to_take(inner, &place)))
+    }
+
+    /// A move leaves zero, which is not a variant of `enum Level { Low = 1 }`.
+    fn has_no_empty_value(&self, ty: &Type) -> bool {
+        let Type::Enum(key, _) = ty else { return false };
+        !self.struct_layouts.contains_key(key)
+            && self.find_enum_def_by_key(key).is_some_and(|def| def.variants.iter().all(|(_, value)| *value != 0))
+    }
+
+    /// The same for a plain struct with such an enum somewhere inside. It is copied instead.
+    fn holds_no_empty_value(&self, ty: &Type) -> bool {
+        let Type::Struct(Some(module), name) = ty else { return self.has_no_empty_value(ty) };
+        let layout = self.struct_layouts.get(&format!("{module}::{name}"));
+        layout.is_some_and(|l| l.fields.iter().any(|(_, ty, _)| self.holds_no_empty_value(ty)))
     }
 
     fn how_to_take(&self, inner: &Expr, value: &TExpr) -> &'static str {

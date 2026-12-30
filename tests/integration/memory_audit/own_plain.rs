@@ -67,3 +67,19 @@ fn main() {
     runs("own_plain_taken", &source, "text 1 true\ntext 2\n7 0\ns3\ntrue\ntrue\n");
     runs_everywhere("own_plain_modes", &source, "text 1 true\ntext 2\n7 0\ns3\ntrue\ntrue\n");
 }
+
+/// A move leaves zero, which is no variant of `Level`: such a struct is copied.
+#[test]
+fn a_struct_with_an_enum_without_zero_keeps_its_value() {
+    let source = r#"
+enum Level { Low = 1, High = 2 }
+struct P { l: Level; n: int; }
+struct Box<T> { own v: T; }
+impl<T> Box<T> { fn take(self) -> T { return move self.v; } }
+fn main() {
+    let b = new Box<P> { v: P { l: Level.High, n: 3 } };
+    let x = b.take();
+    println(x.n, x.l == Level.High, b.v.l == Level.High);
+}"#;
+    runs_everywhere("own_plain_level", source, "3 true true\n");
+}

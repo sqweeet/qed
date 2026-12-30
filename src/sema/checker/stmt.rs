@@ -321,6 +321,9 @@ impl<'a> FnChecker<'a> {
                 };
                 let final_val = self.build_assign_value(cur_load, &field_ty, op, rhs, span)?;
                 let final_val = self.settle_value(final_val, &tbase, &field_ty, &mut setup);
+                if let Some(shorter) = self.shorten(&tbase, offset, &final_val, span)? {
+                    return Ok(after_setup(setup, shorter));
+                }
                 let store = TStmt::StoreField {
                     base: tbase,
                     offset,

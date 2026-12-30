@@ -276,3 +276,18 @@ fn main() {
 }"#;
     check_all("globals_interfaces", &format!("{head}{good}"), "3\n8\nq2 3\n");
 }
+
+/// The labels of `--safe` are local to the assembler, and the linker of macOS
+/// has no entry in its table for them.
+#[test]
+fn macos_addresses_variables_directly() {
+    let dir = TestDir(temp_test_dir("macos_variables"));
+    fs::write(dir.0.join("main.qed"), "let count = 3;\nfn main() { count += 1; println(count); }\n").unwrap();
+    for mode in [&["asm", "main.qed", "--target", "arm64-macos"][..], &["asm", "main.qed", "--target", "arm64-macos", "--safe"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qedc")).current_dir(&dir.0).args(mode).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("__DATA,__data"), "{mode:?}");
+        assert!(!text.contains("@GOTPAGE"), "{mode:?}\n{text}");
+    }
+}

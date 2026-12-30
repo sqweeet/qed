@@ -105,7 +105,9 @@ impl<'a> Machine<'a> {
                 let mut next = best.clone();
                 next[i].1 = toward(best[i].1, step.min(best[i].1.unsigned_abs()));
                 let inputs = next.iter().cloned().collect();
-                if is_failure(self.attempt(func, &inputs, rest, shared).0, site) {
+                let (stop, used) = self.attempt(func, &inputs, rest, shared);
+                // The number of an enum may be replaced by one of a variant.
+                if is_failure(stop, site) && used == next {
                     best = next;
                 } else {
                     step /= 2;
@@ -172,10 +174,13 @@ impl<'a> Machine<'a> {
                 Value::Int(given.number(name.into(), min, max))
             }
             Type::Enum(key, _) => match self.world.enums.first(key) {
-                Some(tag) if !ty.is_data_enum_with(self.world.layouts) => match given.model.get(name) {
-                    Some(v) => Value::Int(*v),
-                    None => Value::Int(tag),
-                },
+                // The solver does not know that only variants come up.
+                Some(tag) if !ty.is_data_enum_with(self.world.layouts) => {
+                    let chosen = given.model.get(name).copied().filter(|v| self.world.enums.contains(key, *v));
+                    let value = chosen.unwrap_or(tag);
+                    given.used.push((name.into(), value));
+                    Value::Int(value)
+                }
                 _ => return Err(Stop::Unknown),
             },
             Type::Bool => Value::Bool(given.rest & 1 == 1),

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::diagnostics::Span;
@@ -37,6 +38,23 @@ pub struct StructLayout {
     /// For the handles of canonical `std/thread.qed`: the field with the function
     /// that ends the object, instead of the usual destructor.
     pub release: Option<usize>,
+    /// Only the standard library may write the fields, see `checker/sealed.rs`.
+    pub sealed: Option<Sealed>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Sealed {
+    pub kind: Container,
+    /// The directory of the modules that may.
+    pub library: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Container {
+    Vec,
+    Map,
+    Set,
+    Text,
 }
 
 #[derive(Debug, Clone)]

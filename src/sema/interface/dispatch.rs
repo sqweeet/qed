@@ -14,7 +14,10 @@ use crate::syntax::ast::*;
 
 use super::Member;
 
-const OBJECT: &str = "__object";
+/// No parameter has a name with a space.
+const OBJECT: &str = "__object ";
+/// The variant of an interface that no type has. Nothing converts to it.
+pub(in crate::sema) const NOBODY: &str = "__nobody";
 
 pub(super) fn values(decl: &InterfaceDecl, members: &[Member]) -> (EnumDecl, ImplDecl) {
     let mut variants: Vec<EnumVariant> = members
@@ -29,7 +32,7 @@ pub(super) fn values(decl: &InterfaceDecl, members: &[Member]) -> (EnumDecl, Imp
     if !has_members {
         // A library may work with an interface that nothing has yet. No
         // program can make this value.
-        variants.push(EnumVariant { name: "__nobody".to_string(), value: None, payload: Some(Type::Int), span: decl.span });
+        variants.push(EnumVariant { name: NOBODY.to_string(), value: None, payload: Some(Type::Int), span: decl.span });
     }
     let methods = decl.methods.iter().map(|method| {
         let stmts = if has_members { vec![select(decl, method, &variants)] } else { vec![forever(method.span)] };

@@ -143,6 +143,13 @@ impl StrBuf {
         }
     }
 
+    // `b.len = len` in a program is this call.
+    fn shorten(self, len: int)
+        requires 0 <= len && len <= self.len
+    {
+        self.len = len;
+    }
+
     // A copy of the text so far.
     fn to_str(self) -> str {
         let n = self.len;
