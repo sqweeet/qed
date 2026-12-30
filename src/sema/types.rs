@@ -201,7 +201,7 @@ fn resolve_named_type(
         span,
         format!("unknown type '{}'", sname),
     )
-    .with_hint("valid primitive types: int, u8, i8, i16, u16, i32, u32, float, f32, bool, str, ptr, void"))
+    .with_hint("valid primitive types: int, u8, i8, i16, u16, i32, u32, u64, float, f32, bool, str, ptr, void"))
 }
 
 fn resolve_named_module(

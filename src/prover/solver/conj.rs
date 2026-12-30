@@ -9,7 +9,7 @@ use super::{Solver, MAX_CLAUSES};
 #[derive(Debug, Clone)]
 pub(super) enum Verdict {
     Unsat,
-    Sat(BTreeMap<usize, i64>),
+    Sat(BTreeMap<usize, i128>),
     Unknown,
 }
 

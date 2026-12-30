@@ -194,7 +194,7 @@ impl<'a> Loop<'a, '_> {
         match &mut expr.kind {
             TExprKind::Unary { expr, .. } | TExprKind::Cast { expr, .. } => self.expression(expr),
             TExprKind::Binary { op, lhs, rhs, check_div_zero: false }
-                if !matches!(op, BinOp::And | BinOp::Or | BinOp::Div | BinOp::Mod) =>
+                if !op.divides() && !matches!(op, BinOp::And | BinOp::Or) =>
             {
                 self.expression(lhs);
                 self.expression(rhs);

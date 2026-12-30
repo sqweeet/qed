@@ -133,7 +133,7 @@ fn eligible(e: &TExpr) -> bool {
         TExprKind::LoadLocal(_) | TExprKind::IntLit(_) | TExprKind::BoolLit(_) => true,
         TExprKind::Unary { expr, .. } | TExprKind::Cast { expr, .. } => eligible(expr),
         TExprKind::Binary { op, lhs, rhs, check_div_zero: false } => {
-            !matches!(op, BinOp::Div | BinOp::Mod | BinOp::And | BinOp::Or)
+            !op.divides() && !matches!(op, BinOp::And | BinOp::Or)
                 && eligible(lhs) && eligible(rhs)
         }
         _ => false,

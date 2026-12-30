@@ -251,6 +251,10 @@ impl Codegen {
             BinOp::Lte => "gt",
             BinOp::Gt => "le",
             BinOp::Gte => "lt",
+            BinOp::ULt => "hs",
+            BinOp::ULte => "hi",
+            BinOp::UGt => "ls",
+            BinOp::UGte => "lo",
             _ => return false,
         };
         let TExprKind::LoadLocal(lslot) = lhs.kind else {

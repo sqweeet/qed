@@ -46,7 +46,7 @@ impl Dice {
     }
 }
 
-fn holds(form: &Form, point: &BTreeMap<usize, i64>) -> bool {
+fn holds(form: &Form, point: &BTreeMap<usize, i128>) -> bool {
     match form {
         Form::True => true,
         Form::False | Form::Opaque => false,
@@ -82,12 +82,12 @@ fn verdicts_agree_with_every_assignment_of_small_ranges() {
                 .into_iter()
                 .flat_map(|p| (lo..=hi).map(move |x| {
                     let mut p = p.clone();
-                    p.insert(v, x as i64);
+                    p.insert(v, x);
                     p
                 }))
                 .collect();
         }
-        let on_path = |p: &&BTreeMap<usize, i64>| path.iter().all(|c| holds(c.form(), p));
+        let on_path = |p: &&BTreeMap<usize, i128>| path.iter().all(|c| holds(c.form(), p));
         let refuted = points.iter().filter(on_path).any(|p| !holds(&goal, p));
         assert!(!solver.is_unsat(&path) || !points.iter().any(|p| on_path(&p)), "case {case}");
         match solver.prove(&path, false, &goal) {

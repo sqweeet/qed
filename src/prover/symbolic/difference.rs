@@ -14,6 +14,8 @@ pub(super) enum MachineInt {
 }
 
 impl MachineInt {
+    pub(super) const U64: Self = Self::Narrow(Narrow::U64);
+
     /// The range of a type; 64 bits for an enum and all that is not a number.
     pub(super) fn of(ty: &Type) -> Self {
         match ty {
@@ -27,7 +29,7 @@ impl MachineInt {
         match self {
             Self::I64 => (i64::MIN as i128, i64::MAX as i128),
             Self::U8 => (0, u8::MAX as i128),
-            Self::Narrow(n) => (n.min() as i128, n.max() as i128),
+            Self::Narrow(n) => (n.min(), n.max()),
         }
     }
 
@@ -35,7 +37,7 @@ impl MachineInt {
         match self {
             Self::I64 => value as i64 as i128,
             Self::U8 => value as u8 as i128,
-            Self::Narrow(n) => n.wrap(value as i64) as i128,
+            Self::Narrow(n) => Type::Narrow(n).number(n.wrap(value as i64)),
         }
     }
 }
