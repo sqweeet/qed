@@ -148,7 +148,7 @@ impl FnVerifier<'_> {
     /// The current length. Two reads agree until some code may write bytes.
     pub(super) fn text_len(&mut self, state: &mut SymState, val: &SymVal) -> LinExpr {
         let SymVal::Str(id) = val else {
-            return self.symbol("__str_len".into(), (0, MAX_BYTES - 1), Origin::Lost);
+            return self.symbol("__qed_str_len".into(), (0, MAX_BYTES - 1), Origin::Lost);
         };
         if let Some(len) = self.strings[*id] {
             return LinExpr::constant(len as i128);
@@ -156,7 +156,7 @@ impl FnVerifier<'_> {
         if let Some(len) = state.text.get(id) {
             return len.clone();
         }
-        let len = self.symbol("__str_len".into(), (0, MAX_BYTES - 1), Origin::Lost);
+        let len = self.symbol("__qed_str_len".into(), (0, MAX_BYTES - 1), Origin::Lost);
         state.text.insert(*id, len.clone());
         state.room.entry(*id).or_insert_with(|| len.clone());
         len
@@ -194,7 +194,7 @@ impl FnVerifier<'_> {
                 SymVal::Diff(..) if !narrow => val,
                 _ if narrow || MachineInt::of(from) != MachineInt::I64 => {
                     let range = if narrow { width } else { MachineInt::of(from) }.bounds();
-                    SymVal::Lin(self.symbol("__cast".into(), range, Origin::Lost))
+                    SymVal::Lin(self.symbol("__qed_cast".into(), range, Origin::Lost))
                 }
                 _ => SymVal::Opaque,
             };
@@ -203,7 +203,7 @@ impl FnVerifier<'_> {
             return match val {
                 SymVal::Bool(Form::True) => SymVal::Lin(LinExpr::constant(1)),
                 SymVal::Bool(Form::False) => SymVal::Lin(LinExpr::constant(0)),
-                _ => SymVal::Lin(self.symbol("__flag".into(), (0, 1), Origin::Lost)),
+                _ => SymVal::Lin(self.symbol("__qed_flag".into(), (0, 1), Origin::Lost)),
             };
         }
         if matches!(val, SymVal::Null) {
@@ -226,7 +226,7 @@ impl FnVerifier<'_> {
                 self.expose(state, &val);
                 match val {
                     SymVal::Raw { .. } | SymVal::NonNull => val,
-                    _ => self.fresh("__cast".into(), to, Origin::Lost),
+                    _ => self.fresh("__qed_cast".into(), to, Origin::Lost),
                 }
             }
             _ => SymVal::Opaque,

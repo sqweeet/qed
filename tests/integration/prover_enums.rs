@@ -98,6 +98,10 @@ fn main() { let v = new_vec<E>(); v.push(E.A); let e = v.data[2]; println(e as i
         ("unfilled_alias", r#"
 fn main() { let v = new_vec<E>(); v.push(E.A); let d = v.data; let e = d[2]; println(e as int); println(n(e)); }
 "#),
+        ("own_check", r#"
+fn my__check_index(v: *Vec<E>, i: int) -> int { return i; }
+fn main() { let v = new_vec<E>(); v.push(E.A); println(n(v.data[my__check_index(v, 2)])); }
+"#),
     ];
     for (name, source) in programs {
         refuses(name, "E0319", &format!("{HEAD}{source}"));

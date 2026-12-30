@@ -18,7 +18,7 @@ use super::typecall::call;
 use super::{FnChecker, Tables};
 
 /// Starts the name of such a function.
-pub(crate) const HASH: &str = "__hash_";
+pub(crate) const HASH: &str = "__qed_hash_";
 /// Large and odd, so that small fields do not cancel each other out.
 const SPREAD: i64 = 0x1E37_79B9_7F4A_7C15;
 

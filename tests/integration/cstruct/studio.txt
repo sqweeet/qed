@@ -1,0 +1,22 @@
+gradient true true 3210555916
+Ok(3)
+three true 3791281608
+Err("no stage 'sepia'")
+dark true 3393871985
+undone true 0
+Ok(2)
+chain true
+["invert#1", "bright#1", "wrap#1", "dark#1", "undo", "undo", "undo", "undo", "all#1", "dark#2"]
+["invert=1", "bright=1", "dark=2", "wrap=1", "all=1"]
+(0, 9633, 10122) 221 Pixel { r: 0, g: 82, b: 139, a: 244 }
+motes 8 [7567, 60995, 61994, 37777, 51883, 13560]
+61994 24 false 3.75 true
+empty 15 0
+4294967281 1 2 32 8 -32
+39984 40000 65535 32 10485600000 -32
+4 true
+8 true
+32 true
+32 true
+19 19 Pixel { r: 250, g: 1, b: 2, a: 3 } [Point { x: 5, y: -1 }] t0;t1;t2;t3;t4;t5; false
+3696

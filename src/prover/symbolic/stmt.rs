@@ -136,7 +136,7 @@ impl<'a> FnVerifier<'a> {
             _ => val,
         };
         let val = match val {
-            SymVal::Opaque => self.fresh("__local".into(), ty, Origin::Lost),
+            SymVal::Opaque => self.fresh("__qed_local".into(), ty, Origin::Lost),
             val => val,
         };
         state.env.insert(slot, val);

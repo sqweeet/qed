@@ -13,23 +13,23 @@ Times are medians in ms on an Intel Xeon at 2.90 GHz (4 virtual CPUs), Linux
 
 | Program | Before | QED | Go | C |
 |---|---:|---:|---:|---:|
-| fannkuch | 182 | 182 | 206 | 189 |
-| json | 292 | 291 | 668 |  |
-| lines | 174 | 171 | 190 |  |
-| map_int | 240 | 242 | 593 |  |
-| map_str | 522 | 548 | 360 |  |
-| matmul | 440 | 222 | 344 | 116 |
-| nbody | 299 | 300 | 405 | 288 |
-| output | 1059 | 90 | 139 |  |
-| particles | 235 | 231 | 364 |  |
-| println | 86 | 86 | 1400 |  |
-| sieve | 494 | 496 | 476 | 488 |
-| sorting | 239 | 237 | 589 |  |
-| spectral | 190 | 190 | 221 | 191 |
-| strings | 286 | 265 | 385 |  |
-| trees | 1876 | 1710 | 1424 | 1719 |
+| fannkuch | 183 | 184 | 209 | 190 |
+| json | 289 | 292 | 630 |  |
+| lines | 171 | 174 | 176 |  |
+| map_int | 226 | 222 | 503 |  |
+| map_str | 428 | 388 | 284 |  |
+| matmul | 437 | 221 | 339 | 111 |
+| nbody | 298 | 298 | 424 | 284 |
+| output | 1052 | 86 | 137 |  |
+| particles | 231 | 222 | 358 |  |
+| println | 85 | 87 | 1357 |  |
+| sieve | 465 | 489 | 468 | 483 |
+| sorting | 237 | 223 | 593 |  |
+| spectral | 189 | 189 | 220 | 192 |
+| strings | 335 | 271 | 377 |  |
+| trees | 1873 | 1690 | 1359 | 1721 |
 
-The geometric mean is 1.61 times the speed of Go. Without `println` it is 1.37:
+The geometric mean is 1.60 times the speed of Go. Without `println` it is 1.36:
 Go's `fmt.Println` does not buffer and QED's `println` does, so that row compares
 defaults. `output` buffers on both sides.
 

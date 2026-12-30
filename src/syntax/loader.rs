@@ -181,7 +181,11 @@ impl<'a> Loader<'a> {
         })?;
 
         let tokens = Lexer::new(&display_name, &source).tokenize()?;
-        let ast = Parser::new(&display_name, &source, tokens).parse_module()?;
+        let mut parser = Parser::new(&display_name, &source, tokens);
+        if !is_library_file(&canonical) {
+            parser.refuse_reserved_names()?;
+        }
+        let ast = parser.parse_module()?;
 
         let id = self.modules.len();
         let stem = canonical
@@ -355,6 +359,13 @@ fn resolve_import_path(
 fn in_library(canonical: &Path) -> bool {
     let known = find_std_file("std/option.qed").and_then(|file| fs::canonicalize(file).ok());
     known.is_some_and(|file| file.parent() == canonical.parent())
+}
+
+/// The standard library, or a copy of it, uses names of the compiler.
+fn is_library_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    path.parent().is_some_and(|dir| dir.ends_with("std"))
+        && name.is_some_and(|name| find_std_file(&format!("std/{name}")).is_some())
 }
 
 fn find_std_file(rel_with_std_prefix: &str) -> Option<PathBuf> {

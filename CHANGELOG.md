@@ -192,6 +192,7 @@ fn main() {
 - Comparisons with NaN were wrong on x86.
 - Pattern errors name both types: `let Ok(text) = f()` for a function that returns `str` said "undefined variable".
 - Prover: a typed pointer from C may lead inside a known object. Proofs that ignored this were wrong.
+- The compiler crashed on `a[c.position()].x = 1` if the program had a method named `position` or `check_index`.
 - Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - Type inference now finds the same enum type that the program writes out.

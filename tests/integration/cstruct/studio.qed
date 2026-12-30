@@ -1,0 +1,334 @@
+// A small picture studio: filters, an undo list, moving points and a bus of
+// events are closures; pixels, points and headers have the layout of C.
+extern struct Pixel { r: u8; g: u8; b: u8; a: u8; }
+extern struct Point { x: f32; y: f32; }
+extern struct Mote { at: Point; speed: Point; id: u16; spin: i8; live: bool; age: float; }
+extern struct Header { magic: u32; w: u16; h: u16; depth: u8; bytes: int; offset: i16; }
+
+extern fn c_sizes(k: int) -> int;
+extern fn c_hash(p: *Pixel, n: int) -> u32;
+extern fn c_gradient(p: *Pixel, w: i32, h: i32) -> void;
+extern fn c_invert(p: *Pixel, n: int) -> void;
+extern fn c_brighten(p: *Pixel, n: int, by: i32) -> void;
+extern fn c_wrap(p: *Pixel, n: int, by: u8) -> void;
+extern fn c_step(m: *Mote, n: int, dt: f32) -> void;
+extern fn c_header(h: *Header, w: u16, t: u16) -> void;
+extern fn c_walk(p: *Pixel, n: int, f: fn(*Pixel, int) -> int) -> int;
+extern fn c_same(a: *Pixel, b: *Pixel, n: int) -> bool;
+
+// ---- pictures ----
+
+struct Picture {
+    w: int;
+    h: int;
+    own px: Pixel[];
+}
+
+fn picture(w: int, h: int) -> *Picture
+    requires w > 0 && h > 0 && w <= 1000 && h <= 1000
+{
+    return new Picture { w: w, h: h, px: make Pixel[w * h] };
+}
+
+impl Picture {
+    fn copy(self) -> *Picture {
+        let out = make Pixel[self.px.len];
+        for i in 0..self.px.len { out[i] = self.px[i]; }
+        return new Picture { w: self.w, h: self.h, px: out };
+    }
+
+    fn each(self, f: closure(Pixel) -> Pixel) {
+        for i in 0..self.px.len { self.px[i] = f(self.px[i]); }
+    }
+
+    fn at_each(self, f: closure(int, int, Pixel) -> Pixel) {
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let i = y * self.w + x;
+                self.px[i] = f(x, y, self.px[i]);
+            }
+        }
+    }
+
+    fn same(self, other: *Picture) -> bool {
+        return self.px.len == other.px.len && c_same(self.px.ptr, other.px.ptr, self.px.len);
+    }
+
+    fn hash(self) -> u32 {
+        let h: u32 = 2166136261;
+        let mix = fn(b: u8) { h = (h ^ (b as u32)) * 16777619; };
+        for i in 0..self.px.len {
+            let p = self.px[i];
+            mix(p.r); mix(p.g); mix(p.b); mix(p.a);
+        }
+        return h;
+    }
+}
+
+fn fold<A>(pic: *Picture, own start: A, f: closure(A, Pixel) -> A) -> A {
+    let out = start;
+    for i in 0..pic.px.len { out = f(out, pic.px[i]); }
+    return out;
+}
+
+fn clamp(x: int) -> u8
+    ensures (result as int) >= 0 && (result as int) <= 255
+{
+    if x < 0 { return 0; }
+    if x > 255 { return 255; }
+    return x as u8;
+}
+
+fn invert() -> closure(Pixel) -> Pixel {
+    return fn(p: Pixel) -> Pixel => Pixel { r: 255 - p.r, g: 255 - p.g, b: p.b ^ 255, a: p.a };
+}
+
+fn brighten(by: int) -> closure(Pixel) -> Pixel {
+    let up = move fn(x: u8) -> u8 => clamp(x as int + by);
+    return move fn(p: Pixel) -> Pixel => Pixel { r: up(p.r), g: up(p.g), b: up(p.b), a: p.a };
+}
+
+fn wrap(by: u8) -> closure(Pixel) -> Pixel {
+    return move fn(p: Pixel) -> Pixel {
+        p.r += by;
+        p.g -= by;
+        p.b *= by;
+        return p;
+    };
+}
+
+fn chain(own fs: *Vec<closure(Pixel) -> Pixel>) -> closure(Pixel) -> Pixel {
+    return move fn(p: Pixel) -> Pixel {
+        for f in fs { p = f(p); }
+        return p;
+    };
+}
+
+// ---- a pipeline with names, counters and undo ----
+
+struct Stage {
+    own name: str;
+    own run: closure(Pixel) -> Pixel;
+    uses: int;
+}
+
+struct Studio {
+    own pic: *Picture;
+    own stages: *Vec<*Stage>;
+    own undo: *Vec<closure(*Picture) -> void>;
+    own log: *Vec<str>;
+}
+
+impl Studio {
+    fn add(self, name: str, own run: closure(Pixel) -> Pixel) {
+        self.stages.push(new Stage { name: name + "", run: run, uses: 0 });
+    }
+
+    fn apply(self, name: str) -> Result<int, str> {
+        let at = self.stages.find_index(fn(s: *Stage) -> bool => s.name == name);
+        if at < 0 || at >= self.stages.len { return Err(f"no stage '{name}'"); }
+        let stage = self.stages[at];
+        let before = self.pic.copy();
+        self.undo.push(move fn(p: *Picture) {
+            for i in 0..p.px.len { p.px[i] = before.px[i]; }
+        });
+        self.pic.each(stage.run);
+        stage.uses += 1;
+        self.log.push(f"{name}#{stage.uses}");
+        return Ok(self.undo.len);
+    }
+
+    fn back(self) -> bool {
+        if self.undo.len == 0 { return false; }
+        let restore = self.undo.pop();
+        restore(self.pic);
+        self.log.push("undo");
+        return true;
+    }
+}
+
+fn all_of(s: *Studio, names: str[]) -> Result<int, str> {
+    let last = 0;
+    for name in names { last = s.apply(name)?; }
+    return Ok(last);
+}
+
+fn pictures() {
+    let w = 13;
+    let h = 9;
+    let a = picture(w, h);
+    let b = picture(w, h);
+    c_gradient(a.px.ptr, w as i32, h as i32);
+    b.at_each(fn(x: int, y: int, old: Pixel) -> Pixel =>
+        Pixel { r: (x * 7) as u8, g: (y * 11) as u8, b: (x * y) as u8, a: (255 - x + old.a as int) as u8 });
+    println("gradient", a.same(b), a.hash() == c_hash(a.px.ptr, a.px.len * 4), a.hash());
+
+    let s = new Studio { pic: b.copy(), stages: new_vec(), undo: new_vec(), log: new_vec() };
+    s.add("invert", invert());
+    s.add("bright", brighten(60));
+    s.add("dark", brighten(-90));
+    s.add("wrap", wrap(77));
+    let parts = new_vec<closure(Pixel) -> Pixel>();
+    parts.push(invert());
+    parts.push(brighten(60));
+    parts.push(wrap(77));
+    s.add("all", chain(parts));
+
+    println(all_of(s, ["invert", "bright", "wrap"]));
+    c_invert(a.px.ptr, a.px.len);
+    c_brighten(a.px.ptr, a.px.len, 60);
+    c_wrap(a.px.ptr, a.px.len, 77);
+    println("three", s.pic.same(a), s.pic.hash());
+    println(all_of(s, ["dark", "sepia", "wrap"]));
+    c_brighten(a.px.ptr, a.px.len, -90);
+    println("dark", s.pic.same(a), s.pic.hash());
+    while s.back() { }
+    println("undone", s.pic.same(b), s.undo.len);
+    println(all_of(s, ["all", "dark"]));
+    println("chain", s.pic.same(a));
+    println(s.log);
+    println(s.stages.map(fn(t: *Stage) -> str => f"{t.name}={t.uses}"));
+
+    let sums = fold(s.pic, (0, 0, 0), fn(t: (int, int, int), p: Pixel) -> (int, int, int) =>
+        (t.0 + p.r as int, t.1 + p.g as int, t.2 + p.b as int));
+    let most = 0;
+    let where = Pixel { r: 0, g: 0, b: 0, a: 0 };
+    s.pic.each(fn(p: Pixel) -> Pixel {
+        let sum = p.r as int + p.g as int + p.b as int;
+        if sum > most { most = sum; where = p; }
+        return p;
+    });
+    println(sums, most, where);
+}
+
+// ---- moving points: the same steps here and in C ----
+
+fn motes(n: int) -> Mote[]
+    requires n >= 0 && n <= 1000
+{
+    let out = make Mote[n];
+    for i in 0..n {
+        out[i] = Mote {
+            at: Point { x: i as f32, y: 1.5 }, speed: Point { x: 3.25 - i as f32, y: 0.25 * i as f32 },
+            id: (60000 + i * 1000) as u16, spin: (i * 30) as i8, live: i % 4 != 3, age: 0,
+        };
+    }
+    return out;
+}
+
+fn step_by(dt: f32, gone: closure(Mote) -> void) -> closure(Mote) -> Mote {
+    return fn(m: Mote) -> Mote {
+        if !m.live { return m; }
+        m.at.x += m.speed.x * dt;
+        m.at.y += m.speed.y * dt;
+        if m.at.x < 0 || m.at.x > 10 { m.speed.x = -m.speed.x; }
+        m.speed.y -= 0.5 * dt;
+        m.spin += 50;
+        m.id += 13107;
+        m.age += dt as float;
+        if m.at.y < 0 { m.live = false; gone(m); }
+        return m;
+    };
+}
+
+fn moving() {
+    let mine = motes(8);
+    let theirs = motes(8);
+    let lost = new_vec<int>();
+    let steps = 0;
+    let note = fn(m: Mote) { lost.push(m.id as int); };
+    let step = step_by(0.125, note);
+    while steps < 60 {
+        for i in 0..mine.len { mine[i] = step(mine[i]); }
+        c_step(theirs.ptr, theirs.len, 0.125);
+        steps += 1;
+    }
+    let equal = 0;
+    for i in 0..mine.len { if mine[i] == theirs[i] { equal += 1; } }
+    println("motes", equal, lost);
+    let m = mine[2];
+    m.at.x = 99;
+    println(m.id, m.spin, m.live, m.age, mine[2].at.x != m.at.x);
+}
+
+// ---- headers in lists, options and maps ----
+
+fn headers() {
+    let h = make Header[1];
+    let all = new_vec<Header>();
+    let read = fn(w: u16, t: u16) -> Option<Header> {
+        c_header(h.ptr, w, t);
+        if h[0].bytes == 0 { return Option.None; }
+        return Option.Some(h[0]);
+    };
+    for (w, t) in [(1, 2), (15, 0), (40000, 65535)] {
+        match read(w as u16, t as u16) {
+            Option.Some(x) => all.push(x),
+            Option.None => println("empty", w, t),
+        }
+    }
+    for x in all { println(x.magic, x.w, x.h, x.depth, x.bytes, x.offset); }
+    let sizes = [size_of<Pixel>(), size_of<Point>(), size_of<Mote>(), size_of<Header>()];
+    for i in 0..sizes.len { println(sizes[i], sizes[i] == c_sizes(i)); }
+}
+
+// ---- a bus of events ----
+
+enum Event { Paint(Pixel), Move(Point), Text(str), Quit }
+
+struct Bus { own all: *Vec<closure(Event) -> bool>; }
+
+impl Bus {
+    fn on(self, own f: closure(Event) -> bool) { self.all.push(f); }
+    fn send(self, e: Event) -> int {
+        let n = 0;
+        for f in self.all { if f(e) { n += 1; } }
+        return n;
+    }
+}
+
+fn weigh(p: *Pixel, i: int) -> int { return p.r as int * i + p.a as int; }
+
+fn events() {
+    let last = Pixel { r: 0, g: 0, b: 0, a: 0 };
+    let path = new_vec<Point>();
+    let text = "";
+    let open = true;
+    let seen = 0;
+    let bus = new Bus { all: new_vec() };
+    bus.on(fn(e: Event) -> bool {
+        seen += 1;
+        match e {
+            Event.Paint(p) => { last = p; return true; }
+            _ => return false,
+        }
+    });
+    let far = fn(p: Point) -> bool => p.x * p.x + p.y * p.y > 25;
+    bus.on(fn(e: Event) -> bool {
+        match e {
+            Event.Move(p) => { if far(p) { path.push(p); } return true; }
+            Event.Text(s) => { text = text + s; return s.len > 1; }
+            _ => return false,
+        }
+    });
+    bus.on(fn(e: Event) -> bool {
+        match e { Event.Quit => { open = false; return true; } _ => return false, }
+    });
+    let sent = 0;
+    for i in 0..6 {
+        sent += bus.send(Event.Move(Point { x: i as f32, y: 4 - i as f32 }));
+        sent += bus.send(Event.Paint(Pixel { r: (i * 50) as u8, g: 1, b: 2, a: 3 }));
+        sent += bus.send(Event.Text(f"t{i};"));
+    }
+    sent += bus.send(Event.Quit);
+    println(sent, seen, last, path, text, open);
+    let row = [last, Pixel { r: 9, g: 0, b: 0, a: 1 }, last];
+    println(c_walk(row.ptr, row.len, weigh));
+}
+
+fn main() {
+    pictures();
+    moving();
+    headers();
+    events();
+}

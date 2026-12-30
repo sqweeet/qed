@@ -49,6 +49,8 @@ import bytes;                           // binary u8[] buffers (also import std.
 // bytes.from_str(s)->u8[], to_str(data)->Result<str,BytesError> (rejects NUL and invalid UTF-8)
 // bytes.to_hex(data)->str (lowercase), from_hex(s)->Result<u8[],BytesError> (hex pairs only)
 // bytes.slice(data,start,end)->u8[] (copy, 0 <= start <= end <= data.len), concat(a,b)->u8[], equals(a,b)->bool
+// bytes.compare(a,b)->int (like memcmp), compare_range(a,b,at,count)->int (count bytes of b from at)
+// bytes.copy_range(to,to_at,from,from_at,count) (in place, ranges may overlap)
 // bytes.read_file(path)->Result<u8[],BytesError>, write_file(path,data)->bool (binary, overwrite)
 // BytesError = Nul | InvalidUtf8 | InvalidHex | OpenFailed | ReadFailed
 import net; import url; import json;    // short std modules -> std/net.qed, std/url.qed, std/json.qed
@@ -184,6 +186,7 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 ### Entry Points, Structs, C FFI & Tests
 - `fn main()` / `fn main() -> int` / `fn main(argc: int, argv: *str) -> int`
 - `struct Vec2 { x: float; y: float; }` → `let v = new Vec2 { x: 1.0, y: 2.0 }; v.x = 3.0; free(v);`
+- Names of the compiler are `E0234`: `__qed_*`, `__impl_*`, `__Tuple2`, `__m0`, `__m0_*` (any number). Other names may begin with `__`.
 - A call statement that ignores a `Result` is `E0325`: use `?`, `match`, or `let _ = f();`.
 - An enum with a `str`, slice or pointer payload is stored in an `own` field: `struct User { own name: Option<str>; }`, `enum Expr { Num(int), Add(*Pair) } struct Pair { own a: Expr; own b: Expr; }`.
 - Default arguments: `fn serve(host: str = "localhost", port: int = 8080)`; only for the last parameters, constants only (`E0320`), not in `extern fn`.

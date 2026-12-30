@@ -40,15 +40,6 @@ fn float_from_bits(bits: int) -> float {
     return (cell.ptr as *float)[0];
 }
 
-// Copies `count` bytes between two buffers.
-fn copy(to: u8[], to_at: int, from: u8[], from_at: int, count: int)
-    requires count >= 0
-    requires to_at >= 0 && to_at <= to.len - count
-    requires from_at >= 0 && from_at <= from.len - count
-{
-    for i in 0..count { to[to_at + i] = from[from_at + i]; }
-}
-
 fn text_at(data: u8[], at: int, len: int) -> str
     requires len >= 0
     requires at >= 0 && at <= data.len - len
@@ -57,28 +48,6 @@ fn text_at(data: u8[], at: int, len: int) -> str
     for i in 0..len { out[i] = data[at + i]; }
     return out as str;
 }
-
-// Moves bytes inside of one buffer. The two ranges may overlap.
-fn shift(data: u8[], to: int, from: int, count: int) {
-    if to < from {
-        for i in 0..count { data[to + i] = data[from + i]; }
-    } else {
-        for i in count - 1..=0 step -1 { data[to + i] = data[from + i]; }
-    }
-}
-
-// Compares `a` with `count` bytes of `b`: negative, zero or positive.
-fn compare_part(a: u8[], b: u8[], at: int, count: int) -> int {
-    let shorter = if a.len < count { a.len } else { count };
-    for i in 0..shorter {
-        let x = a[i] as int;
-        let y = b[at + i] as int;
-        if x != y { return x - y; }
-    }
-    return a.len - count;
-}
-
-fn compare(a: u8[], b: u8[]) -> int { return compare_part(a, b, 0, b.len); }
 
 fn starts_with(data: u8[], prefix: u8[]) -> bool {
     if data.len < prefix.len { return false; }
@@ -99,13 +68,4 @@ test "numbers survive a round trip" {
     put_u32(data, 5, 0xDEADBEEF);
     assert(get_u32(data, 5) == 0xDEADBEEF, "u32");
     assert(float_from_bits(float_bits(-2.5)) == -2.5, "float");
-}
-
-test "bytes compare like memcmp" {
-    let ab: u8[] = [1, 2];
-    let abc: u8[] = [1, 2, 3];
-    let high: u8[] = [200];
-    assert(compare(ab, abc) < 0, "prefix first");
-    assert(compare(abc, abc[..]) == 0, "equal");
-    assert(compare(high, abc) > 0, "bytes are unsigned");
 }

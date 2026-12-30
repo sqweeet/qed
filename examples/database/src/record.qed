@@ -5,6 +5,7 @@
 //
 // An index key keeps the order of its values when compared as bytes, so its numbers are
 // shifted to be positive and its texts end with a zero byte.
+import std.bytes;
 import std.math { MIN_INT };
 import binary;
 import error { DbError };
@@ -140,7 +141,7 @@ fn index_key(values: *Vec<Value>) -> u8[] {
 
 fn with_rowid(prefix: u8[], rowid: int) -> u8[] {
     let key = make u8[prefix.len + 8];
-    binary.copy(key, 0, prefix, 0, prefix.len);
+    bytes.copy_range(key, 0, prefix, 0, prefix.len);
     binary.put_i64(key, prefix.len, rowid ^ MIN_INT);
     return key;
 }
@@ -178,17 +179,17 @@ fn single(own v: Value) -> u8[] {
 test "keys keep the order" {
     let reals = [-1e300, -2.0, -1.5, -1e-300, 0.0, 1e-300, 1.5, 2.0, 1e300];
     for i in 1..reals.len {
-        assert(binary.compare(single(Value.Real(reals[i - 1])), single(Value.Real(reals[i]))) < 0);
+        assert(bytes.compare(single(Value.Real(reals[i - 1])), single(Value.Real(reals[i]))) < 0);
     }
-    assert(binary.compare(single(Value.Real(-0.0)), single(Value.Real(0.0))) == 0);
+    assert(bytes.compare(single(Value.Real(-0.0)), single(Value.Real(0.0))) == 0);
     let ints = [MIN_INT, -300, -1, 0, 1, 255, 256, 1 << 40];
     for i in 1..ints.len {
-        assert(binary.compare(single(Value.Int(ints[i - 1])), single(Value.Int(ints[i]))) < 0);
+        assert(bytes.compare(single(Value.Int(ints[i - 1])), single(Value.Int(ints[i]))) < 0);
         assert(rowid_of(row_key(ints[i])) == ints[i]);
     }
     let texts = ["", "a", "a!", "aa", "b"];
     for i in 1..texts.len {
-        assert(binary.compare(single(Value.Text(texts[i - 1])), single(Value.Text(texts[i]))) < 0);
+        assert(bytes.compare(single(Value.Text(texts[i - 1])), single(Value.Text(texts[i]))) < 0);
     }
-    assert(binary.compare(single(Value.Null), single(Value.Int(MIN_INT))) < 0);
+    assert(bytes.compare(single(Value.Null), single(Value.Int(MIN_INT))) < 0);
 }

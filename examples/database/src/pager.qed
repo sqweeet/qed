@@ -174,7 +174,7 @@ impl Pager {
             if page.dirty { dirty.push(i); }
         }
         if dirty.is_empty() && !self.wal.pending.is_empty() {
-            // Everything was evicted already: write the header again to have a frame for the flag.
+            // Everything was evicted already: write the header again to get a commit flag.
             let header = self.fetch(0)?;
             header.release();
             dirty.push(self.places[0]);
@@ -183,6 +183,7 @@ impl Pager {
             let page = self.pages[place];
             self.wal.append(page.number, page.data, i == dirty.len - 1)?;
         }
+        self.wal.finish()?;
         if dirty.len > 0 && self.durable { self.wal.sync()?; }
         for place in dirty { self.pages[place].dirty = false; }
         self.wal.accept();

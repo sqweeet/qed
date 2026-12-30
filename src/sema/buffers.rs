@@ -41,7 +41,7 @@ pub(super) fn find(program: &Program, checked: &mut CheckedProgram) -> Result<()
                     Some(base)
                 }
                 // `for x in v` of a `Vec` goes over its array.
-                TStmt::StoreLocal { slot, value, .. } if func.slot_names[*slot].starts_with("__for_data") => {
+                TStmt::StoreLocal { slot, value, .. } if func.slot_names[*slot].starts_with("__qed_for_data") => {
                     arrays.loops.insert(*slot);
                     Some(value)
                 }

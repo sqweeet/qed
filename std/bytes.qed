@@ -8,6 +8,7 @@ enum BytesError { Nul, InvalidUtf8, InvalidHex, OpenFailed, ReadFailed }
 
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 extern fn memcmp(a: ptr, b: ptr, n: int) -> i32;
+extern fn memmove(dst: ptr, src: ptr, n: int) -> ptr;
 extern fn memchr(buf: ptr, c: i32, n: int) -> ptr;
 extern fn ferror(file: ptr) -> i32;
 extern fn fgetc(file: ptr) -> i32;
@@ -153,6 +154,40 @@ fn concat(a: u8[], b: u8[]) -> u8[]
 
 fn equals(a: u8[], b: u8[]) -> bool {
     return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);
+}
+
+// Copies `count` bytes from `from[from_at]` on to `to[to_at]` and the places after it. Both may
+// be the same buffer, also when the two ranges overlap.
+fn copy_range(to: u8[], to_at: int, from: u8[], from_at: int, count: int)
+    requires count >= 0
+    requires to_at >= 0 && to_at <= to.len - count
+    requires from_at >= 0 && from_at <= from.len - count
+{
+    if count > 0 {
+        // Nobody sees the write in C, and a constant array cannot change (E0320).
+        to[to_at] = to[to_at];
+        memmove(__qed_offset(to.ptr, to_at), __qed_offset(from.ptr, from_at), count);
+    }
+}
+
+// Compares `a` with `count` bytes of `b` from `at` on: negative, zero or positive. Bytes are
+// unsigned, and a buffer comes before every longer one that starts with it.
+fn compare_range(a: u8[], b: u8[], at: int, count: int) -> int
+    requires count >= 0
+    requires at >= 0 && at <= b.len - count
+{
+    let shorter = if a.len < count { a.len } else { count };
+    if shorter > 0 {
+        let order = memcmp(a.ptr, __qed_offset(b.ptr, at), shorter);
+        if order != 0 {
+            return order as int;
+        }
+    }
+    return a.len - count;
+}
+
+fn compare(a: u8[], b: u8[]) -> int {
+    return compare_range(a, b, 0, b.len);
 }
 
 // Reads the rest of a stream of unknown length and closes it.

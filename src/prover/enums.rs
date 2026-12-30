@@ -116,7 +116,7 @@ impl<'a> Enums<'a> {
                         if !container
                             && self.is_container(&base.ty)
                             && !checked.contains(&std::ptr::from_ref(e))
-                            && !matches!(base.kind, TExprKind::LoadLocal(slot) if func.slot_names[slot] == "__for_iter") =>
+                            && !matches!(base.kind, TExprKind::LoadLocal(slot) if func.slot_names[slot] == "__qed_for_iter") =>
                     {
                         self.open.extend(self.held(elem, false));
                     }
@@ -193,8 +193,9 @@ impl<'a> Enums<'a> {
     }
 }
 
-/// The index went through the check of a container.
+/// The index went through the check of a container. The program may have
+/// functions with these names too, but only the compiler sets `by_index`.
 fn is_checked(index: &TExpr) -> bool {
-    matches!(&index.kind, TExprKind::Call { callee_key, .. }
+    matches!(&index.kind, TExprKind::Call { callee_key, by_index: true, .. }
         if callee_key.ends_with("__check_index") || callee_key.ends_with("__position"))
 }
