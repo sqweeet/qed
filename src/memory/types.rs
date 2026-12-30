@@ -48,6 +48,7 @@ pub(super) struct Types<'a> {
     pub(super) released: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
     tracked: RefCell<HashMap<TyId, bool>>,
     links: RefCell<HashMap<TyId, bool>>,
+    pub(super) borrowers: RefCell<HashMap<TyId, bool>>,
     inline: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
     pub(super) shared: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
 }
@@ -72,6 +73,7 @@ impl<'a> Types<'a> {
             released: RefCell::default(),
             tracked: RefCell::default(),
             links: RefCell::default(),
+            borrowers: RefCell::default(),
             inline: RefCell::default(),
             shared: RefCell::default(),
         };

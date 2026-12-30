@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::sema::ir::{CheckedProgram, TFunction};
 use crate::syntax::ast::Type;
 
-use super::release::{Clash, Losses, Move, Release};
+use super::release::{Clash, Loss, Losses, Move, Release};
 use super::spot::{Fresh, Inner, Spot};
 use super::state::add_drop;
 use super::types::TyId;
@@ -60,6 +60,17 @@ pub(super) struct ParamEffect {
     pub fills: bool,
     /// Elements of the argument may be assigned, so it cannot be a constant.
     pub writes: bool,
+}
+
+impl ParamEffect {
+    /// What the caller's object lost if the argument is only a part of it.
+    pub fn on_part(&self) -> ParamEffect {
+        let mut losses = Losses::new();
+        for (loss, fresh) in &self.losses {
+            add_drop(&mut losses, Loss { outer: false, ..*loss }, fresh);
+        }
+        ParamEffect { losses, frees: self.frees.clone(), ..Default::default() }
+    }
 }
 
 /// What the plain fields of the parameters hold when the function returns.

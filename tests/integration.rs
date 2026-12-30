@@ -5401,10 +5401,18 @@ mod solver_stability;
 mod prover_audit;
 #[path = "integration/prover_replay.rs"]
 mod prover_replay;
+#[path = "integration/natural_fields.rs"]
+mod natural_fields;
+#[path = "integration/foreign_pointers.rs"]
+mod foreign_pointers;
 #[path = "integration/prover_places.rs"]
 mod prover_places;
 #[path = "integration/memory_audit.rs"]
 mod memory_audit;
+
+#[cfg(unix)]
+#[path = "integration/database.rs"]
+mod database;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "integration/terminal_images.rs"]

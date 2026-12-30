@@ -22,6 +22,15 @@ impl<'a> Machine<'a> {
     }
 
     pub(super) fn eval(&mut self, expr: &'a TExpr) -> Run<Value> {
+        let value = self.compute(expr)?;
+        // One operation on `f32` rounds the same way after 64-bit arithmetic.
+        Ok(match value {
+            Value::Float(v) if expr.ty == Type::F32 => Value::Float(v as f32 as f64),
+            value => value,
+        })
+    }
+
+    fn compute(&mut self, expr: &'a TExpr) -> Run<Value> {
         Ok(match &expr.kind {
             TExprKind::IntLit(v) => Value::Int(*v),
             TExprKind::FloatLit(v) => Value::Float(*v),
@@ -172,6 +181,7 @@ impl<'a> Machine<'a> {
             _ if from == to => value,
             Value::Int(v) if whole(from) && whole(to) => Value::Int(to.wrap_int(v)),
             Value::Int(v) if whole(from) && *to == Type::Float => Value::Float(v as f64),
+            Value::Float(_) if from.is_float() && to.is_float() => value,
             Value::Bool(v) if whole(to) => Value::Int(v.into()),
             Value::Float(v) if *to == Type::Int && v.abs() < 9e18 => Value::Int(v as i64),
             Value::Null => value,

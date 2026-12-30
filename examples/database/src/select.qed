@@ -1,0 +1,155 @@
+// Runs a SELECT: join, group, compute, remove duplicates, sort and cut.
+import aggregate { Grouping, new_grouping };
+import ast { Expr, Select };
+import binder { Scope, bind_select, output_of, position };
+import catalog { Catalog };
+import error { DbError };
+import evaluate { evaluate, holds };
+import plan { Plan, plan_select };
+import scan { open_join };
+import value { Value, Kind, compare, hash_key };
+
+struct Rows {
+    own columns: *Vec<str>;
+    own rows: *Vec<*Vec<Value>>;
+}
+
+// A row on its way to the result. A comparison function cannot see anything but the two rows,
+// so each row knows the directions.
+struct Sorted {
+    own values: *Vec<Value>;
+    own keys: *Vec<Value>;
+    descending: *Vec<bool>;
+}
+
+fn compare_sorted(a: *Sorted, b: *Sorted) -> int {
+    for i, down in a.descending {
+        let order = compare(a.keys[i], b.keys[i]);
+        if order != 0 { return if down { -order } else { order }; }
+    }
+    return 0;
+}
+
+struct Collector {
+    query: *Select;
+    scope: *Scope;
+    own rows: *Vec<*Sorted>;
+    own descending: *Vec<bool>;
+    own seen: *Map<str, bool>;
+    first: int;     // rows to leave out
+    most: int;      // rows to keep including those, -1 for all
+}
+
+fn run_select(q: *Select, catalog: *Catalog) -> Result<*Rows, DbError> {
+    let scope = bind_select(q, catalog)?;
+    let plan = plan_select(q, scope);
+    let frame: *Vec<Value> = new_vec();
+    for _ in 0..scope.frame_size() { frame.push(Value.Null); }
+    let first = count_of(q.offset, 0)?;
+    let limit = count_of(q.limit, -1)?;
+    let descending: *Vec<bool> = new_vec();
+    for t in q.terms { descending.push(t.descending); }
+    let out = new Collector {
+        query: q, scope: scope, rows: new_vec<*Sorted>(), descending: descending,
+        seen: new_map<str, bool>(), first: first, most: if limit < 0 { -1 } else { first + limit },
+    };
+    let join = open_join(plan, catalog.pager);
+    if q.groups.is_empty() && scope.aggregates.is_empty() {
+        while !out.is_full() && join.next(frame)? { out.add(frame)?; }
+        return Ok(out.finish());
+    }
+
+    let groups = new_grouping(scope);
+    let sources: *Vec<int> = new_vec();
+    for e in q.groups { sources.push(output_of(q, e, scope)?); }
+    let key: *Vec<Value> = new_vec();
+    while join.next(frame)? {
+        key.clear();
+        for i, at in sources {
+            key.push(evaluate(if at < 0 { q.groups[i] } else { q.outputs[at].value }, frame)?);
+        }
+        groups.add_row(key, frame)?;
+    }
+    // Without GROUP BY there is one group, even without any row.
+    if groups.groups.is_empty() && q.groups.is_empty() {
+        for i in 0..frame.len { frame[i] = Value.Null; }
+        groups.add_group(frame);
+    }
+    for i in 0..groups.groups.len {
+        groups.show(i, frame)?;
+        out.add(frame)?;
+    }
+    return Ok(out.finish());
+}
+
+fn count_of(e: Expr, missing: int) -> Result<int, DbError> {
+    let none: *Vec<Value> = new_vec();
+    return match evaluate(e, none)? {
+        Value.Null => Ok(missing),
+        Value.Int(n) => Ok(if n < 0 { missing } else if n > 1 << 40 { 1 << 40 } else { n }),
+        _ => Err(DbError.Type("LIMIT needs an integer")),
+    };
+}
+
+impl Collector {
+    fn is_full(self) -> bool { return self.most >= 0 && self.descending.is_empty() && self.rows.len >= self.most; }
+
+    fn add(self, frame: *Vec<Value>) -> Result<void, DbError> {
+        let start = self.scope.first_output;
+        let values: *Vec<Value> = new_vec();
+        for i, o in self.query.outputs {
+            let v = evaluate(o.value, frame)?;
+            frame[start + i] = v.clone();
+            values.push(move v);
+        }
+        if !holds(self.query.having, frame)? { return Ok; }
+        if self.query.distinct {
+            let key = hash_key(values);
+            if self.seen.contains(key) { return Ok; }
+            self.seen[key] = true;
+        }
+        let keys: *Vec<Value> = new_vec();
+        for t in self.query.terms {
+            let at = position(self.query, t.value)?;
+            keys.push(if at < 0 { evaluate(t.value, frame)? } else { values[at].clone() });
+        }
+        self.rows.push(new Sorted { values: values, keys: keys, descending: self.descending });
+        // With a limit only the best rows stay in memory.
+        if self.most >= 0 && !self.descending.is_empty() && self.rows.len > self.most * 2 + 1000 {
+            self.rows.sort_by(compare_sorted);
+            self.rows.truncate(self.most);
+        }
+        return Ok;
+    }
+
+    fn finish(self) -> *Rows {
+        if !self.descending.is_empty() { self.rows.sort_by(compare_sorted); }
+        if self.most >= 0 && self.rows.len > self.most { self.rows.truncate(self.most); }
+        let out = new Rows { columns: new_vec<str>(), rows: new_vec<*Vec<Value>>() };
+        for o in self.query.outputs { out.columns.push(if o.name != "" { o.name.clone() } else { o.value.show() }); }
+        for i in self.first..self.rows.len {
+            let empty: *Vec<Value> = new_vec();
+            out.rows.push(move self.rows[i].values);
+            self.rows[i].values = empty;
+        }
+        return out;
+    }
+}
+
+fn explain(q: *Select, catalog: *Catalog) -> Result<*Rows, DbError> {
+    let scope = bind_select(q, catalog)?;
+    let plan = plan_select(q, scope);
+    let out = new Rows { columns: new_vec<str>(), rows: new_vec<*Vec<Value>>() };
+    out.columns.push("plan");
+    let lines: *Vec<str> = new_vec();
+    for level in plan.levels { lines.push(level.show()); }
+    if !q.groups.is_empty() || !scope.aggregates.is_empty() { lines.push("GROUP"); }
+    if q.distinct { lines.push("DISTINCT"); }
+    if !q.terms.is_empty() { lines.push("SORT"); }
+    for line in lines {
+        let row: *Vec<Value> = new_vec();
+        row.push(Value.Text(line));
+        out.rows.push(row);
+    }
+    return Ok(out);
+}

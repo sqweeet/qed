@@ -1,0 +1,248 @@
+// Recursive descent parser for SQL statements. Expressions are in `expressions.qed`.
+import ast { Expr, Statement, CreateTable, CreateIndex, ColumnDef, Drop, TableRef, JoinClause, Output, OrderTerm,
+    Select, Insert, Assignment, Update, Delete };
+import error { DbError };
+import expressions { Parser, expression, expression_list, always, nothing };
+import lexer { tokenize, TokenKind };
+import value { Kind };
+
+// The statements of a text, separated by `;`.
+fn parse(source: str) -> Result<*Vec<Statement>, DbError> {
+    let p = new Parser { source: source, tokens: tokenize(source)?, at: 0, depth: 0 };
+    let out: *Vec<Statement> = new_vec();
+    loop {
+        while p.accept(";") {}
+        if p.token().kind == TokenKind.End { return Ok(out); }
+        out.push(statement(p)?);
+        if p.token().kind != TokenKind.End { p.expect(";")?; }
+    }
+}
+
+fn statement(p: *Parser) -> Result<Statement, DbError> {
+    if p.accept("select") { return Ok(Statement.Select(select(p)?)); }
+    if p.accept("insert") { return Ok(Statement.Insert(insert(p)?)); }
+    if p.accept("update") { return Ok(Statement.Update(update(p)?)); }
+    if p.accept("delete") { return Ok(Statement.Delete(delete(p)?)); }
+    if p.accept("create") { return create(p); }
+    if p.accept("drop") {
+        let is_table = p.accept("table");
+        if !is_table { p.expect("index")?; }
+        let if_exists = p.accept("if");
+        if if_exists { p.expect("exists")?; }
+        let drop = new Drop { name: p.name()?, if_exists: if_exists };
+        return Ok(if is_table { Statement.DropTable(drop) } else { Statement.DropIndex(drop) });
+    }
+    if p.accept("explain") {
+        p.expect("select")?;
+        return Ok(Statement.Explain(select(p)?));
+    }
+    if p.accept("begin") { p.accept("transaction"); return Ok(Statement.Begin); }
+    if p.accept("commit") { return Ok(Statement.Commit); }
+    if p.accept("rollback") { return Ok(Statement.Rollback); }
+    return Err(p.unexpected());
+}
+
+// --- CREATE ---
+
+fn create(p: *Parser) -> Result<Statement, DbError> {
+    let start = p.tokens[p.at - 1].at;
+    if p.accept("table") {
+        let if_not_exists = p.accept("if");
+        if if_not_exists { p.expect("not")?; p.expect("exists")?; }
+        let name = p.name()?;
+        let columns: *Vec<ColumnDef> = new_vec();
+        p.expect("(")?;
+        loop {
+            columns.push(column(p)?);
+            if !p.accept(",") { break; }
+        }
+        p.expect(")")?;
+        return Ok(Statement.CreateTable(new CreateTable {
+            name: move name, columns: columns, if_not_exists: if_not_exists, source: p.text_since(start),
+        }));
+    }
+    let unique = p.accept("unique");
+    p.expect("index")?;
+    let name = p.name()?;
+    p.expect("on")?;
+    let table = p.name()?;
+    let columns: *Vec<str> = new_vec();
+    p.expect("(")?;
+    loop {
+        columns.push(p.name()?);
+        if !p.accept(",") { break; }
+    }
+    p.expect(")")?;
+    return Ok(Statement.CreateIndex(new CreateIndex {
+        name: move name, table: move table, columns: columns, unique: unique, source: p.text_since(start),
+    }));
+}
+
+fn column(p: *Parser) -> Result<ColumnDef, DbError> {
+    let name = p.name()?;
+    let kind = Kind.Text;
+    if p.accept("integer") || p.accept("int") { kind = Kind.Integer; }
+    else if p.accept("real") { kind = Kind.Real; }
+    else { p.expect("text")?; }
+    let column = ColumnDef { name: move name, kind: kind, not_null: false, unique: false, primary: false };
+    loop {
+        if p.accept("not") { p.expect("null")?; column.not_null = true; }
+        else if p.accept("unique") { column.unique = true; }
+        else if p.accept("primary") { p.expect("key")?; column.primary = true; }
+        else { return Ok(column); }
+    }
+}
+
+// --- SELECT ---
+
+fn select(p: *Parser) -> Result<*Select, DbError> {
+    let q = new Select {
+        distinct: p.accept("distinct"),
+        outputs: outputs(p)?,
+        tables: new_vec<JoinClause>(),
+        filter: always(),
+        groups: new_vec<Expr>(),
+        having: always(),
+        terms: new_vec<OrderTerm>(),
+        limit: nothing(),
+        offset: nothing(),
+    };
+    if p.accept("from") { from_clause(p, q.tables)?; }
+    if p.accept("where") { q.filter = expression(p)?; }
+    if p.accept("group") {
+        p.expect("by")?;
+        q.groups = expression_list(p)?;
+    }
+    if p.accept("having") { q.having = expression(p)?; }
+    if p.accept("order") {
+        p.expect("by")?;
+        loop {
+            let value = expression(p)?;
+            let descending = p.accept("desc");
+            if !descending { p.accept("asc"); }
+            q.terms.push(OrderTerm { value: move value, descending: descending });
+            if !p.accept(",") { break; }
+        }
+    }
+    if p.accept("limit") {
+        q.limit = expression(p)?;
+        if p.accept("offset") { q.offset = expression(p)?; }
+    }
+    return Ok(q);
+}
+
+fn outputs(p: *Parser) -> Result<*Vec<Output>, DbError> {
+    let out: *Vec<Output> = new_vec();
+    if p.accept("*") { return Ok(out); }
+    loop {
+        let value = expression(p)?;
+        let name = if p.accept("as") { p.name()? } else { "" };
+        if name == "" && p.token().kind == TokenKind.Quoted { name = p.name()?; }
+        out.push(Output { value: move value, name: move name });
+        if !p.accept(",") { return Ok(out); }
+    }
+}
+
+fn from_clause(p: *Parser, tables: *Vec<JoinClause>) -> Result<void, DbError> {
+    tables.push(JoinClause { table: table_ref(p)?, outer: false, on: always() });
+    loop {
+        if p.accept(",") {
+            tables.push(JoinClause { table: table_ref(p)?, outer: false, on: always() });
+            continue;
+        }
+        let outer = p.accept("left");
+        if outer { p.accept("outer"); }
+        let inner = !outer && p.accept("inner");
+        if !p.accept("join") {
+            if outer || inner { return Err(p.unexpected()); }
+            return Ok;
+        }
+        let table = table_ref(p)?;
+        let on = if p.accept("on") { expression(p)? } else { always() };
+        tables.push(JoinClause { table: move table, outer: outer, on: move on });
+    }
+}
+
+fn table_ref(p: *Parser) -> Result<TableRef, DbError> {
+    let name = p.name()?;
+    let alias = if p.accept("as") || p.is_name() { p.name()? } else { name.clone() };
+    return Ok(TableRef { name: move name, alias: move alias });
+}
+
+// --- changes ---
+
+fn insert(p: *Parser) -> Result<*Insert, DbError> {
+    p.expect("into")?;
+    let out = new Insert { table: p.name()?, columns: new_vec<str>(), rows: new_vec<*Vec<Expr>>(), select: null };
+    if p.accept("(") {
+        loop {
+            out.columns.push(p.name()?);
+            if !p.accept(",") { break; }
+        }
+        p.expect(")")?;
+    }
+    if p.accept("select") {
+        out.select = select(p)?;
+        return Ok(out);
+    }
+    p.expect("values")?;
+    loop {
+        p.expect("(")?;
+        out.rows.push(expression_list(p)?);
+        p.expect(")")?;
+        if !p.accept(",") { return Ok(out); }
+    }
+}
+
+fn update(p: *Parser) -> Result<*Update, DbError> {
+    let out = new Update { table: p.name()?, changes: new_vec<Assignment>(), filter: always() };
+    p.expect("set")?;
+    loop {
+        let column = p.name()?;
+        p.expect("=")?;
+        out.changes.push(Assignment { column: move column, value: expression(p)? });
+        if !p.accept(",") { break; }
+    }
+    if p.accept("where") { out.filter = expression(p)?; }
+    return Ok(out);
+}
+
+fn delete(p: *Parser) -> Result<*Delete, DbError> {
+    p.expect("from")?;
+    let out = new Delete { table: p.name()?, filter: always() };
+    if p.accept("where") { out.filter = expression(p)?; }
+    return Ok(out);
+}
+
+// --- tests ---
+
+fn first_error(source: str) -> str {
+    match parse(source) {
+        Ok(_) => { return "no error"; }
+        Err(e) => { return e.to_str(); }
+    }
+}
+
+test "every statement parses" {
+    let sources = [
+        "CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, x REAL)",
+        "create unique index i on t (name, x);",
+        "drop table if exists t; drop index i",
+        "INSERT INTO t VALUES (1, 'a', 2.5), (2, 'b', NULL)",
+        "INSERT INTO t (name) SELECT name FROM u WHERE id > 3",
+        "SELECT DISTINCT a.x AS y, count(*) FROM t a LEFT JOIN u AS b ON a.id = b.id, v JOIN w WHERE a.x > 1 GROUP BY a.x, y HAVING count(*) > 1 ORDER BY y DESC, 2 LIMIT 5 OFFSET 2",
+        "UPDATE t SET x = x + 1, name = 'z' WHERE id IN (1, 2)",
+        "DELETE FROM t",
+        "BEGIN; COMMIT; BEGIN TRANSACTION; ROLLBACK;",
+        "EXPLAIN SELECT 1",
+    ];
+    for source in sources { assert(first_error(source) == "no error"); }
+}
+
+test "errors name the place" {
+    assert(first_error("SELECT FROM t") == "syntax error: unexpected 'from' at 7");
+    assert(first_error("SELECT 1 1") == "syntax error: expected ';', not '1' at 9");
+    assert(first_error("INSERT INTO t VALUES (1") == "syntax error: expected ')', not the end of the text");
+    assert(first_error("SELECT * FROM t LEFT u") == "syntax error: unexpected 'u' at 21");
+    assert(first_error("DROP t") == "syntax error: expected 'index', not 't' at 5");
+}

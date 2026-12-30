@@ -224,3 +224,28 @@ fn main() {
     // A call that the program spells out keeps its contract.
     breaks("E0402", "import std.vec;\nfn at(v: *Vec<int>, i: int) -> int { return v.get(i); }\nfn main() { }");
 }
+
+#[test]
+fn a_counterexample_names_the_parts_of_a_tuple_as_the_language_does() {
+    let source = "fn f(t: (int, int)) -> int ensures result != 7 { return t.1; }\nfn main() { println(f((1, 2))); }";
+    assert_eq!(counterexample(source), "t.1 = 7, result = 7");
+}
+
+#[test]
+fn a_counterexample_shows_a_changed_parameter_once() {
+    let source = r#"
+struct S { b: int; a: int; d: int[]; }
+let g = 0;
+fn f(n: int, q: *S) -> *S
+    ensures n >= q.b
+{
+    let c = (q.d.len + g) <= q.b;
+    n += 1;
+    if q.a - q.b <= n && ~q.d.len == g { n -= -1; }
+    return q;
+}
+fn outside(s: *S, n: int) { s.a = n; s.b = n; g = n; }
+fn main() { let made = new S { a: 0, b: 0, d: make int[0] }; }
+"#;
+    assert_eq!(counterexample(source), "n = -1, q.b = 0");
+}
