@@ -120,6 +120,12 @@ impl Analyzer<'_> {
         let loan = val.single_loan().filter(|_| !val.is_owned())?;
         let is_exact = matches!(loan.root, Root::Param(_)) && loan.reach == Reach::Via && loan.field.is_some();
         let ty = self.ctx.types.id(&args.sources[index].ty);
+        // `w.items[i]` and `w.part.a` have the field of `items` and `part`, but
+        // that field leads to several objects.
+        let field = self.type_of(loan.root).and_then(|root| self.ctx.types.pointee(root)).and_then(|layout| {
+            layout.fields.iter().find(|(_, _, at)| Some(*at) == loan.field).map(|(_, field, _)| self.ctx.types.id(field))
+        });
+        let is_exact = is_exact && field == Some(ty);
         (is_exact && self.is_as_before()).then_some(Loan { ty, doubt: 0, ..loan })
     }
 

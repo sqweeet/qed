@@ -187,3 +187,32 @@ fn calls_through_values_and_other_types() {
         ),
     ]);
 }
+
+/// `w.items[i]`, `w.items[j]`, `w.part.a` and `w.part.b` share the field of
+/// `w`, but they are different objects.
+#[test]
+fn objects_behind_one_field() {
+    let head = r#"struct G { items: (*E)[]; }
+struct Part { a: *E; b: *E; }
+struct H { part: Part; }
+fn use_first(e: *E) { println(e.t); e.c.s = e.c.s + "1"; }
+"#;
+    let objects = r#"let e = new E { c: c, t: u, next: null }; let f = new E { c: d, t: c.s, next: null };"#;
+    let list = "let g = new G { items: [e, f] };";
+    let pair = "let h = new H { part: Part { a: e, b: f } };";
+    for (index, (function, body)) in [
+        ("fn all(g: *G) { for i in 0..g.items.len { use_first(g.items[i]); } }", format!("{list} all(g);")),
+        ("fn all(g: *G) { for i in 0..g.items.len { k(g.items[i]); } }", format!("{list} all(g);")),
+        (
+            "fn two(g: *G, i: int, j: int) { let n = g.items.len; if 0 <= i && i < n && 0 <= j && j < n { use_first(g.items[i]); use_first(g.items[j]); } }",
+            format!("{list} two(g, 0, 1);"),
+        ),
+        ("fn both(h: *H) { use_first(h.part.a); use_first(h.part.b); }", format!("{pair} both(h);")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!("{TYPES}{head}{function}\nfn main() {{ {VALUES} {objects} {body} }}\n");
+        rejected(&format!("clash_one_field_{index}"), &source, "E0406", &["may release"]);
+    }
+}
