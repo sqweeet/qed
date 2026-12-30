@@ -7,6 +7,8 @@ use qed::diagnostics::CompileError;
 mod variables;
 #[path = "thread_closures.rs"]
 mod closures;
+#[path = "thread_values.rs"]
+mod values;
 
 const HEAD: &str = r#"
 import std.thread { spawn, start, spawn_with, start_with, new_mutex, new_atomic, new_channel, parallel_map, parallel_for, cpu_count, Thread, Mutex, Channel, AtomicInt, Task, Guard };
