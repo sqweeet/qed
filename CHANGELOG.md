@@ -8,9 +8,12 @@
 
 `examples/server` uses it: idle and slow clients hold no worker, `--workers` is now twice the number of processors, and `--connections` limits the open connections.
 
+**TLS** for servers and clients: `std/tls` encrypts connections of `std/tcp` with OpenSSL 3. Clients always check certificates and host names. Only programs that import the module need OpenSSL. `examples/server/tls.qed` is the example server with TLS. [Guide](GUIDE.md#tls)
+
 ### Known limits
 
 - **`Waiter`:** on Windows each round of waiting looks at every connection, so it slows down with their number.
+- **`std/tls`:** no client certificates, no ALPN, one certificate for each server. On macOS OpenSSL has to come from Homebrew.
 
 ## 0.3 (Unreleased)
 

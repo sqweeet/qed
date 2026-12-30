@@ -36,7 +36,7 @@ fn main() -> int {
 }
 "#;
 
-struct Stopped(Child);
+pub(super) struct Stopped(pub Child);
 impl Drop for Stopped {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -44,12 +44,12 @@ impl Drop for Stopped {
     }
 }
 
-fn build(source: &str, bin: &Path, backend: &str) {
+pub(super) fn build(source: &str, bin: &Path, backend: &str) {
     let out = Command::new(env!("CARGO_BIN_EXE_qedc")).args(["build", source, "-lm", "--backend", backend, "-o"]).arg(bin).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
-fn open(port: &str, start: &str) -> TcpStream {
+pub(super) fn open(port: &str, start: &str) -> TcpStream {
     let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     stream.write_all(start.as_bytes()).unwrap();

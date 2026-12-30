@@ -124,10 +124,14 @@ void qed_waiter_park(void *raw, void *conn, void *item, _Bool write) {
     w->parked++;
     slot->item = item;
     slot->sock = s->sock;
-    slot->write = write;
+    short want = want_of(s, write);
+    slot->write = want == POLLOUT;
+    slot->filled = !want;
     slot->deadline = __atomic_load_n(&s->deadline, __ATOMIC_RELAXED);
-    /* What the system cannot watch must not wait forever. */
-    if (!w->stopped && !engine_watch(w, s, at)) slot->deadline = 1;
+    /* What the system cannot watch must not wait forever, and bytes that TLS has
+     * taken already are not reported by the system. */
+    if (slot->filled) slot->deadline = 1;
+    else if (!w->stopped && !engine_watch(w, s, at)) slot->deadline = 1;
     slot->heap = -1;
     if (slot->deadline) {
         heap_up(w, w->heap_len++, at);
@@ -152,7 +156,7 @@ void *qed_waiter_next(void *raw, _Bool forever, i64 ms, i64 *event) {
             *event = READY;
             item = take(w, (int)slot);
         } else if (w->heap_len && w->slots[w->heap[0]].deadline <= now_ms()) {
-            *event = TIMED_OUT;
+            *event = w->slots[w->heap[0]].filled ? READY : TIMED_OUT;
             item = take(w, w->heap[0]);
         } else if (w->stopped && w->parked) {
             while (!w->slots[w->swept].item) w->swept = (w->swept + 1) % w->cap;

@@ -1082,6 +1082,7 @@ fn ascending(a: ptr, b: ptr) -> int {
 | **`std/utf8`** | internal shared validator: `is_valid(p: *u8, n: int) -> bool` (strict RFC 3629 UTF-8 validation) |
 | **`std/json`** | [Reading and writing JSON](#json): `parse(text: str) -> *Document`, getters by JSON Pointer path or by node, `quote(text: str) -> str`, and `new_writer() -> *Writer`. |
 | **`std/tcp`** | [Servers and clients over TCP](#tcp-connections): `listen(host, port)`, `connect(host, port, timeout_ms)`, `Listener`, `Conn`, `NetError`. No libcurl needed. |
+| **`std/tls`** | [TLS for connections of `std/tcp`](#tls): `tls_client()`, `tls_client_with(roots)`, `tls_server(chain, key)`. Needs OpenSSL 3. |
 | **`std/net`** | [Binary HTTP and file transfers](#binary-http) plus text requests with `Response { status: int; own body: str; error: str; own headers: str; }` with `ok() -> bool` and `header(name: str) -> str` (case-insensitive, last value trimmed, missing => empty owned string); `get(url: str) -> *Response`, `post_json(url: str, body: str) -> *Response` (10 s timeout, `Content-Type: application/json`), `request(method: str, url: str, headers: str[], body: str, timeout_ms: int) -> *Response`. Methods: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`; HTTP/HTTPS only; no redirect following; 4 MiB in-memory response and 64 KiB header limits; stable error strings `invalid_argument`, `invalid_url`, `invalid_header`, `timeout`, `tls`, `too_large`, `invalid_text`, `network`. `invalid_url` covers malformed schemes/hosts/brackets and invalid ports (including libcurl `CURLE_URL_MALFORMAT`); TLS error classification uses named libcurl `CURLE_SSL*`/`CURLE_PEER_FAILED_VERIFICATION` constants. Uses the system libcurl through a small built-in C adapter; programs resolving the canonical `std/net` are linked with `-lcurl` automatically (no manual C file/flag). `QED_NET_CA_FILE` optionally selects a local CA file for TLS; certificate and hostname verification stay enabled. |
 | **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>()`, `with_capacity<T>(n)`, `from_slice<T>(items: T[])` *(copies strings)*, `extend_slice<T>(v, items)`, `index_of<T>(v, x) -> int`, `contains<T>(v, x) -> bool`. Methods: `push(own x)`, `get(i)` or `v[i]`, `set(i, own x)` or `v[i] = x`, `check_index(i)` *(returns `i`, requires it in range)*, `first()`, `last()`, `pop()`, `insert(i, own x)`, `remove(i)` *(keeps the order)*, `swap_remove(i)` *(O(1))*, `swap(i, j)`, `reverse()`, `extend(own other: *Vec<T>)`, `reserve(extra)`, `truncate(n)`, `is_empty()`, `clear()` |
 
@@ -1128,7 +1129,7 @@ match listen("127.0.0.1", 8080) {
 - `c.wait_readable(ms)` tells if there is something to read. `c.finish()` ends only the direction of writing. `c.peer()` is the address of the other side.
 - `NetError` is `Timeout`, `Closed`, `Refused`, `InUse`, `Denied`, `NotFound` or `Failed`. A broken connection is an error and never ends the program with a signal.
 - A `Listener` or a `Conn` closes itself when its owner drops it, like the handles of `std/thread`, and may move to another thread. `close()` does it earlier. One connection is for one thread at a time, and `clone()` is an error (`E0317`).
-- There is no TLS.
+- For encrypted connections see [TLS](#tls).
 - `c.try_read(buf, start)` and `c.try_write_buf(builder, start)` never wait. The first gives `Ok(None)` if nothing has come yet, the second tells how many bytes it took, `0` if there is no room now. The deadline holds for them as well.
 - When the output goes to a file or a pipe, `println` collects it. Call `io.flush()` before waiting for clients, or a log shows nothing until the program ends.
 
@@ -1175,6 +1176,54 @@ fn main() {
 - `new_waiter()` raises the limit of open files of the program to what the system allows. Above that, `accept` gives `Err(Failed)`.
 - Linux uses `epoll` and macOS `kqueue`. On Windows one thread looks at all connections with `WSAPoll`, so each round costs more the more connections there are.
 - `write_bytes` in the example waits for a client that does not read, at most until the deadline. [`examples/server`](examples/server/README.md) shows how to park such a client too.
+
+#### TLS
+
+`std/tls` encrypts connections with OpenSSL. The result is a `Conn` like any other: reading, writing, deadlines and `Waiter` work the same.
+
+```qed
+import std.tls { tls_client };
+
+fn main() {
+    let client = tls_client().unwrap();
+    match client.connect("example.com", 443, 5000) {
+        Ok(c) => {
+            c.set_deadline(5000);
+            c.write("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n").unwrap();
+            let buf = make u8[1024];
+            println(c.read(buf));
+        }
+        Err(why) => println(why),      // such as "the certificate is not trusted: hostname mismatch"
+    }
+}
+```
+
+A server reads its certificate once and turns TLS on for each connection it accepts:
+
+```qed
+import std.tcp { listen };
+import std.tls { tls_server };
+
+fn main() {
+    let tls = tls_server("chain.pem", "key.pem").unwrap();
+    let l = listen("", 8443).unwrap();
+    loop {
+        let Ok(c) = l.accept() else { continue; };
+        c.set_deadline(5000);
+        if tls.secure(c).is_err() { continue; }
+        let _ = c.write("hello\n");
+    }
+}
+```
+
+- **A client always checks** that a trusted authority signed the certificate and that it is for this host. There is no way to turn that off. `tls_client()` trusts what the system trusts. For a certificate of your own use `tls_client_with("ca.pem")`, which trusts only the certificates in that file.
+- `connect` finishes the handshake within its timeout. `secure` does not wait: the handshake happens with the first reads and writes and falls under the deadline of the connection. If it goes wrong, that read or write gives an error.
+- TLS 1.2 is the oldest version. `tls_server` takes PEM files, the certificate of the server first. The key must not have a password.
+- `Ok(0)` from `read` means that the other side said it is done. If the connection just ends, the answer may have been cut, and `read` gives `Err(Closed)`. Some servers never say goodbye: then rely on the length that the protocol tells.
+- After `try_write_buf` gave `0`, go on with the same bytes. Also `try_read` may have to send, and a write may have to receive. `park_read` and `park_write` know what to wait for.
+- `clone()` of the settings gives another thread its own handle.
+- There are no client certificates, no ALPN (so no HTTP/2) and no choice of certificates by host name.
+- **OpenSSL 3 is needed only by programs that import `std/tls`.** Linux: `libssl-dev` or `openssl-devel`. Windows: the OpenSSL package of MinGW-w64, for example `mingw-w64-ucrt-x86_64-openssl`; it trusts the certificates of Windows. macOS has no headers for its own TLS library, so there it is `brew install openssl@3`, which brings its own list of authorities. Without OpenSSL the build ends with `E0502` and says what to install. The programs load it when they start, so the computer that runs them needs it too.
 
 ### Stopping a program
 

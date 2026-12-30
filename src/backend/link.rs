@@ -7,7 +7,7 @@ use crate::syntax::loader::NativeModules;
 
 use super::native::{self, Natives};
 use super::output::{self, Staged, Workdir};
-use super::toolchain::Toolchain;
+use super::toolchain::{Toolchain, HOMEBREW_OPENSSL};
 use super::{embedded, Target};
 
 /// Text for the C compiler driver.
@@ -41,7 +41,11 @@ pub fn link_binary(job: &LinkJob) -> Result<(), CompileError> {
     output::check_link_paths(job.entry, job.extra_files, job.output, job.emit_asm)?;
     let cc = Toolchain { target: job.target, strip: job.strip, debug: job.debug, optimize: job.optimize };
     build(job, &cc).map_err(|err| {
-        if job.modules.net && err.code == "E0502" { err.with_hint(curl_hint(job.target)) } else { err }
+        match (err.code == "E0502", job.modules) {
+            (true, NativeModules { net: true, .. }) if !is_about_openssl(&err) => err.with_hint(curl_hint(job.target)),
+            (true, NativeModules { tls: true, .. }) => err.with_hint(openssl_hint(job.target)),
+            _ => err,
+        }
     })
 }
 
@@ -127,6 +131,12 @@ fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: Staged) -> Re
     if job.modules.net && !job.link_flags.iter().any(|f| f == "-lcurl") {
         cmd.arg("-lcurl");
     }
+    if job.modules.tls {
+        if job.target == Target::Arm64Macos {
+            cmd.arg(format!("-L{HOMEBREW_OPENSSL}/lib"));
+        }
+        cmd.args(["-lssl", "-lcrypto"]);
+    }
     if job.modules.tcp && job.target == Target::X86_64Windows {
         cmd.arg("-lws2_32");
     }
@@ -142,5 +152,17 @@ fn curl_hint(target: Target) -> &'static str {
         Target::Arm64Macos => "std/net needs libcurl development headers and library from the macOS SDK/Xcode Command Line Tools (curl.h + libcurl); install them and retry",
         Target::X86_64Linux => "std/net needs libcurl development headers and library; install libcurl4-openssl-dev (Debian/Ubuntu) or libcurl-devel (Fedora) and retry",
         Target::X86_64Windows => "std/net needs MinGW-w64 libcurl headers and library (curl/curl.h + libcurl) available to gcc; install the matching MinGW libcurl package and retry",
+    }
+}
+
+fn is_about_openssl(err: &CompileError) -> bool {
+    ["OpenSSL", "openssl", "-lssl", "-lcrypto", "SSL_"].iter().any(|word| err.message.contains(word))
+}
+
+fn openssl_hint(target: Target) -> &'static str {
+    match target {
+        Target::Arm64Macos => "std/tls needs OpenSSL 3 from Homebrew, because macOS has no headers for its own TLS library: run `brew install openssl@3` and retry",
+        Target::X86_64Linux => "std/tls needs the headers and library of OpenSSL 3; install libssl-dev (Debian/Ubuntu) or openssl-devel (Fedora) and retry",
+        Target::X86_64Windows => "std/tls needs MinGW-w64 OpenSSL 3 (openssl/ssl.h + libssl) available to gcc; install the matching MinGW openssl package and retry",
     }
 }

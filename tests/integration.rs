@@ -5366,6 +5366,8 @@ mod tcp;
 mod waiter;
 #[path = "integration/server_crowd.rs"]
 mod server_crowd;
+#[path = "integration/tls.rs"]
+mod tls;
 #[path = "integration/rows.rs"]
 mod rows;
 #[path = "integration/enum_rows.rs"]

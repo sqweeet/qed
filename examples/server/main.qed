@@ -1,59 +1,14 @@
 // A small HTTP/1.1 server, see README.md.
 
-import std.io;
-import std.os;
-import std.tcp;
-import std.thread { cpu_count };
-import "http/input.qed" { usual_limits };
-import "http/server.qed" { Options, serve };
-import "app/routes.qed" { new_app, routes };
-
-const USAGE: str = "usage: server [--host H] [--port N] [--workers N] [--connections N] [--root DIR] [--timeout MS] [--quiet]";
+import std.tcp { Conn };
+import "cli.qed" { settings, run };
 
 fn main() -> int {
-    let host = f"127.0.0.1";
-    let port = 8080;
-    let root = f"examples/server/site";
-    let options = Options { workers: 2 * cpu_count(), connections: 10000, limits: usual_limits() };
-    let log = true;
-
-    let args = os.args();
-    let i = 0;
-    while i < args.len {
-        let name = args[i];
-        if name == "--quiet" { log = false; i += 1; continue; }
-        if i + 1 >= args.len { eprintln(USAGE); return 2; }
-        let value = args[i + 1];
-        match name {
-            "--host" => { host = value; }
-            "--root" => { root = value; }
-            "--port" | "--workers" | "--connections" | "--timeout" => {
-                let Ok(n) = value.parse_int() else { eprintln(USAGE); return 2; };
-                if n < 0 || n > 65535 || n == 0 && name != "--port" { eprintln(USAGE); return 2; }
-                if name == "--port" { port = n; }
-                if name == "--workers" { options.workers = n; }
-                if name == "--connections" { options.connections = n; }
-                if name == "--timeout" {
-                    options.limits.head_ms = n;
-                    options.limits.body_ms = n;
-                    options.limits.idle_ms = n;
-                }
-            }
-            _ => { eprintln(USAGE); return 2; }
-        }
-        i += 2;
+    let s = settings();
+    if s == null { return 2; }
+    if s.cert != "" || s.key != "" {
+        eprintln("for TLS use examples/server/tls.qed");
+        return 2;
     }
-
-    os.catch_stop();
-    let listener = match tcp.listen(host, port) {
-        Ok(l) => l,
-        Err(e) => { eprintln(f"cannot listen on {host}:{port}: {e}"); return 1; }
-    };
-    // With `--port 0` the system chooses a port, so say which one it is.
-    println(f"listening on http://{host}:{listener.port()}");
-    io.flush();
-    let app = new_app(root, log);
-    serve(listener, app, routes, options);
-    println(f"stopped after {app.requests.load()} requests");
-    return 0;
+    return run(s, "http", fn(conn: *Conn) -> bool => true);
 }

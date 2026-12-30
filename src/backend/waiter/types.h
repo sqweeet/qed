@@ -45,6 +45,7 @@ typedef struct {
     Sock sock;
     uint32_t round;      /* changes with every use of the slot */
     char write;
+    char filled;         /* a read has something at once */
 } Slot;
 
 static __attribute__((noreturn, cold)) void waiter_fails(const char *why) {

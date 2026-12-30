@@ -90,7 +90,7 @@ fn listen(host: str, port: int) -> Result<*Listener, NetError> {
 }
 
 // Connects to a server. The limit of `timeout_ms` does not include finding the
-// address of the host; 0 means no limit.
+// address of the host.
 fn connect(host: str, port: int, timeout_ms: int) -> Result<*Conn, NetError> {
     let error = new int[1];
     let core = c_connect(host, port, timeout_ms, error);

@@ -1,0 +1,80 @@
+// The command line, and what both servers do with it.
+
+import std.io;
+import std.os;
+import std.tcp { Conn, listen };
+import std.thread { cpu_count };
+import "http/input.qed" { usual_limits };
+import "http/server.qed" { Options, serve };
+import "app/routes.qed" { new_app, routes };
+
+const USAGE: str = "usage: server [--host H] [--port N] [--workers N] [--connections N] [--root DIR] [--timeout MS] [--quiet]";
+
+struct Settings {
+    own host: str;
+    port: int;
+    own root: str;
+    log: bool;
+    options: Options;
+    own cert: str;     // for TLS, both or none
+    own key: str;
+}
+
+// Null after a mistake, which has been reported.
+fn settings() -> *Settings {
+    let s = new Settings {
+        host: f"127.0.0.1", port: 8080, root: f"examples/server/site", log: true,
+        options: Options { workers: 2 * cpu_count(), connections: 10000, limits: usual_limits() },
+        cert: f"", key: f"",
+    };
+    let args = os.args();
+    let i = 0;
+    while i < args.len {
+        let name = args[i];
+        if name == "--quiet" { s.log = false; i += 1; continue; }
+        if i + 1 >= args.len { return wrong(); }
+        let value = args[i + 1];
+        match name {
+            "--host" => { s.host = f"{value}"; }
+            "--root" => { s.root = f"{value}"; }
+            "--cert" => { s.cert = f"{value}"; }
+            "--key" => { s.key = f"{value}"; }
+            "--port" | "--workers" | "--connections" | "--timeout" => {
+                let Ok(n) = value.parse_int() else { return wrong(); };
+                if n < 0 || n > 65535 || n == 0 && name != "--port" { return wrong(); }
+                if name == "--port" { s.port = n; }
+                if name == "--workers" { s.options.workers = n; }
+                if name == "--connections" { s.options.connections = n; }
+                if name == "--timeout" {
+                    s.options.limits.head_ms = n;
+                    s.options.limits.body_ms = n;
+                    s.options.limits.idle_ms = n;
+                }
+            }
+            _ => { return wrong(); }
+        }
+        i += 2;
+    }
+    return s;
+}
+
+fn wrong() -> *Settings {
+    eprintln(USAGE);
+    return null;
+}
+
+// Serves until the program is asked to stop. `scheme` is only for the message.
+fn run(s: *Settings, scheme: str, prepare: closure(*Conn) -> bool) -> int {
+    os.catch_stop();
+    let listener = match listen(s.host, s.port) {
+        Ok(l) => l,
+        Err(e) => { eprintln(f"cannot listen on {s.host}:{s.port}: {e}"); return 1; }
+    };
+    // With `--port 0` the system chooses a port, so say which one it is.
+    println(f"listening on {scheme}://{s.host}:{listener.port()}");
+    io.flush();
+    let app = new_app(f"{s.root}", s.log);
+    serve(listener, app, routes, s.options, prepare);
+    println(f"stopped after {app.requests.load()} requests");
+    return 0;
+}

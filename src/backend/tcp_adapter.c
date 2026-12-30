@@ -123,7 +123,28 @@ typedef struct {
     Sock sock;
     i64 deadline;
     const Waiter *home;  /* the last waiter that watched it */
+    const struct Layer *layer;
+    struct Tls *tls;
 } Socket;
+
+/* What comes between a connection and its socket, see tls_adapter.c. Usually
+ * nothing. No function waits; `read` and `write` give -WAIT instead. */
+typedef struct Layer {
+    i64 (*read)(Socket *s, void *to, i64 n);
+    i64 (*write)(Socket *s, const void *from, i64 n);
+    void (*finish)(Socket *s);
+    /* What the last read or write waits for, 0 if a read need not wait. */
+    short (*want)(Socket *s, int write);
+    void (*close)(Socket *s);
+} Layer;
+
+/* Nothing can be done right now. */
+enum { WAIT = 100 };
+
+static short want_of(Socket *s, int write) {
+    if (s->layer) return s->layer->want(s, write);
+    return write ? POLLOUT : POLLIN;
+}
 
 /* A time that has run out is over at once: it must not mean "no limit". */
 static i64 deadline_after(i64 ms) {
@@ -293,52 +314,18 @@ void qed_tcp_deadline(void *raw, _Bool forever, i64 ms) {
 
 /* Whether a read would not wait, at the latest after `ms`. */
 _Bool qed_tcp_wait(void *raw, i64 ms) {
-    return ready(((Socket *)raw)->sock, POLLIN, deadline_after(ms)) == DONE;
+    Socket *s = raw;
+    short want = want_of(s, 0);
+    return !want || ready(s->sock, want, deadline_after(ms)) == DONE;
 }
 
 /* The number of bytes, 0 at the end, or an error below 0. */
-i64 qed_tcp_read(void *raw, void *to, i64 n) {
-    Socket *s = raw;
-    if (n > 1 << 30) n = 1 << 30;
-    for (;;) {
-        if (is_late(s)) return -TIMEOUT;
-        i64 got = recv(s->sock, to, (size_t)n, 0);
-        if (got >= 0) return got;
-        int e = last_error();
-        if (interrupted(e)) continue;
-        int error = would_block(e) ? ready(s->sock, POLLIN, __atomic_load_n(&s->deadline, __ATOMIC_RELAXED)) : meaning(e);
-        if (error != DONE) return -error;
-    }
-}
-
-/* Everything is written, or the result is an error above 0. */
-i64 qed_tcp_write(void *raw, const void *from, i64 n) {
-    Socket *s = raw;
-    const char *p = from;
-    while (n > 0) {
-        if (is_late(s)) return TIMEOUT;
-        i64 sent = send(s->sock, p, (size_t)(n > MOST_SENT ? MOST_SENT : n), QUIET);
-        if (sent > 0) {
-            p += sent;
-            n -= sent;
-            continue;
-        }
-        int e = last_error();
-        if (interrupted(e)) continue;
-        int error = would_block(e) ? ready(s->sock, POLLOUT, __atomic_load_n(&s->deadline, __ATOMIC_RELAXED)) : meaning(e);
-        if (error != DONE) return error;
-    }
-    return DONE;
-}
-
-/* The same two without waiting: -WAIT if nothing can be done right now. */
-enum { WAIT = 100 };
-
 i64 qed_tcp_try_read(void *raw, void *to, i64 n) {
     Socket *s = raw;
     if (n > 1 << 30) n = 1 << 30;
     for (;;) {
         if (is_late(s)) return -TIMEOUT;
+        if (s->layer) return s->layer->read(s, to, n);
         i64 got = recv(s->sock, to, (size_t)n, 0);
         if (got >= 0) return got;
         int e = last_error();
@@ -350,6 +337,7 @@ i64 qed_tcp_try_write(void *raw, const void *from, i64 n) {
     Socket *s = raw;
     for (;;) {
         if (is_late(s)) return -TIMEOUT;
+        if (s->layer) return s->layer->write(s, from, n);
         i64 sent = send(s->sock, from, (size_t)(n > MOST_SENT ? MOST_SENT : n), QUIET);
         if (sent >= 0) return sent;
         int e = last_error();
@@ -357,13 +345,50 @@ i64 qed_tcp_try_write(void *raw, const void *from, i64 n) {
     }
 }
 
+/* Waits until the same call may do more. */
+static int again(Socket *s, int write) {
+    short want = want_of(s, write);
+    return want ? ready(s->sock, want, __atomic_load_n(&s->deadline, __ATOMIC_RELAXED)) : DONE;
+}
+
+i64 qed_tcp_read(void *raw, void *to, i64 n) {
+    for (;;) {
+        i64 got = qed_tcp_try_read(raw, to, n);
+        if (got != -WAIT) return got;
+        int error = again(raw, 0);
+        if (error != DONE) return -error;
+    }
+}
+
+/* Everything is written, or the result is an error above 0. */
+i64 qed_tcp_write(void *raw, const void *from, i64 n) {
+    const char *p = from;
+    while (n > 0) {
+        i64 sent = qed_tcp_try_write(raw, p, n);
+        if (sent >= 0) {
+            p += sent;
+            n -= sent;
+            continue;
+        }
+        int error = sent == -WAIT ? again(raw, 1) : (int)-sent;
+        if (error != DONE) return error;
+    }
+    return DONE;
+}
+
+static void finish_socket(Socket *s) {
+#ifdef _WIN32
+    shutdown(s->sock, SD_SEND);
+#else
+    shutdown(s->sock, SHUT_WR);
+#endif
+}
+
 /* Tells the other side that nothing more comes. Reading still works. */
 void qed_tcp_finish(void *raw) {
-#ifdef _WIN32
-    shutdown(((Socket *)raw)->sock, SD_SEND);
-#else
-    shutdown(((Socket *)raw)->sock, SHUT_WR);
-#endif
+    Socket *s = raw;
+    if (s->layer) s->layer->finish(s);
+    else finish_socket(s);
 }
 
 /* The address of the other side, for a log. The caller frees it. */
@@ -382,6 +407,7 @@ char *qed_tcp_peer(void *raw) {
 void qed_tcp_close(void *raw) {
     Socket *s = raw;
     if (!s) return;
+    if (s->layer) s->layer->close(s);
     shut(s->sock);
     free(s);
 }

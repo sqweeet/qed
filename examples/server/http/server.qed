@@ -49,8 +49,9 @@ const LOOK_MS: int = 50;
 const STAY_MS: int = 1;
 
 // Answers until the program is asked to stop, see `os.catch_stop`. Then the
-// workers finish the requests that have begun.
-fn serve<A>(listener: *Listener, app: *A, routes: fn(*A) -> *Router, options: Options) {
+// workers finish the requests that have begun. `prepare` sees every connection
+// first, for example to turn TLS on, and says whether to keep it. It must not wait.
+fn serve<A>(listener: *Listener, app: *A, routes: fn(*A) -> *Router, options: Options, prepare: closure(*Conn) -> bool) {
     let waiting: *Waiter<*Session> = new_waiter();
     let last: *Waiter<*Session> = new_waiter();
     let open = new_atomic(0);
@@ -76,9 +77,10 @@ fn serve<A>(listener: *Listener, app: *A, routes: fn(*A) -> *Router, options: Op
     while !os.stop_requested() {
         match listener.accept_for(LOOK_MS) {
             Ok(conn) => {
-                if open.load() >= max_one(options.connections) { turn_away(conn); continue; }
-                open.add(1);
                 conn.set_deadline(options.limits.head_ms);
+                if open.load() >= max_one(options.connections) { turn_away(conn); continue; }
+                if !prepare(conn) { continue; }
+                open.add(1);
                 waiting.park_read(conn, new_session());
             }
             Err(e) => {
@@ -163,6 +165,9 @@ impl Worker {
                 Err(Trouble.Refuse(status)) => return self.refuse(conn, s, status),
             }
         }
+        // An answer has just been sent. Without one the old deadline goes on, or a
+        // client could stretch it with bytes that are no request yet.
+        let answered = !fill;
         while self.input.has_more() {
             if !s.begun {
                 s.begun = true;
@@ -191,11 +196,12 @@ impl Worker {
             }
             let next = self.answer(conn, s);
             if next != Next.Read { return next; }
+            answered = true;
         }
         if !s.begun {
             // Only connections with a request in work outlive the server.
             if os.stop_requested() { return Next.End; }
-            conn.set_deadline(self.limits.idle_ms);
+            if answered { conn.set_deadline(self.limits.idle_ms); }
         }
         s.rest = self.input.rest();
         return Next.Read;

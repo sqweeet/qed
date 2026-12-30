@@ -158,6 +158,8 @@ func main() {
 	port := flag.Int("port", 8080, "")
 	quiet := flag.Bool("quiet", false, "")
 	root := flag.String("root", "examples/server/site", "")
+	cert := flag.String("cert", "", "certificate, turns TLS on")
+	key := flag.String("key", "", "key")
 	flag.Parse()
 	app := &App{notes: map[int]Note{}, log: !*quiet}
 	mux := http.NewServeMux()
@@ -176,11 +178,19 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("listening on http://%s\n", listener.Addr())
+	scheme := "http"
+	if *cert != "" {
+		scheme = "https"
+	}
+	fmt.Printf("listening on %s://%s\n", scheme, listener.Addr())
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go func() {
-		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		serve := func() error { return server.Serve(listener) }
+		if *cert != "" {
+			serve = func() error { return server.ServeTLS(listener, *cert, *key) }
+		}
+		if err := serve(); !errors.Is(err, http.ErrServerClosed) {
 			log.Fatal(err)
 		}
 	}()

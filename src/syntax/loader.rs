@@ -33,6 +33,7 @@ pub struct NativeModules {
     pub os: bool,
     pub thread: bool,
     pub tcp: bool,
+    pub tls: bool,
 }
 
 impl NativeModules {
@@ -46,6 +47,7 @@ impl NativeModules {
             "os" => self.os = true,
             "thread" => self.thread = true,
             "tcp" => self.tcp = true,
+            "tls" => self.tls = true,
             _ => {}
         }
     }

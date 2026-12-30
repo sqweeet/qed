@@ -1,4 +1,4 @@
-//! A handle of `std/thread` or `std/tcp` ends what it stands for when it is
+//! A handle of `std/thread`, `std/tcp` or `std/tls` ends what it stands for when it is
 //! dropped. A second one with the same fields would do that again, so only its
 //! module may build one or look inside.
 use crate::diagnostics::{CompileError, Span};
@@ -19,12 +19,14 @@ pub(super) fn check(program: &CheckedProgram) -> Result<(), CompileError> {
 
 fn private(program: &CheckedProgram, threads: Option<&str>, func: &TFunction) -> Result<(), CompileError> {
     let here = module(&func.key);
+    let tls = program.struct_layouts.get(&format!("{here}::TlsClient")).is_some_and(|l| l.release.is_some());
     // The value of a `Guard` is for everybody.
     let handle = |ty: &Type, offset: Option<usize>| {
         let object = if let Type::Pointer(object) = ty { object } else { ty };
         let Type::Struct(Some(home), name) = object else { return None };
         let layout = program.struct_layouts.get(&format!("{home}::{name}"))?;
-        let open = home == here || layout.release.is_none() || name.starts_with("Guard") && offset == Some(0);
+        // TLS is a part of the connections of `std/tcp`.
+        let open = home == here || tls && name == "Conn" || layout.release.is_none() || name.starts_with("Guard") && offset == Some(0);
         (!open).then(|| (object.clone(), home.clone()))
     };
     let mut taken = None;
@@ -61,7 +63,7 @@ fn private(program: &CheckedProgram, threads: Option<&str>, func: &TFunction) ->
         return Err(error(func, "E0420", span, message, "call it directly, or write a function that calls it"));
     }
     let Some((object, home, span)) = found else { return Ok(()) };
-    let owner = if Some(home.as_str()) == threads { "std.thread" } else { "std.tcp" };
+    let owner = if Some(home.as_str()) == threads { "std.thread" } else if object.to_string().contains("Tls") { "std.tls" } else { "std.tcp" };
     let message = format!("only '{owner}' may look inside of '{object}'");
     Err(error(func, "E0420", span, message, "use the functions and methods of the module"))
 }
