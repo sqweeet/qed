@@ -239,7 +239,9 @@ impl<'a> FnChecker<'a> {
                         rhs.span,
                         format!("cannot assign '{}' to target of type '{}'", rhs.ty, lhs_ty),
                     );
-                    if let Some(h) = self.mismatch_hint(lhs_ty, &rhs.ty) {
+                    let variable = matches!(lhs_load.kind, TExprKind::LoadLocal(_));
+                    let hint = if variable { closure::variable_hint(lhs_ty, &rhs.ty) } else { None };
+                    if let Some(h) = hint.or_else(|| self.mismatch_hint(lhs_ty, &rhs.ty)) {
                         err = err.with_hint(h);
                     }
                     return Err(err);

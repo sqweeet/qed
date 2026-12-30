@@ -79,3 +79,25 @@ fn main() { let k = 1; start(move fn() { let a = [3, 2, 1]; qsort(a.ptr as ptr, 
         rejected("closure_objects", &source, code, &[text]);
     }
 }
+
+/// The error used to point at line 1: it named the function that the compiler
+/// makes to call any closure of the type.
+#[test]
+fn errors_about_a_closure_in_a_variable_show_the_closure() {
+    let main = |rest: &str| format!("import std.thread {{ spawn, parallel_map }};\nfn main() {{\n    let v = [1, 2];\n{rest}\n}}");
+    for (code, text, rest) in [
+        ("E0422", "'fn at line 5' returns a part", "\n    let g = move fn() -> int[] => v;\n    println(spawn(g).join());"),
+        ("E0422", "'fn at line 5' returns a part", "\n    let g = move fn(s: int, i: int) -> int[] => v;\n    println(parallel_map(2, 0, g));"),
+        ("E0301", "declare it as `let name: closure() -> int = ...`", "    let f = fn() -> int => 1;\n    f = fn() -> int => v[0];\n    println(f());"),
+    ] {
+        rejected("closure_places", &main(rest), code, &[text, "5 |"]);
+    }
+    rejected("closure_places", "import std.thread { spawn };\nlet n = 0;\nfn main() {\n    let k = 1;\n    let g = move fn() -> int { n += k; return n; };\n    println(spawn(g).join());\n}", "E0421", &["'fn at line 5' runs in another thread, so", "5 |"]);
+    good("closure_variable", r##"fn main() {
+  let s = f"abc{1}";
+  let f: closure() -> int = fn() -> int => 1;
+  println(f());
+  f = fn() -> int => s.len;
+  println(f());
+}"##, "1\n4\n");
+}
