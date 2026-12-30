@@ -38,7 +38,7 @@ impl FnChecker<'_> {
             let Some((_, ty)) = self.lookup_var(&capture.name) else { continue };
             if is_move {
                 fields.push(self.moved(&capture, ty));
-            } else if capture.shared || capture.touched && self.is_struct_value(&ty) {
+            } else if capture.shared || self.changes_value(&ty, capture.touched, capture.element_touched) {
                 self.share(&capture, ty, span)?;
                 shares = true;
             } else {
@@ -59,14 +59,19 @@ impl FnChecker<'_> {
         TExpr { kind: TExprKind::LoadLocal(slot), ty, span }
     }
 
+    /// A write to a part or an element changes the variable itself if that lies
+    /// inside of it.
+    fn changes_value(&self, ty: &Type, part: bool, element: bool) -> bool {
+        part && self.is_struct_value(ty) || element && self.holds_array(ty)
+    }
+
     fn moved(&self, capture: &Capture, ty: Type) -> Field {
-        let is_value = self.is_struct_value(&ty);
         let layout = self.value_layout(&ty);
         let is_owned = match &ty {
             Type::Str | Type::Slice(_) | Type::Pointer(_) => true,
             _ => layout.is_some_and(|l| !l.is_copyable),
         };
-        let in_place = capture.own_written || capture.own_touched && is_value;
+        let in_place = capture.own_written || self.changes_value(&ty, capture.own_touched, capture.own_element_touched);
         Field { name: capture.name.clone(), ty, is_owned, in_place }
     }
 

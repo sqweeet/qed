@@ -267,6 +267,9 @@ impl<'a> FnChecker<'a> {
             (ExprKind::ArrayLit { elems }, Some(Type::Slice(elem))) => {
                 return self.check_array(elems, Some(elem), expr.span);
             }
+            (ExprKind::ArrayLit { elems }, Some(ty)) if self.array_layout(ty).is_some() => {
+                return self.check_array_value(elems, ty, expr.span);
+            }
             _ => {}
         }
         if let Some(expected_ty @ Type::Enum(key, _)) = expected {
@@ -316,7 +319,7 @@ impl<'a> FnChecker<'a> {
     }
 
     /// `[a, b, c]`. The first element gives the type if the context does not.
-    fn check_array(&mut self, elems: &[Expr], expected: Option<&Type>, span: Span) -> Result<TExpr, CompileError> {
+    pub(super) fn check_array(&mut self, elems: &[Expr], expected: Option<&Type>, span: Span) -> Result<TExpr, CompileError> {
         if elems.is_empty() && expected.is_none() {
             return Err(self
                 .err("E0301", span, "cannot infer element type of empty array literal '[]'")
@@ -801,6 +804,10 @@ impl<'a> FnChecker<'a> {
                     )
                     .with_hint("available slice properties: len, ptr")),
             };
+        }
+
+        if self.array_layout(&tbase.ty).is_some() {
+            return self.array_property(tbase, field, span);
         }
 
         // 5. Struct field access

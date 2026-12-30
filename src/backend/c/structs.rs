@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::sema::ir::StructLayout;
+use crate::syntax::array::array_len;
 use crate::syntax::ast::Type;
 
 use super::CGen;
@@ -27,7 +28,12 @@ impl CGen<'_> {
         }
         let mut fields = String::new();
         let mut checks = String::new();
-        for (i, (_, ty, offset)) in layout.fields.iter().enumerate() {
+        let len = array_len(name);
+        if let Some(len) = len {
+            let elem = self.ctype(&layout.fields[0].1);
+            write!(fields, " {elem} f0[{len}];").unwrap();
+        }
+        for (i, (_, ty, offset)) in layout.fields.iter().enumerate().filter(|_| len.is_none()) {
             let c = match ty {
                 Type::Bool => "u8".to_string(),
                 _ => self.ctype(ty),

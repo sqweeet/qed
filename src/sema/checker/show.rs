@@ -74,6 +74,7 @@ impl FnChecker<'_> {
             Type::Pointer(object) => {
                 format!("if value == null {{ return \"null\"; }} {DEEP} {}", self.show_struct(object))
             }
+            array if self.array_layout(array).is_some() => format!("{DEEP} {}", elements("true")),
             object => self.show_struct(object),
         }
     }

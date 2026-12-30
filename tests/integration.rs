@@ -5467,6 +5467,8 @@ mod narrow;
 mod unsigned;
 #[path = "integration/cstruct.rs"]
 mod cstruct;
+#[path = "integration/arrays.rs"]
+mod arrays;
 #[path = "integration/given_operands.rs"]
 mod given_operands;
 #[path = "integration/panic.rs"]
