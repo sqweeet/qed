@@ -19,6 +19,8 @@ const RESERVED = ["select", "from", "where", "group", "having", "order", "limit"
     "then", "else", "end", "distinct", "union", "into", "table", "index", "create", "drop", "insert", "update",
     "delete", "asc", "desc", "primary", "unique"];
 
+const MEMBERSHIP = ["in", "like", "between"];
+
 fn always() -> Expr { return Expr.Literal(Value.Int(1)); }
 fn nothing() -> Expr { return Expr.Literal(Value.Null); }
 
@@ -119,7 +121,7 @@ fn comparison(p: *Parser) -> Result<Expr, DbError> {
             left = Expr.IsNull(new Test { value: left, negated: negated });
         } else if p.accept("not") {
             left = membership(p, left, true)?;
-        } else if ["in", "like", "between"].contains(p.token().text) && p.token().kind == TokenKind.Name {
+        } else if MEMBERSHIP.contains(p.token().text) && p.token().kind == TokenKind.Name {
             left = membership(p, left, false)?;
         } else {
             return Ok(left);

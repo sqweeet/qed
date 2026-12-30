@@ -1,4 +1,5 @@
 // Reads the rows of the joined tables into the frame, one combination after the other.
+import std.bytes;
 import std.math { floor, ceil };
 import binary;
 import btree { Tree, tree };
@@ -222,7 +223,7 @@ impl Reader {
         if c.at_end() { return Ok(false); }
         let key = c.key()?;
         let len = if key.len < self.stop.len { key.len } else { self.stop.len };
-        if len > 0 && binary.compare(key[..len], self.stop) > 0 { return Ok(false); }
+        if len > 0 && bytes.compare(key[..len], self.stop) > 0 { return Ok(false); }
         if key.len < 8 { return Err(DbError.Corrupt("a key is too short")); }
         let rowid = record.rowid_of(key);
         if self.level.index != null {
