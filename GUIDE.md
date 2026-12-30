@@ -752,6 +752,8 @@ There is one case the compiler does not check. If you take single nodes out of a
 - `new_vec<T>()` establishes `len == 0`; `get`/`set` require `0 <= idx < self.len`; `pop` requires `self.len > 0`.
 - Verified effect summaries make `push` prove `len == old_len+1`, `pop` prove `len == old_len-1`, `clear` prove `len == 0`, and `set`/`get` preserve `len` across aliases (facts are invalidated by unknown calls, loop exits, and conflicting joins).
 - `get` borrows an element (mutating/clearing/moving the container while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, and `clear`/drop destroy exactly the live `0..len` range. `own data: *T` by itself only frees the backing buffer; growth moves elements without freeing them.
+- A field `own a: *A` of your own generic struct holds one object, which is freed with everything it owns. It is an array instead if your program works with arrays of that type: it calls `new T[n]` for it, uses `p[i]` on a `*T`, or casts to `*T`. This matters only for structs that own memory. The elements of an array are up to the container: free them in a method, for example by giving each one to a function with an `own` parameter. The answer holds for all such fields with the same `T`, so in a program with arrays of `World` a `Pair<World>` does not free what its `World` owns. A container with an array also needs its own `fn clone(self)` (`E0317`).
+- `p[i]` on a pointer to one object is a borrow of that object. Only an element of an array can be given away with it (`E0406`).
 
 ### Static Memory Safety Errors
 

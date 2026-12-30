@@ -1,4 +1,5 @@
 mod bodies;
+mod buffers;
 pub(crate) mod checker;
 pub(crate) mod collect;
 pub mod effects;
@@ -132,7 +133,7 @@ fn check_expanded(
             (def.canonical_key.clone(), tags)
         })
         .collect();
-    let checked = CheckedProgram {
+    let mut checked = CheckedProgram {
         functions,
         tests,
         struct_layouts,
@@ -143,6 +144,7 @@ fn check_expanded(
         names: Default::default(),
     };
     globals::check_order(program, &consts, &checked)?;
+    buffers::find(program, &mut checked)?;
     Ok(checked)
 }
 

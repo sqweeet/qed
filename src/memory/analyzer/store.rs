@@ -249,7 +249,10 @@ impl Analyzer<'_> {
         // `own *T` buffers and the cells of `Vec` and `Map` own what is put in.
         let owning = !is_slice
             && self.ctx.types.has_drop(elem_ty)
-            && object.loans.iter().any(|l| matches!(l.reach, Reach::Inside | Reach::Cells) && !self.is_arena(l.root));
+            && object.loans.iter().any(|l| {
+                matches!(l.reach, Reach::Inside | Reach::Cells) && !self.is_arena(l.root)
+                    || self.is_object(object, l, elem_ty)
+            });
         if val.val.cell {
             self.note_origin(object, &val.val, elem_ty);
             return Ok(val);
@@ -282,8 +285,24 @@ impl Analyzer<'_> {
                 }
             }
         }
+        if !is_slice && self.ctx.types.is_owner(elem_ty) {
+            // Structs change places between raw arrays, as in `std/sort`. Who
+            // frees them is up to the programmer who made the arrays.
+            return Ok(val);
+        }
         self.hold_in(object, None, elem_ty, &val.val, &[], span)?;
         Ok(val)
+    }
+
+    /// Does the pointer lead to one object of this type, and not to an array?
+    /// Only generic code makes arrays of structs that own memory (`E0301`), so
+    /// any other function works with objects. Generic code knows its variables.
+    fn is_object(&self, object: &Val, target: &Loan, ty: &Type) -> bool {
+        if !self.ctx.types.is_owner(ty) || object.buffer && !object.mixed || self.is_arena(target.root) {
+            return false;
+        }
+        let is_generic = self.func.name.contains('<');
+        !is_generic || target.reach == Reach::Whole && matches!(target.root, Root::Slot(slot) if self.state.slot(slot).is_owned())
     }
 
     /// `v.data[i] = v.data[j]` reorders elements of one container.

@@ -195,6 +195,8 @@ pub(super) struct Val {
     pub cell: bool,
     /// A buffer of structs that own memory: freeing it leaves them alone.
     pub buffer: bool,
+    /// Such a buffer on some paths, and another pointer on others.
+    pub mixed: bool,
     pub loans: Vec<Loan>,
     /// Borrows stored inside an owned value.
     pub held: Vec<Held>,
@@ -223,6 +225,7 @@ impl Val {
             literal: false,
             cell: false,
             buffer: false,
+            mixed: false,
             loans: Vec::new(),
             held: Vec::new(),
             carriers: None,
@@ -350,6 +353,9 @@ impl Val {
             literal: self.literal || other.literal,
             cell: self.cell || other.cell,
             buffer: self.buffer || other.buffer,
+            mixed: self.mixed
+                || other.mixed
+                || self.buffer != other.buffer && !(if self.buffer { other } else { self }).is_nothing(),
             loans: self.loans.clone(),
             held: self.held.clone(),
             carriers: None,
