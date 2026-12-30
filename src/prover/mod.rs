@@ -21,6 +21,7 @@ use effects::World;
 use solver::Solver;
 use walk::each_stmt;
 
+pub(crate) use puns::conversions;
 pub use report::{ObligationStatus, ProofObligation, TestCase, VerificationReport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

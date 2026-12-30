@@ -1,0 +1,30 @@
+extern struct V { x: f32; y: f32; }
+extern struct Rgb { r: u8; g: u8; b: u8; }
+struct Wrap { own v: i16[]; at: *i16; }
+extern fn same(p: *i32) -> *i32;
+extern fn mid(p: *V, i: int) -> *V;
+extern fn inner(p: *V) -> *f32;
+extern fn neg(p: *i8, n: int);
+extern fn whole(w: *Wrap) -> *Wrap;
+const K: f32[] = [0.5, 1.5, -2.25];
+const S8: i8[] = [-1, 2, -128];
+const U32: u32[] = [4294967295, 1];
+fn alias32(s: i32[], p: *i32) -> int { s[0] = 1; p[0] = 2; let a = s[0] as int; p[1] = 5; return a * 10 + s[1] as int; }
+fn as_u(s: i32[], u: *u32) -> int { s[0] = -1; u[0] = 7; return s[0] as int; }
+fn as_f(s: f32[], u: *u32) -> f32 { s[0] = 1; u[0] = 1073741824; return s[0]; }
+fn loopy(a: i16[], b: i32[]) { for i in 0..a.len { if i < b.len { a[i] = (b[i] as int + a[i] as int) as i16; b[i] += a[i] as i32; } } }
+fn main() {
+    let s = make i32[4]; println(alias32(s, s.ptr), as_u(s, s.ptr as ptr as *u32));
+    let f = make f32[2]; println(as_f(f, f.ptr as ptr as *u32));
+    let q = same(s.ptr); s[2] = 5; q[2] = 6; println(s[2]);
+    let v = make V[3]; v[1].x = 1; let m = mid(v.ptr, 1); m.x = 9; m.y = v[1].x; v[1].x = 4; println(v, m.x);
+    let g = inner(v.ptr); g[1] = 8; v[0].x = 3; println(v[0], g[0]);
+    let b = make i8[9]; for i in 0..9 { b[i] = (i * 30) as i8; } neg(b.ptr, 9); println(b);
+    println(K, S8, U32, K[2], S8[2], U32[0]);
+    let w = new Wrap { v: make i16[4], at: null }; w.at = w.v.ptr; w.v[0] = 3; w.at[0] = 4; let t = w.v[0]; w.at[0] = 5; println(t, w.v[0]);
+    let z = whole(w); z.v[1] = 11; w.v[1] = 12; println(z.v[1], z.at[1]);
+    let a = make i16[8]; let c = make i32[8]; for i in 0..8 { a[i] = i as i16; c[i] = 1000 * i as i32; } loopy(a, c); loopy(a, c); println(a, c);
+    let rows = make u16[][3]; for i in 0..3 { rows[i] = make u16[2]; rows[i][1] = (65535 + i) as u16; } println(rows);
+    let px = make Rgb[5]; for i in 0..5 { px[i] = Rgb { r: i as u8, g: 255, b: (i * 2) as u8 }; } let r1 = px[1]; px[1] = px[4]; px[4] = r1; println(px);
+    let r = px.ptr as ptr as *u8; r[3] = 200; println(px[1].r);
+}

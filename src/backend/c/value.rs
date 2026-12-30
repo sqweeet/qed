@@ -4,6 +4,7 @@ use crate::sema::effects::has_effects;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
+use super::alias;
 use super::names::c_string;
 use super::CGen;
 
@@ -94,21 +95,19 @@ impl CGen<'_> {
         self.trap_unless(cond, &format!("RUNTIME CONTRACT VIOLATION: {message}"));
     }
 
-    /// Element type in memory. Only bytes are packed; a bool takes eight.
-    pub(super) fn element(&mut self, data: &str, index: &str, elem: &Type) -> String {
-        let c = match elem {
-            Type::U8 => "u8".into(),
-            other => self.field_type(other),
-        };
+    pub(super) fn slice_element(&mut self, data: &str, index: &str, elem: &Type) -> String {
+        let c = if self.is_agg(elem) { self.ctype(elem) } else { alias::element(elem).into() };
         format!("(({c} *)({data}))[{index}]")
     }
 
-    /// Every scalar field occupies eight bytes.
+    /// Element behind a raw pointer, which other types may view as well.
+    fn raw_element(&mut self, data: &str, index: &str, elem: &Type) -> String {
+        let c = if *elem == Type::U8 { "u8".into() } else { self.field_type(elem) };
+        format!("(({c} *)({data}))[{index}]")
+    }
+
     fn field_type(&mut self, ty: &Type) -> String {
-        match ty {
-            Type::Bool | Type::U8 => "i64".into(),
-            _ => self.ctype(ty),
-        }
+        if self.is_agg(ty) { self.ctype(ty) } else { alias::memory(ty).into() }
     }
 
     pub(super) fn field(&mut self, base: &str, offset: usize, ty: &Type) -> String {
@@ -133,14 +132,14 @@ impl CGen<'_> {
         &mut self, base: Val, base_ty: &Type, index: Val, elem: &Type, is_slice: bool, check: bool,
     ) -> String {
         if !is_slice {
-            return self.element(&base.s, &index.s, elem);
+            return self.raw_element(&base.s, &index.s, elem);
         }
         let (data, len) = self.slice_parts(base, base_ty);
         let index = if check { self.to_atom(index, &Type::Int) } else { index };
         if check {
             self.violation_unless(&format!("(u64){} < (u64){len}", index.s), "array index out of bounds");
         }
-        self.element(&data, &index.s, elem)
+        self.slice_element(&data, &index.s, elem)
     }
 
     /// Address of the object a field belongs to: a pointer value, or the

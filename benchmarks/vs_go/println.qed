@@ -1,0 +1,4 @@
+// Prints a million short lines in the simplest way of the language.
+fn main() {
+    for i in 0..1000000 { println(i, "squared is", i * i); }
+}

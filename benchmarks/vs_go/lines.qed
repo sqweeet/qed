@@ -1,0 +1,20 @@
+// Reads a log of a million lines, splits every line and adds up a column per user.
+import std.io;
+import std.map as map;
+import std.str;
+
+fn main() {
+    let Ok(log) = io.open("data.log") else { println("no input"); return; };
+    let bytes = new_map<str, int>();
+    let errors = 0;
+    while let Some(line) = log.next_line() {
+        let fields = line.split(" ");
+        if fields.len < 4 { continue; }
+        if fields[2] == "ERROR" { errors += 1; }
+        map.add<str>(bytes, fields[1], str.to_int(fields[3]));
+    }
+    let names = map.keys<str, int>(bytes);
+    names.sort();
+    println(names.len, errors);
+    for name in names[..5] { println(name, bytes[name]); }
+}

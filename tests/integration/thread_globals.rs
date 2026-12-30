@@ -129,3 +129,49 @@ fn what_other_threads_decide_is_never_disproven() {
         assert!(error.to_string().contains("could not be proven"), "{body}\n{error}");
     }
 }
+
+/// A call through an interface may run every implementation, so all of them
+/// count, and so do the contracts that they add.
+#[test]
+fn interfaces_reach_the_variables_of_all_implementations() {
+    let head = r#"let g: int = 1;
+interface Act { fn go(self, n: int) -> int; }
+struct A { k: int; }
+struct Z { own name: str; }
+impl Act for Z { fn go(self, n: int) -> int { return n; } }
+"#;
+    let uses = "impl Act for A { fn go(self, n: int) -> int { g += n; return n; } }";
+    let ensures = "impl Act for A { fn go(self, n: int) -> int ensures result + 100 > g { return n + 5; } }";
+    let given = "fn b(a: Act) { println(a.go(1)); }\nfn main() { let a: Act = new A { k: 1 }; let t = start_with(b, a); g = 7; t.join(); }";
+    let other = "fn b(n: int) { let a: Act = new Z { name: \"z\" }; println(a.go(n)); }\nfn main() { let t = start_with(b, 1); g = 7; t.join(); }";
+    let inside = "fn b(o: Option<Act>) { match o { Some(a) => { println(a.go(1)); } None => {} } }\nfn main() { let a: Act = new A { k: 1 }; let t = start_with(b, Option.Some(a)); g = 7; t.join(); }";
+    let bound = "fn call<T: Act>(a: *T) -> int { return a.go(1); }\nfn b(a: *A) { println(call(a)); }\nfn main() { let t = start_with(b, new A { k: 1 }); g = 7; t.join(); }";
+    let mut programs = Vec::new();
+    for methods in [uses, ensures] {
+        for start in [given, other, inside, bound] {
+            programs.push(format!("{head}{methods}\n{start}"));
+        }
+    }
+    rejects("E0421", &programs.iter().map(String::as_str).collect::<Vec<_>>());
+    let changes = "impl Act for A { fn go(self, n: int) -> int { self.k += n; return n; } }";
+    rejects("E0422", &[&format!("{head}{changes}\nfn b(v: *Vec<Act>, i: int) {{ if i >= 0 && i < v.len {{ v[i].go(1); }} }}\nfn main() {{ let v: *Vec<Act> = new_vec(); v.push(new A {{ k: 1 }}); parallel_for(2, v, b); }}")]);
+    // Through a bound, only the type itself counts.
+    let own = "fn call<T: Act>(a: *T) -> int { return a.go(1); }\nfn b(a: *Z) { println(call(a)); }\nfn main() { let t = start_with(b, new Z { name: \"z\" }); g = 7; t.join(); println(g); }";
+    runs("thread_interface", &format!("{head}{uses}\n{own}"), "1\n7\n");
+}
+
+#[test]
+fn a_borrow_of_a_variable_cannot_hide_in_another_value() {
+    let head = "let g: *Big = new Big { name: \"a\", n: 1 };\n";
+    for body in [
+        "fn b(o: Option<*Big>) { match o { Some(x) => { x.n = 2; } None => {} } }\nfn main() { let t = start_with(b, Option.Some(g)); g.n = 3; t.join(); }",
+        "fn b(o: (*Big, int)) { o.0.n = 2; }\nfn main() { let t = start_with(b, (g, 1)); g.n = 3; t.join(); }",
+        "fn mk() -> (*Big, int) { return (g, 1); }\nfn main() { let c: *Channel<(*Big, int)> = new_channel(1); c.send(mk()); g.n = 3; }",
+        "fn main() { let m: *Mutex<*Big> = new_mutex(new Big { name: \"b\", n: 2 }); m.lock().value = g; g.n = 3; }",
+        "fn main() { let m: *Mutex<*Big> = new_mutex(new Big { name: \"b\", n: 2 }); { let l = m.lock(); g = l.value; } println(g.n); }",
+    ] {
+        rejects("E0406", &[&format!("{head}{body}")]);
+    }
+    let tuple = "fn b(o: (*Big, int), i: int) { o.0.n = i; }\nfn main() { parallel_for(4, (g, 1), b); }";
+    rejects("E0422", &[&format!("{head}{tuple}")]);
+}

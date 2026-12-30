@@ -1,0 +1,26 @@
+// Sorts ints, floats, strings, and structs with a comparator.
+struct Person { id: int; age: int; }
+
+fn main() {
+    let n = 1000000;
+    let x = 1;
+    let ints = make int[n];
+    let floats = make float[n];
+    let people = make Person[n];
+    for i in 0..n {
+        x = (x * 48271) % 2147483647;
+        ints[i] = x;
+        floats[i] = (x as float) / 1000.0 - 500000.0;
+        people[i] = Person { id: i, age: x % 1000 };
+    }
+    let names: *Vec<str> = new_vec();
+    for i in 0..n / 4 { names.push(f"user{ints[i] % 1000000}"); }
+    ints.sort();
+    floats.sort();
+    names.sort();
+    people.sort_by(fn(a: Person, b: Person) -> int => a.age - b.age);
+    println(ints[0], ints[n / 2], ints[n - 1]);
+    println(f"{floats[0]:.3} {floats[n / 2]:.3}");
+    println(names[0], names[names.len / 2]);
+    println(people[0].id, people[n / 2].id, people[n - 1].id);
+}

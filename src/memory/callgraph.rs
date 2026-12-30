@@ -2,9 +2,40 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::sema::closures::is_environment;
 use crate::sema::ir::{CheckedProgram, TExprKind, TFunction};
+use crate::syntax::ast::Type;
 
 use super::walk::each_expr_in;
+
+/// The functions that get the captures of a closure, by the struct with these.
+#[derive(Default)]
+pub(super) struct Bodies(HashMap<String, Vec<String>>);
+
+impl Bodies {
+    pub fn new(program: &CheckedProgram) -> Self {
+        let mut bodies = Self::default();
+        for func in &program.functions {
+            if let Some((_, _, Type::Pointer(env))) = func.params.first() {
+                if let Some(key) = canonical_key(env).filter(|key| is_environment(key)) {
+                    bodies.0.entry(key).or_default().push(func.key.clone());
+                }
+            }
+        }
+        bodies
+    }
+
+    pub fn of(&self, env: &str) -> &[String] {
+        self.0.get(env).map_or(&[], Vec::as_slice)
+    }
+}
+
+fn canonical_key(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Struct(Some(module), name) => Some(format!("{module}::{name}")),
+        _ => None,
+    }
+}
 
 /// Functions grouped so that every group only calls earlier groups or itself.
 /// The flag tells whether a group is recursive.
@@ -15,6 +46,7 @@ pub(super) fn call_order(program: &CheckedProgram) -> (Vec<(Vec<usize>, bool)>, 
     let by_symbol: HashMap<&str, usize> =
         functions.iter().enumerate().map(|(i, f)| (f.sym_name.as_str(), i)).collect();
 
+    let bodies = Bodies::new(program);
     let mut calls: Vec<Vec<usize>> = Vec::with_capacity(functions.len());
     let mut indirect = Vec::new();
     let mut taken: HashSet<usize> = HashSet::new();
@@ -23,6 +55,10 @@ pub(super) fn call_order(program: &CheckedProgram) -> (Vec<(Vec<usize>, bool)>, 
         let mut has_indirect = false;
         each_expr_in(&func.body, &mut |e| match &e.kind {
             TExprKind::Call { callee_key, .. } => out.extend(by_key.get(callee_key.as_str())),
+            // What the closure does to a capture counts where it is made.
+            TExprKind::NewStruct { struct_key, .. } => {
+                out.extend(bodies.of(struct_key).iter().filter_map(|key| by_key.get(key.as_str())));
+            }
             TExprKind::FuncRef { target_sym } => taken.extend(by_symbol.get(target_sym.as_str())),
             TExprKind::CallIndirect { .. } if e.taken_place().is_none() => has_indirect = true,
             _ => {}
