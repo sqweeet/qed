@@ -160,10 +160,7 @@ impl FnVerifier<'_> {
         if let ProveOutcome::Disproven(model) = &outcome {
             if self.refutes(model, &claim, state, &goal) {
                 if let Some(values) = self.replay(model, state, &goal, site) {
-                    self.record(&claim, span, ObligationStatus::Disproven, Some(values.clone()));
-                    let (message, hint) = claim.refuted(&self.func.name);
-                    let error = self.error(claim.code(), span, message);
-                    return Err(error.with_counterexample(values).with_hint(hint));
+                    return Err(self.refuted(&claim, values, span));
                 }
             }
             allowed = self.format_model(model, state);
@@ -181,6 +178,12 @@ impl FnVerifier<'_> {
             state.assume(goal);
         }
         Ok(())
+    }
+
+    fn refuted(&mut self, claim: &Claim, values: Vec<(String, i64)>, span: Span) -> CompileError {
+        self.record(claim, span, ObligationStatus::Disproven, Some(values.clone()));
+        let (message, hint) = claim.refuted(&self.func.name);
+        self.error(claim.code(), span, message).with_counterexample(values).with_hint(hint)
     }
 
     /// The values with which the check really fails. Where the function cannot
@@ -311,11 +314,19 @@ impl FnVerifier<'_> {
                 values.entry(var).or_insert(0i128.clamp(lo, hi) as i64);
             }
         }
-        values
-            .into_iter()
-            .map(|(var, value)| (self.solver.symbol(var).name.clone(), value))
-            .filter(|(name, _)| is_visible(name))
-            .collect()
+        // A name may stand for several values: what the caller passed is the one
+        // to show, or else the last.
+        let mut shown: Vec<(bool, String, i64)> = Vec::new();
+        for (var, value) in values {
+            let name = &self.solver.symbol(var).name;
+            match shown.iter_mut().find(|(_, other, _)| other == name) {
+                Some((is_input, _, old)) if !*is_input => *old = value,
+                Some(_) => {}
+                None if is_visible(name) => shown.push((var < self.inputs, name.clone(), value)),
+                None => {}
+            }
+        }
+        shown.into_iter().map(|(_, name, value)| (name, value)).collect()
     }
 }
 

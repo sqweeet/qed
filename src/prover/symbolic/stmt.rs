@@ -65,6 +65,7 @@ impl<'a> FnVerifier<'a> {
                 let owner = self.eval(base, state)?;
                 let val = self.eval(value, state)?;
                 self.check_not_null(&owner, *span)?;
+                self.watch_write(state, &base.ty, *offset, &val);
                 if let SymVal::Obj(obj) = owner {
                     self.store_field(state, obj, *offset, field_ty, val);
                 } else {
