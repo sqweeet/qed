@@ -261,7 +261,7 @@ impl Pending<'_> {
             layout.release = offset("release");
             layout.is_copyable &= layout.release.is_none();
         }
-        if self.module.display_name.ends_with("map.qed") && self.name.starts_with("Map") {
+        if layout.sealed.as_ref().is_some_and(|sealed| sealed.kind == Container::Map) {
             if let (Some(k), Some(v), Some(st), Some(cap), Some(kt), Some(vt)) = (
                 offset("keys"), offset("vals"), offset("states"), offset("cap"),
                 pointee("keys"), pointee("vals"),
