@@ -48,7 +48,8 @@ fn written(arg: &TExpr) -> Option<i64> {
 }
 
 /// The functions that this argument may stand for. If the closure is not
-/// written here, `__call_<type>` stands for all of its variants.
+/// written here, these are all variants of its type, so that an error can show
+/// one of them. `__call_<type>` comes last and stands for the whole type.
 pub(super) fn bodies<'a>(threads: &Threads<'a>, arg: &TExpr) -> Vec<Body<'a>> {
     let plain = |func: &'a TFunction| Body { func, has_captures: false };
     match (&arg.kind, &arg.ty) {
@@ -56,10 +57,13 @@ pub(super) fn bodies<'a>(threads: &Threads<'a>, arg: &TExpr) -> Vec<Body<'a>> {
         (_, Type::Fn { .. }) => threads.targets(&arg.ty).iter().copied().map(plain).collect(),
         _ => {
             let Some(caller) = caller(threads, &arg.ty) else { return Vec::new() };
-            let func = written(arg).and_then(|tag| called(threads, caller, tag));
-            let Some(func) = func else { return vec![Body { func: caller, has_captures: true }] };
-            let has_captures = matches!(variants(threads, arg)[..], [(_, Some(_))]);
-            vec![Body { func, has_captures }]
+            let mut found: Vec<Body> = variants(threads, arg).into_iter().filter_map(|(tag, payload)| {
+                Some(Body { func: called(threads, caller, tag)?, has_captures: payload.is_some() })
+            }).collect();
+            if found.is_empty() || written(arg).is_none() {
+                found.push(Body { func: caller, has_captures: true });
+            }
+            found
         }
     }
 }

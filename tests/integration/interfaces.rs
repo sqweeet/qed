@@ -236,3 +236,84 @@ fn same(s: Shape) -> Shape { return s; }"#;
         rejected(&format!("interface_{name}"), &format!("{HEAD}{extra}\nfn main() {{ {body} }}"), code, &[part]);
     }
 }
+
+#[test]
+fn module_variables_and_narrow_numbers() {
+    let head = r#"
+interface Wave { fn at(self, shift: i8) -> f32; fn code(self) -> u16; fn reset(self); }
+struct Tone { own name: str; level: f32; }
+let current: Wave = new Tone { name: "first", level: 1.5 };
+impl Wave for Tone {
+    fn at(self, shift: i8) -> f32 { return self.level + (shift as f32); }
+    fn code(self) -> u16 { return 65535; }
+    fn reset(self) { current = new Tone { name: "reset", level: 0.0 }; println(self.name); }
+}
+"#;
+    let body = r#"
+fn main() {
+    println(current.at(-3), current.code());
+    current = new Tone { name: f"tone {2}", level: 4.0 };
+    println(current);
+    let t = new Tone { name: "x", level: 0.5 };
+    t.reset();
+    println(current);
+}
+"#;
+    all("interface_variables", &format!("{head}{body}"), "-1.5 65535\nTone { name: \"tone 2\", level: 4 }\nx\nTone { name: \"reset\", level: 0 }\n");
+    // The call frees the object and then prints its name.
+    let freed = format!("{head}fn main() {{ current.reset(); }}");
+    rejected("interface_reset", &freed, "E0406", &["may release 'current'"]);
+}
+
+/// A thread may get a value only if every type behind the interface may cross.
+#[test]
+fn values_cross_to_threads_only_when_every_type_may() {
+    let head = r#"
+import std.thread { spawn, parallel_map };
+interface Job { fn cost(self) -> int; fn run(self); }
+struct Task { own name: str; left: int; }
+impl Job for Task { fn cost(self) -> int { return self.left; } fn run(self) { self.left -= 1; } }
+fn work(job: Job) -> int { job.run(); return job.cost(); }
+fn price(job: Job, i: int) -> int { return job.cost() * i; }
+fn task(n: int) -> Job { return new Task { name: f"task {n}", left: n }; }
+"#;
+    let body = "fn main() { let job = task(4); println(parallel_map(3, job, price)); println(spawn(move fn() -> int => work(job)).join(), spawn(fn() -> Job => task(7)).join()); }";
+    runs("interface_threads", &format!("{head}{body}"), "[0, 4, 8]\n3 Task { name: \"task 7\", left: 7 }\n");
+    let start = "fn main() { let job = task(4); let t = spawn(move fn() -> int => work(job)); println(t.join()); }";
+    for (name, body, code, part) in [
+        ("moved", "fn main() { let job = task(4); let t = spawn(move fn() -> int => work(job)); job.run(); println(t.join()); }".to_string(), "E0406", "use of moved value 'job'"),
+        ("plain", format!("struct Cell {{ n: int; }} struct View {{ at: *Cell; }} impl Job for View {{ fn cost(self) -> int {{ return self.at.n; }} fn run(self) {{}} }} {start}"), "E0420", "the field 'at' of 'View'"),
+        ("variable", format!("let runs = 0; struct Count {{ n: int; }} impl Job for Count {{ fn cost(self) -> int {{ return 0; }} fn run(self) {{ runs += 1; }} }} {start}"), "E0421", "'Count.run' runs in another thread"),
+        ("shared", "fn both(job: Job, i: int) -> int { job.run(); return i; } fn main() { println(parallel_map(3, task(4), both)); }".to_string(), "E0422", "'Task.run' changes what the threads"),
+    ] {
+        rejected(&format!("interface_thread_{name}"), &format!("{head}{body}"), code, &[part]);
+    }
+}
+
+#[test]
+fn closures_take_give_and_capture_values() {
+    let head = r#"
+fn counter() -> closure() -> str { let s: Shape = circle(5); return move fn() -> str { s.grow(); return f"{s}"; }; }
+struct Rule { own size: closure(int) -> int; }
+impl Shape for Rule {
+    fn area(self, scale: int) -> int { let f = self.size; let n = f(scale); if n < 0 { return 0; } return n; }
+    fn name(self) -> str { return "rule"; }
+    fn grow(self) {}
+    fn finish(own self) -> str { return "ruled"; }
+}
+"#;
+    let body = r#"
+fn main() {
+    let more = 3;
+    let size = fn(s: Shape) -> int => s.area(1) + more;
+    let c = circle(4);
+    println(size(c), c.tag, size(build(1)));
+    println(counter()());
+    let shapes = new_vec<Shape>();
+    shapes.push(new Rule { size: fn(n: int) -> int => n + more });
+    shapes.push(c);
+    println(shapes.map(fn(s: Shape) -> int => s.area(2)));
+}
+"#;
+    all("interface_closures", &format!("{head}{body}"), "7 c4 7\nCircle { tag: \"c5\", r: 8 }\n[5, 4]\n");
+}
