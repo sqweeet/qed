@@ -152,7 +152,7 @@ fn main() {
 - New modules: `std/fmt`, `std/sort`, `std/strbuf`, `std/list` and `std/thread`.
 - `Map` and `Set` are faster and keep the order of insertion.
 - `std/str` has `split`, `lines`, `replace`, `join`, `parse_int` and more, without quadratic paths.
-- `std/json` walks a document by nodes and writes JSON. `std/io` and `std/fs` read and write in bulk and report errors. `std/os` runs programs and reads arguments and the environment.
+- `std/json` walks a document by nodes and writes JSON. `std/bytes` compares and copies ranges. `std/io` and `std/fs` read and write in bulk and report errors. `std/os` runs programs and reads arguments and the environment.
 
 **C and native code**
 
@@ -192,7 +192,7 @@ fn main() {
 - Comparisons with NaN were wrong on x86.
 - Pattern errors name both types: `let Ok(text) = f()` for a function that returns `str` said "undefined variable".
 - Prover: a typed pointer from C may lead inside a known object. Proofs that ignored this were wrong.
-- The compiler crashed on `a[c.position()].x = 1` if the program had a method named `position` or `check_index`.
+- `b[f()] += 5` and `a[f()].x += 5` called `f` twice.
 - Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - Type inference now finds the same enum type that the program writes out.
@@ -244,6 +244,8 @@ These programs still compile. Check them for the following places.
 
 9. Under `--strict`, a cast to an enum needs a proof that the number is a variant (`E0314`, `E0319`).
 
+10. Names that begin with `__qed_` or `__impl_`, and `__Tuple2` or `__m0` with any number, belong to the compiler (`E0234`). Rename them. Other names may begin with `__`.
+
 `sort_by` and `sort_vec_by` take a `closure(T, T) -> int` now. Plain functions still fit. Tools that read the output of `qedc` should use `--json`: the text of the reports has changed, and `runtime_checked` now includes `asserts`. The checks inside the standard library are in `library_checks`.
 
 How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs that the test suite compiles and 348 more from the tests, examples, libraries and documents of 0.2.0. We compared which programs they accept and what 500 of them print, and read the differences in output. We also compared 468 combinations of operators, and 850 programs that use words such as `loop`, `step` or `Vec` as their own names. Other programs may be affected in ways that these do not show.
@@ -255,6 +257,6 @@ How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs t
 - **Closures:** they cannot be compared or cloned, and C callbacks take only functions without captures. The prover does not know what a closure returns.
 - **Threads:** two threads that wait for each other are not detected. A failed check in any thread ends the whole program. The prover knows only the type of a value that comes from `lock()`, `load()` or `recv()`.
 - **`extern struct`:** no inline arrays, unions, bit fields or packed structs. Passing one by value needs the C backend; `--safe` and `--backend asm` report `E0328`.
-- **`arena`:** an array inside it does not free heap values that a nested block puts into it. They stay allocated until the program ends. Build such arrays outside of the `arena`, or use a `Vec`.
+- **`arena`:** an array inside it does not free heap values that a nested block puts into it. They stay allocated until the program ends. Build such arrays outside of the `arena`, or use a `Vec`. The same happens to a copy `a[..]` of a slice whose enums own memory; use `a.clone()` there.
 - **`--strict`:** `assert` stays a runtime check; the report counts it. A range with a `step` contains such a check for ends close to the largest or smallest `int`, and so does every closure that uses variables around it, for the case that it was moved away. That check counts for the program only if the program itself calls such a closure, and for the standard library in `xs.map(f)`. Raw pointer accesses that are not proven are only counted.
 - **`f32`:** the prover treats its values as unknown.
