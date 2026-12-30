@@ -1,0 +1,54 @@
+// indexer <folder> <threads> <word>...
+import std.fs;
+import std.os;
+import std.thread { cpu_count };
+import std.time;
+import index { build, Index };
+
+const SHOWN = 5;
+
+// All files below a folder, in the same order everywhere.
+fn list(folder: str, into: *Vec<str>) {
+    match fs.list_dir(folder) {
+        Ok(names) => {
+            names.sort();
+            for name in names {
+                if name.starts_with(".") { continue; }
+                let path = f"{folder}/{name}";
+                if fs.is_dir(path) { list(path, into); } else { into.push(path); }
+            }
+        }
+        Err(e) => { eprintln(f"{folder}: {e}"); }
+    }
+}
+
+fn main() -> int {
+    let args = os.args();
+    if args.len < 2 {
+        eprintln("usage: indexer <folder> <threads, 0 for all processors> <word>...");
+        return 2;
+    }
+    if !fs.is_dir(args[0]) { eprintln(f"{args[0]}: not a folder"); return 1; }
+    let threads = args[1].parse_int().unwrap_or(0);
+    if threads < 1 { threads = cpu_count(); }
+    if threads > 1024 { threads = 1024; }
+
+    let paths: *Vec<str> = new_vec();
+    list(args[0], paths);
+    let names = paths.clone();
+    let begin = time.monotonic_ms();
+    let index = build(paths, threads);
+    eprintln(f"{threads} threads: {time.monotonic_ms() - begin} ms");
+    println(f"{index.files} files, {index.words} words, {index.distinct()} different");
+
+    for i in 2..args.len {
+        let found = index.find(args[i]);
+        println(f"{args[i]}: {found.len} files");
+        for k in 0..found.len {
+            if k == SHOWN { break; }
+            let file = found[k].file;
+            if 0 <= file && file < names.len { println(f"  {found[k].count} {names[file]}"); }
+        }
+    }
+    return 0;
+}
