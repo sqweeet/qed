@@ -97,7 +97,7 @@ impl<'a> FnChecker<'a> {
             return Err(self.err(PENDING, span, "the generic call is not expanded yet"));
         };
         let ty = self.with_enums(ty);
-        let slot = self.alloc_anon_slot("__generic", ty.clone());
+        let slot = self.alloc_anon_slot("__qed_generic", ty.clone());
         Ok(Some(TExpr { kind: TExprKind::LoadLocal(slot), ty, span }))
     }
 

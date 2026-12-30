@@ -7,6 +7,7 @@
 use crate::sema::ir::*;
 use crate::sema::visit::{expr_mut, operands_mut};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
+use crate::syntax::reserved::is_made_up;
 
 use super::value::{each_store, is_declare};
 use super::FnChecker;
@@ -216,7 +217,7 @@ impl FnChecker<'_> {
 
     fn lift_short_circuit(&mut self, op: BinOp, lhs: TExpr, rhs: &mut TExpr, out: &mut Vec<TStmt>) -> TExpr {
         let span = lhs.span;
-        let slot = self.alloc_anon_slot("__both", Type::Bool);
+        let slot = self.alloc_anon_slot("__qed_both", Type::Bool);
         let both = expr(TExprKind::LoadLocal(slot), Type::Bool, span);
         out.push(TStmt::StoreLocal { slot, value: lhs, span });
         let mut then_body = Vec::new();
@@ -249,13 +250,13 @@ impl FnChecker<'_> {
             | TExprKind::NullLit
             | TExprKind::FuncRef { .. } => true,
             // Slots of the checker are written once.
-            TExprKind::LoadLocal(slot) | TExprKind::Move { slot } => self.slot_names[*slot].starts_with("__"),
+            TExprKind::LoadLocal(slot) | TExprKind::Move { slot } => is_made_up(&self.slot_names[*slot]),
             _ => e.ty == Type::Void,
         };
         if fixed {
             return;
         }
-        let slot = self.alloc_anon_slot("__saved", e.ty.clone());
+        let slot = self.alloc_anon_slot("__qed_saved", e.ty.clone());
         let load = expr(TExprKind::LoadLocal(slot), e.ty.clone(), e.span);
         let span = e.span;
         out.push(TStmt::StoreLocal { slot, value: std::mem::replace(e, load), span });

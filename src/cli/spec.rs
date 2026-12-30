@@ -186,6 +186,7 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 ### Entry Points, Structs, C FFI & Tests
 - `fn main()` / `fn main() -> int` / `fn main(argc: int, argv: *str) -> int`
 - `struct Vec2 { x: float; y: float; }` → `let v = new Vec2 { x: 1.0, y: 2.0 }; v.x = 3.0; free(v);`
+- Names of the compiler are `E0234`: `__qed_*`, `__impl_*`, `__Tuple2`, `__m0`, `__m0_*` (any number). Other names may begin with `__`.
 - A call statement that ignores a `Result` is `E0325`: use `?`, `match`, or `let _ = f();`.
 - An enum with a `str`, slice or pointer payload is stored in an `own` field: `struct User { own name: Option<str>; }`, `enum Expr { Num(int), Add(*Pair) } struct Pair { own a: Expr; own b: Expr; }`.
 - Default arguments: `fn serve(host: str = "localhost", port: int = 8080)`; only for the last parameters, constants only (`E0320`), not in `extern fn`.

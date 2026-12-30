@@ -106,7 +106,7 @@ impl FnChecker<'_> {
         let Some(ty) = returned else {
             return Err(self.err(PENDING, span, "the method is not expanded yet"));
         };
-        let slot = self.alloc_anon_slot("__method", ty.clone());
+        let slot = self.alloc_anon_slot("__qed_method", ty.clone());
         Ok(TExpr { kind: TExprKind::LoadLocal(slot), ty, span })
     }
 

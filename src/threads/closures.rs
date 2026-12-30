@@ -49,7 +49,7 @@ fn written(arg: &TExpr) -> Option<i64> {
 
 /// The functions that this argument may stand for. If the closure is not
 /// written here, these are all variants of its type, so that an error can show
-/// one of them. `__call_<type>` comes last and stands for the whole type.
+/// one of them. `__qed_call_<type>` comes last and stands for the whole type.
 pub(super) fn bodies<'a>(threads: &Threads<'a>, arg: &TExpr) -> Vec<Body<'a>> {
     let plain = |func: &'a TFunction| Body { func, has_captures: false };
     match (&arg.kind, &arg.ty) {
@@ -68,7 +68,7 @@ pub(super) fn bodies<'a>(threads: &Threads<'a>, arg: &TExpr) -> Vec<Body<'a>> {
     }
 }
 
-/// `__call_<type>`: it looks at the variant and calls the function.
+/// `__qed_call_<type>`: it looks at the variant and calls the function.
 fn caller<'a>(threads: &Threads<'a>, ty: &Type) -> Option<&'a TFunction> {
     let key = format!("m0::{}", call_name(closure_name(ty)?));
     threads.functions.get(key.as_str()).copied()
