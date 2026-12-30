@@ -34,6 +34,8 @@ pub struct NativeModules {
     pub thread: bool,
     pub tcp: bool,
     pub tls: bool,
+    /// The program declares C functions of its own.
+    pub foreign: bool,
 }
 
 impl NativeModules {
@@ -107,8 +109,16 @@ pub fn load_program_with_project(
     };
     loader.load_module(entry_path, None, 0)?;
     let library = Library::ALL.map(|module| loader.path_to_id.get(&module.path()?).copied());
-    let native = loader.native;
+    let mut native = loader.native;
+    native.foreign = has_foreign_code(&loader.modules);
     Ok(Program { modules: loader.modules, library, uses_std_net: native.net, native })
+}
+
+/// Does a module outside of the standard library declare C functions?
+fn has_foreign_code(modules: &[LoadedModule]) -> bool {
+    let library = find_std_file("std/thread.qed").and_then(|file| fs::canonicalize(file).ok());
+    let library = library.as_deref().and_then(Path::parent);
+    modules.iter().any(|m| !m.ast.externs.is_empty() && m.path.parent() != library)
 }
 
 /// The program together with modules whose methods it calls without an import.

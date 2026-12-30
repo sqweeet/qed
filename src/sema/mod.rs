@@ -51,6 +51,9 @@ pub(crate) struct FuncSig {
     pub param_inferred_consumed: Vec<bool>,
     /// The values of the last parameters, which a call may leave out.
     pub defaults: OnceCell<Vec<TExpr>>,
+    /// The last parameter is the place of the call, which only the compiler
+    /// gives: `std/thread` keeps the text, so it must never end.
+    pub has_place: bool,
 }
 
 pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedProgram, CompileError> {

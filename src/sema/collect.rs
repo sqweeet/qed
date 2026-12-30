@@ -330,6 +330,7 @@ pub(crate) fn collect_function_sigs(
                     has_contracts: !func.requires.is_empty() || !func.ensures.is_empty(),
                     param_inferred_consumed: inferred_consumed,
                     defaults: Default::default(),
+                    has_place: func.has_place(),
                 },
             );
         }

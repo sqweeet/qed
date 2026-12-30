@@ -5292,6 +5292,10 @@ mod path;
 
 #[path = "integration/fs.rs"]
 mod fs_tests;
+#[path = "integration/deadlocks.rs"]
+mod deadlocks;
+#[path = "integration/attempts.rs"]
+mod attempts;
 #[path = "integration/deep_drops.rs"]
 mod deep_drops;
 #[path = "integration/text_blocks.rs"]
