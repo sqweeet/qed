@@ -55,7 +55,7 @@ impl FnChecker<'_> {
 
     fn later(&mut self, symbol: &str, span: Span) -> TExpr {
         let ty = closure_type(symbol);
-        let slot = self.alloc_anon_slot("__closure", ty.clone());
+        let slot = self.alloc_anon_slot("__qed_closure", ty.clone());
         TExpr { kind: TExprKind::LoadLocal(slot), ty, span }
     }
 

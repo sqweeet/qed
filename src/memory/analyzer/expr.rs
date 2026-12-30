@@ -224,7 +224,7 @@ impl<'a> Analyzer<'a> {
             };
             return Ok(Res { expr: TExpr { kind, ty, span }, val: Val::none() });
         }
-        let slot = self.slots.add("__both", ty);
+        let slot = self.slots.add("__qed_both", ty);
         let result = self.slots.load(slot, span);
         out.push(store(slot, lhs));
         setup.push(store(slot, rhs));

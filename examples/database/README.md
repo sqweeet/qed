@@ -45,7 +45,7 @@ python3 tests/crash.py ./qedb --damage   # the end of the log is also damaged
 
 `cargo test the_database` in the repository root builds the shell and runs short versions of the scripts.
 
-A script loaded 1.2 million rows with two indexes in about 12 seconds on Linux x86_64. sqlite3 needed 3.4 seconds inside a Python process.
+A script of 47 MB that inserts 1.2 million rows with two indexes in one transaction took 13.0 seconds on Linux x86_64 with a page cache of 8 MB, and 8.3 seconds with 80 MB. sqlite3 needed 14.0 and 8.7 seconds for the same text and the same cache sizes. With prepared statements, which qedb does not have, sqlite3 needs 8.0 and 4.4 seconds. The file of qedb is twice as large (167 MB against 79 MB), mainly because its keys and cell headers hold numbers of a fixed size.
 
 ## Limits
 

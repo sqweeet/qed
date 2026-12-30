@@ -174,7 +174,7 @@ impl<'a> Analyzer<'a> {
     /// Saves a value in a new slot without giving it an owner.
     pub(super) fn spill(&mut self, value: TExpr, out: &mut Vec<TStmt>) -> TExpr {
         let span = value.span;
-        let slot = self.slots.add("__temp", value.ty.clone());
+        let slot = self.slots.add("__qed_temp", value.ty.clone());
         out.push(store(slot, value));
         self.slots.load(slot, span)
     }

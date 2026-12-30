@@ -112,9 +112,9 @@ fn check_test(
     }
     let body = check_block(&mut checker, &test.body)?;
     Ok(TFunction {
-        key: format!("m{}::__test_{}", module.id, index),
+        key: format!("m{}::test {}", module.id, index),
         name: format!("test \"{}\"", test.name),
-        sym_name: format!("_{}__test_{}", module.sym_prefix, index),
+        sym_name: format!("_{}_test_{}", module.sym_prefix, index),
         is_test: true,
         test_title: Some(test.name.clone()),
         ..with_body(module, checker, test.span, body)

@@ -16,7 +16,7 @@ use crate::sema::visit::exprs_mut;
 use crate::syntax::ast::Type;
 
 /// Slots with such a name have no name in messages.
-const PARAMETER: &str = "__module_memory";
+const PARAMETER: &str = "__qed_module_memory";
 
 #[derive(Default)]
 pub(super) struct Globals {
@@ -129,7 +129,7 @@ impl Globals {
                 }
             });
             if let Some((span, name)) = found {
-                let what = match name.contains("__fn_") {
+                let what = match name.contains("__qed_fn_") {
                     true => "this function".to_string(),
                     false => format!("'{name}'"),
                 };

@@ -5452,6 +5452,8 @@ mod sealed;
 mod tuples;
 #[path = "integration/crossings.rs"]
 mod crossings;
+#[path = "integration/names.rs"]
+mod names;
 
 #[path = "integration/narrow.rs"]
 mod narrow;

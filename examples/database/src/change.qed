@@ -51,21 +51,22 @@ impl Changer {
             }
         }
         let empty: u8[] = [];
-        return self.journal.put(entries, record.with_rowid(key, rowid), empty);
+        return self.journal.add(entries, record.with_rowid(key, rowid), empty);
     }
 
     // The values have their final types already.
     fn insert_row(self, table: *Table, row: *Vec<Value>, rowid: int) -> Result<void, DbError> {
         let rows = tree(self.catalog.pager, table.root);
         let key = record.row_key(rowid);
-        let is_new = table.last_rowid >= 0 && rowid > table.last_rowid;
+        if table.last_rowid < 0 { self.find_last_rowid(table)?; }
+        let is_new = rowid > table.last_rowid;
         if !is_new && rows.get(key)?.is_some() {
             let name = if table.rowid_column >= 0 { table.columns[table.rowid_column].name.clone() } else { "rowid" };
             return Err(DbError.Constraint(f"UNIQUE {table.name}.{name}"));
         }
         for index in table.indexes { self.add_to_index(table, index, row, rowid)?; }
-        self.journal.put(rows, key, record.encode(row))?;
-        if table.last_rowid >= 0 && rowid > table.last_rowid { table.last_rowid = rowid; }
+        self.journal.add(rows, key, record.encode(row))?;
+        if is_new { table.last_rowid = rowid; }
         return Ok;
     }
 
@@ -78,12 +79,15 @@ impl Changer {
         return self.journal.delete(tree(self.catalog.pager, table.root), record.row_key(rowid));
     }
 
+    fn find_last_rowid(self, table: *Table) -> Result<void, DbError> {
+        let last = cursor.last_key(tree(self.catalog.pager, table.root))?;
+        let rowid = if last.len == 8 { record.rowid_of(last) } else { 0 };
+        table.last_rowid = if rowid < 0 { 0 } else { rowid };
+        return Ok;
+    }
+
     fn next_rowid(self, table: *Table) -> Result<int, DbError> {
-        if table.last_rowid < 0 {
-            let last = cursor.last_key(tree(self.catalog.pager, table.root))?;
-            let rowid = if last.len == 8 { record.rowid_of(last) } else { 0 };
-            table.last_rowid = if rowid < 0 { 0 } else { rowid };
-        }
+        if table.last_rowid < 0 { self.find_last_rowid(table)?; }
         if table.last_rowid == MAX_INT { return Err(DbError.Constraint(f"table {table.name} has no free row number")); }
         return Ok(table.last_rowid + 1);
     }
@@ -101,14 +105,13 @@ impl Changer {
 
         if s.select != null {
             let source = run_select(s.select, self.catalog)?;
-            for values in source.rows { self.insert_values(table, places, values)?; }
+            for values in source.rows { self.insert_values(table, places, first_values(values, values.len))?; }
             return Ok(source.rows.len);
         }
         let scope = new_scope();
         let none: *Vec<Value> = new_vec();
-        let values: *Vec<Value> = new_vec();
         for row in s.rows {
-            values.clear();
+            let values: *Vec<Value> = new_vec();
             for e in row {
                 scope.bind(e, Place.Row)?;
                 values.push(evaluate(e, none)?);
@@ -118,13 +121,13 @@ impl Changer {
         return Ok(s.rows.len);
     }
 
-    fn insert_values(self, table: *Table, places: *Vec<int>, values: *Vec<Value>) -> Result<void, DbError> {
+    fn insert_values(self, table: *Table, places: *Vec<int>, own values: *Vec<Value>) -> Result<void, DbError> {
         if values.len != places.len {
             return Err(DbError.Schema(f"table {table.name} needs {places.len} values, not {values.len}"));
         }
         let row: *Vec<Value> = new_vec();
         for _ in table.columns { row.push(Value.Null); }
-        for i, at in places { row[at] = fitted(table, at, values[i].clone())?; }
+        for i in places.len - 1..=0 step -1 { row[places[i]] = fitted(table, places[i], values.pop())?; }
         let rowid = 0;
         if table.rowid_column >= 0 && !row[table.rowid_column].is_null() {
             if let Value.Int(n) = row[table.rowid_column] { rowid = n; }
@@ -238,7 +241,7 @@ fn fitted(table: *Table, at: int, own v: Value) -> Result<Value, DbError>
 {
     let c = table.columns[at];
     let shown = v.type_name();
-    if let Some(fit) = v.fit(c.kind) { return Ok(fit.clone()); }
+    if let Some(fit) = v.fit(c.kind) { return Ok(fit); }
     return Err(DbError.Type(f"{table.name}.{c.name} is {c.kind.name()}, not {shown}"));
 }
 

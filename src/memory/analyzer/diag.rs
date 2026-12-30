@@ -6,6 +6,7 @@ use crate::sema::closures::is_closure;
 use crate::sema::collect::is_memory;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{Type, TUPLE};
+use crate::syntax::reserved::is_made_up;
 
 use super::super::value::{Cause, Dead, Gone, Loan, Reach, Root, Val};
 use super::super::walk::direct_local;
@@ -31,7 +32,7 @@ impl Analyzer<'_> {
 
     /// The program has no name for this slot.
     pub(super) fn is_hidden(&self, slot: usize) -> bool {
-        self.is_temp(slot) || self.slots.names[slot].starts_with("__")
+        self.is_temp(slot) || is_made_up(&self.slots.names[slot])
     }
 
     pub(super) fn slot_name(&self, slot: usize) -> String {
@@ -98,7 +99,7 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn dead_slot_error(&self, slot: usize, dead: &Dead, span: Span) -> CompileError {
-        if !self.slots.names[slot].starts_with("__for_") {
+        if !self.slots.names[slot].starts_with("__qed_for_") {
             return self.dead_error(&self.slot_name(slot), dead, span);
         }
         self.error(
