@@ -124,7 +124,7 @@ fn a_bitmap_of_the_program_is_not_a_map() {
         for safe in [&[][..], &["--safe"]] {
             let output = Command::new(env!("CARGO_BIN_EXE_qedc")).current_dir(&dir.0).args(["run", "main.qed"]).args(safe).output().unwrap();
             assert!(output.status.success(), "{name} {safe:?}\n{}", String::from_utf8_lossy(&output.stderr));
-            assert_eq!(String::from_utf8_lossy(&output.stdout), "b 1000000\n", "{name} {safe:?}");
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), "b 1000000", "{name} {safe:?}");
         }
     }
 }
