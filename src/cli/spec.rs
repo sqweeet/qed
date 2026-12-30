@@ -49,6 +49,8 @@ import bytes;                           // binary u8[] buffers (also import std.
 // bytes.from_str(s)->u8[], to_str(data)->Result<str,BytesError> (rejects NUL and invalid UTF-8)
 // bytes.to_hex(data)->str (lowercase), from_hex(s)->Result<u8[],BytesError> (hex pairs only)
 // bytes.slice(data,start,end)->u8[] (copy, 0 <= start <= end <= data.len), concat(a,b)->u8[], equals(a,b)->bool
+// bytes.compare(a,b)->int (like memcmp), compare_range(a,b,at,count)->int (count bytes of b from at)
+// bytes.copy_range(to,to_at,from,from_at,count) (in place, ranges may overlap)
 // bytes.read_file(path)->Result<u8[],BytesError>, write_file(path,data)->bool (binary, overwrite)
 // BytesError = Nul | InvalidUtf8 | InvalidHex | OpenFailed | ReadFailed
 import net; import url; import json;    // short std modules -> std/net.qed, std/url.qed, std/json.qed
@@ -90,7 +92,8 @@ import json;                            // json.parse(text)->*Document (own copy
 import std/io;                          // next_line()->Option<str> (None at end of input, any length), read_all()->str, read_all_bytes()->u8[], read_line(max)->str, write(s), write_byte(b), flush()->bool, eprint(s)/eprintln(s) to stderr
 // io.open(p)->Result<*Reader,IoError>: r.next_line(), r.close(). Fast output: io.stdout()->*Writer, io.create(p)/io.append(p)->Result<*Writer,WriteError>:
 // w.write(s), write_line, write_byte, write_int, write_float, write_bytes, flush()->bool, close()->bool (call one at the end). Take w out with `let r = io.create(p); match move r { ... }`
-import std/os;                          // os.args()->*Vec<str> (without program name), os.env(name)->Option<str>, getenv_or(name, fallback), set_env/unset_env, cwd()/set_cwd(p), exit(code), unix_time()
+import std.tcp { listen, connect, Listener, Conn, NetError }; // TCP: listen(host,port), connect(host,port,timeout_ms)->Result<_,NetError>; Listener: accept(), accept_for(ms), port(), close(); Conn: set_deadline(ms) (all later I/O together), clear_deadline(), read(buf)->Ok(0) at the end, read_at(buf,start), write(str), write_bytes(u8[]), write_buf(StrBuf), wait_readable(ms), finish(), peer(), close(). Both close themselves
+import std/os;                          // os.args()->*Vec<str> (without program name), os.env(name)->Option<str>, getenv_or(name, fallback), set_env/unset_env, cwd()/set_cwd(p), exit(code), unix_time(); catch_stop() makes Ctrl+C/SIGTERM only set stop_requested()
 // os.run(["git","status"])->Result<*Output,RunError>: o.status, o.out, o.err, o.ok(). No shell. os.run_vec(*Vec<str>, stdin_text). RunError = NotFound | Denied | Failed
 import std/thread { spawn, start, spawn_with, start_with, new_mutex, new_channel, new_atomic, parallel_for, parallel_map, cpu_count }; // a thread owns what it is given
 // spawn(move fn() -> R { ... })->*Thread<R>, t.join()->R; start(move fn() { ... })->*Task (no result); clone() handles before the closure takes them. spawn_with(f, value) / start_with(f, value) call a function with a value. No join: the thread goes on alone and ends with main. A failed check in any thread ends the program with code 1
@@ -184,6 +187,7 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 ### Entry Points, Structs, C FFI & Tests
 - `fn main()` / `fn main() -> int` / `fn main(argc: int, argv: *str) -> int`
 - `struct Vec2 { x: float; y: float; }` → `let v = new Vec2 { x: 1.0, y: 2.0 }; v.x = 3.0; free(v);`
+- Names of the compiler are `E0234`: `__qed_*`, `__impl_*`, `__Tuple2`, `__m0`, `__m0_*` (any number). Other names may begin with `__`.
 - A call statement that ignores a `Result` is `E0325`: use `?`, `match`, or `let _ = f();`.
 - An enum with a `str`, slice or pointer payload is stored in an `own` field: `struct User { own name: Option<str>; }`, `enum Expr { Num(int), Add(*Pair) } struct Pair { own a: Expr; own b: Expr; }`.
 - Default arguments: `fn serve(host: str = "localhost", port: int = 8080)`; only for the last parameters, constants only (`E0320`), not in `extern fn`.

@@ -183,8 +183,8 @@ impl DropGlue {
         self.names.insert(key, name.clone());
         let span = Span::dummy();
         self.define(types, &name, ty, |glue, slots, slice| {
-            let index = slots.add("__index", Type::Int);
-            let item = slots.add("__item", elem.clone());
+            let index = slots.add("__qed_index", Type::Int);
+            let item = slots.add("__qed_item", elem.clone());
             let (all, at) = (slots.load(slice, span), slots.load(index, span));
             let mut body = vec![store(item, slice_element(all.clone(), at.clone(), elem))];
             body.extend(glue.drop_slot(types, slots, item));
@@ -230,7 +230,7 @@ impl DropGlue {
         for (tag, payload) in variants.iter().rev() {
             let Some(ty) = payload.as_ref().filter(|t| types.has_drop(t)) else { continue };
             let value = slots.load(slot, Span::dummy());
-            let payload = slots.add("__payload", ty.clone());
+            let payload = slots.add("__qed_payload", ty.clone());
             let mut body = vec![store(payload, field(value.clone(), 8, ty.clone()))];
             body.extend(if only_text && *ty != Type::Str {
                 self.drop_text(types, slots, payload)
@@ -276,7 +276,7 @@ impl DropGlue {
     fn drop_fields(&mut self, types: &Types, slots: &mut Slots, object: &TExpr, fields: &[&(usize, Type)]) -> Vec<TStmt> {
         let mut out = Vec::new();
         for (offset, ty) in fields {
-            let part = slots.add("__field", ty.clone());
+            let part = slots.add("__qed_field", ty.clone());
             out.push(store(part, field(object.clone(), *offset, ty.clone())));
             out.extend(match types.is_buffer(&object.ty, *offset) {
                 true => vec![self.free(part, None)],
@@ -307,7 +307,7 @@ impl DropGlue {
         // Lists and trees are released in a loop, not by recursion: a list of a
         // million nodes would overflow the stack. A child in any other link is
         // rotated above its parent, so every node ends up on the `last` chain.
-        let next = slots.add("__next", ty.clone());
+        let next = slots.add("__qed_next", ty.clone());
         let child = local(next, ty.clone(), Span::dummy());
         let mut first = self.drop_leaves(types, slots, &load, (&link, &children, last), next);
         first.append(&mut release);
@@ -321,7 +321,7 @@ impl DropGlue {
                 rotate.push(store_field(load.clone(), *offset, below));
                 rotate.push(store_field(child.clone(), last, load.clone()));
             } else {
-                let tag = slots.add("__tag", Type::Int);
+                let tag = slots.add("__qed_tag", Type::Int);
                 rotate.push(store(tag, field(load.clone(), *offset, Type::Int)));
                 rotate.push(store_field(load.clone(), *offset, below));
                 rotate.push(store_field(child.clone(), last, slots.load(tag, Span::dummy())));
@@ -348,14 +348,14 @@ impl DropGlue {
         let mut out = Vec::new();
         if !link.tags.is_empty() {
             for offset in children {
-                let part = slots.add("__leaf", link.ty.clone());
+                let part = slots.add("__qed_leaf", link.ty.clone());
                 out.push(store(part, field(object.clone(), *offset, link.ty.clone())));
                 out.extend(self.drop_slot(types, slots, part));
             }
         }
         out.extend(link.find(object, last, next, &object.ty));
         if !link.tags.is_empty() {
-            let part = slots.add("__leaf", link.ty.clone());
+            let part = slots.add("__qed_leaf", link.ty.clone());
             let mut leaf = vec![store(part, field(object.clone(), last, link.ty.clone()))];
             leaf.extend(self.drop_slot(types, slots, part));
             out.push(when(is_null(slots.load(next, Span::dummy())), leaf, None));
@@ -400,14 +400,14 @@ impl DropGlue {
             out.push(store(slot, field(load.clone(), offset, ty)));
             slots.load(slot, span)
         };
-        let count = member(slots, "__count", count, Type::Int);
-        let data = member(slots, "__data", data, Type::Pointer(Box::new(elem.clone())));
+        let count = member(slots, "__qed_count", count, Type::Int);
+        let data = member(slots, "__qed_data", data, Type::Pointer(Box::new(elem.clone())));
         let states =
-            states.map(|s| member(slots, "__states", s, Type::Pointer(Box::new(Type::U8))));
+            states.map(|s| member(slots, "__qed_states", s, Type::Pointer(Box::new(Type::U8))));
 
-        let index = slots.add("__index", Type::Int);
+        let index = slots.add("__qed_index", Type::Int);
         let at = local(index, Type::Int, span);
-        let item = slots.add("__item", elem.clone());
+        let item = slots.add("__qed_item", elem.clone());
         let mut body = vec![store(item, element(data, at.clone(), elem.clone()))];
         body.extend(self.drop_slot(types, slots, item));
         if let Some(states) = states {
@@ -423,7 +423,7 @@ impl DropGlue {
     }
 }
 
-/// `object.release(object)`: a handle of `std/thread` ends itself.
+/// `object.release(object)`: a handle of `std/thread` or `std/tcp` ends itself.
 fn release_handle(object: TExpr, offset: usize) -> TStmt {
     let span = Span::dummy();
     let ty = Type::Fn { params: vec![Type::Ptr], ret: Box::new(Type::Void) };

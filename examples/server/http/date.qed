@@ -1,0 +1,43 @@
+// `Tue, 29 Dec 2026 23:48:52 GMT`, the only date format of HTTP.
+
+import std.time;
+
+const DAYS: str[] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+const MONTHS: str[] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+fn http_date(seconds: int) -> str {
+    let iso = time.iso_utc(seconds);
+    if iso.len != 20 { return f""; }
+    let month = iso[5..7].to_int();
+    if month < 1 || month > 12 { return f""; }
+    let day = seconds / 86400 % 7;
+    if day < 0 { return f""; }
+    return f"{DAYS[day]}, {iso[8..10]} {MONTHS[month - 1]} {iso[..4]} {iso[11..19]} GMT";
+}
+
+// Formats the date once per second.
+struct Clock {
+    second: int;
+    own text: str;
+}
+
+fn new_clock() -> *Clock {
+    return new Clock { second: -1, text: "" };
+}
+
+impl Clock {
+    fn date(self) -> str {
+        let now = time.unix();
+        if now != self.second {
+            self.text = http_date(now);
+            self.second = now;
+        }
+        return self.text;
+    }
+}
+
+test "dates of HTTP" {
+    assert(http_date(0) == "Thu, 01 Jan 1970 00:00:00 GMT");
+    assert(http_date(784111777) == "Sun, 06 Nov 1994 08:49:37 GMT");
+    assert(http_date(1798588132) == "Tue, 29 Dec 2026 23:48:52 GMT");
+}

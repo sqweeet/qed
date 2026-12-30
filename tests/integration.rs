@@ -5360,6 +5360,8 @@ mod lists;
 mod statics;
 #[path = "integration/threads.rs"]
 mod threads;
+#[path = "integration/tcp.rs"]
+mod tcp;
 #[path = "integration/rows.rs"]
 mod rows;
 #[path = "integration/enum_rows.rs"]
@@ -5446,6 +5448,8 @@ mod sealed;
 mod tuples;
 #[path = "integration/crossings.rs"]
 mod crossings;
+#[path = "integration/names.rs"]
+mod names;
 
 #[path = "integration/narrow.rs"]
 mod narrow;

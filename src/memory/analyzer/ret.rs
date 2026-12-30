@@ -68,7 +68,7 @@ impl<'a> Analyzer<'a> {
             if let Some(value) = result.take() {
                 let slot = match self.func.result_slot {
                     Some(slot) if !checks.is_empty() => slot,
-                    _ => self.slots.add("__ret_val", value.ty.clone()),
+                    _ => self.slots.add("__qed_ret_val", value.ty.clone()),
                 };
                 out.push(store(slot, value));
                 result = Some(self.slots.load(slot, span));
@@ -192,7 +192,7 @@ impl<'a> Analyzer<'a> {
             self.returns.push(Returned { val, param: None, error: None, span });
             return Ok(res.expr);
         }
-        let result = self.slots.add("__result", Type::Str);
+        let result = self.slots.add("__qed_result", Type::Str);
         let owner = self.hidden.get(&slot).copied().unwrap_or(slot);
         let owner = self.slots.load(owner, span);
         let copy = self.copy_string(res.expr);

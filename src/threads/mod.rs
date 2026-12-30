@@ -3,14 +3,16 @@
 //! - `crossing`: only values that nobody else can reach go to another thread (`E0420`)
 //! - `variables`: a thread stays away from the variables of a module (`E0421`)
 //! - `sharing`: the body of a parallel loop only reads what it shares (`E0422`)
+//! - `handles`: nobody builds a handle by hand or looks inside of one (`E0420`), also for `std/tcp`
 //! - `closures`: which functions run for a function value or a closure
 //! - `borrowed`: which values of a function lead to what it borrowed
 //!
-//! Nothing here runs for a program without the module.
+//! Nothing here runs for a program without the modules.
 
 mod borrowed;
 mod closures;
 mod crossing;
+mod handles;
 mod sharing;
 mod variables;
 
@@ -23,6 +25,7 @@ use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFunction};
 use crate::syntax::ast::Type;
 
 pub fn check(program: &CheckedProgram) -> Result<(), CompileError> {
+    handles::check(program)?;
     let Some(threads) = Threads::new(program) else { return Ok(()) };
     crossing::check(&threads)?;
     variables::check(&threads)?;

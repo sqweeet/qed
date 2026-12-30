@@ -1,0 +1,169 @@
+// What the server does at which path.
+
+import std.json;
+import std.bytes;
+import std.time;
+import std.thread { Mutex, AtomicInt, new_mutex, new_atomic };
+import "store.qed" { Store, Note, new_store };
+import "../http/request.qed" { Request, same_name };
+import "../http/response.qed" { Response, plain, json_reply, failure, empty };
+import "../http/router.qed" { Router, new_router };
+import "../http/files.qed" { file_reply };
+
+// Shared by all workers: `clone()` copies the handles, not what is behind them.
+struct App {
+    own store: *Mutex<*Store>;
+    own requests: *AtomicInt;
+    own errors: *AtomicInt;
+    own root: str;
+    log: bool;
+}
+
+fn new_app(root: str, log: bool) -> *App {
+    return new App { store: new_mutex(new_store()), requests: new_atomic(0), errors: new_atomic(0), root: root, log: log };
+}
+
+fn routes(app: *App) -> *Router {
+    let r = new_router();
+    r.on("GET", "/health", watched(app, fn(q: *Request) -> *Response { return plain(200, "ok\n"); }));
+    r.on("GET", "/hello/:name", watched(app, hello));
+    r.on("GET", "/api/notes", watched(app, list_notes(app.store.clone())));
+    r.on("POST", "/api/notes", watched(app, with_json(add_note(app.store.clone()))));
+    r.on("GET", "/api/notes/:id", watched(app, get_note(app.store.clone())));
+    r.on("PATCH", "/api/notes/:id", watched(app, with_json(change_note(app.store.clone()))));
+    r.on("DELETE", "/api/notes/:id", watched(app, remove_note(app.store.clone())));
+    r.on("GET", "/metrics", watched(app, metrics(app.requests.clone(), app.errors.clone())));
+    let root = app.root.clone();
+    r.on("GET", "/*", watched(app, move fn(q: *Request) -> *Response {
+        return file_reply(root, q.path.slice(1, q.path.len), q);
+    }));
+    return r;
+}
+
+fn hello(q: *Request) -> *Response {
+    let name = q.param("name");
+    return plain(200, f"Hello, {name}\n");
+}
+
+fn metrics(own requests: *AtomicInt, own errors: *AtomicInt) -> closure(*Request) -> *Response {
+    return move fn(q: *Request) -> *Response {
+        return plain(200, f"requests_total {requests.load()}\nerrors_total {errors.load()}\n");
+    };
+}
+
+fn list_notes(own store: *Mutex<*Store>) -> closure(*Request) -> *Response {
+    return move fn(q: *Request) -> *Response {
+        let from = number(q.query_value("after"), 0);
+        let limit = number(q.query_value("limit"), 100);
+        if from < 0 || limit < 1 || limit > 1000 { return failure(400, "'after' or 'limit' is out of range"); }
+        let notes = store.lock().value.list(from, limit);
+        let w = json.new_writer();
+        w.begin_array();
+        for note in notes { write_note(w, note); }
+        w.end_array();
+        return json_reply(200, w);
+    };
+}
+
+fn add_note(own store: *Mutex<*Store>) -> closure(*Request, *json.Document) -> *Response {
+    return move fn(q: *Request, body: *json.Document) -> *Response {
+        let Some(title) = title_in(body) else { return failure(422, TITLE_RULE); };
+        let Some(note) = store.lock().value.add(title) else { return failure(503, "the store is full"); };
+        let reply = note_reply(201, note);
+        reply.set("Location", f"/api/notes/{note.id}");
+        return reply;
+    };
+}
+
+fn get_note(own store: *Mutex<*Store>) -> closure(*Request) -> *Response {
+    return move fn(q: *Request) -> *Response { return found(store.lock().value.get(id_of(q))); };
+}
+
+fn change_note(own store: *Mutex<*Store>) -> closure(*Request, *json.Document) -> *Response {
+    return move fn(q: *Request, body: *json.Document) -> *Response {
+        let title = title_in(body);
+        if body.has("/title") && title == None { return failure(422, TITLE_RULE); }
+        let at = body.find("/done");
+        if at >= 0 && !body.is_boolean(at) { return failure(422, "'done' has to be true or false"); }
+        let done = if at >= 0 { Some(body.boolean_at(at, false)) } else { None };
+        return found(store.lock().value.change(id_of(q), title, done));
+    };
+}
+
+fn remove_note(own store: *Mutex<*Store>) -> closure(*Request) -> *Response {
+    return move fn(q: *Request) -> *Response {
+        return if store.lock().value.remove(id_of(q)) { empty(204) } else { no_note() };
+    };
+}
+
+const TITLE_RULE: str = "'title' has to be a text of 1 to 200 bytes";
+
+// Middleware: counts and logs every request.
+fn watched(app: *App, own next: closure(*Request) -> *Response) -> closure(*Request) -> *Response {
+    let requests = app.requests.clone();
+    let errors = app.errors.clone();
+    let log = app.log;
+    return move fn(q: *Request) -> *Response {
+        let start = time.monotonic_ms();
+        let reply = next(q);
+        requests.add(1);
+        if reply.status >= 400 { errors.add(1); }
+        // `:?` quotes the path, so nobody can write lines of their own into the log.
+        if log { eprintln(f"{q.method} {q.path:?} {reply.status} {time.monotonic_ms() - start}ms"); }
+        return reply;
+    };
+}
+
+// Middleware: takes only requests with a JSON object and hands it on.
+fn with_json(own next: closure(*Request, *json.Document) -> *Response) -> closure(*Request) -> *Response {
+    return move fn(q: *Request) -> *Response {
+        let kind = q.header("Content-Type").split(";");
+        if !same_name(kind[0].trim(), "application/json") { return failure(415, "send application/json"); }
+        let Ok(text) = bytes.to_str(q.body) else { return failure(400, "the body is not UTF-8"); };
+        let body = json.parse(text);
+        if !body.ok() { return failure(400, body.error); }
+        if !body.is_object(body.find("")) { return failure(422, "send an object"); }
+        return next(q, body);
+    };
+}
+
+fn title_in(body: *json.Document) -> Option<str> {
+    let at = body.find("/title");
+    if at < 0 || !body.is_text(at) { return None; }
+    let title = body.text_at(at, "");
+    return if title.len >= 1 && title.len <= 200 { Some(title.clone()) } else { None };
+}
+
+fn number(given: Option<str>, fallback: int) -> int {
+    let Some(text) = given else { return fallback; };
+    return match text.parse_int() { Ok(n) => n, Err(e) => -1 };
+}
+
+fn id_of(q: *Request) -> int {
+    return number(Some(q.param("id")), -1);
+}
+
+fn found(note: Option<Note>) -> *Response {
+    return match note { Some(n) => note_reply(200, n), None => no_note() };
+}
+
+fn no_note() -> *Response {
+    return failure(404, "there is no such note");
+}
+
+fn note_reply(status: int, note: Note) -> *Response {
+    let w = json.new_writer();
+    write_note(w, note);
+    return json_reply(status, w);
+}
+
+fn write_note(w: *json.Writer, note: Note) {
+    w.begin_object();
+    w.key("id");
+    w.integer(note.id);
+    w.key("title");
+    w.text(note.title);
+    w.key("done");
+    w.boolean(note.done);
+    w.end_object();
+}

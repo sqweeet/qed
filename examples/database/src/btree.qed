@@ -1,5 +1,6 @@
 // Ordered map from bytes to bytes in pages of the database. Tables and indexes are such trees.
 // The root stays in the same page for the whole life of a tree.
+import std.bytes;
 import binary;
 import error { DbError };
 import node;
@@ -39,10 +40,10 @@ impl Tree {
         let cell = make u8[node.CELL_HEADER + key.len + if inline { value.len } else { 4 }];
         binary.put_u16(cell, 0, key.len);
         binary.put_u32(cell, 2, value.len);
-        for i, b in key { cell[node.CELL_HEADER + i] = b; }
+        bytes.copy_range(cell, node.CELL_HEADER, key, 0, key.len);
         let at = node.CELL_HEADER + key.len;
         if inline {
-            for i, b in value { cell[at + i] = b; }
+            bytes.copy_range(cell, at, value, 0, value.len);
         } else {
             binary.put_u32(cell, at, self.write_overflow(value)?);
         }
@@ -193,7 +194,7 @@ impl Tree {
         defer copy.release();
         let root = self.pager.fetch_mut(self.root)?;
         defer root.release();
-        binary.copy(copy.data, 0, root.data, 0, PAGE_SIZE);
+        bytes.copy_range(copy.data, 0, root.data, 0, PAGE_SIZE);
         node.init(root.data, node.BRANCH);
         node.insert_cell(root.data, 0, node.branch_cell(key, left));
         node.set_child(root.data, 1, right);
@@ -212,7 +213,7 @@ impl Tree {
             let only = node.child(root.data, 0);
             let page = self.pager.fetch(only)?;
             root.dirty = true;
-            binary.copy(root.data, 0, page.data, 0, PAGE_SIZE);
+            bytes.copy_range(root.data, 0, page.data, 0, PAGE_SIZE);
             page.release();
             self.pager.give_back(only)?;
         }
@@ -324,11 +325,11 @@ impl Tree {
         let below = low[..];
         for i in 0..node.count(data) {
             let key = node.key_at(data, i);
-            if binary.compare(below, key) > 0 {
+            if bytes.compare(below, key) > 0 {
                 return Err(DbError.Corrupt(f"keys of page {number} are out of order"));
             }
             if let Some(limit) = high {
-                if binary.compare(key, limit) >= 0 {
+                if bytes.compare(key, limit) >= 0 {
                     return Err(DbError.Corrupt(f"page {number} has a key of its neighbour"));
                 }
             }

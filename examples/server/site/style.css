@@ -1,0 +1,8 @@
+body { font: 18px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; color: #1c2024; }
+form { display: grid; grid-template-columns: 1fr auto; gap: .5rem; }
+label { grid-column: 1 / -1; }
+input, button { font: inherit; padding: .4rem .7rem; }
+ul { list-style: none; padding: 0; }
+li { display: flex; gap: .7rem; padding: .5rem 0; border-bottom: 1px solid #dcdfe3; }
+li span { flex: 1; overflow-wrap: anywhere; }
+.done { text-decoration: line-through; color: #5f6770; }

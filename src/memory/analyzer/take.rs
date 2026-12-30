@@ -168,7 +168,7 @@ impl Analyzer<'_> {
         self.check_usable(slot, span)?;
         let old = self.state.slot(slot);
         let ty = self.slots.types[slot].clone();
-        let temp = self.slots.add("__moved", ty.clone());
+        let temp = self.slots.add("__qed_moved", ty.clone());
         let taken = self.slots.load(temp, span);
         if old.owns == Owns::Maybe {
             self.move_partly_owned(slot, temp, span, out)?;

@@ -38,6 +38,7 @@ pub(super) fn units(modules: NativeModules, runtime: bool) -> Vec<Unit> {
         (modules.fmt, "fmt", FMT),
         (modules.os, "os", include_str!("os_adapter.c")),
         (modules.thread, "thread", include_str!("thread_adapter.c")),
+        (modules.tcp, "tcp", include_str!("tcp_adapter.c")),
     ]
     .into_iter()
     .filter(|(enabled, ..)| *enabled)

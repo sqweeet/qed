@@ -407,3 +407,35 @@ QedOsRun *qed_os_run(char **args, int64_t count, const char *input) {
 }
 
 #endif
+
+/* ---- Being asked to stop ---- */
+
+static int qed_os_stops;
+
+/* The first request is only noted. The second one ends the program: it may
+ * hang in what it does to stop. */
+#ifdef _WIN32
+static BOOL WINAPI qed_os_on_stop(DWORD event) {
+    (void)event;
+    return __atomic_fetch_add(&qed_os_stops, 1, __ATOMIC_RELAXED) == 0;
+}
+#else
+static void qed_os_on_stop(int number) {
+    if (__atomic_fetch_add(&qed_os_stops, 1, __ATOMIC_RELAXED) > 0) _exit(128 + number);
+}
+#endif
+
+_Bool qed_os_catch_stop(void) {
+#ifdef _WIN32
+    return SetConsoleCtrlHandler(qed_os_on_stop, TRUE) != 0;
+#else
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = qed_os_on_stop;
+    action.sa_flags = SA_RESTART;
+    sigemptyset(&action.sa_mask);
+    return sigaction(SIGINT, &action, NULL) == 0 && sigaction(SIGTERM, &action, NULL) == 0;
+#endif
+}
+
+_Bool qed_os_stop_requested(void) { return __atomic_load_n(&qed_os_stops, __ATOMIC_RELAXED) > 0; }

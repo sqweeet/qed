@@ -285,7 +285,7 @@ impl<'a> Analyzer<'a> {
         let owned = whole.owns == Owns::Yes || whole.text && (is_text || types.is_data_enum(field_ty));
         if !owned
             || *offset != 8
-            || self.slots.names[matched] != "__match"
+            || self.slots.names[matched] != "__qed_match"
             || !types.is_data_enum(&base.ty)
             || !types.has_drop(field_ty)
         {

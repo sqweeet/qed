@@ -420,3 +420,54 @@ fn main() {
         leaks::assert_no_leaks("bytes", &bin_path(&dir, "app_bin"));
     }
 }
+
+#[test]
+fn test_bytes_ranges_compare_and_copy() {
+    let dir = temp_test_dir("bytes_ranges");
+    let _cleanup = Cleanup(dir.clone());
+    fs::write(dir.join("main.qed"), r#"import std.bytes;
+
+fn sign(n: int) -> int { return if n < 0 { -1 } else if n > 0 { 1 } else { 0 }; }
+
+fn main() {
+    let a: u8[] = [1, 2, 3];
+    let b: u8[] = [9, 1, 2, 3, 200];
+    let empty: u8[] = [];
+    println(sign(bytes.compare_range(a, b, 1, 3)), sign(bytes.compare_range(a, b, 1, 2)), sign(bytes.compare_range(a, b, 1, 4)));
+    println(sign(bytes.compare_range(a, b, 4, 1)), sign(bytes.compare(empty, a)), sign(bytes.compare(empty, empty)));
+    println(sign(bytes.compare_range(empty, b, 5, 0)));
+    let line = make u8[6];
+    for i in 0..6 { line[i] = i as u8; }
+    bytes.copy_range(line, 1, line, 0, 5);
+    println(bytes.to_hex(line));
+    bytes.copy_range(line, 0, line, 2, 4);
+    println(bytes.to_hex(line));
+    bytes.copy_range(line, 6, empty, 0, 0);
+    bytes.copy_range(line, 3, a, 0, 3);
+    println(bytes.to_hex(line));
+}
+"#).unwrap();
+    for enabled in [false, true] {
+        let opts = BuildOptions {
+            verify_mode: Some(VerifyMode::Strict),
+            protect: ProtectConfig { enabled, seed: Some(1337) },
+            ..Default::default()
+        };
+        let (code, out) = compile_and_run(&dir, "main.qed", opts);
+        assert_eq!(code, 0);
+        assert_eq!(out, "0 1 -1\n-1 -1 0\n0\n000001020304\n010203040304\n010203010203\n");
+        leaks::assert_no_leaks("bytes_ranges", &bin_path(&dir, "app_bin"));
+    }
+
+    // A range outside of its buffer stops the program instead of touching other memory.
+    for call in ["bytes.copy_range(a, 2, a, 0, n)", "bytes.copy_range(a, 0, a, 2, n)", "bytes.compare_range(a, a, 2, n)"] {
+        fs::write(dir.join("main.qed"), format!("import std.bytes;\nfn main(argc: int, argv: *str) {{\n    let a: u8[] = [1, 2, 3];\n    let n = argc + 1;\n    {call};\n}}\n")).unwrap();
+        let (code, _) = compile_and_run(&dir, "main.qed", BuildOptions::default());
+        assert_ne!(code, 0, "{call}");
+    }
+
+    // The program contains a constant array, so C may not write there either.
+    fs::write(dir.join("main.qed"), "import std.bytes;\nconst T: u8[] = [1, 2, 3];\nfn main() { bytes.copy_range(T, 0, T, 1, 2); }\n").unwrap();
+    let error = qed::compile_to_c(&dir.join("main.qed"), &BuildOptions::default()).map(drop).unwrap_err();
+    assert_eq!(error.code, "E0320");
+}
