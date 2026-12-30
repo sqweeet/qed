@@ -5469,6 +5469,8 @@ mod unsigned;
 mod cstruct;
 #[path = "integration/arrays.rs"]
 mod arrays;
+#[path = "integration/nested_contracts.rs"]
+mod nested_contracts;
 #[path = "integration/given_operands.rs"]
 mod given_operands;
 #[path = "integration/panic.rs"]

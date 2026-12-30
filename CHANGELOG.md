@@ -43,6 +43,10 @@ fn main() {
 
 - A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
 
+### Fixed
+
+- A contract that calls a function with its own `requires` checked the inner one with the arguments of the outer call. `requires get(q, i + 5) == 1` could run `get` with an index that it forbids, and a valid call could stop with a violation. Contracts more than three calls deep were not checked at all.
+
 ## 0.3 (Unreleased)
 
 All changes since version 0.2.0. Read [breaking changes](#breaking-changes) first if you have programs for 0.2.0: some of them keep compiling and print something else.

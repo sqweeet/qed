@@ -64,7 +64,7 @@ impl Checks {
                 TStmt::While { invariants, span, .. } | TStmt::For { invariants, span, .. } => {
                     for (i, inv) in invariants.iter_mut().enumerate() {
                         inv.runtime_check = self.needed(*span, Check::Invariant(i));
-                        arm(&mut inv.expr, registry, file, 0);
+                        arm(&mut inv.expr, registry, file, &[]);
                     }
                 }
                 TStmt::Return { span, runtime_ensures, .. } => {
@@ -73,7 +73,7 @@ impl Checks {
                         .filter(|(i, _)| self.needed(*span, Check::Ensures(*i)))
                         .map(|(_, ens)| {
                             let mut ens = TContract { runtime_check: true, ..ens.clone() };
-                            arm(&mut ens.expr, registry, file, 0);
+                            arm(&mut ens.expr, registry, file, &[]);
                             ens
                         })
                         .collect();
@@ -86,7 +86,7 @@ impl Checks {
     fn apply_expr(&self, expr: &mut TExpr, registry: &Table<String, TFuncRef>, file: &str) {
         let span = expr.span;
         set_checks(expr, &|check| self.needed(span, check));
-        add_requires(expr, registry, file, 0, &|i| self.needed(span, Check::Requires(i)));
+        add_requires(expr, registry, file, &[], &|i| self.needed(span, Check::Requires(i)));
     }
 }
 
@@ -113,17 +113,22 @@ fn add_requires(
     expr: &mut TExpr,
     registry: &Table<String, TFuncRef>,
     file: &str,
-    depth: usize,
+    path: &[&str],
     needed: &dyn Fn(usize) -> bool,
 ) {
     let line = expr.span.line;
     let TExprKind::Call { callee_key, args, runtime_requires, .. } = &mut expr.kind else { return };
     let Some(callee) = registry.get(callee_key) else { return };
+    // A contract that calls itself has no end, so its inner calls go unchecked.
+    if path.len() >= 3 && path.contains(&callee_key.as_str()) {
+        return;
+    }
+    let path: Vec<&str> = path.iter().copied().chain([callee_key.as_str()]).collect();
     let failed = callee.requires.iter().enumerate().filter(|(i, _)| needed(*i));
     *runtime_requires = failed
         .map(|(_, req)| {
             let mut cond = req.expr.clone();
-            arm(&mut cond, registry, file, depth + 1);
+            arm(&mut cond, registry, file, &path);
             let (text, name) = (&req.raw_text, &callee.display_name);
             (cond, format!("precondition '{text}' of '{name}' failed at {file}:{line}"))
         })
@@ -152,13 +157,11 @@ fn pass_address(arg: &mut TExpr, param: &Type) {
 }
 
 /// A contract that is evaluated at run time was not verified itself, so it
-/// checks everything it does. The depth limit is for contracts that call each
-/// other.
-fn arm(expr: &mut TExpr, registry: &Table<String, TFuncRef>, file: &str, depth: usize) {
+/// checks everything it does. `path` has the callees whose contracts are
+/// around this one.
+fn arm(expr: &mut TExpr, registry: &Table<String, TFuncRef>, file: &str, path: &[&str]) {
     each_expr_mut(expr, &mut |e| {
         set_checks(e, &|_| true);
-        if depth < 3 {
-            add_requires(e, registry, file, depth, &|_| true);
-        }
+        add_requires(e, registry, file, path, &|_| true);
     });
 }
