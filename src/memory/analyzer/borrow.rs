@@ -7,7 +7,7 @@ use crate::syntax::ast::Type;
 
 use super::super::release::{Clash, Release};
 use super::super::state::{Ending, Except, Fate};
-use super::super::types::{TyId, Types, ANY};
+use super::super::types::{TyId, Types, ANY, HIDDEN};
 use super::super::value::{may_match, Cause, Dead, Held, Loan, Reach, Root, Val};
 use super::Analyzer;
 
@@ -25,7 +25,7 @@ pub(super) struct Released<'t> {
 
 impl Ending for Released<'_> {
     fn loan(&self, loan: &Loan) -> Fate {
-        let hit = |ty: TyId| self.types.binary_search(&ty).is_ok();
+        let hit = |ty: TyId| ty == HIDDEN || self.types.binary_search(&ty).is_ok();
         let concerned = match loan.reach {
             Reach::Cells => hit(loan.ty) || self.table.element(loan.ty).is_some_and(hit),
             // A copy of a struct shares these parts with the original.

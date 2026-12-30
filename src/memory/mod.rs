@@ -61,6 +61,7 @@ pub fn analyze_and_lower(
 fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(), CompileError> {
     let layouts = program.struct_layouts.clone();
     let types = types::Types::new(&layouts);
+    types.note_casts(program);
     let (order, taken) = callgraph::call_order(program);
     let bodies = callgraph::Bodies::new(program);
     let indirect = summary::IndirectCalls::new(program, &taken);

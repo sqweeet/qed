@@ -169,6 +169,6 @@ impl Globals {
 }
 
 /// Every expression that may run, with the contracts that do.
-fn each_expr_in<'a>(stmts: &'a [TStmt], f: &mut dyn FnMut(&'a TExpr)) {
+pub(super) fn each_expr_in<'a>(stmts: &'a [TStmt], f: &mut dyn FnMut(&'a TExpr)) {
     each_stmt(stmts, &mut |stmt| run_exprs(stmt, &mut |e| each_expr(e, f)));
 }
