@@ -97,9 +97,9 @@ impl Parser<'_> {
         self.gives_value = outer;
         let stmts = stmts?;
         let close = self.expect_kind(&TokenKind::RBrace, "E0208", "expected '}'")?.span;
-        if !stmts.last().is_some_and(leaves) {
+        if !stmts.last().is_some_and(|last| self.leaves(last)) {
             return Err(CompileError::with_span("E0231", self.file, self.src, close, "this branch gives no value")
-                .with_hint("end it with an expression without ';', or leave with 'return', 'break' or 'continue'"));
+                .with_hint("end it with an expression without ';', or leave with 'return', 'break', 'continue' or 'panic(...)'"));
         }
         Ok(Block { stmts, span: open })
     }
@@ -124,6 +124,19 @@ impl Parser<'_> {
             }
         }
         Ok(stmts)
+    }
+
+    pub(super) fn leaves(&self, stmt: &Stmt) -> bool {
+        leaves(stmt, false) || leaves(stmt, true) && !self.has_own_panic()
+    }
+
+    /// Does the module give the name `panic` to something of its own?
+    fn has_own_panic(&self) -> bool {
+        let is_name = |kind: &TokenKind| matches!(kind, TokenKind::Ident(name) if name == PANIC);
+        self.tokens.windows(2).any(|pair| {
+            let (first, second) = (&pair[0].kind, &pair[1].kind);
+            is_name(first) && *second != TokenKind::LParen || *first == TokenKind::Fn && is_name(second)
+        })
     }
 
     fn starts_statement(&self) -> bool {
@@ -164,9 +177,11 @@ impl Parser<'_> {
 }
 
 /// The statement gives a value, or control never gets past it.
-pub(super) fn leaves(stmt: &Stmt) -> bool {
+fn leaves(stmt: &Stmt, panics: bool) -> bool {
+    let leaves = |stmt: &Stmt| leaves(stmt, panics);
     let block = |b: &Block| b.stmts.last().is_some_and(leaves);
     match stmt {
+        Stmt::Expr { expr, .. } => panics && matches!(&expr.kind, ExprKind::Call { module: None, name, .. } if name == PANIC),
         Stmt::Yield { .. } | Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
         Stmt::Block(body) | Stmt::Arena { body, .. } => block(body),
         Stmt::If { then_block, else_branch, .. } => {

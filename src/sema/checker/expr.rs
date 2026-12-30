@@ -1216,7 +1216,8 @@ impl<'a> FnChecker<'a> {
                 Some(m) => format!("{}.{}", m, name),
                 None => name.to_string(),
             };
-            return Err(self.err("E0317", span, format!("undefined function '{}'", label)));
+            let misplaced = module.is_none().then(|| self.misplaced_panic(name, span)).flatten();
+            return Err(misplaced.unwrap_or_else(|| self.err("E0317", span, format!("undefined function '{}'", label))));
         };
 
         let targs = self.check_args(name, sig, None, args, span)?;

@@ -128,7 +128,12 @@ impl CGen<'_> {
             TStmt::Assert { cond, message, location, span } => {
                 self.mark(span.line);
                 let c = self.expr(cond);
-                self.trap_unless(&c.s, &format!("ASSERTION FAILED ({location}): {message}"));
+                if location.is_empty() {
+                    // `panic` has printed its message already.
+                    self.line(&format!("if (!QLIKELY({})) exit(1);", c.s));
+                } else {
+                    self.trap_unless(&c.s, &format!("ASSERTION FAILED ({location}): {message}"));
+                }
             }
             TStmt::Return { value, runtime_ensures, span } => {
                 self.mark(span.line);

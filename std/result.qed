@@ -26,4 +26,20 @@ impl<T, E> Result<T, E> {
             Result.Err(_) => { return fallback; }
         }
     }
+
+    // The payload of Ok. An error ends the program at the line of the caller.
+    fn unwrap(own self, at: str = __qed_caller) -> T {
+        match move self {
+            Result.Ok(x) => { return x; }
+            Result.Err(e) => { __qed_panic(f"unwrap of Err({e:?})", at); }
+        }
+    }
+
+    // The same with a message of your own before the error.
+    fn expect(own self, message: str, at: str = __qed_caller) -> T {
+        match move self {
+            Result.Ok(x) => { return x; }
+            Result.Err(e) => { __qed_panic(f"{message}: {e:?}", at); }
+        }
+    }
 }

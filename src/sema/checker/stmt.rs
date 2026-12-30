@@ -49,6 +49,9 @@ impl<'a> FnChecker<'a> {
                         return self.check_assert(args, *span);
                     }
                 }
+                if let Some(stop) = self.check_panic(expr)? {
+                    return Ok(stop);
+                }
                 let value = self.check_expr(expr)?;
                 self.reject_ignored_result(&value)?;
                 Ok(TStmt::Expr(value))
@@ -334,6 +337,9 @@ impl<'a> FnChecker<'a> {
     }
 
     fn check_return(&mut self, value: &Option<Expr>, span: Span) -> Result<TStmt, CompileError> {
+        if let Some(stop) = value.as_ref().map(|value| self.check_panic(value)).transpose()?.flatten() {
+            return Ok(stop);
+        }
         match (value, &self.return_type.clone()) {
             (None, Type::Void) => Ok(TStmt::Return {
                 value: None,
