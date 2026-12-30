@@ -835,7 +835,7 @@ arena scratch {
 } // entire arena freed in bulk here (zeroed first under --safe)
 ```
 
-**Known limit.** An array of an `arena` does not free heap values that a nested block puts into it: after `let v = [row(1)]; for i in 0..n { v[0] = row(i); }` inside an `arena`, with a function `row` that builds a struct, a slice or an enum with memory of its own, those values stay allocated until the program ends. Nothing dangles, and strings are not affected. Build such arrays outside the `arena`, or use a `Vec`.
+**Known limit.** An array of an `arena` does not free heap values that a nested block puts into it: after `let v = [row(1)]; for i in 0..n { v[0] = row(i); }` inside an `arena`, with a function `row` that builds a struct, a slice or an enum with memory of its own, those values stay allocated until the program ends. Nothing dangles, and strings are not affected. A copy made with `v[..]` or `v[a..b]` has an owner of its own and is freed, unless the function uses it in a way that only the `arena` allows, such as storing values of the `arena` in it. Build other arrays outside the `arena`, or use a `Vec`.
 
 ---
 

@@ -84,6 +84,11 @@ pub(super) struct Plan {
     /// Places where a local that owns its value is stored in a plain field and
     /// used later. The field borrows there, otherwise it takes the value.
     pub lent: Vec<Span>,
+    /// `v[..]` in an arena copies elements that own heap memory, so the copy
+    /// has an owner that frees them. It is a part of the arena only if the
+    /// function breaks the rules for an owner, for example by storing other
+    /// values of the arena in the copy.
+    pub copies_in_arena: bool,
 }
 
 pub(super) struct Outcome {
@@ -134,6 +139,8 @@ struct Analyzer<'a> {
     plain_moves: Vec<Span>,
     /// A part of a copied struct was replaced through a pointer to the copy.
     broken_copy: Option<CompileError>,
+    /// Such a copy got an owner in this attempt.
+    owned_copies: bool,
     last_id: u32,
     /// The function belongs to `Vec` or `Map` and moves their elements by hand.
     manages_cells: bool,
@@ -145,6 +152,7 @@ pub(super) fn analyze_function(
     summaries: &HashMap<String, Summary>,
     plan: &mut Plan,
 ) -> Result<Outcome, (CompileError, Summary)> {
+    let start = plan.clone();
     loop {
         let mut analyzer = Analyzer::new(ctx, func, summaries, plan.clone());
         let result = analyzer.run();
@@ -156,6 +164,10 @@ pub(super) fn analyze_function(
             || (result.is_ok() && analyzer.wanted != *plan)
         {
             *plan = analyzer.wanted;
+            continue;
+        }
+        if analyzer.owned_copies && result.is_err() {
+            *plan = Plan { copies_in_arena: true, ..start.clone() };
             continue;
         }
         return match result {
@@ -199,6 +211,7 @@ impl<'a> Analyzer<'a> {
             returns: Vec::new(),
             plain_moves: Vec::new(),
             broken_copy: None,
+            owned_copies: false,
             last_id: 0,
             manages_cells: ctx.types.manages_cells(&func.key),
         }

@@ -61,7 +61,18 @@ impl Analyzer<'_> {
         let arena = self.arena_of(&object.val);
         if !owned || arena.is_some() || !types.tracks(ty) {
             let is_place = types.is_aggregate(&object.expr.ty);
-            let val = self.give_plain(value, val, Holder { arena, owning: owned }, out)?;
+            if direct_local(value).is_some_and(|slot| direct_local(&object.expr) == Some(slot)) {
+                // `a.b = a`: the object keeps its owner.
+                self.plan.lent.push(value.span);
+            }
+            let mut setup = Vec::new();
+            let val = self.give_plain(value, val, Holder { arena, owning: owned }, &mut setup)?;
+            let mut object = object;
+            if !setup.is_empty() && !is_place {
+                // In `a.b.c = a`, the path must be read before `a` is given away.
+                object.expr = self.reusable(object.expr, out);
+            }
+            out.extend(setup);
             if is_place {
                 self.store_into_value(&object, &val, span)?;
             } else if types.tracks(ty) {

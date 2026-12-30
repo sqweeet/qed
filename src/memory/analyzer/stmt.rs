@@ -169,7 +169,10 @@ impl<'a> Analyzer<'a> {
         let ty = self.slots.types[slot].clone();
         let Res { expr, val } = match self.moved_payload(value, out)? {
             Some(res) => res,
-            None => self.expr(value, out)?,
+            None => {
+                let made = self.expr(value, out)?;
+                self.own_copy(slot, made)
+            }
         };
         if first {
             self.declare(slot);

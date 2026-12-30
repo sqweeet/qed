@@ -11,7 +11,7 @@ const BASE: &str = "base of the range";
 const START: &str = "start of the range";
 const END: &str = "end of the range";
 const LEN: &str = "length behind the range";
-const COPY: &str = "copy of the range";
+pub(crate) const COPY: &str = "copy of the range";
 const AT: &str = "position in the range";
 
 impl FnChecker<'_> {
