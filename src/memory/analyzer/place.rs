@@ -154,8 +154,16 @@ impl Analyzer<'_> {
                 }
                 _ => {
                     // The buffer is an `own *T` field, so its elements belong to
-                    // the programmer who wrote the container.
-                    out.cell |= loan.reach == Reach::Inside && !is_slice;
+                    // the programmer who wrote the container. A struct behind
+                    // any other field dies with the object.
+                    let in_place = !is_slice && types.is_owner(ty);
+                    let is_free = !in_place || base.val.buffer && !base.val.mixed;
+                    out.cell |= loan.reach == Reach::Inside && !is_slice && is_free;
+                    if in_place && loan.reach.is_tied() && !self.is_arena(loan.root) {
+                        let field = if loan.reach == Reach::Whole { None } else { loan.field };
+                        out.add_loan(Loan { reach: Reach::Inside, ty: types.id(ty), field, ..*loan });
+                        continue;
+                    }
                     self.load_plain(loan, None, types.id(ty), &mut out);
                 }
             }

@@ -2,7 +2,6 @@ use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
 use crate::syntax::token::TokenKind;
 
-use super::value::leaves;
 use super::Parser;
 
 impl<'a> Parser<'a> {
@@ -283,10 +282,10 @@ impl<'a> Parser<'a> {
         self.expect_kind(&TokenKind::Else, "E0210", "a 'let' with a pattern needs an 'else' block")
             .map_err(|error| error.with_hint("write `let Some(x) = value else { return; };`, or use `if let`"))?;
         let otherwise = self.parse_block()?;
-        if !otherwise.stmts.last().is_some_and(leaves) {
+        if !otherwise.stmts.last().is_some_and(|last| self.leaves(last)) {
             let message = "this 'else' block has to leave: there is no value for the variables of the pattern";
             return Err(CompileError::with_span("E0210", self.file, self.src, otherwise.span, message)
-                .with_hint("end it with 'return', 'break' or 'continue'"));
+                .with_hint("end it with 'return', 'break', 'continue' or 'panic(...)'"));
         }
         self.eat(&TokenKind::Semicolon);
         let rest = Block { stmts: self.parse_rest()?, span };

@@ -5453,3 +5453,5 @@ mod narrow;
 mod cstruct;
 #[path = "integration/given_operands.rs"]
 mod given_operands;
+#[path = "integration/panic.rs"]
+mod panic;
