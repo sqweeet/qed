@@ -12,7 +12,7 @@ use super::super::release::{Loss, Move};
 use super::super::spot::Spot;
 use super::super::summary::{param_of, ParamEffect, Part, Summary};
 use super::super::types::TyId;
-use super::super::value::{may_match, Cause, Dead, Held, Loan, Reach, Root, Val};
+use super::super::value::{may_match, BEYOND, Cause, Dead, Held, Loan, Reach, Root, Val};
 use super::hold::from_caller;
 use super::mapping::Args;
 use super::Analyzer;
@@ -34,6 +34,7 @@ impl Analyzer<'_> {
             }
             let taken = self.taken_parts(args, index, summary, goal, span);
             out.extend(taken.into_iter().flat_map(|(_, held)| held));
+            out.extend(self.taken_behind(args, index, summary));
         }
         out
     }
@@ -71,6 +72,35 @@ impl Analyzer<'_> {
         out
     }
 
+    /// The borrows of objects that the callee took out of plain fields.
+    fn taken_behind(&self, args: &Args, index: usize, summary: &Summary) -> Vec<Held> {
+        let mut found = Val::none();
+        for take in summary.takes.iter().filter(|take| param_of(take) == Some(index)) {
+            self.map_loan(take, args, None, &mut found);
+        }
+        self.held_behind(&found)
+    }
+
+    /// An object that a plain pointer led to gets an owner. What it borrows was
+    /// noted at the holder of that pointer, and goes with the object now.
+    pub(super) fn held_behind(&self, val: &Val) -> Vec<Held> {
+        let mut out = Vec::new();
+        for loan in val.loans.iter().filter(|l| !l.reach.is_tied()) {
+            if let Root::Param(index) = loan.root {
+                out.push(from_caller(index));
+            }
+            let held = &self.state.root(loan.root).held;
+            for entry in held.iter().filter(|h| h.offset == Some(BEYOND) || may_match(h.offset, loan.field)) {
+                let mut entry = Held { offset: None, within: None, at: None, ..entry.clone().without_ids() };
+                if let Some(own) = entry.loan.as_mut().filter(|own| own.root == Root::Holder) {
+                    own.root = loan.root;
+                }
+                out.push(entry);
+            }
+        }
+        out
+    }
+
     /// Fields that the callee took values from which may be in a `goal` now.
     fn taken_from<'e>(&self, effect: &'e ParamEffect, goal: TyId) -> impl Iterator<Item = &'e Part> {
         let text = self.ctx.types.id(&Type::Str);
@@ -96,6 +126,10 @@ impl Analyzer<'_> {
                 let held = old.tied().flat_map(|l| self.callers(l.root)).map(from_caller).collect();
                 out.push(Moved { object, offset: *offset, ty: into.ty, held });
                 continue;
+            }
+            let behind = self.taken_behind(args, *from, summary);
+            if !behind.is_empty() {
+                out.push(Moved { object: object.clone(), offset: *offset, ty: into.ty, held: behind });
             }
             for (ty, held) in self.taken_parts(args, *from, summary, goal, span) {
                 out.push(Moved { object: object.clone(), offset: *offset, ty, held });

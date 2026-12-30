@@ -120,7 +120,9 @@ impl Analyzer<'_> {
             self.state.slot_mut(slot).gone = Some(gone);
         }
         let known = self.is_known(&res.val, &ty);
-        Ok(Res { expr: res.expr, val: Val { known, buffer: res.val.buffer, ..Val::owned() } })
+        let mut val = Val { known, buffer: res.val.buffer, ..Val::owned() };
+        self.held_behind(&res.val).into_iter().for_each(|entry| val.hold(entry));
+        Ok(Res { expr: res.expr, val })
     }
 
     /// The caller may know more about a pointer from a plain field.
