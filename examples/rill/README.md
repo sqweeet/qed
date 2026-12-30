@@ -55,4 +55,5 @@ error: argument 1 of 'area' is int, but this is str
 
 - 200,000 nested calls, 50 nested callbacks (`map`, `sort_by`, `try`), brackets and blocks 200 deep, 500 operators in a row. Beyond that there is an error, not a crash.
 - Integers have 64 bits and wrap around. Strings are bytes; `len` and indexes count bytes.
+- When an optional part is repeated, as in `((a)?|b)+`, a regular expression can match more than in Python or Perl.
 - There are no modules, no files and no threads.
