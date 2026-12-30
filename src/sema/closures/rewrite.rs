@@ -143,18 +143,47 @@ pub(super) struct Inside {
     pub(super) function: String,
     pub(super) env: Option<String>,
     pub(super) whole: Expr,
+    /// The functions around this place: a `move` function with the variables
+    /// in the struct that it copies.
+    pub(super) open: Vec<Option<Vec<String>>>,
+}
+
+impl Inside {
+    /// The variable stays in the struct, except for the copy that a `move`
+    /// function around this place makes. Its name stands for the copy then.
+    fn is_in_place(&mut self, name: &str) -> bool {
+        if self.env.is_none() || !self.in_place.contains(name) {
+            return false;
+        }
+        let Some(copied) = self.open.iter_mut().find_map(Option::as_mut) else { return true };
+        if !copied.iter().any(|known| known == name) {
+            copied.push(name.to_string());
+        }
+        false
+    }
 }
 
 impl Visitor for Inside {
+    fn enter_function(&mut self, _: Span, is_move: bool) {
+        self.open.push(is_move.then(Vec::new));
+    }
+
+    fn leave_function(&mut self, expr: &mut Expr) {
+        let copied = self.open.pop().expect("the function that ends").unwrap_or_default();
+        let env = var(self.env.as_deref().unwrap_or_default(), expr.span);
+        copy_first(expr, &copied, &|name| field(env.clone(), name));
+    }
+
     fn name(&mut self, id: Option<usize>, target: &mut Expr) {
         let span = target.span;
         let (ExprKind::Var(name) | ExprKind::Call { name, .. }) = &target.kind else { return };
         if id.is_some() {
             return;
         }
-        if let Some(env) = self.env.as_ref().filter(|_| self.in_place.contains(name)) {
-            let place = field(var(env, span), name);
-            replace_name(target, place);
+        let name = &name.clone();
+        if self.is_in_place(name) {
+            let env = self.env.as_deref().unwrap_or_default();
+            replace_name(target, field(var(env, span), name));
         } else if self.own_name.as_ref() == Some(name) {
             match &mut target.kind {
                 ExprKind::Call { name, args, .. } => {
@@ -169,7 +198,8 @@ impl Visitor for Inside {
 
     fn write(&mut self, id: Option<usize>, target: &mut AssignTarget) {
         let AssignTarget::Var(name) = target else { return };
-        if let Some(env) = self.env.as_ref().filter(|_| id.is_none() && self.in_place.contains(name)) {
+        if id.is_none() && self.is_in_place(name) {
+            let env = self.env.as_deref().unwrap_or_default();
             *target = AssignTarget::Field { base: var(env, self.whole.span), field: name.clone() };
         }
     }
@@ -262,16 +292,27 @@ impl Visitor for Boxer {
         }
     }
 
-    /// `move fn() { x }` copies the value and not the cell: it becomes
-    /// `if true { let x = x.v; move fn() { x } }`.
+    /// `move fn() { x }` copies the value and not the cell.
     fn leave_function(&mut self, expr: &mut Expr) {
         let copied = self.open.pop().expect("the function that ends");
-        if copied.is_empty() {
-            return;
-        }
-        let span = expr.span;
-        let mut stmts: Vec<Stmt> = copied.iter().map(|name| define(name, field(var(name, span), "v"))).collect();
-        stmts.push(Stmt::Yield { value: std::mem::replace(expr, var("", span)), span });
-        expr.kind = ExprKind::Value(Box::new(Stmt::Block(block(stmts, span))));
+        copy_first(expr, &copied, &|name| field(var(name, Span::dummy()), "v"));
     }
+}
+
+/// `move fn() { x }` becomes `{ let x = <place of x>; move fn() { x } }`.
+fn copy_first(expr: &mut Expr, copied: &[String], place: &dyn Fn(&str) -> Expr) {
+    if copied.is_empty() {
+        return;
+    }
+    let span = expr.span;
+    let mut stmts: Vec<Stmt> = copied
+        .iter()
+        .map(|name| {
+            let mut value = place(name);
+            value.span = span;
+            define(name, value)
+        })
+        .collect();
+    stmts.push(Stmt::Yield { value: std::mem::replace(expr, var("", span)), span });
+    expr.kind = ExprKind::Value(Box::new(Stmt::Block(block(stmts, span))));
 }
