@@ -130,7 +130,7 @@ impl CGen<'_> {
                 let c = self.expr(cond);
                 if location.is_empty() {
                     // `panic` has printed its message already.
-                    self.line(&format!("if (!QLIKELY({})) exit(1);", c.s));
+                    self.line(&format!("if (!QLIKELY({})) qed_die(0);", c.s));
                 } else {
                     self.trap_unless(&c.s, &format!("ASSERTION FAILED ({location}): {message}"));
                 }

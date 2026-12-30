@@ -49,8 +49,27 @@ impl Codegen {
     }
 
     pub(super) fn emit_trap_with_message(&mut self, msg: &str) {
-        let full = format!("RUNTIME CONTRACT VIOLATION: {}\n", msg);
-        self.emit_print_cstr_literal(&full);
+        self.emit_failure(Some(&format!("RUNTIME CONTRACT VIOLATION: {msg}\n")));
+    }
+
+    /// Ends the program, or the work of an `attempt`. Without a text the
+    /// message is already out.
+    pub(super) fn emit_failure(&mut self, text: Option<&str>) {
+        if self.contained {
+            match text {
+                Some(text) => {
+                    let label = self.intern_string(text);
+                    self.ins(&format!("adrp x0, {label}@PAGE"));
+                    self.ins(&format!("add x0, x0, {label}@PAGEOFF"));
+                }
+                None => self.ins("mov x0, #0"),
+            }
+            self.ins("bl _qed_thread_fail");
+            return;
+        }
+        if let Some(text) = text {
+            self.emit_print_cstr_literal(text);
+        }
         self.ins("mov x0, #1");
         self.ins("bl _exit");
     }

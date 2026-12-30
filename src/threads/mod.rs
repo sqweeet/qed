@@ -3,6 +3,7 @@
 //! - `crossing`: only values that nobody else can reach go to another thread (`E0420`)
 //! - `variables`: a thread stays away from the variables of a module (`E0421`)
 //! - `sharing`: the body of a parallel loop only reads what it shares (`E0422`)
+//! - `failures`: what `attempt` runs can be given up at any point (`E0423`)
 //! - `handles`: nobody builds a handle by hand or looks inside of one (`E0420`), also for `std/tcp`
 //! - `closures`: which functions run for a function value or a closure
 //! - `borrowed`: which values of a function lead to what it borrowed
@@ -12,6 +13,7 @@
 mod borrowed;
 mod closures;
 mod crossing;
+mod failures;
 mod handles;
 mod sharing;
 mod variables;
@@ -28,6 +30,7 @@ pub fn check(program: &CheckedProgram) -> Result<(), CompileError> {
     handles::check(program)?;
     let Some(threads) = Threads::new(program) else { return Ok(()) };
     crossing::check(&threads)?;
+    failures::check(&threads)?;
     variables::check(&threads)?;
     sharing::check(&threads)
 }

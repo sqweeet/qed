@@ -66,7 +66,9 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
     let dir = job.output.parent().unwrap_or(Path::new("."));
     let ext = if job.target == Target::X86_64Windows { "exe" } else { "bin" };
     let binary = Staged::new(dir, ext, &[])?;
-    let units = embedded::units(job.modules, job.code.uses_runtime());
+    let mut modules = job.modules;
+    modules.foreign |= !job.extra_files.is_empty() || !job.link_flags.is_empty();
+    let units = embedded::units(modules, job.code.uses_runtime());
     let (sources, inputs) = native::split(job.extra_files);
 
     if units.is_empty() && sources.is_empty() && !cc.debug {
