@@ -4,6 +4,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::prover::checks::Check;
 use crate::prover::effects::Effects;
 use crate::prover::hash::HashSet;
+use crate::prover::linear::Form;
 use crate::prover::solver::Origin;
 use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
 
@@ -49,16 +50,24 @@ impl<'a> FnVerifier<'a> {
         self.assume_contracts(&mut head, invariants);
         let guesses = before.map_or(Vec::new(), |before| self.infer(&this, cond, &before, &head));
         let (exit, known) = self.follow(&this, cond, guesses, false, &mut head)?;
-        if known.has_break {
-            // A break bypasses both the back-edge and the false guard. Only
-            // facts that survived every iteration hold on every exit.
-            let mut kept = known.breaks;
-            self.keep_proven(&mut kept, &exit);
-            self.assume_guesses(state, &kept);
-            state.opaque = true;
-        } else {
+        if known.ends.is_empty() {
             *state = exit;
+            return Ok(());
         }
+        // A break bypasses both the back-edge and the false guard.
+        let mut kept = known.breaks;
+        self.keep_proven(&mut kept, &exit);
+        let mut end = exit;
+        drop_local(&mut end, state);
+        for mut other in known.ends {
+            drop_local(&mut other, state);
+            let mut both = state.clone();
+            self.join(&mut both, &Form::Opaque, end, other);
+            end = both;
+        }
+        *state = end;
+        self.assume_guesses(state, &kept);
+        state.opaque = true;
         Ok(())
     }
 
@@ -111,7 +120,9 @@ impl<'a> FnVerifier<'a> {
             self.keep_proven(&mut guesses, state);
             self.known.last_mut().into_iter().for_each(|known| {
                 known.breaks = std::mem::take(&mut guesses);
-                known.has_break = true;
+                if !known.test {
+                    known.ends.push(state.clone());
+                }
             });
         }
         state.terminated = true;
@@ -189,6 +200,26 @@ impl<'a> FnVerifier<'a> {
             }
         }
     }
+}
+
+/// Forgets the conditions about values that nothing after the loop can name.
+/// Each alternative costs the solver work or, past a limit, other facts.
+fn drop_local(end: &mut SymState, outside: &SymState) {
+    let mut named = HashSet::default();
+    let slots = outside.env.keys().filter_map(|slot| end.env.get(slot));
+    for val in slots.chain(end.fields.values()) {
+        if let SymVal::Lin(e) | SymVal::Slice(e) | SymVal::Diff(e, _) | SymVal::Raw { bytes: e, .. } = val {
+            named.extend(e.terms.iter().map(|(var, _)| *var));
+        }
+    }
+    named.extend(end.text.values().chain(end.room.values()).flat_map(|e| &e.terms).map(|(var, _)| *var));
+    named.extend(outside.path.iter().flat_map(|cond| cond.vars()).copied());
+    let common = outside.path.len();
+    let mut at = 0;
+    end.path.retain(|cond| {
+        at += 1;
+        at <= common || cond.vars().is_empty() || cond.vars().iter().any(|var| named.contains(var))
+    });
 }
 
 fn assigns(body: &[TStmt], target: usize) -> bool {

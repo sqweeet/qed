@@ -36,7 +36,9 @@ pub(super) struct Known {
     pub head: Vec<Guess>,
     /// Holds at every `break` so far.
     pub breaks: Vec<Guess>,
-    pub has_break: bool,
+    /// The states at each `break`. A `test` of guesses needs none.
+    pub ends: Vec<SymState>,
+    pub test: bool,
 }
 
 /// How much inference this function may still do.
@@ -255,7 +257,7 @@ impl<'a> FnVerifier<'a> {
         exit.terminated = self.unreachable(&exit);
 
         self.loops.push(*this);
-        self.known.push(Known { head: if test { guesses.clone() } else { Vec::new() }, breaks: guesses, has_break: false });
+        self.known.push(Known { head: if test { guesses.clone() } else { Vec::new() }, breaks: guesses, ends: Vec::new(), test });
         let followed = self.verify_block(this.body, &mut iteration);
         self.loops.pop();
         followed?;

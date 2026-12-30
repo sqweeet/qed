@@ -882,7 +882,7 @@ Even without writing contracts, the prover automatically checks:
 
 - A check that is not proven says which part is missing: `not known here: i < a.len` (JSON `missing`). Strict errors carry the same text in their hint. It is left out when the fact has no short form in the names of the program.
 - `[ASSERT]` lines list each `assert` of a function that is not proven (JSON `asserts`). The program checks it, and proofs after it rely on it, also with `--strict`. There is no unchecked `assume`: a wrong one would turn into a false proof. The asserts of tests are not listed.
-- `qedc verify file.qed --facts 12` prints what is known in front of the statement at line 12, also if the program has an error: ranges, equations and the conditions on the way there. `--facts std/vec.qed:40` asks about another file, by its name in the report. A generic function has an answer for each type it is used with. A fact with no short form in the names of the program is left out.
+- `qedc verify file.qed --facts 12` prints what is known in front of the statement at line 12, also if the program has an error: ranges, equations and the conditions on the way there. `--facts vec.qed:40` asks about another file, by its name in the report. A generic function has an answer for each type it is used with. A fact with no short form in the names of the program is left out.
 
 ### Tips for `--strict` Proofs
 

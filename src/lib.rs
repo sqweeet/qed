@@ -81,7 +81,7 @@ pub fn verify_file(
 }
 
 /// What the prover knows in front of a line, in each function that has it.
-/// `file` is a name as reports show it, or else the entry file is meant.
+/// `file` is a name as reports show it. Without one it is the entry file.
 pub fn known_facts(entry_path: &Path, file: Option<&str>, line: usize) -> Result<Vec<prover::Facts>, CompileError> {
     on_compiler_stack(|| {
         let project = load_project_for_entry(entry_path)?;

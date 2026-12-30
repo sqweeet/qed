@@ -67,7 +67,7 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
             }
             "--facts" => {
                 i += 1;
-                let at = args.get(i).ok_or("missing line after --facts (12, or std/vec.qed:12)")?;
+                let at = args.get(i).ok_or("missing line after --facts (12, or vec.qed:12)")?;
                 let (file, line) = match at.rsplit_once(':') {
                     Some((file, line)) => (Some(file.to_string()), line),
                     None => (None, at.as_str()),

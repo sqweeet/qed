@@ -85,6 +85,12 @@ impl FnVerifier<'_> {
                 _ => {}
             }
         }
+        // The fields in use, by their own names.
+        let mut named: Vec<_> = names.iter().filter(|(_, (name, shift))| name.contains('.') && *shift == 0).collect();
+        named.sort_unstable();
+        for (var, (name, _)) in named {
+            self.value_fact(name, &LinExpr::var(*var), &names).into_iter().for_each(&mut add);
+        }
         let mut rows = Vec::new();
         state.path.iter().for_each(|cond| conjuncts(cond.form(), &mut rows));
         let equal = |row: &Form| match row {

@@ -232,3 +232,45 @@ fn show(a: int, b: int) requires b != 0 { println(a / b, a % b); }
 fn main() { show(0 - 7, 2); show(7, 0 - 2); show(-9223372036854775807 - 1, 0 - 1); }
 "#, "-3 -1\n-3 1\n-9223372036854775808 0\n");
 }
+
+#[test]
+fn conditions_at_a_break_hold_after_the_loop() {
+    proves("break_facts", r#"
+fn first(a: int[]) -> int {
+    while true { if a.len > 0 { break; } return 0; }
+    return a[0];
+}
+fn find(a: int[], x: int) -> int {
+    let i = 0;
+    let at = -1;
+    while i < a.len {
+        if a[i] == x { at = i; break; }
+        i += 1;
+    }
+    if at >= 0 { return a[at] + a[i]; }
+    prove(i == a.len);
+    return i;
+}
+fn main() {
+    let a = make int[4];
+    a[2] = 5;
+    println(first(a) + find(a, 5));
+    println(find(a, 9));
+}
+"#, "10\n4\n");
+    // Each way out counts, not only the last one.
+    refuses("break_other", "E0400", r#"
+fn clamp(n: int) -> int {
+    let k = n;
+    while true {
+        if k < 0 { k = 0; break; }
+        if k > 50 { k = 50; break; }
+        k += 9;
+    }
+    prove(k == 0 || k == 50);
+    prove(k == 0);
+    return k;
+}
+fn main() { println(clamp(1)); }
+"#);
+}
