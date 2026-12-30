@@ -129,6 +129,7 @@ impl<'a> Adapters<'a> {
             name: format!("callback for {}", target.display_name),
             sym_name: sym_name.clone(),
             file: String::new(),
+            is_library: false,
             source: String::new(),
             span,
             strict: false,

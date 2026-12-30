@@ -303,6 +303,49 @@ impl<'a> FnVerifier<'a> {
         state.assume(goal);
     }
 
+    /// An `assert` stays in the program and strict mode allows it, but the
+    /// report has to say that it can stop the program, unless it always holds.
+    /// Those of the standard library are no claims of the program: they have
+    /// their own count.
+    /// The ones in a `test` block are the test.
+    pub(super) fn count_assert(&mut self, state: &mut SymState, goal: &Form, message: &str, span: Span) {
+        if !self.is_recording() || self.func.is_test {
+            return;
+        }
+        let status = match self.prove(state, goal) {
+            ProveOutcome::Proven => ObligationStatus::Proven,
+            _ if self.func.is_library => ObligationStatus::LibraryCheck,
+            _ => ObligationStatus::Asserted,
+        };
+        let line = self.func.source.get(span.start..).and_then(|rest| rest.lines().next()).unwrap_or_default();
+        let call = line.split(';').next().unwrap_or_default().trim_end();
+        let inside = |name: &str| {
+            let args = call.strip_prefix(name)?.strip_prefix('(')?;
+            Some(args.strip_suffix([')', ',']).unwrap_or(args))
+        };
+        // The compiler writes some of them itself, for example for `step`.
+        let (kind, text) = match (inside("assert"), inside("panic").or_else(|| inside("__qed_panic"))) {
+            (Some(text), _) => ("assert", text),
+            (_, Some(text)) => ("panic", text.strip_suffix(", at").unwrap_or(text)),
+            _ => ("assert", message),
+        };
+        // A `defer` runs on several ways out. One open way is enough.
+        let same = |o: &&mut ProofObligation| o.kind == kind && o.line == span.line && o.description == text;
+        if let Some(known) = self.report.obligations.iter_mut().find(same) {
+            if known.status == ObligationStatus::Proven {
+                known.status = status;
+            }
+            return;
+        }
+        let missing = (kind == "assert" && status == ObligationStatus::Asserted).then(|| self.missing(state, goal)).flatten();
+        let missing = missing.filter(|part| !text.starts_with(part.as_str()));
+        let count = self.report.obligations.len();
+        self.record_as(kind, text, span, status, None);
+        if let Some(added) = self.report.obligations.get_mut(count) {
+            added.missing = missing;
+        }
+    }
+
     /// Strict mode has to reject any counterexample. Hybrid mode has a runtime
     /// check to fall back on where the counterexample may never happen.
     fn refutes(

@@ -4,6 +4,7 @@ mod enums;
 mod fields;
 mod foreign;
 mod hash;
+mod library;
 pub mod linear;
 mod prepare;
 mod puns;
@@ -66,6 +67,7 @@ fn verify(
 ) -> (Vec<Facts>, Result<VerificationReport, CompileError>) {
     let CheckedProgram { functions, tests, struct_layouts, func_registry, enum_tags, statics, .. } = program;
     functions.iter_mut().for_each(|func| prepare::keep_entry_values(func, struct_layouts));
+    library::claim_closure_calls(functions, tests);
     let mut world = World::new(func_registry, struct_layouts, enum_tags, functions, tests);
     world.statics = statics.iter().map(|data| (data.sym.as_str(), data.values.len())).collect();
     world.enums.find_sources(func_registry, functions, tests, mode == VerifyMode::Hybrid);
@@ -93,7 +95,7 @@ fn verify(
             let checks = symbolic::verify_function(func, &world, &summaries, &bodies, mode, work, solver, &mut found);
             (checks, found)
         };
-        let open = |(checks, found): &(Result<_, _>, VerificationReport)| checks.is_err() || found.runtime_count() > 0;
+        let open = |(checks, found): &(Result<_, _>, VerificationReport)| checks.is_err() || found.open_count() > (0, 0);
         let mut best = verify(0, &mut solver);
         if open(&best) {
             // What the whole program knows about its fields takes time to find.
@@ -108,7 +110,7 @@ fn verify(
             let better = match (&best.0, &next.0) {
                 // Of two errors, the one that knows more names what is missing.
                 (Err(_), _) => true,
-                (Ok(_), Ok(_)) => next.1.runtime_count() < best.1.runtime_count(),
+                (Ok(_), Ok(_)) => next.1.open_count() < best.1.open_count(),
                 _ => false,
             };
             // An answer has to tell all that is known.
@@ -122,7 +124,6 @@ fn verify(
             Err(_) if asked.is_some() => checks.push(Checks::default()),
             Err(error) => return (facts, Err(error)),
         }
-        report.asserts.append(&mut best.1.asserts);
         report.obligations.append(&mut best.1.obligations);
         report.raw_accesses.extend(best.1.raw_accesses);
     }

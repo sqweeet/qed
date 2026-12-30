@@ -1,11 +1,8 @@
 //! Says what is known in the words of the program: at a line someone asks
 //! about, and which part of a goal is missing where a proof failed.
-use crate::diagnostics::Span;
 use crate::prover::hash::HashMap;
 use crate::prover::linear::{Form, LinExpr};
-use crate::prover::report::Assertion;
-use crate::sema::names::is_written;
-use crate::sema::ir::{TExpr, TFunction, TStmt};
+use crate::sema::ir::{TFunction, TStmt};
 use crate::syntax::ast::BinOp;
 
 use super::obligation::is_visible;
@@ -28,25 +25,6 @@ impl FnVerifier<'_> {
         let entry = (self.func.name.clone(), facts);
         if !self.report.facts.contains(&entry) {
             self.report.facts.push(entry);
-        }
-    }
-
-    /// Lists an assertion that later proofs rely on. Those of a test are what
-    /// it is for.
-    pub(super) fn note_assert(&mut self, cond: &TExpr, span: Span, state: &SymState, form: &Form) {
-        if !self.is_recording() || self.func.is_test || is_written(&self.func.name) || self.proven(state, form) {
-            return;
-        }
-        let line = self.func.source.lines().nth(cond.span.line.saturating_sub(1)).unwrap_or_default().trim();
-        let found = Assertion {
-            function: self.func.name.clone(),
-            file: self.func.file.clone(),
-            line: span.line,
-            text: line.to_string(),
-        };
-        // A `defer` runs on several ways out.
-        if !self.report.asserts.contains(&found) {
-            self.report.asserts.push(found);
         }
     }
 

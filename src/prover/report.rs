@@ -6,6 +6,10 @@ use crate::diagnostics::escape_json;
 pub enum ObligationStatus {
     Proven,
     RuntimeChecked,
+    /// An `assert` that may stop the program. Strict mode allows it.
+    Asserted,
+    /// The same inside of the standard library.
+    LibraryCheck,
     Disproven,
 }
 
@@ -31,21 +35,10 @@ pub struct VerificationReport {
     pub raw_accesses: HashSet<(String, usize, usize, bool)>,
     /// The tests of the program, in the order they run.
     pub tests: Vec<TestCase>,
-    /// Assertions that are not proven. The program checks them, and what comes
-    /// after relies on them.
-    pub asserts: Vec<Assertion>,
     /// The file and line of a question, see `prover::facts_at`, and what is
     /// known in front of it in each function that has it.
     pub asked: Option<(String, usize)>,
     pub facts: Vec<(String, Vec<String>)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Assertion {
-    pub function: String,
-    pub file: String,
-    pub line: usize,
-    pub text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -61,7 +54,6 @@ impl VerificationReport {
             obligations: Vec::new(),
             raw_accesses: HashSet::new(),
             tests: Vec::new(),
-            asserts: Vec::new(),
             asked: None,
             facts: Vec::new(),
         }
@@ -74,6 +66,8 @@ impl VerificationReport {
             .count()
     }
 
+    /// The obligations that are left to the running program. `assert_count` has
+    /// the checks that the program asked for.
     pub fn runtime_count(&self) -> usize {
         self.obligations
             .iter()
@@ -87,6 +81,54 @@ impl VerificationReport {
             let stated = ["prove", "ensures", "invariant"].iter().any(|kind| o.kind.starts_with(kind));
             stated && o.status == ObligationStatus::RuntimeChecked
         })
+    }
+
+    pub fn assert_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| o.status == ObligationStatus::Asserted)
+            .count()
+    }
+
+    /// The checks and the asserts of the program that are not proven.
+    pub(super) fn open_count(&self) -> (usize, usize) {
+        (self.runtime_count(), self.assert_count())
+    }
+
+    pub fn library_check_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|o| o.status == ObligationStatus::LibraryCheck)
+            .count()
+    }
+
+    /// The line below a summary for the checks that `Q.E.D.` does not cover.
+    pub fn library_note(&self) -> String {
+        match self.library_check_count() {
+            0 => String::new(),
+            1 => "\n  1 check inside the standard library stays at run time".into(),
+            n => format!("\n  {n} checks inside the standard library stay at run time"),
+        }
+    }
+
+    /// What the program itself leaves to run time, for the end of a summary.
+    pub fn runtime_note(&self) -> String {
+        let all = self.runtime_count() + self.assert_count();
+        match self.assert_count() {
+            0 => format!("{all} runtime-checked"),
+            n => format!("{all} runtime-checked ({n} by assert)"),
+        }
+    }
+
+    /// `Q.E.D.` only if every claim and check of the program itself is proven.
+    /// `library_note` and `unchecked_note` say what it does not cover.
+    pub fn verdict(&self) -> &'static str {
+        match (self.disproven_count(), self.runtime_count(), self.assert_count()) {
+            (0, 0, 0) => "Q.E.D.",
+            (0, 0, _) => "OK (asserts remain)",
+            (0, ..) => "OK (hybrid)",
+            _ => "FAILED",
+        }
     }
 
     pub fn disproven_count(&self) -> usize {
@@ -107,11 +149,12 @@ impl VerificationReport {
 
     pub fn format_text(&self, title: &str) -> String {
         let mut out = String::new();
-        out.push_str(&format!("Q.E.D. Verification Report ({}):\n", title));
+        out.push_str(&format!("Verification report ({}):\n", title));
         for o in &self.obligations {
             let tag = match o.status {
                 ObligationStatus::Proven => "[PROVEN] ",
-                ObligationStatus::RuntimeChecked => "[RUNTIME]",
+                ObligationStatus::RuntimeChecked | ObligationStatus::Asserted => "[RUNTIME]",
+                ObligationStatus::LibraryCheck => "[LIBRARY]",
                 ObligationStatus::Disproven => "[FAILED] ",
             };
             out.push_str(&format!(
@@ -126,23 +169,14 @@ impl VerificationReport {
                 out.push_str(&format!("             not known here: {missing}\n"));
             }
         }
-        for a in &self.asserts {
-            out.push_str(&format!("  [ASSERT]  {}: {} [{}:{}]\n", a.function, a.text, a.file, a.line));
-        }
-        let status_tail = if self.disproven_count() == 0 && self.runtime_count() == 0 {
-            "Q.E.D."
-        } else if self.disproven_count() == 0 {
-            "OK (hybrid)"
-        } else {
-            "FAILED"
-        };
         out.push_str(&format!(
-            "Summary: {} proven, {} runtime-checked, {} disproven{} — {}\n",
+            "Summary: {} proven, {}, {} disproven{} — {}{}\n",
             self.proven_count(),
-            self.runtime_count(),
+            self.runtime_note(),
             self.disproven_count(),
             self.unchecked_note(),
-            status_tail
+            self.verdict(),
+            self.library_note()
         ));
         out
     }
@@ -154,7 +188,8 @@ impl VerificationReport {
             .map(|o| {
                 let status = match o.status {
                     ObligationStatus::Proven => "proven",
-                    ObligationStatus::RuntimeChecked => "runtime_checked",
+                    ObligationStatus::RuntimeChecked | ObligationStatus::Asserted => "runtime_checked",
+                    ObligationStatus::LibraryCheck => "library_check",
                     ObligationStatus::Disproven => "disproven",
                 };
                 let ce = match &o.counterexample {
@@ -184,27 +219,15 @@ impl VerificationReport {
                 )
             })
             .collect();
-        let asserts: Vec<String> = self
-            .asserts
-            .iter()
-            .map(|a| {
-                format!(
-                    "{{\"function\":\"{}\",\"text\":\"{}\",\"file\":\"{}\",\"line\":{}}}",
-                    escape_json(&a.function),
-                    escape_json(&a.text),
-                    escape_json(&a.file),
-                    a.line
-                )
-            })
-            .collect();
         format!(
-            "{{\"ok\":{},\"proven\":{},\"runtime_checked\":{},\"disproven\":{},\"unchecked_raw_accesses\":{},\"asserts\":[{}],\"obligations\":[{}]}}",
+            "{{\"ok\":{},\"proven\":{},\"runtime_checked\":{},\"asserts\":{},\"library_checks\":{},\"disproven\":{},\"unchecked_raw_accesses\":{},\"obligations\":[{}]}}",
             self.disproven_count() == 0,
             self.proven_count(),
-            self.runtime_count(),
+            self.runtime_count() + self.assert_count(),
+            self.assert_count(),
+            self.library_check_count(),
             self.disproven_count(),
             self.raw_accesses.len(),
-            asserts.join(","),
             items.join(",")
         )
     }

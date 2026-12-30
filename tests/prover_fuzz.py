@@ -338,7 +338,7 @@ def case(job):
     for key, cs in checks.items():
         status = verdicts.get(key)
         failed, passed = sum(c.failed for c in cs), sum(c.passed for c in cs)
-        if key[1] == 'assert':
+        if key[1] == 'assert' and status is None:
             continue
         if status is None and failed + passed:
             found.append(('unvisited', seed, f'line {key[0]}: {key[1]}', source))

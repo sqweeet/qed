@@ -102,10 +102,14 @@ fn main() { let a = make int[3]; println(at(a, 1)); }
 "#;
     let (ok, out) = qedc(source, &["--strict"]);
     assert!(ok, "{out}");
-    assert_eq!(out.matches("[ASSERT]").count(), 1, "{out}");
-    assert!(out.contains(r#"[ASSERT]  at: assert(i >= 0 && i < a.len, "a \"bad\" index"); [main.qed:3]"#), "{out}");
+    assert_eq!(out.matches("[RUNTIME]").count(), 1, "{out}");
+    assert!(out.contains(r#"[RUNTIME] at: assert (i >= 0 && i < a.len, "a \"bad\" index") [main.qed:3]"#), "{out}");
+    assert!(out.contains(r#"[PROVEN]  at: assert (i >= 0, "known by now") [main.qed:4]"#), "{out}");
+    assert!(!out.contains("in a test"), "{out}");
     let (_, out) = qedc(source, &["--json"]);
-    assert!(out.contains(r#""asserts":[{"function":"at","text":"assert(i >= 0 && i < a.len, \"a \\\"bad\\\" index\");","file":"main.qed","line":3}]"#), "{out}");
+    assert!(out.contains(r#""asserts":1,"library_checks":0,"#), "{out}");
+    let entry = r#"{"function":"at","kind":"assert","description":"i >= 0 && i < a.len, \"a \\\"bad\\\" index\"","file":"main.qed","line":3,"status":"runtime_checked","#;
+    assert!(out.contains(entry), "{out}");
 }
 
 #[test]

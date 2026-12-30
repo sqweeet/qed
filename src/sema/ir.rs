@@ -260,6 +260,8 @@ pub struct TFunction {
     pub name: String,
     pub sym_name: String,
     pub file: String,
+    /// Written in the standard library, or only used by it.
+    pub is_library: bool,
     pub source: String,
     pub span: Span,
     /// Declared `strict fn`.

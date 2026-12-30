@@ -205,6 +205,9 @@ impl FnChecker<'_> {
             let parts = inner.iter().zip(types).map(|(p, ty)| self.check_pattern(p, &Shape::Of(ty), span));
             return Ok(Pat::Tuple(parts.collect::<Result<_, _>>()?));
         }
+        if let Shape::Of(ty) = shape {
+            self.reject_variant_of_other(part, ty, None)?;
+        }
         if let (ExprKind::Var(name), None, None) = (&part.value.kind, &part.end, &part.inner) {
             if !self.is_constant_name(name) {
                 return Ok(Pat::Any((name != "_").then(|| (name.clone(), span))));
@@ -273,7 +276,7 @@ impl FnChecker<'_> {
     }
 
     /// A name in a pattern is new, unless the module has such a constant.
-    fn is_constant_name(&self, name: &str) -> bool {
+    pub(super) fn is_constant_name(&self, name: &str) -> bool {
         self.consts.contains_key(&(self.module.id, name.to_string()))
             || self.module.imported_symbols.get(name).is_some_and(|(id, _)| self.consts.contains_key(&(*id, name.to_string())))
     }
