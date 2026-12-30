@@ -49,12 +49,12 @@ Every read and write has a deadline for the whole head, body or answer, so a cli
 
 | Request | QED, requests/s | Go, requests/s | QED p99 | Go p99 | QED memory | Go memory |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `GET /health` | 228,930 | 139,826 | 2.1 ms | 6.8 ms | 4.3 MB | 15.2 MB |
-| `GET /api/notes`, 20 notes | 159,818 | 100,362 | 14.5 ms | 7.3 ms | 4.3 MB | 15.4 MB |
-| `GET /style.css` | 152,705 | 84,007 | 8.4 ms | 10.1 ms | 4.3 MB | 14.8 MB |
-| `PATCH /api/notes/1` | 181,085 | 114,725 | 8.2 ms | 7.5 ms | 4.3 MB | 15.1 MB |
-| `GET /health`, 512 connections | 195,854 | 142,822 | 6.2 ms | 24.5 ms | 4.3 MB | 28.1 MB |
+| `GET /health` | 232,004 | 144,374 | 2.8 ms | 6.9 ms | 4.3 MB | 15.8 MB |
+| `GET /api/notes`, 20 notes | 164,509 | 99,487 | 17.6 ms | 6.7 ms | 4.3 MB | 15.7 MB |
+| `GET /style.css` | 147,773 | 83,924 | 4.9 ms | 9.2 ms | 4.3 MB | 15.4 MB |
+| `PATCH /api/notes/1` | 179,803 | 112,144 | 22.1 ms | 7.5 ms | 4.3 MB | 15.7 MB |
+| `GET /health`, 512 connections | 180,716 | 139,659 | 27.8 ms | 21.7 ms | 4.4 MB | 29.1 MB |
 
-Median of five runs of 4 seconds with 64 keep-alive connections, unless noted. Go 1.27.5, 512 workers, a virtual Linux machine with 4 processors (Xeon, 2.9 GHz) that also ran the load generator `wrk`. Where requests wait for the mutex, the slowest 1% take longer than in Go. With more connections than workers, QED closes connections early and falls behind.
+Median of five runs of 4 seconds with 64 keep-alive connections, unless noted. Go 1.27.5, 512 workers, a virtual Linux machine with 4 processors (Xeon, 2.9 GHz) that also ran the load generator `wrk`. The requests per second repeat well. The p99 of QED does not: in three measurements it was 8 to 22 ms for `PATCH` and 6 to 28 ms with 512 connections. Where requests wait for the mutex, it was always worse than that of Go. With more connections than workers, QED closes connections early and falls behind.
 
 `bench/run.py` measures again, `bench/server.go` is the server it compares with. It has the same routes, limits, mutex and counters, but `net/http` does more for each request: a context, a goroutine per connection, HTTP/2 when TLS is on.
