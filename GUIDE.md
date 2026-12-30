@@ -1224,7 +1224,7 @@ fn main() {
 - `Ok(0)` from `read` means that the other side said it is done. If the connection just ends, the answer may have been cut, and `read` gives `Err(Closed)`. Some servers never say goodbye: then rely on the length that the protocol tells.
 - After `try_write_buf` gave `0`, go on with the same bytes. Also `try_read` may have to send, and a write may have to receive. `park_read` and `park_write` know what to wait for.
 - `clone()` of the settings gives another thread its own handle.
-- There are no client certificates, no ALPN (so no HTTP/2) and no choice of certificates by host name.
+- There are no client certificates, no ALPN (so no HTTP/2) and no choice of certificates by host name. A server sends no TLS 1.3 session tickets, so each new TLS 1.3 connection does the full handshake; in return, what a client wrote just before it closed is not lost.
 - **OpenSSL 3 is needed only by programs that import `std/tls`.** Linux: `libssl-dev` or `openssl-devel`. Windows: the OpenSSL package of MinGW-w64, for example `mingw-w64-ucrt-x86_64-openssl`; it trusts the certificates of Windows. macOS has no headers for its own TLS library, so there it is `brew install openssl@3`, which brings its own list of authorities. Without OpenSSL the build ends with `E0502` and says what to install. The programs load it when they start, so the computer that runs them needs it too.
 
 ### Stopping a program

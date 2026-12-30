@@ -15,6 +15,7 @@
 #define _WIN32_WINNT 0x0601
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>
 #include <windows.h>
 #else
 #include <errno.h>
@@ -267,6 +268,20 @@ i64 qed_tcp_port(void *raw) {
 
 /* ---- Connections ---- */
 
+/* Windows asks a closed port of this computer again and again, for two seconds.
+ * "localhost" is often ::1 first, where few servers listen: go on at once if
+ * there is another address. */
+static void ask_once(Sock sock, const struct addrinfo *a) {
+#ifdef _WIN32
+    if (!a->ai_next || a->ai_family != AF_INET6 || !IN6_IS_ADDR_LOOPBACK(&((struct sockaddr_in6 *)a->ai_addr)->sin6_addr)) return;
+    TCP_INITIAL_RTO_PARAMETERS once = {TCP_INITIAL_RTO_UNSPECIFIED_RTT, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS};
+    DWORD n = 0;
+    WSAIoctl(sock, SIO_TCP_INITIAL_RTO, &once, sizeof once, NULL, 0, &n, NULL, NULL);
+#else
+    (void)sock, (void)a;
+#endif
+}
+
 void *qed_tcp_connect(const char *host, i64 port, i64 ms, i64 *error) {
     i64 deadline = deadline_after(ms);
     struct addrinfo *found = look_up(host, port, 0, error);
@@ -283,6 +298,7 @@ void *qed_tcp_connect(const char *host, i64 port, i64 ms, i64 *error) {
             continue;
         }
         *error = DONE;
+        ask_once(sock, a);
         if (connect(sock, a->ai_addr, (socklen_t)a->ai_addrlen) != 0) {
             int e = last_error();
             *error = would_block(e) || interrupted(e) ? ready(sock, POLLOUT, deadline) : meaning(e);

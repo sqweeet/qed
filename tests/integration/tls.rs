@@ -98,6 +98,23 @@ fn main() {
     let p2 = l2.port();
     let wrong = spawn(move fn() -> bool { return l2.accept_for(20000).unwrap().write("HTTP/1.1 400 Bad\r\n\r\n").is_ok(); });
     println(client.connect("localhost", p2, 20000).is_err(), wrong.join());
+
+    // What a client wrote before it left must arrive, even if it read nothing.
+    let l4 = opened();
+    let p4 = l4.port();
+    let all = spawn(move fn() -> int {
+        let whole = 0;
+        let buf = make u8[64];
+        for i in 0..20 {
+            let c = l4.accept_for(20000).unwrap();
+            c.set_deadline(20000);
+            with("good").secure(c).unwrap();
+            if c.read(buf) == Ok(5) && c.read(buf) == Ok(0) { whole += 1; }
+        }
+        return whole;
+    });
+    for i in 0..20 { client.connect("127.0.0.1", p4, 20000).unwrap().write("hello").unwrap(); }
+    println(all.join());
     let l3 = opened();
     show<*Conn>(client.connect("localhost", l3.port(), 100));       // nobody answers
 
@@ -123,6 +140,7 @@ this is no host name
 this is no host name
 2
 true true
+20
 timeout
 cannot read the key: key values mismatch
 cannot read the certificate: No such file or directory

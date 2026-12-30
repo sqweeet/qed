@@ -236,7 +236,7 @@ static SSL_CTX *context(const SSL_METHOD *method) {
     }
     SSL_CTX_set_options(c, SSL_OP_NO_RENEGOTIATION | SSL_OP_NO_COMPRESSION);
     SSL_CTX_set_mode(c, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_RELEASE_BUFFERS);
-    /* Tickets let a client come back quickly. A table here would only grow. */
+    /* A table of sessions would only grow. */
     SSL_CTX_set_session_cache_mode(c, SSL_SESS_CACHE_OFF);
     return c;
 }
@@ -272,6 +272,10 @@ static int no_password(char *to, int n, int write, void *data) {
 void *qed_tls_server(const char *chain, const char *key) {
     SSL_CTX *c = context(TLS_server_method());
     if (!c) return NULL;
+    /* TLS 1.3 sends tickets after the handshake. A client that only writes never
+     * reads them, and closing with unread bytes resets the connection, which
+     * throws away what the client sent. */
+    SSL_CTX_set_num_tickets(c, 0);
     SSL_CTX_set_default_passwd_cb(c, no_password);
     const char *failed = NULL;
     if (SSL_CTX_use_certificate_chain_file(c, chain) != 1) failed = "cannot read the certificate";

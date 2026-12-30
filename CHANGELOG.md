@@ -37,7 +37,7 @@ fn main() {
 ### Known limits
 
 - **`Waiter`:** on Windows each round of waiting looks at every connection, so it slows down with their number.
-- **`std/tls`:** no client certificates, no ALPN, one certificate for each server. On macOS OpenSSL has to come from Homebrew.
+- **`std/tls`:** no client certificates, no ALPN, no TLS 1.3 session tickets, one certificate for each server. On macOS OpenSSL has to come from Homebrew.
 
 ## 0.3 (Unreleased)
 
