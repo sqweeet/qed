@@ -5,7 +5,7 @@ QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems langua
 ## 1. CLI Commands & Projects (`qed.toml`)
 - `qedc --version` / `qedc -V` — Print the compiler version.
 - `qedc new <name> [--lib]` / `qedc init [--lib]` — Scaffold a new QED application or library with `qed.toml` and `src/main.qed` (or `src/lib.qed`).
-- `qedc verify [file.qed] [--strict] [--json]` — Type-check & formally verify contracts/proofs/bounds.
+- `qedc verify [file.qed] [--strict] [--json] [--facts [file:]line]` — Type-check & formally verify contracts/proofs/bounds.
 - `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json]`
 - `qedc run [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json] [-- <program args...>]`
 - `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--filter <text>] [--json]` — Run all `test "..."` blocks. A failed or crashed test prints `[FAIL] name (file:line)`, the others still run, exit code 1.
@@ -205,6 +205,7 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 - Struct field facts are tracked per object identity across aliases, value copies and `defer`: constructors establish field values (`new_vec` gives `len == 0`), verified body summaries propagate `Vec` `push` (`old_len+1`), `pop` (`old_len-1`), `clear` (`0`), and `set`/`get` (unchanged), while unknown calls, loop exits, and conflicting branch joins invalidate facts. Call arguments with runtime preconditions are evaluated once and checked against saved values.
 - `Vec<T>` owns exactly its live `0..len` elements: `get` borrows (mutating/clearing/moving while the borrow is live is `E0406`), `pop` transfers ownership, `set` releases the displaced element, `clear`/drop destroy only live elements, and borrowed string literals inserted into owning positions are copied (`own data: *T` by itself only owns the buffer).
 - Hybrid mode (default): a check that fails for some input is an error with a counterexample. The compiler has run the function on these values, so the failure is real. What it can neither prove nor refute gets a fast runtime check. `--keep-checks` also keeps the checks of proven facts, to test the prover itself. `--strict` requires 100% static proofs.
+- `strict fn f(...)` (also in `impl`): everything in this function has to be proven, in every mode. An unproven check says `not known here: <fact>`; `qedc verify file.qed --facts <line>` prints all that is known in front of a line. Reports list unproven `assert`s as `[ASSERT]`: they are checked, and later proofs rely on them. There is no unchecked `assume`.
 
 ## 5. Optimizer & Release Hardening (`--safe`)
 - `build`, `run` and `test` emit C by default and compile it with the system compiler at `-O3` (`clang`, `cc` or MinGW `gcc`). `--no-opt` skips the QED passes and uses `-O0`. `-g` adds debug data with QED lines and variable names.

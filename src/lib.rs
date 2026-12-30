@@ -80,6 +80,22 @@ pub fn verify_file(
     })
 }
 
+/// What the prover knows in front of a line, in each function that has it.
+/// `file` is a name as reports show it, or else the entry file is meant.
+pub fn known_facts(entry_path: &Path, file: Option<&str>, line: usize) -> Result<Vec<prover::Facts>, CompileError> {
+    on_compiler_stack(|| {
+        let project = load_project_for_entry(entry_path)?;
+        let program = syntax::loader::load_program_with_project(entry_path, &project)?;
+        let mut checked = sema::check_program(&program, false)?;
+        let main = program.modules.first().map_or(String::new(), |module| module.display_name.clone());
+        let file = file.unwrap_or(&main);
+        prover::facts_at(&mut checked, file, line).ok_or_else(|| {
+            CompileError::new("E0004", file, format!("no statement starts at line {line}"))
+                .with_hint("name the first line of a statement inside of a function that the program uses")
+        })
+    })
+}
+
 pub fn compile_to_asm(
     entry_path: &Path,
     mode: VerifyMode,

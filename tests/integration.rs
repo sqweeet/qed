@@ -5401,6 +5401,8 @@ mod solver_stability;
 mod prover_audit;
 #[path = "integration/prover_patterns.rs"]
 mod prover_patterns;
+#[path = "integration/prover_control.rs"]
+mod prover_control;
 #[path = "integration/prover_replay.rs"]
 mod prover_replay;
 #[path = "integration/natural_fields.rs"]

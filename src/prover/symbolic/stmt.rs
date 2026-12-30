@@ -44,6 +44,7 @@ impl<'a> FnVerifier<'a> {
         stmt: &'a TStmt,
         state: &mut SymState,
     ) -> Result<(), CompileError> {
+        self.note_facts(stmt, state);
         match stmt {
             TStmt::StoreLocal { slot, value, .. } => {
                 let val = self.eval(value, state)?;
@@ -78,8 +79,9 @@ impl<'a> FnVerifier<'a> {
             TStmt::Expr(expr) => {
                 self.eval(expr, state)?;
             }
-            TStmt::Assert { cond, .. } => {
+            TStmt::Assert { cond, span, .. } => {
                 let form = self.eval(cond, state)?.form();
+                self.note_assert(cond, *span, state, &form);
                 state.assume(form);
                 state.terminated |= self.unreachable(state);
             }

@@ -41,6 +41,28 @@ pub fn verify_program(
     mode: VerifyMode,
     keep_checks: bool,
 ) -> Result<VerificationReport, CompileError> {
+    verify(program, mode, keep_checks, None).1
+}
+
+/// A function and what is known at a line of it.
+pub type Facts = (String, Vec<String>);
+
+/// What is known in front of a line, also if the program has an error. None if
+/// no statement starts there.
+pub fn facts_at(program: &mut CheckedProgram, file: &str, line: usize) -> Option<Vec<Facts>> {
+    let here = |func: &TFunction| func.file == file && symbolic::has_statement(func, line);
+    if !program.functions.iter().chain(&program.tests).any(here) {
+        return None;
+    }
+    Some(verify(program, VerifyMode::Hybrid, false, Some((file.to_string(), line))).0)
+}
+
+fn verify(
+    program: &mut CheckedProgram,
+    mode: VerifyMode,
+    keep_checks: bool,
+    asked: Option<(String, usize)>,
+) -> (Vec<Facts>, Result<VerificationReport, CompileError>) {
     let CheckedProgram { functions, tests, struct_layouts, func_registry, enum_tags, statics, .. } = program;
     functions.iter_mut().for_each(|func| prepare::keep_entry_values(func, struct_layouts));
     let mut world = World::new(func_registry, struct_layouts, enum_tags, functions, tests);
@@ -57,9 +79,16 @@ pub fn verify_program(
     let mut natural = None;
     let mut report = VerificationReport::new();
     let mut checks = Vec::with_capacity(functions.len() + tests.len());
+    let mut facts = Vec::new();
     for func in functions.iter().chain(tests.iter()) {
+        let skip = asked.as_ref().is_some_and(|(file, line)| func.file != *file || !symbolic::has_statement(func, *line));
+        if skip {
+            checks.push(Checks::default());
+            continue;
+        }
         let verify = |infer: bool, solver: &mut Solver| {
             let mut found = VerificationReport::new();
+            found.asked = asked.clone();
             let checks = symbolic::verify_function(func, &world, &summaries, &bodies, mode, infer, solver, &mut found);
             (checks, found)
         };
@@ -79,11 +108,18 @@ pub fn verify_program(
                 (Ok(_), Ok(_)) => next.1.runtime_count() < best.1.runtime_count(),
                 _ => false,
             };
-            if better {
+            // An answer has to tell all that is known.
+            if better || asked.is_some() {
                 best = next;
             }
         }
-        checks.push(best.0?);
+        facts.append(&mut best.1.facts);
+        match best.0 {
+            Ok(kept) => checks.push(kept),
+            Err(_) if asked.is_some() => checks.push(Checks::default()),
+            Err(error) => return (facts, Err(error)),
+        }
+        report.asserts.append(&mut best.1.asserts);
         report.obligations.append(&mut best.1.obligations);
         report.raw_accesses.extend(best.1.raw_accesses);
     }
@@ -92,5 +128,5 @@ pub fn verify_program(
         let checks = if keep_checks { Checks::default() } else { checks };
         checks.apply(&mut func.body, &func.ensures, func_registry, &func.file);
     }
-    Ok(report)
+    (facts, Ok(report))
 }

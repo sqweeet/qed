@@ -305,6 +305,8 @@ pub struct ExternFnDecl {
 
 #[derive(Debug, Clone)]
 pub struct FunctionDecl {
+    /// `strict fn`: nothing in it may be left to a runtime check.
+    pub strict: bool,
     pub name: String,
     pub type_params: Vec<String>,
     pub bounds: Vec<Bound>,

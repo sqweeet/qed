@@ -875,6 +875,13 @@ Even without writing contracts, the prover automatically checks:
   - `Disproven` (with concrete counterexample) → **compile error**. The compiler runs the function on the values before it reports them, so the check really fails for them. A state that no input leads to is not a counterexample: a value that a loop, a call or a write through another pointer left unknown makes the obligation `Unknown`. If the function cannot be run here (it calls C code), it is an error only if the check fails for every value.
   - `Unknown` (e.g. the contents of slices, floats, products of three unknowns) → emits a fast runtime check. The work for one function has a fixed limit, counted in steps and not in time, so no program keeps the compiler busy forever and each machine gives the same verdicts. Checks beyond it are `Unknown`; split a very large function if you hit it.
 - **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
+- **`strict fn`:** the same rule for one function or method and the closures in it, in every mode: `strict fn at(a: int[], i: int) -> int requires 0 <= i && i < a.len { ... }`. Callers in the default mode still get a runtime check of a `requires` that they do not prove. `strict` is an ordinary name everywhere else.
+
+### Reading the Report
+
+- A check that is not proven says which part is missing: `not known here: i < a.len` (JSON `missing`). Strict errors carry the same text in their hint. It is left out when the fact has no short form in the names of the program.
+- `[ASSERT]` lines list each `assert` of a function that is not proven (JSON `asserts`). The program checks it, and proofs after it rely on it, also with `--strict`. There is no unchecked `assume`: a wrong one would turn into a false proof. The asserts of tests are not listed.
+- `qedc verify file.qed --facts 12` prints what is known in front of the statement at line 12, also if the program has an error: ranges, equations and the conditions on the way there. `--facts std/vec.qed:40` asks about another file, by its name in the report. A generic function has an answer for each type it is used with. A fact with no short form in the names of the program is left out.
 
 ### Tips for `--strict` Proofs
 
@@ -1327,7 +1334,7 @@ Tests: 1 passed, 1 failed.
 | `qedc run [file.qed] ... [-- <args...>]` | Verify, compile to a temp binary, execute with optional program args. The exit code is that of the program, or 128 plus the signal number when a signal stopped it |
 | `qedc build [file.qed] ... [-o <out>]` | Verify, compile, and link a native binary (`build/<name>` in projects) |
 | `qedc test [file.qed] ...` | Verify and run all `test "..."` blocks |
-| `qedc verify [file.qed] [--strict] [--json]` | Run type checker, formal prover, and memory analyzer without linking |
+| `qedc verify [file.qed] [--strict] [--json] [--facts [file:]line]` | Run type checker, formal prover, and memory analyzer without linking. `--facts` shows what the prover knows in front of a line |
 | `qedc asm [file.qed] [--target <t>]` | Print generated native assembly to stdout |
 | `qedc runtime` | Print the C file that assembly from `qedc asm` links with when it prints values or formats strings |
 | `qedc spec` | Print compact LLM reference specification |

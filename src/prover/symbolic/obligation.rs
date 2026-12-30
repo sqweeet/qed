@@ -87,6 +87,14 @@ impl Claim<'_> {
         }
     }
 
+    /// The claim as the program states it.
+    fn text(&self) -> Option<&str> {
+        match self {
+            Claim::Prove { text, .. } | Claim::Contract { text, .. } | Claim::Element { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
     /// The message and hint for a goal that strict mode cannot leave to a check.
     fn unproven(&self) -> (String, &'static str) {
         match self {
@@ -165,15 +173,20 @@ impl FnVerifier<'_> {
             }
             allowed = self.format_model(model, state);
         }
+        let missing = self.missing(state, &goal).filter(|part| Some(part.as_str()) != claim.text());
         if self.mode == VerifyMode::Strict {
             let (message, hint) = claim.unproven();
-            let hint = match describe(&allowed) {
-                Some(values) => format!("what is known here still allows {values}; {hint}"),
-                None => hint.to_string(),
-            };
+            let mut hints: Vec<String> = Vec::new();
+            hints.extend(missing.map(|part| format!("not known here: {part}")));
+            hints.extend(describe(&allowed).map(|values| format!("what is known here still allows {values}")));
+            hints.push(hint.to_string());
+            let hint = hints.join("; ");
             return Err(self.error(claim.code(), span, message).with_hint(hint));
         }
         self.record(&claim, span, ObligationStatus::RuntimeChecked, None);
+        if let Some(last) = self.report.obligations.last_mut() {
+            last.missing = missing;
+        }
         if holds_after {
             state.assume(goal);
         }
@@ -292,6 +305,7 @@ impl FnVerifier<'_> {
             line: span.line,
             status,
             counterexample,
+            missing: None,
         });
     }
 
@@ -337,6 +351,6 @@ fn describe(values: &[(String, i64)]) -> Option<String> {
 }
 
 /// A program can use the name. The compiler makes others up.
-fn is_visible(name: &str) -> bool {
+pub(super) fn is_visible(name: &str) -> bool {
     !name.starts_with("__") && !name.contains(' ')
 }

@@ -4,6 +4,7 @@ mod access;
 mod arith;
 mod call;
 mod difference;
+mod explain;
 mod expr;
 mod induction;
 mod infer;
@@ -39,6 +40,7 @@ use loops::Loop;
 use objects::Object;
 use state::{SymState, SymVal};
 pub(in crate::prover) use values::part_name;
+pub(crate) use explain::has_statement;
 pub(super) use summary::{compute_summaries, Summaries};
 
 /// Verifies a function and says which of its checks have to stay.
@@ -52,6 +54,7 @@ pub(super) fn verify_function(
     solver: &mut Solver,
     report: &mut VerificationReport,
 ) -> Result<Checks, CompileError> {
+    let mode = if func.strict { VerifyMode::Strict } else { mode };
     let mut verifier = FnVerifier::new(func, world, summaries, mode, solver, report);
     verifier.machine = Some(Machine::new(world, bodies));
     verifier.inference = Inference::allowed(infer);
