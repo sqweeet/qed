@@ -122,6 +122,9 @@ impl<'t, 'a> Borrows<'t, 'a> {
         }
         match &e.kind {
             TExprKind::LoadLocal(slot) | TExprKind::Move { slot } => marks.slots.contains(slot),
+            // `move job.list` leaves nothing behind. In a parallel loop it is
+            // a change of what the threads share, see `change`.
+            _ if e.taken_place().is_some() => false,
             TExprKind::StrBuild { .. } | TExprKind::NewArray { .. } | TExprKind::MakeSlice { .. } => false,
             // The text is new; pointer arithmetic is not.
             TExprKind::Binary { .. } if e.ty == Type::Str => false,
@@ -139,6 +142,16 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 let given = self.given(args, marks);
                 let targets = self.threads.targets(&callee.ty).to_vec();
                 given.contains(&true) && targets.into_iter().any(|f| self.uses(f, &given).result.is_some())
+            }
+            // An owner gets its own copy of a string.
+            TExprKind::ArrayLit { elem_ty: Type::Str, arena_slot: None, .. } => false,
+            TExprKind::NewStruct { field_inits, .. } => {
+                let owned = |at: &usize| match e.ty.pointee() {
+                    Type::Enum(..) => true,
+                    object => self.layout(object).is_some_and(|l| l.owned_fields.iter().any(|(o, _)| o == at)),
+                };
+                let kept: Vec<_> = field_inits.iter().filter(|(at, _, value)| value.ty != Type::Str || !owned(at)).collect();
+                kept.into_iter().any(|(_, _, value)| self.marked(value, marks))
             }
             _ => {
                 let mut found = false;
