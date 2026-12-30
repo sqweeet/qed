@@ -14,12 +14,17 @@ use super::{embedded, Target};
 pub enum Generated {
     Assembly(String),
     C(String),
+    /// C texts that become one program.
+    Units(Vec<String>),
 }
 
 impl Generated {
     pub fn uses_runtime(&self) -> bool {
-        let (Generated::Assembly(text) | Generated::C(text)) = self;
-        text.contains("qed_rt_")
+        let is_used = |text: &String| text.contains("qed_rt_");
+        match self {
+            Generated::Assembly(text) | Generated::C(text) => is_used(text),
+            Generated::Units(texts) => texts.iter().any(is_used),
+        }
     }
 }
 
@@ -50,6 +55,7 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
     // reads its own copy.
     let work = Workdir::new()?;
     let main = match job.code {
+        Generated::Units(texts) => return build_units(job, cc, texts, &work),
         Generated::Assembly(text) => work.write("main.s", text)?,
         Generated::C(text) => {
             let source = work.write("main.c", text)?;
@@ -63,9 +69,7 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
         Staged::new(dir, "s", &text)?.publish(path)?;
     }
 
-    let dir = job.output.parent().unwrap_or(Path::new("."));
-    let ext = if job.target == Target::X86_64Windows { "exe" } else { "bin" };
-    let binary = Staged::new(dir, ext, &[])?;
+    let binary = staged_binary(job)?;
     let units = embedded::units(job.modules, job.code.uses_runtime());
     let (sources, inputs) = native::split(job.extra_files);
 
@@ -79,7 +83,7 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
     }
 
     let (object, natives) = std::thread::scope(|scope| {
-        let natives = scope.spawn(|| Natives::build(cc, &units, &sources));
+        let natives = scope.spawn(|| Natives::build(cc, &[], &units, &sources, &work));
         let object = compile(cc, &main, "-c", work.file("main.o"));
         (object, natives.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     });
@@ -96,6 +100,23 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
         cc.run(cmd)?;
     }
     Ok(())
+}
+
+/// Every unit has an object of its own, compiled now or in an earlier build.
+fn build_units(job: &LinkJob, cc: &Toolchain, texts: &[String], work: &Workdir) -> Result<(), CompileError> {
+    let binary = staged_binary(job)?;
+    let adapters = embedded::units(job.modules, job.code.uses_runtime());
+    let (files, inputs) = native::split(job.extra_files);
+    let objects = Natives::build(cc, texts, &adapters, &files, work)?;
+    let mut cmd = cc.command();
+    cmd.args(objects.paths());
+    cmd.args(inputs);
+    finish(cmd, job, cc, binary)
+}
+
+fn staged_binary(job: &LinkJob) -> Result<Staged, CompileError> {
+    let dir = job.output.parent().unwrap_or(Path::new("."));
+    Staged::new(dir, if job.target == Target::X86_64Windows { "exe" } else { "bin" }, &[])
 }
 
 /// Where macOS keeps the debug data of a program.

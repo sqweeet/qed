@@ -31,6 +31,7 @@
 ```text
 src/
 ├── main.rs                    # Точка входа (вызывает cli::run)
+├── heap.rs                    # Аллокатор программы qedc: списки свободных блоков по размерам в каждом потоке
 ├── lib.rs                     # Публичный фасад: verify_file, compile_to_asm, compile_to_binary
 ├── cli/
 │   ├── mod.rs                 # Команды: new, init, verify, build, run, test, asm, spec
@@ -230,11 +231,12 @@ src/
     ├── format.rs              # Шаблон и список значений для print и f-строк, общий для всех бэкендов
     ├── runtime/               # C-рантайм: format.c (печать, раскладка), float.h (кратчайший float), memory.h (calloc, арены)
     ├── native/
-    │   ├── mod.rs             # Параллельная компиляция .c/.m с -O2
+    │   ├── mod.rs             # Параллельная компиляция частей программы и .c/.m
     │   ├── cache.rs           # Кэш объектных файлов: ключи, манифест, вытеснение
     │   └── deps.rs            # Разбор -MD и включаемых заголовков
     ├── c/                     # C-бэкенд, используется по умолчанию
-    │   ├── mod.rs             # emit_c: функции, main, test runner, #line для -g
+    │   ├── mod.rs             # emit_c и emit_units: функции, main, test runner, #line для -g
+    │   ├── units.rs           # Деление программы на C-тексты по модулям: что экспортировать, что повторить, стабильные имена
     │   ├── structs.rs         # `extern struct` как настоящие структуры C, `_Static_assert` на sizeof и offsetof
     │   ├── names.rs           # Имена функций и переменных, строковые литералы C
     │   ├── alias.rs           # Когда C может верить типам элементов слайсов (type-based aliasing)

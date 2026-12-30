@@ -104,7 +104,7 @@ fn print_usage() {
     eprintln!("  qedc new    <name> [--lib]");
     eprintln!("  qedc init   [--lib]");
     eprintln!("  qedc verify [file.qed] [--strict] [--json] [--facts [<file>:]<line>]");
-    eprintln!("  qedc build  [file.qed] [extra.c ...] [-o <out>] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-L<dir>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json]");
+    eprintln!("  qedc build  [file.qed] [extra.c ...] [-o <out>] [--quick] [--emit-asm <file.s>] [--target <t>] [-l<lib>] [-L<dir>] [-framework <Name>] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json]");
     eprintln!("  qedc run    [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json] [-- <program args...>]");
     eprintln!("  qedc test   [file.qed] [extra.c ...] [--target <t>] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--filter <text>] [--json]");
     eprintln!("  qedc asm    [file.qed] [--target <t>] [--strict] [--safe] [--safe-seed <N>] [--no-opt]");
@@ -396,6 +396,7 @@ fn cmd_build(args: &[String]) {
         codegen: parsed.codegen,
         debug: parsed.debug,
         keep_checks: parsed.keep_checks,
+        quick: parsed.quick,
     };
     let t0 = Instant::now();
     match crate::compile_to_binary(&resolved.input, &out, &opts) {
@@ -455,6 +456,7 @@ fn cmd_exec(args: &[String], is_test: bool) {
         codegen: parsed.codegen,
         debug: parsed.debug,
         keep_checks: parsed.keep_checks,
+        quick: true,
     };
 
     let report = match crate::compile_to_binary(&resolved.input, &tmp_bin, &opts) {

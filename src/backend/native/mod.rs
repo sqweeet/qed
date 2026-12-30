@@ -1,5 +1,6 @@
-//! Native files: C and Objective-C of the user and of the standard library.
-//! They are compiled in parallel and their objects are cached.
+//! C that is compiled into objects: units of the generated program and native
+//! files of the user and of the standard library. They are compiled in parallel
+//! and their objects are cached.
 mod cache;
 mod deps;
 
@@ -15,6 +16,7 @@ use super::toolchain::Toolchain;
 use cache::Cache;
 
 enum Source<'a> {
+    Generated(&'a str),
     Unit(&'a Unit),
     File(&'a Path),
 }
@@ -35,13 +37,22 @@ pub(super) fn split(files: &[PathBuf]) -> (Vec<&Path>, Vec<&Path>) {
 }
 
 impl Natives {
-    pub fn build(cc: &Toolchain, units: &[Unit], files: &[&Path]) -> Result<Self, CompileError> {
+    pub fn build(
+        cc: &Toolchain, generated: &[String], units: &[Unit], files: &[&Path], work: &Workdir,
+    ) -> Result<Self, CompileError> {
+        let generated = generated.iter().map(|text| Source::Generated(text));
         let sources: Vec<Source> =
-            units.iter().map(Source::Unit).chain(files.iter().copied().map(Source::File)).collect();
+            generated.chain(units.iter().map(Source::Unit)).chain(files.iter().copied().map(Source::File)).collect();
         if sources.is_empty() {
             return Ok(Self(Vec::new()));
         }
         let cache = Cache::open(cc);
+        // Long texts first, so that none of them starts when the rest is done.
+        let mut order: Vec<usize> = (0..sources.len()).collect();
+        order.sort_by_key(|i| match &sources[*i] {
+            Source::Generated(text) => std::cmp::Reverse(text.len()),
+            _ => std::cmp::Reverse(0),
+        });
         let next = AtomicUsize::new(0);
         let results: Vec<Mutex<Option<Result<Object, CompileError>>>> =
             sources.iter().map(|_| Mutex::new(None)).collect();
@@ -50,9 +61,8 @@ impl Natives {
             for _ in 0..jobs {
                 scope.spawn(|| {
                     loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(source) = sources.get(i) else { break };
-                        *results[i].lock().unwrap() = Some(object(cc, cache.as_ref(), source));
+                        let Some(i) = order.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                        *results[*i].lock().unwrap() = Some(object(cc, cache.as_ref(), &sources[*i], work));
                     }
                 });
             }
@@ -69,14 +79,13 @@ impl Natives {
     }
 }
 
-fn object(cc: &Toolchain, cache: Option<&Cache>, source: &Source) -> Result<Object, CompileError> {
-    let work;
+fn object(cc: &Toolchain, cache: Option<&Cache>, source: &Source, work: &Workdir) -> Result<Object, CompileError> {
     let path = match source {
+        Source::Generated(text) => return generated(cc, cache, text, work),
         Source::File(path) => *path,
         Source::Unit(unit) => match cache.and_then(|c| c.unit(unit)) {
-            Some(path) => return object(cc, cache, &Source::File(&path)),
+            Some(path) => return object(cc, cache, &Source::File(&path), work),
             None => {
-                work = Workdir::new()?;
                 let path = work.write(&format!("{}.c", unit.name), unit.source)?;
                 return compile(cc, &path, &[]).map(Object::Temporary);
             }
@@ -95,6 +104,25 @@ fn object(cc: &Toolchain, cache: Option<&Cache>, source: &Source) -> Result<Obje
     Ok(match entry.store(object.path(), list.path(), started) {
         Some(cached) => Object::Cached(cached),
         None => Object::Temporary(object),
+    })
+}
+
+/// Generated text includes no file, so it names its object together with the
+/// compiler and the flags.
+fn generated(cc: &Toolchain, cache: Option<&Cache>, text: &str, work: &Workdir) -> Result<Object, CompileError> {
+    let entry = cache.map(|cache| cache.generated(cc, text));
+    if let Some(path) = entry.as_ref().and_then(|entry| entry.lookup()) {
+        return Ok(Object::Cached(path));
+    }
+    // gcc writes the name into the object: it has to follow from the text.
+    let source = work.write(&format!("{}.c", cache::name_of(text)), text)?;
+    let out = Staged::new(&std::env::temp_dir(), "o", &[])?;
+    let mut cmd = cc.command();
+    cmd.args(cc.generated_flags()).arg("-c").arg(&source).arg("-o").arg(out.path());
+    cc.run(cmd)?;
+    Ok(match entry.and_then(|entry| entry.store(out.path())) {
+        Some(cached) => Object::Cached(cached),
+        None => Object::Temporary(out),
     })
 }
 

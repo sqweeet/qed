@@ -4,6 +4,9 @@
 //! object was built from. The object is named by the manifest plus the state
 //! of those files, so a changed file leads to another name and an old object
 //! is never picked up. Anything the manifest cannot describe is not cached.
+//!
+//! Generated C includes nothing: its text, the compiler and the flags name the
+//! object directly.
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::Hasher;
@@ -25,6 +28,10 @@ const UNTRACKED: &[&str] = &[
 const DEFAULT_CPATH: &str = "/usr/local/include";
 const TRACKED: &[&str] = &["CPATH", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "DEVELOPER_DIR", "TOOLCHAINS", "SOURCE_DATE_EPOCH"];
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
+/// An edit adds an object, so a day of work can leave thousands of them.
+const MAX_FILES: usize = 4000;
+/// How often a build looks for old files.
+const EVICT_EVERY: Duration = Duration::from_secs(3600);
 
 pub(super) struct Cache {
     dir: PathBuf,
@@ -35,6 +42,12 @@ pub(super) struct Cache {
 pub(super) struct Entry<'a> {
     cache: &'a Cache,
     key: String,
+}
+
+/// The object of a generated text.
+pub(super) struct Text<'a> {
+    cache: &'a Cache,
+    object: PathBuf,
 }
 
 /// Two independently seeded 64-bit hashes.
@@ -132,6 +145,15 @@ impl Cache {
         Entry { cache: self, key: hash.hex() }
     }
 
+    pub fn generated(&self, cc: &Toolchain, text: &str) -> Text<'_> {
+        let mut hash = self.compiler.clone();
+        for flag in cc.common_flags().into_iter().chain(cc.generated_flags()) {
+            hash.add(flag.as_bytes());
+        }
+        hash.add(text.as_bytes());
+        Text { cache: self, object: self.dir.join(format!("{}.o", hash.hex())) }
+    }
+
     fn add_file(&self, state: &mut Hash, path: &Path, content: Option<Vec<u8>>) -> Option<()> {
         state.add(path.as_os_str().as_encoded_bytes());
         if deps::is_system(path, self.toolchain.as_deref()) {
@@ -142,16 +164,49 @@ impl Cache {
         Some(())
     }
 
-    /// Drops what no build has used for a month.
+    /// Drops what no build has used for a month, and the oldest files if there
+    /// are too many. Other builds may do the same or read a file at this time:
+    /// one that is gone was not needed or is compiled again.
     fn evict(&self) {
+        let stamp = self.dir.join("evicted");
+        let modified = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
+        if modified(&stamp).is_some_and(|t| t.elapsed().is_ok_and(|age| age < EVICT_EVERY)) {
+            return;
+        }
+        let _ = fs::write(&stamp, "");
         let Ok(files) = fs::read_dir(&self.dir) else { return };
-        for file in files.flatten() {
-            let old = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > MAX_AGE));
-            if old {
-                let _ = fs::remove_file(file.path());
+        let mut files: Vec<_> = files.flatten().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
+        files.sort_by(|a, b| b.cmp(a));
+        for (i, (time, path)) in files.iter().enumerate() {
+            if i >= MAX_FILES || time.elapsed().is_ok_and(|age| age > MAX_AGE) {
+                let _ = fs::remove_file(path);
             }
         }
     }
+}
+
+impl Text<'_> {
+    pub fn lookup(&self) -> Option<PathBuf> {
+        if !self.object.is_file() {
+            return None;
+        }
+        touch(&self.object);
+        Some(self.object.clone())
+    }
+
+    pub fn store(self, object: &Path) -> Option<PathBuf> {
+        let content = fs::read(object).ok()?;
+        Staged::new(&self.cache.dir, "o", &content).ok()?.publish(&self.object).ok()?;
+        self.cache.evict();
+        Some(self.object)
+    }
+}
+
+/// A file name for a generated text.
+pub(super) fn name_of(text: &str) -> String {
+    let mut hash = Hash::new();
+    hash.add(text.as_bytes());
+    hash.hex()
 }
 
 impl Entry<'_> {

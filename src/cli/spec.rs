@@ -6,7 +6,7 @@ QED (`.qed`, compiler `qedc`) is a statically typed, C-compatible systems langua
 - `qedc --version` / `qedc -V` — Print the compiler version.
 - `qedc new <name> [--lib]` / `qedc init [--lib]` — Scaffold a new QED application or library with `qed.toml` and `src/main.qed` (or `src/lib.qed`).
 - `qedc verify [file.qed] [--strict] [--json] [--facts [file:]line]` — Type-check & formally verify contracts/proofs/bounds.
-- `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json]`
+- `qedc build [file.qed] [extra.c ...] [-o out] [-l<lib>] [-framework <Name>] [--quick] [--emit-asm out.s] [--strict] [--safe] [--safe-seed <N>] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json]`
 - `qedc run [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--json] [-- <program args...>]`
 - `qedc test [file.qed] [extra.c ...] [-l<lib>] [--strict] [--safe] [--no-opt] [--keep-checks] [--backend c|asm] [-g] [--filter <text>] [--json]` — Run all `test "..."` blocks. A failed or crashed test prints `[FAIL] name (file:line)`, the others still run, exit code 1.
 - `qedc asm [file.qed] [--target <t>] [--strict] [--safe] [--no-opt]` — Print generated native assembly.
@@ -216,6 +216,6 @@ Function names resolve with local shadowing, imports (`mod.fn` or selective), st
 - `build`, `run` and `test` emit C by default and compile it with the system compiler at `-O3` (`clang`, `cc` or MinGW `gcc`). `--no-opt` skips the QED passes and uses `-O0`. `-g` adds debug data with QED lines and variable names.
 - `--backend asm` selects qedc's own assembly generator. `--safe`, another `--target` and `qedc asm` always use it. It has its own optimizer: constant folding & reassociation, strength reduction, dead code & dead store elimination, constant/copy propagation, small-function inlining, loop-weighted register allocation, loop rotation and a target peephole pass.
 - Both backends turn tail recursion & associative accumulator recursion into loops, and give the same results: wrapping integers, shift counts modulo 64, saturating `float as int` (NaN is 0), left-to-right evaluation, no fused multiply-add.
-- Native files (`.c`, `.m`, `.mm`, `.cc`, `.cpp`, `.cxx`) are compiled with `-O2` in parallel. Objects are cached by compiler, flags, source and included headers in the user's cache directory (`QED_CACHE_DIR` overrides it).
+- Native files (`.c`, `.m`, `.mm`, `.cc`, `.cpp`, `.cxx`) are compiled with `-O2` in parallel. `run`, `test` and `build --quick` also split the C of the program by module, so an edit compiles only what it changed; plain `build` compiles one text, which may run a few percent faster. Objects are cached by compiler, flags, source and included headers in the user's cache directory (`QED_CACHE_DIR` overrides it).
 - `--safe` (with optional `--safe-seed <N>`) hardens the binary: Control Flow Flattening + opaque predicates + MBA constant encoding + compile-time rolling-XOR string encryption (not for strings inside constant arrays) + internal symbol hiding & linker strip + stack frame zeroing on return.
 "#;
