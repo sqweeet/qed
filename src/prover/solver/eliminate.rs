@@ -102,15 +102,15 @@ fn keep_strongest(rows: &mut Vec<Row>, signs: &mut HashMap<usize, (usize, usize)
     });
 }
 
-pub(super) fn check_rows(rows: &[LinExpr], depth: usize) -> Verdict {
+pub(super) fn check_rows(rows: &[LinExpr], depth: usize, left: &mut usize) -> Verdict {
     if depth > MAX_SPLITS {
         return Verdict::Unknown;
     }
-    solve(rows, depth).unwrap_or(Verdict::Unknown)
+    solve(rows, depth, left).unwrap_or(Verdict::Unknown)
 }
 
 /// `None` when a coefficient overflows or the elimination grows too large.
-fn solve(rows: &[LinExpr], depth: usize) -> Option<Verdict> {
+fn solve(rows: &[LinExpr], depth: usize, left: &mut usize) -> Option<Verdict> {
     let mut current = Vec::with_capacity(rows.len());
     for row in rows {
         if !row.terms.is_empty() {
@@ -144,7 +144,9 @@ fn solve(rows: &[LinExpr], depth: usize) -> Option<Verdict> {
                 None => next.push(row),
             }
         }
-        if next.len() + pos.len() * neg.len() > MAX_ROWS {
+        let rows = next.len() + pos.len() * neg.len();
+        *left = left.saturating_sub(rows + pos.len() + neg.len());
+        if rows > MAX_ROWS || *left == 0 {
             return None;
         }
         for row in pos.iter().chain(&neg) {
@@ -182,8 +184,8 @@ fn solve(rows: &[LinExpr], depth: usize) -> Option<Verdict> {
                 // No integer between two rational bounds: try both sides.
                 let below = LinExpr { constant: hi.checked_neg()?, terms: vec![(v, 1)] };
                 let above = LinExpr { constant: lo, terms: vec![(v, -1)] };
-                return Some(match check_rows(&with_row(rows, below), depth + 1) {
-                    Verdict::Unsat => check_rows(&with_row(rows, above), depth + 1),
+                return Some(match check_rows(&with_row(rows, below), depth + 1, left) {
+                    Verdict::Unsat => check_rows(&with_row(rows, above), depth + 1, left),
                     decided => decided,
                 });
             }

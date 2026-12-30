@@ -14,11 +14,12 @@ mod symbolic;
 pub(crate) mod walk;
 
 use crate::diagnostics::CompileError;
-use crate::sema::ir::{CheckedProgram, TFunction};
+use crate::sema::ir::{CheckedProgram, TFunction, TStmt};
 
 use checks::Checks;
 use effects::World;
 use solver::Solver;
+use walk::each_stmt;
 
 pub use report::{ObligationStatus, ProofObligation, TestCase, VerificationReport};
 
@@ -26,6 +27,12 @@ pub use report::{ObligationStatus, ProofObligation, TestCase, VerificationReport
 pub enum VerifyMode {
     Hybrid,
     Strict,
+}
+
+fn has_loop(body: &[TStmt]) -> bool {
+    let mut found = false;
+    each_stmt(body, &mut |stmt| found |= matches!(stmt, TStmt::While { .. } | TStmt::For { .. }));
+    found
 }
 
 /// `keep_checks` leaves every check in the program, also the proven ones.
@@ -64,7 +71,7 @@ pub fn verify_program(
                 best = verify(false, &mut solver);
             }
         }
-        if open(&best) {
+        if open(&best) && has_loop(&func.body) {
             // So does the search for invariants that nobody wrote.
             let next = verify(true, &mut solver);
             let better = match (&best.0, &next.0) {

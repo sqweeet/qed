@@ -12,8 +12,9 @@ use crate::syntax::ast::BinOp;
 use super::loops::Loop;
 use super::{FnVerifier, SymState, SymVal};
 
-/// Guesses tested in one function. After that its other loops get none.
-const WORK: usize = 6000;
+/// Solver work for the guesses of one function, see `Solver::left`. After that
+/// its other loops get none.
+const WORK: usize = 400_000;
 /// Tries for one loop. Real ones settle in three.
 const ROUNDS: usize = 8;
 /// Variables that are related to each other, and values that bound them.
@@ -44,11 +45,13 @@ pub(super) struct Inference {
     pub work: usize,
     /// Inside of an attempt nothing is recorded, and checks count as passed.
     pub trying: usize,
+    /// The attempts end when the solver has less work left than this.
+    floor: usize,
 }
 
 impl Inference {
     pub(super) fn allowed(on: bool) -> Self {
-        Self { work: if on { WORK } else { 0 }, trying: 0 }
+        Self { work: if on { WORK } else { 0 }, trying: 0, floor: 0 }
     }
 }
 
@@ -79,26 +82,48 @@ impl<'a> FnVerifier<'a> {
         before: &SymState,
         head: &SymState,
     ) -> Vec<Guess> {
-        if self.inference.work == 0 {
+        if self.inference.trying > 0 {
+            // A loop in a loop shares what the outer one may use.
+            return self.search(this, cond, before, head);
+        }
+        let start = self.solver.left();
+        self.inference.floor = start.saturating_sub(self.inference.work);
+        self.inference.trying += 1;
+        let found = self.search(this, cond, before, head);
+        self.inference.trying -= 1;
+        self.inference.work = self.inference.work.saturating_sub(start - self.solver.left());
+        found
+    }
+
+    fn is_tired(&self) -> bool {
+        self.inference.work == 0 || self.solver.left() <= self.inference.floor
+    }
+
+    fn search(
+        &mut self,
+        this: &Loop<'a>,
+        cond: Option<&'a TExpr>,
+        before: &SymState,
+        head: &SymState,
+    ) -> Vec<Guess> {
+        if self.is_tired() {
             return Vec::new();
         }
         let mut guesses = self.guesses(this, cond, before);
         self.keep_proven(&mut guesses, before);
         for _ in 0..ROUNDS {
-            if guesses.is_empty() {
+            if guesses.is_empty() || self.is_tired() {
                 break;
             }
             let count = guesses.len();
-            self.inference.trying += 1;
             let (loops, defers) = (self.loops.len(), self.defers.len());
             let result = self.follow(this, cond, guesses, true, &mut head.clone());
             self.loops.truncate(loops);
             self.known.truncate(loops);
             self.defers.truncate(defers);
-            self.inference.trying -= 1;
             let Ok((_, known)) = result else { break };
             guesses = known.head;
-            if guesses.len() == count && self.inference.work > 0 {
+            if guesses.len() == count && !self.is_tired() {
                 return guesses;
             }
         }
@@ -113,9 +138,10 @@ impl<'a> FnVerifier<'a> {
     }
 
     pub(super) fn keep_proven(&mut self, guesses: &mut Vec<Guess>, state: &SymState) {
+        // Outside of an attempt this only looks which proven facts still hold.
         guesses.retain(|guess| {
-            self.inference.work = self.inference.work.saturating_sub(1);
-            self.inference.work > 0 && guess.form(state).is_some_and(|form| self.proven(state, &form))
+            let stop = self.inference.trying > 0 && self.is_tired();
+            !stop && guess.form(state).is_some_and(|form| self.proven(state, &form))
         });
     }
 

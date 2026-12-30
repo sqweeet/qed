@@ -872,7 +872,7 @@ Even without writing contracts, the prover automatically checks:
 - **Hybrid mode (default):**
   - `Proven` → zero runtime overhead.
   - `Disproven` (with concrete counterexample) → **compile error**. The compiler runs the function on the values before it reports them, so the check really fails for them. A state that no input leads to is not a counterexample: a value that a loop, a call or a write through another pointer left unknown makes the obligation `Unknown`. If the function cannot be run here (it calls C code), it is an error only if the check fails for every value.
-  - `Unknown` (e.g. the contents of slices, floats, products of three unknowns) → emits a fast runtime check.
+  - `Unknown` (e.g. the contents of slices, floats, products of three unknowns) → emits a fast runtime check. The work for one function has a fixed limit, counted in steps and not in time, so no program keeps the compiler busy forever and each machine gives the same verdicts. Checks beyond it are `Unknown`; split a very large function if you hit it.
 - **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
 
 ### Tips for `--strict` Proofs
