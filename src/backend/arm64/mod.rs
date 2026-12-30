@@ -12,7 +12,7 @@ mod reductions;
 mod stmt;
 mod vector;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::backend::frame::{call_sigs, collect_struct_scratch, CallSig};
@@ -24,8 +24,10 @@ use crate::syntax::ast::{BinOp, Type};
 use self::asm::escape_asm_string;
 
 pub fn emit_arm64_macos(program: &CheckedProgram, test_mode: bool, opt_enabled: bool) -> String {
+    let functions = program.functions.iter().chain(program.tests.iter().filter(|_| test_mode));
     let mut cg = Codegen {
         text: String::new(),
+        defined_syms: functions.map(|f| f.sym_name.clone()).collect(),
         strings: Vec::new(),
         string_map: HashMap::new(),
         encrypted_strings: Vec::new(),
@@ -90,6 +92,8 @@ const STATICS: Style = Style { constant: "__DATA,__const", variable: "__DATA,__d
 
 pub(super) struct Codegen {
     pub(super) text: String,
+    /// The functions of the program. Their labels may be local to the assembler.
+    pub(super) defined_syms: HashSet<String>,
     pub(super) strings: Vec<String>,
     pub(super) string_map: HashMap<String, usize>,
     pub(super) encrypted_strings: Vec<Vec<u8>>,
