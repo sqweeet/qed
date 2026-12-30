@@ -179,7 +179,7 @@ fn main() {
 
 **Prover**
 
-- The report counts every `assert` and `panic` of the program that may stop it. `Q.E.D.` appears only if the program itself has no check left. Asserts inside the standard library, such as the one for a missing key of `m[key]`, are counted on a line below it. Raw pointer accesses that nothing checks are counted next to it. `--strict` still accepts `assert`. [Guide](GUIDE.md#hybrid-vs---strict-mode)
+- The report counts every `assert` and `panic` of the program that may stop it, and every call of `unwrap()` or `expect()`. `Q.E.D.` appears only if the program itself has no check left. Asserts inside the standard library, such as the one for a missing key of `m[key]`, are counted on a line below it. Raw pointer accesses that nothing checks are counted next to it. `--strict` still accepts `assert`. [Guide](GUIDE.md#hybrid-vs---strict-mode)
 - The number in a cast to an enum has to be a variant.
 - Proofs are found faster, and shifts by a constant and more counters are understood.
 - `--keep-checks` leaves the runtime checks of proven facts in the program, to test the prover.

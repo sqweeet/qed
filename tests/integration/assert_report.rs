@@ -135,7 +135,7 @@ fn a_closure_that_only_the_library_calls_is_its_check() {
     assert_eq!((report.assert_count(), report.verdict()), (1, "OK (asserts remain)"), "{}", report.format_text("main"));
 }
 
-/// `panic` stops the program like an `assert`; the one in `unwrap` is in the library.
+/// `panic` stops the program like an `assert`.
 #[test]
 fn a_panic_counts_where_it_is_written() {
     let own = "fn f(x: int) -> int { if x < 0 { panic(\"negative\"); } return x; }\nfn main() { println(f(1)); }";
@@ -145,12 +145,49 @@ fn a_panic_counts_where_it_is_written() {
     assert!(text.contains("[RUNTIME] f: panic (\"negative\") [main.qed:1]"), "{text}");
     let never = own.replace("if x < 0", "if x < 0 && x > 5");
     assert_eq!(verify(&never, VerifyMode::Strict).unwrap().verdict(), "Q.E.D.");
+}
 
-    let library = "fn f(x: int) -> Option<int> { if x < 0 { return None; } return Some(x); }\nfn main() { println(f(1).unwrap()); }";
-    let report = verify(library, VerifyMode::Strict).unwrap();
-    let text = report.format_text("main");
-    assert_eq!((report.assert_count(), report.verdict()), (0, "Q.E.D."), "{text}");
-    assert!(text.contains(": panic (\"unwrap of None\") [option.qed:"), "{text}");
+/// `unwrap()` and `expect()` name the line of the caller when they stop, so
+/// each call in the program is an open check of the program at that line.
+#[test]
+fn unwrap_is_a_check_of_the_program_that_calls_it() {
+    let certain = "fn main() {\n    let o: Option<int> = Option.None;\n    println(o.unwrap());\n}\n";
+    let dir = TestDir(temp_test_dir("unwrap_report"));
+    fs::write(dir.0.join("main.qed"), certain).unwrap();
+    let (code, out, _) = qedc(&dir.0, &["verify", "main.qed", "--strict"]);
+    assert!(code == 0 && out.contains("[RUNTIME] main: unwrap (the value is not None) [main.qed:3]"), "{out}");
+    assert!(out.contains("1 runtime-checked (1 by assert), 0 disproven — OK (asserts remain)"), "{out}");
+    assert!(out.contains(": panic (\"unwrap of None\") [option.qed:"), "{out}");
+    let (_, out, _) = qedc(&dir.0, &["verify", "main.qed", "--json"]);
+    assert!(out.contains("\"runtime_checked\":1,\"asserts\":1,"), "{out}");
+    let (code, out, log) = qedc(&dir.0, &["run", "main.qed"]);
+    assert!(code == 1 && format!("{out}{log}").contains("PANIC (main.qed:3): unwrap of None"), "{out}{log}");
+
+    let find = "fn o(x: int) -> Option<int> { if x < 0 { return None; } return Some(x); }\n";
+    let cases = [
+        // Each call counts, also two on one line and one inside of another.
+        ("fn main() { println(o(1).unwrap() + o(2).expect(\"two\")); }", 2),
+        ("fn main() { println(Some(Some(1)).unwrap().unwrap(), o(o(1).unwrap()).unwrap()); }", 4),
+        ("fn r(x: int) -> Result<int, str> { return Ok(x); }\nfn main() { println(r(1).unwrap(), r(2).expect(\"r\")); }", 2),
+        // Functions that the library calls belong to the program.
+        ("fn main() { let k = 2; println([1].map(fn(x: int) -> int => o(x).unwrap() * k)); }", 1),
+        ("fn f(g: fn(int) -> int) -> int { return g(1); }\nfn main() { println(f(fn(x: int) -> int => o(x).unwrap())); }", 1),
+        // A generic function has an entry for each type, like its other checks.
+        ("fn get<T>(own v: Option<T>) -> T { return (move v).unwrap(); }\nfn main() { println(get(o(1)), get(Some(\"a\"))); }", 2),
+        ("let g: int = o(1).unwrap();\nfn main() { println(g); }", 1),
+        ("fn main() { defer println(o(1).unwrap()); if o(2) == None { return; } println(1); }", 1),
+        // Nothing tries to prove it, so a test before the call does not help.
+        ("fn main() { let v = o(1); if v.is_some() { println(v.unwrap()); } }", 1),
+        // Not the one of the library, not called, or a test.
+        ("struct B { n: int; }\nimpl B { fn unwrap(self) -> int { return self.n; } }\nfn main() { println(B { n: 1 }.unwrap(), o(1)); }", 0),
+        ("fn main() { println(o(1).get_or(0), o(2).unwrap_or(3)); }", 0),
+        ("test \"t\" { assert(o(1).unwrap() == 1); }\nfn main() { println(o(1)); }", 0),
+    ];
+    for (source, count) in cases {
+        let report = verify(&format!("{find}{source}"), VerifyMode::Strict).unwrap();
+        let verdict = if count == 0 { "Q.E.D." } else { "OK (asserts remain)" };
+        assert_eq!((report.assert_count(), report.verdict()), (count, verdict), "{source}\n{}", report.format_text("main"));
+    }
 }
 
 /// A `defer` runs on every way out: one entry, and open if one way leaves it open.
