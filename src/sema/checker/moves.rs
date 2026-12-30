@@ -28,6 +28,9 @@ impl FnChecker<'_> {
             _ => false,
         };
         if is_place {
+            if let TExprKind::FieldLoad { base, offset, .. } = &place.kind {
+                self.keep_sealed(&base.ty, *offset, span)?;
+            }
             return Ok(TExpr::take_place(place, span));
         }
         // In a generic function the same place may own its value for another type.
