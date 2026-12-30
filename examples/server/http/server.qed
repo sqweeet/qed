@@ -162,7 +162,10 @@ impl Worker {
             match self.input.fill(conn) {
                 Ok(some) => {}
                 Err(Trouble.Gone) => return Next.End,
-                Err(Trouble.Refuse(status)) => return self.refuse(conn, s, status),
+                // A byte may arrive just when the time is over. Then this is the end,
+                // as if it had not come: an answer would get a new deadline, and
+                // with TLS it would have to wait for the rest of the handshake.
+                Err(Trouble.Refuse(status)) => return if s.begun { self.refuse(conn, s, status) } else { Next.End },
             }
         }
         // An answer has just been sent. Without one the old deadline goes on, or a
