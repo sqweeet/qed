@@ -145,7 +145,7 @@ fn main() {
 }
 ```
 
-**Memory**: slices can own their rows (`make int[h][w]`), structs that own memory can be stored by value, owned fields can hold enums, `move a.b` takes a value out of a field, and values of a `Map` can be changed in place. A field `own a: *A` of a generic struct frees the object with everything it owns. `clone()` of your own container needs a method `clone` that you write, because the compiler does not know the length of its array (`E0317`). An array literal that a call only reads, as in `["in", "like"].contains(word)`, allocates nothing. [Guide](GUIDE.md#8-memory-management-zero-gc-raii-move-defer-arena)
+**Memory**: slices can own their rows (`make int[h][w]`), structs that own memory can be stored by value, owned fields can hold enums, `move a.b` takes a value out of a field, and values of a `Map` can be changed in place. `clone()` of your own container needs a method `clone` that you write, because the compiler does not know the length of its array (`E0317`). An array literal that a call only reads, as in `["in", "like"].contains(word)`, allocates nothing. A field `own v: T` with a plain struct or `ptr` only borrows what these point to. [Guide](GUIDE.md#8-memory-management-zero-gc-raii-move-defer-arena)
 
 **Standard library**
 
@@ -157,6 +157,7 @@ fn main() {
 **C and native code**
 
 - `build`, `run` and `test` compile through C at `-O3`. `--backend asm` selects the generator of qedc, `-g` adds debug data, and compiled C files are cached. [Guide](GUIDE.md#code-generation)
+- Functions that nothing calls are left out of the program, memory that is filled right away is not cleared first, and the C compiler knows which slices cannot overlap because of their element types. Printing a float is faster.
 - `extern fn` can take a variable number of arguments (`...`), and C can call QED functions. [Guide](GUIDE.md#11-c-interoperability-ffi)
 
 **Command line**: `qedc test` goes on after a failed or crashed test, and `--filter` picks tests by name. `eprint` and `eprintln` write to standard error. `qedc run` says why a program crashed.
@@ -253,5 +254,6 @@ How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs t
 - **Closures:** they cannot be compared or cloned, and C callbacks take only functions without captures. The prover does not know what a closure returns.
 - **Threads:** two threads that wait for each other are not detected. A failed check in any thread ends the whole program. The prover knows only the type of a value that comes from `lock()`, `load()` or `recv()`.
 - **`extern struct`:** no inline arrays, unions, bit fields or packed structs. Passing one by value needs the C backend; `--safe` and `--backend asm` report `E0328`.
-- **`--strict`:** `assert` stays a runtime check; the report counts it. A range with a `step` contains such a check for ends close to the largest or smallest `int`, and so does every closure that uses variables around it. Raw pointer accesses that are not proven are only counted.
+- **`arena`:** an array inside it does not free heap values that a nested block puts into it. They stay allocated until the program ends. Build such arrays outside of the `arena`, or use a `Vec`.
+- **`--strict`:** `assert` stays a runtime check; the report counts it. A range with a `step` contains such a check for ends close to the largest or smallest `int`, and so does every closure that uses variables around it, for the case that it was moved away. That check counts for the program only if the program itself calls such a closure, and for the standard library in `xs.map(f)`. Raw pointer accesses that are not proven are only counted.
 - **`f32`:** the prover treats its values as unknown.
