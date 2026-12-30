@@ -2,7 +2,7 @@
 //! evaluate after them, together with what is known about its value.
 
 use crate::diagnostics::{CompileError, Span};
-use crate::sema::ir::{TExpr, TExprKind, TStmt};
+use crate::sema::ir::{Stream, TExpr, TExprKind, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::super::build::{int, not, store, when};
@@ -70,7 +70,7 @@ impl<'a> Analyzer<'a> {
             TExprKind::Cast { expr: inner, from_ty, to_ty } => self.cast(inner, from_ty, to_ty, span, out)?,
             TExprKind::Call { .. } => self.call(expr, out)?,
             TExprKind::CallIndirect { callee, args } => self.call_indirect(callee, args, expr, out)?,
-            TExprKind::BuiltinPrint { newline, stderr, args } => self.print(*newline, *stderr, args, span, out)?,
+            TExprKind::BuiltinPrint { newline, to, args } => self.print(*newline, *to, args, span, out)?,
             TExprKind::BuiltinFree { ptr_expr, .. } => {
                 self.free(ptr_expr, span, out)?;
                 Res { expr: int(0, span), val: Val::none() }
@@ -235,10 +235,10 @@ impl<'a> Analyzer<'a> {
 
     /// Every argument is evaluated before the text is written, so a later one
     /// must not release what an earlier one reads.
-    fn print(&mut self, newline: bool, stderr: bool, args: &[TExpr], span: Span, out: &mut Vec<TStmt>) -> Result<Res, CompileError> {
+    fn print(&mut self, newline: bool, to: Stream, args: &[TExpr], span: Span, out: &mut Vec<TStmt>) -> Result<Res, CompileError> {
         let args = self.read_all(&args.iter().collect::<Vec<_>>(), out)?;
         let args = args.into_iter().map(|arg| arg.expr).collect();
-        let kind = TExprKind::BuiltinPrint { newline, stderr, args };
+        let kind = TExprKind::BuiltinPrint { newline, to, args };
         Ok(Res { expr: TExpr { kind, ty: Type::Void, span }, val: Val::none() })
     }
 }

@@ -14,16 +14,15 @@ fn none() -> Option<int> { return Option.None; }
 fn show(r: Result<int, str>) { match r { Ok(v) => { println("ok", v); } Err(e) => { println("failed:", e); } } }
 "#;
 
-/// The lines of the program without the messages of the checks, which are
-/// worded for the build.
+/// What the program prints. The messages of the checks are on stderr, and some
+/// are worded for the build.
 fn says(name: &str, body: &str, expected: &str) {
     let dir = TestDir(temp_test_dir(name));
     let entry = dir.0.join("main.qed");
     fs::write(&entry, format!("{HEAD}{body}")).unwrap();
     for (mode, opts) in modes() {
         let (code, text) = compile_and_run(&dir.0, "main.qed", opts);
-        let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with("RUNTIME ") && !l.starts_with("ASSERTION ")).collect();
-        assert_eq!((code, lines.join("\n")), (0, expected.trim().to_string()), "{name}, {mode}: {text}");
+        assert_eq!((code, text.trim()), (0, expected.trim()), "{name}, {mode}");
     }
 }
 
@@ -165,9 +164,10 @@ fn main() {{
 }}
 "#)).unwrap();
     for (mode, opts) in modes() {
-        let (code, text) = compile_and_run(&dir.0, "main.qed", opts);
-        let end = "failed: panic\nRUNTIME CONTRACT VIOLATION: the work that held this Mutex failed, so its value may be half changed (main.qed:14)\n";
-        assert_eq!((code, text.as_str()), (1, end), "{mode}");
+        let (code, text, err) = compile_and_watch(&dir.0, "main.qed", opts);
+        let end = "RUNTIME CONTRACT VIOLATION: the work that held this Mutex failed, so its value may be half changed (main.qed:14)\n";
+        assert_eq!((code, text.as_str()), (1, "failed: panic\n"), "{mode}");
+        assert!(err.starts_with("PANIC (") && err.lines().count() == 2 && err.ends_with(end), "{mode}: {err}");
     }
 }
 

@@ -39,18 +39,19 @@ fn bin_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn compile_and_run(dir: &Path, entry: &str, opts: BuildOptions) -> (i32, String) {
-    let entry_path = dir.join(entry);
-    let bin = bin_path(dir, "app_bin");
-    qed::compile_to_binary(&entry_path, &bin, &opts)
-        .unwrap_or_else(|e| panic!("compilation failed:\n{}", e));
-
-    let output = Command::new(&bin)
-        .output()
-        .expect("failed to run compiled binary");
-    let code = output.status.code().unwrap_or(-1);
-    // Windows CRT text mode translates LF -> CRLF on stdout; normalize for comparison.
-    let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    let (code, stdout, _) = compile_and_watch(dir, entry, opts);
     (code, stdout)
+}
+
+/// Exit code, stdout and stderr. The message of a failed check is on stderr.
+fn compile_and_watch(dir: &Path, entry: &str, opts: BuildOptions) -> (i32, String, String) {
+    let bin = bin_path(dir, "app_bin");
+    qed::compile_to_binary(&dir.join(entry), &bin, &opts)
+        .unwrap_or_else(|e| panic!("compilation failed:\n{}", e));
+    let output = Command::new(&bin).output().expect("failed to run compiled binary");
+    // The text mode of the Windows CRT writes CRLF for LF.
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+    (output.status.code().unwrap_or(-1), text(&output.stdout), text(&output.stderr))
 }
 
 #[test]
@@ -635,7 +636,9 @@ fn test_x86_64_linux_asm_generation_and_safe_mode() {
     assert!(asm.contains(".intel_syntax noprefix"));
     assert!(asm.contains(".globl main"));
     assert!(asm.contains(".section .note.GNU-stack"));
-    assert!(asm.contains("call printf@PLT"));
+    assert!(asm.contains("call calloc@PLT"));
+    // A failure goes to stderr through the runtime, never through `printf`.
+    assert!(asm.contains("call qed_rt_fail@PLT"));
     assert!(asm.contains(".Lcff_dispatch_"));
 }
 
@@ -3775,9 +3778,9 @@ fn main() {
         let rep = qed::verify_file(&dir.join(name), VerifyMode::Hybrid, true).unwrap();
         assert!(rep.runtime_count() >= 1, "case {}: {:?}", name, rep.obligations);
         assert_eq!(rep.disproven_count(), 0);
-        let (code, out) = compile_and_run(&dir, name, BuildOptions::default());
+        let (code, out, err) = compile_and_watch(&dir, name, BuildOptions::default());
         assert_ne!(code, 0, "case {} should trap before printing", name);
-        assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "case {} output: {:?}", name, out);
+        assert!(!out.contains("RUNTIME") && err.contains("RUNTIME CONTRACT VIOLATION"), "case {} output: {:?}", name, err);
         assert!(!out.contains("\nfalse\n"), "case {} printed after failed prove: {:?}", name, out);
     }
 
@@ -3816,9 +3819,9 @@ fn main() {
     assert_eq!(err.code, "E0400");
     let rep = qed::verify_file(&dir.join("call_rhs.qed"), VerifyMode::Hybrid, true).unwrap();
     assert!(rep.runtime_count() >= 1);
-    let (code, out) = compile_and_run(&dir, "call_rhs.qed", BuildOptions::default());
+    let (code, out, err) = compile_and_watch(&dir, "call_rhs.qed", BuildOptions::default());
     assert_ne!(code, 0);
-    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "trap output: {:?}", out);
+    assert!(!out.contains("RUNTIME") && err.contains("RUNTIME CONTRACT VIOLATION"), "trap output: {:?}", err);
     assert!(!out.contains("\n1\n"), "println must not execute after failed runtime prove: {:?}", out);
 
     fs::write(
@@ -3871,9 +3874,9 @@ fn test_pointer_param_aliasing_soundness_and_precision() {
     let rep = qed::verify_file(&dir.join("cell_alias.qed"), VerifyMode::Hybrid, true).unwrap();
     assert_eq!(rep.disproven_count(), 0, "alias loss must not fabricate a model: {:?}", rep.obligations);
     assert!(rep.runtime_count() >= 1, "expected runtime prove check: {:?}", rep.obligations);
-    let (code, out) = compile_and_run(&dir, "cell_alias.qed", BuildOptions::default());
+    let (code, out, err) = compile_and_watch(&dir, "cell_alias.qed", BuildOptions::default());
     assert_ne!(code, 0);
-    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+    assert!(!out.contains("RUNTIME") && err.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", err);
     assert!(!out.contains("\n20\n"), "println after failed prove: {:?}", out);
 
     // 2. Vec mutation through aliased parameters: get(0) is invalid after b.clear().
@@ -3889,9 +3892,9 @@ fn test_pointer_param_aliasing_soundness_and_precision() {
     let rep = qed::verify_file(&dir.join("vec_alias.qed"), VerifyMode::Hybrid, true).unwrap();
     assert_eq!(rep.disproven_count(), 0, "alias loss must not fabricate a model: {:?}", rep.obligations);
     assert!(rep.runtime_count() >= 1, "expected runtime precondition check: {:?}", rep.obligations);
-    let (code, out) = compile_and_run(&dir, "vec_alias.qed", BuildOptions::default());
+    let (code, out, err) = compile_and_watch(&dir, "vec_alias.qed", BuildOptions::default());
     assert_ne!(code, 0);
-    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+    assert!(!out.contains("RUNTIME") && err.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", err);
     assert!(!out.contains("0 7"), "println after invalid get: {:?}", out);
 
     // 3. Mutation through a third-party function invalidates possible aliases.
@@ -3907,9 +3910,9 @@ fn test_pointer_param_aliasing_soundness_and_precision() {
     let rep = qed::verify_file(&dir.join("third_party.qed"), VerifyMode::Hybrid, true).unwrap();
     assert_eq!(rep.disproven_count(), 0);
     assert!(rep.runtime_count() >= 1);
-    let (code, out) = compile_and_run(&dir, "third_party.qed", BuildOptions::default());
+    let (code, out, err) = compile_and_watch(&dir, "third_party.qed", BuildOptions::default());
     assert_ne!(code, 0);
-    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+    assert!(!out.contains("RUNTIME") && err.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", err);
 
     // 4. Alias introduced through let.
     fs::write(
@@ -3924,9 +3927,9 @@ fn test_pointer_param_aliasing_soundness_and_precision() {
     let rep = qed::verify_file(&dir.join("let_alias.qed"), VerifyMode::Hybrid, true).unwrap();
     assert_eq!(rep.disproven_count(), 0);
     assert!(rep.runtime_count() >= 1);
-    let (code, out) = compile_and_run(&dir, "let_alias.qed", BuildOptions::default());
+    let (code, out, err) = compile_and_watch(&dir, "let_alias.qed", BuildOptions::default());
     assert_ne!(code, 0);
-    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+    assert!(!out.contains("RUNTIME") && err.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", err);
 
     // 5. Alias through a pointer stored in a struct field.
     fs::write(
@@ -3941,9 +3944,9 @@ fn test_pointer_param_aliasing_soundness_and_precision() {
     let rep = qed::verify_file(&dir.join("field_alias.qed"), VerifyMode::Hybrid, true).unwrap();
     assert_eq!(rep.disproven_count(), 0);
     assert!(rep.runtime_count() >= 1);
-    let (code, out) = compile_and_run(&dir, "field_alias.qed", BuildOptions::default());
+    let (code, out, err) = compile_and_watch(&dir, "field_alias.qed", BuildOptions::default());
     assert_ne!(code, 0);
-    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+    assert!(!out.contains("RUNTIME") && err.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", err);
 
     // 6. Indirect call may mutate any reachable struct object.
     fs::write(
@@ -3958,9 +3961,9 @@ fn test_pointer_param_aliasing_soundness_and_precision() {
     let rep = qed::verify_file(&dir.join("indirect_alias.qed"), VerifyMode::Hybrid, true).unwrap();
     assert_eq!(rep.disproven_count(), 0);
     assert!(rep.runtime_count() >= 1);
-    let (code, out) = compile_and_run(&dir, "indirect_alias.qed", BuildOptions::default());
+    let (code, out, err) = compile_and_watch(&dir, "indirect_alias.qed", BuildOptions::default());
     assert_ne!(code, 0);
-    assert!(out.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", out);
+    assert!(!out.contains("RUNTIME") && err.contains("RUNTIME CONTRACT VIOLATION"), "output: {:?}", err);
 
     // 7. Wrapper chain longer than the old five-iteration summary fixed point:
     // distinct objects must retain precise field effects through all wrappers.
@@ -5475,3 +5478,5 @@ mod cstruct;
 mod given_operands;
 #[path = "integration/panic.rs"]
 mod panic;
+#[path = "integration/failure_output.rs"]
+mod failure_output;

@@ -457,6 +457,15 @@ impl TExpr {
     }
 }
 
+/// Where a text goes. The numbers are known to `qed_rt_print`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    Out = 0,
+    Err = 1,
+    /// stderr, after everything that was printed so far.
+    Failure = 2,
+}
+
 #[derive(Debug, Clone)]
 pub enum TExprKind {
     IntLit(i64),
@@ -497,7 +506,7 @@ pub enum TExprKind {
     },
     BuiltinPrint {
         newline: bool,
-        stderr: bool,
+        to: Stream,
         args: Vec<TExpr>,
     },
     BuiltinFree {

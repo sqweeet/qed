@@ -75,8 +75,8 @@ fn test_vec_bounds_stop_the_program() {
             let v = new_vec<int>();\nfor i in 0..argc + 1 {{ v.push(i); }}\n{call};\nprintln(\"after\");\nreturn 0;\n}}\n");
         let dir = TestDir(temp_test_dir("vec_bounds"));
         fs::write(dir.0.join("main.qed"), src).unwrap();
-        let (code, out) = compile_and_run(&dir.0, "main.qed", BuildOptions::default());
+        let (code, out, err) = compile_and_watch(&dir.0, "main.qed", BuildOptions::default());
         assert_ne!(code, 0, "{call}: {out}");
-        assert!(out.contains("CONTRACT VIOLATION") && !out.contains("after"), "{call}: {out}");
+        assert!(err.contains("CONTRACT VIOLATION") && out.is_empty(), "{call}: {out}{err}");
     }
 }

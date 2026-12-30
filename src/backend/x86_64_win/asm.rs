@@ -573,7 +573,10 @@ impl Codegen {
             return;
         }
         if let Some(text) = text {
-            self.emit_print_cstr_literal(text);
+            let label = self.intern_string(text);
+            self.ins(&format!("lea rcx, [rip + {label}]"));
+            self.emit_shadowed_call("qed_rt_fail");
+            return;
         }
         self.ins("mov ecx, 1");
         self.emit_shadowed_call("exit");

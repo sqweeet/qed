@@ -111,8 +111,8 @@ impl CGen<'_> {
                 self.line(&format!("{f}({});", v.s));
                 Val::atom("")
             }
-            TExprKind::BuiltinPrint { newline, stderr, args } => {
-                self.print(*newline, *stderr, args);
+            TExprKind::BuiltinPrint { newline, to, args } => {
+                self.print(*newline, *to, args);
                 Val::atom("")
             }
         }

@@ -68,7 +68,11 @@ impl Codegen {
             return;
         }
         if let Some(text) = text {
-            self.emit_print_cstr_literal(text);
+            let label = self.intern_string(text);
+            self.ins(&format!("adrp x0, {label}@PAGE"));
+            self.ins(&format!("add x0, x0, {label}@PAGEOFF"));
+            self.ins("bl _qed_rt_fail");
+            return;
         }
         self.ins("mov x0, #1");
         self.ins("bl _exit");

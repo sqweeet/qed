@@ -20,6 +20,7 @@ const FMT: &str = concat!(
 pub const RUNTIME: &str = concat!(
     "/* QED runtime: text output. */\n",
     "#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\n",
+    include_str!("runtime/say.h"),
     include_str!("runtime/memory.h"),
     "\n",
     include_str!("runtime/float.h"),
@@ -28,11 +29,25 @@ pub const RUNTIME: &str = concat!(
     include_str!("runtime/tests.c"),
 );
 
-const THREAD: &str = concat!(include_str!("thread_system.h"), "\n", include_str!("thread_work.h"), "\n", include_str!("thread_adapter.c"));
+const THREAD: &str = concat!(
+    include_str!("thread_system.h"),
+    "\n",
+    include_str!("runtime/say.h"),
+    "\n",
+    include_str!("thread_work.h"),
+    "\n",
+    include_str!("thread_adapter.c"),
+);
 /// For a program with C code of its own, see `everybody_waits`.
 const THREAD_FOREIGN: &str = concat!(
     "#define QED_FOREIGN 1\n",
-    include_str!("thread_system.h"), "\n", include_str!("thread_work.h"), "\n", include_str!("thread_adapter.c"),
+    include_str!("thread_system.h"),
+    "\n",
+    include_str!("runtime/say.h"),
+    "\n",
+    include_str!("thread_work.h"),
+    "\n",
+    include_str!("thread_adapter.c"),
 );
 
 pub(super) fn units(modules: NativeModules, runtime: bool) -> Vec<Unit> {

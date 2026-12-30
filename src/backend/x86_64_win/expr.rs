@@ -480,8 +480,8 @@ impl Codegen {
                     self.emit_shadowed_call("free");
                 }
             }
-            TExprKind::BuiltinPrint { newline, stderr, args } => {
-                self.emit_print(*newline, *stderr, args, slot_types);
+            TExprKind::BuiltinPrint { newline, to, args } => {
+                self.emit_print(*newline, *to, args, slot_types);
             }
         }
     }

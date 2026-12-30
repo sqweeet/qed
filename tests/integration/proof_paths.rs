@@ -86,9 +86,9 @@ fn main() -> int {{ println(f(3, 3, 128 as u8)); return 0; }}
             Err(err) => assert_eq!(err.code, "E0404", "{body}"),
             Ok(report) => {
                 assert!(report.runtime_count() > 0, "{body}");
-                let (status, output) = compile_and_run(&dir.0, "main.qed", BuildOptions::default());
+                let (status, output, err) = compile_and_watch(&dir.0, "main.qed", BuildOptions::default());
                 assert_eq!(status, 1, "{body}");
-                assert!(output.contains("division by zero"), "{body}: {output}");
+                assert!(output.is_empty() && err.contains("division by zero"), "{body}: {output}{err}");
             }
         }
     }
@@ -110,9 +110,9 @@ fn subtraction_checks_do_not_confuse_mathematical_and_machine_signs() {
         let err = qed::verify_file(&entry, VerifyMode::Strict, true).unwrap_err();
         assert_eq!(err.code, code, "{body}");
     }
-    let (status, output) = compile_and_run(&dir.0, "main.qed", BuildOptions::default());
+    let (status, output, err) = compile_and_watch(&dir.0, "main.qed", BuildOptions::default());
     assert_eq!(status, 1);
-    assert!(output.contains("division by zero"), "{output}");
+    assert!(output.is_empty() && err.contains("division by zero"), "{output}{err}");
 }
 
 #[test]

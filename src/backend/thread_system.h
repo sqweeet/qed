@@ -28,8 +28,12 @@ typedef void (*Entry)(void *);
 /* A thread gets what the main thread usually has: macOS would give 512 KB. */
 #define STACK_BYTES ((size_t)8 << 20)
 
+static inline void qed_say(const char *m);
+
 static __attribute__((noreturn, cold)) void die(const char *why) {
-    printf("RUNTIME CONTRACT VIOLATION: %s\n", why);
+    char text[200];
+    snprintf(text, sizeof text, "RUNTIME CONTRACT VIOLATION: %s\n", why);
+    qed_say(text);
     exit(1);
 }
 

@@ -96,6 +96,6 @@ fn a_replaced_vector_is_checked_again() {
     fs::write(dir.0.join("main.qed"), source).unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_qedc")).arg("run").arg(dir.0.join("main.qed")).output().unwrap();
     assert_eq!(run.status.code(), Some(1));
-    let text = String::from_utf8_lossy(&run.stdout);
+    let text = String::from_utf8_lossy(&run.stderr);
     assert!(text.contains("of 'vec.Vec<P>.check_index' failed"), "{text}");
 }
