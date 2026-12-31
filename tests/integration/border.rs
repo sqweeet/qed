@@ -213,6 +213,17 @@ fn main() { parallel_for(4, new B { n: 1 }, f); }\n";
     verify(&format!("{head}fn f(b: *B, i: int) {{ quiet(b); }}"), VerifyMode::Strict).unwrap();
 }
 
+/// The type of a `Mutex` does not say what it leads to: its one field is a `ptr`.
+#[test]
+fn c_reaches_what_a_mutex_holds() {
+    let program = |call: &str| format!("import std.thread;\n{ENUM}struct F {{ c: C; }}\nextern fn vc(n: i32, ...);
+fn main() {{ let m = thread.new_mutex(new F {{ c: C.R }}); {call} let g = m.lock(); let s = g.value; println(mark(s.c)); }}");
+    refuses("mutex", "E0319", &program("vc(1, m);"));
+    refuses("object with a mutex", "E0319", &program("").replace("fn main", "struct App { m: *thread.Mutex<*F>; }\nextern fn start(a: ptr);\nfn main")
+        .replace("let g", "start(new App { m: m } as ptr); let g"));
+    verify(&program("vc(1, 2);"), VerifyMode::Strict).unwrap();
+}
+
 /// C gives any names it likes to its functions. Only `free` of `std` is known.
 #[test]
 fn a_c_function_is_not_trusted_by_its_name() {

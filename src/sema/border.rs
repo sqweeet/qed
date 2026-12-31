@@ -37,6 +37,8 @@ pub(crate) struct Border {
     passed: HashMap<String, HashSet<Type>>,
     /// The memory that a pointer leads to which became one of another type.
     hidden: HashSet<Type>,
+    /// C gets an object of `std` whose type does not say what it leads to.
+    sealed: bool,
 }
 
 impl Border {
@@ -68,26 +70,35 @@ impl Border {
         }
         work.extend(out.passed.values().flatten().map(|ty| (ty.clone(), false)));
         let library = library_modules(functions.clone());
-        let mut ways = Vec::new();
-        for func in functions.filter(|func| !func.is_library && counts(&func.key)) {
+        let casts = |func: &TFunction, work: &mut Vec<(Type, bool)>, ways: &mut Vec<Type>| {
             hidden(func, registry, &library, &mut |from, to, _| {
                 work.push((from.clone(), false));
-                ways.push(from.clone());
                 work.push((to.clone(), true));
+                ways.push(from.clone());
             });
+        };
+        let mut ways = Vec::new();
+        for func in functions.clone().filter(|func| !func.is_library && counts(&func.key)) {
+            casts(func, &mut work, &mut ways);
         }
-        let mut seen = HashSet::new();
-        while let Some(ty) = ways.pop() {
-            if let Type::Pointer(inner) | Type::Slice(inner) = &ty {
-                out.hidden.insert((**inner).clone());
-                ways.extend((!seen.contains(&**inner)).then(|| (**inner).clone()));
-            } else if !matches!(ty, Type::Fn { .. }) && !seen.contains(&ty) {
-                ways.extend(inside(&ty, layouts).cloned());
+        out.cross(work, layouts);
+        // The type `Mutex<T>` has only a `ptr`. The casts in its module tell what
+        // lies there.
+        out.sealed = out.crossed.iter().any(|(ty, _)| is_sealed(ty, &library, layouts));
+        if out.sealed {
+            let mut work = Vec::new();
+            for func in functions.filter(|func| func.is_library && counts(&func.key)) {
+                casts(func, &mut work, &mut ways);
             }
-            seen.insert(ty);
+            out.cross(work, layouts);
         }
+        out.hide(ways, layouts);
+        out
+    }
+
+    fn cross(&mut self, mut work: Vec<(Type, bool)>, layouts: &Layouts) {
         while let Some((ty, written)) = work.pop() {
-            if out.crossed.contains(&(ty.clone(), written)) {
+            if self.crossed.contains(&(ty.clone(), written)) {
                 continue;
             }
             match &ty {
@@ -98,9 +109,25 @@ impl Border {
                 }
                 _ => work.extend(inside(&ty, layouts).map(|ty| (ty.clone(), written))),
             }
-            out.crossed.insert((ty, written));
+            self.crossed.insert((ty, written));
         }
-        out
+    }
+
+    fn hide(&mut self, mut ways: Vec<Type>, layouts: &Layouts) {
+        let mut seen = HashSet::new();
+        while let Some(ty) = ways.pop() {
+            if !seen.insert(ty.clone()) {
+                continue;
+            }
+            match &ty {
+                Type::Pointer(inner) | Type::Slice(inner) => {
+                    self.hidden.insert((**inner).clone());
+                    ways.push((**inner).clone());
+                }
+                Type::Fn { .. } => {}
+                _ => ways.extend(inside(&ty, layouts).cloned()),
+            }
+        }
     }
 
     pub fn of_program(program: &CheckedProgram, trusted: Option<&str>) -> Self {
@@ -202,6 +229,11 @@ pub(crate) fn check(program: &CheckedProgram) -> Result<(), CompileError> {
         }
     }
     Ok(())
+}
+
+fn is_sealed(ty: &Type, library: &HashSet<&str>, layouts: &Layouts) -> bool {
+    matches!(ty, Type::Struct(Some(module), _) if library.contains(module.as_str()))
+        && inside(ty, layouts).any(|field| *field == Type::Ptr)
 }
 
 fn has_narrow_params(ty: &Type) -> bool {
