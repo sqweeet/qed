@@ -262,7 +262,7 @@ These programs still compile. Check them for the following places.
 
 9. Under `--strict`, a cast to an enum needs a proof that the number is a variant (`E0314`, `E0319`).
 
-10. `requires`, `ensures`, `invariant` and `prove` cannot have side effects (`E0411`). A function they call, directly or through others, may not write to memory it did not create, free it or give it away, print, or call C code that may do so. Of your own `extern` functions only those of `libm` on numbers are allowed there, whatever the name of the others. The prover ignored such writes: it proved false claims, dropped checks and let programs print freed memory. Make the call before the contract and name its result there, or use `assert`, which always runs. [Guide](GUIDE.md#contracts-have-no-side-effects)
+10. `requires`, `ensures`, `invariant` and `prove` cannot have side effects (`E0411`). A function they call, directly or through others, may not write to memory it did not create, free it or give it away, print, or call C code that may do so. Of your own `extern` functions only those of `libm` on numbers are allowed there, whatever the name of the others, and no function value that C may have written. The prover ignored such writes: it proved false claims, dropped checks and let programs print freed memory. Make the call before the contract and name its result there, or use `assert`, which always runs. [Guide](GUIDE.md#contracts-have-no-side-effects)
 
     ```qed
     fn pay(a: *Account, n: int) -> bool { a.sum -= n; return a.sum >= 0; }
