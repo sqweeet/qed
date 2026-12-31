@@ -270,7 +270,18 @@ These programs still compile. Check them for the following places.
 
 9. Under `--strict`, a cast to an enum needs a proof that the number is a variant (`E0314`, `E0319`). A `match` with an enum inside of a pattern needs a `_` if the enum may hold a number that is no variant.
 
-10. Names that begin with `__qed_` or `__impl_`, and `__Tuple2` or `__m0` with any number, belong to the compiler (`E0234`). Rename them. Other names may begin with `__`.
+10. `requires`, `ensures`, `invariant` and `prove` cannot have side effects (`E0411`). A function they call, directly or through others, may not write to memory it did not create, free it or give it away, print, or call C code that may do so. Of your own `extern` functions only those of `libm` on numbers are allowed there, whatever the name of the others, and no function value that C may have written. The prover ignored such writes: it proved false claims, dropped checks and let programs print freed memory. Make the call before the contract and name its result there, or use `assert`, which always runs. [Guide](GUIDE.md#contracts-have-no-side-effects)
+
+    ```qed
+    fn pay(a: *Account, n: int) -> bool { a.sum -= n; return a.sum >= 0; }
+
+    let ok = pay(a, 5);   // before: prove(pay(a, 5));
+    prove(ok);
+    ```
+
+11. A contract proves what it computes itself, though not that the functions it calls come to their end: a proven one does not run, so a `panic` in such a function does not stop the program. `ensures 64 / x == 64 / x` was proven also for `x == 0`; now `--strict` refuses it (`E0404`), and without it the check stays in the program. The same holds for indexes and lengths (`E0405`), `null` (`E0409`), casts to an enum (`E0314`) and the `requires` of a call in a contract (`E0402`). Guard them: `x != 0 && 64 / x > 1`.
+
+12. Names that begin with `__qed_` or `__impl_`, and `__Tuple2` or `__m0` with any number, belong to the compiler (`E0234`). Rename them. Other names may begin with `__`.
 
 11. Enums and C, all `E0301`: an enum with a variant outside of 32 bits in the signature of an `extern fn` or a callback, a callback with enum parameters that comes from a variable instead of a function name, and a variable behind `...` that holds a function with narrow or enum parameters.
 

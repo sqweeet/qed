@@ -1,7 +1,8 @@
 //! An enum value is one of its variants, unless something can store another
 //! number. Also: a check that is removed after its proof teaches nothing.
 use super::narrow::check_c;
-use super::prover_audit::{proves, refuses, traps};
+use super::prover_audit::{proves, refuses, traps, verify};
+use super::VerifyMode;
 
 /// `n` has a match without `_`, so its proof needs a real variant.
 const HEAD: &str = r#"
@@ -113,10 +114,18 @@ fn zeroed_enums_stop_the_program() {
     let source = r#"fn main() { let a = make E[2]; println(1); let k = a[0] as int; prove(k == 5 || k == 9); println(k); }"#;
     traps("enum_zeroed", &format!("{HEAD}{source}"), "1\n");
     let source = r#"
-fn f(k: int) requires (k as E) as int == k { println(k); prove(k == 5 || k == 9); println("no"); }
+fn f(k: int) requires k == 3 || (k as E) as int == k { println(k); prove(k == 5 || k == 9); println("no"); }
 fn main() { f(3); }
 "#;
-    traps("enum_contract", &format!("{HEAD}{source}"), "3\n");
+    // The contract holds for 3 and says nothing about the variants.
+    let guarded = format!("{HEAD}{source}");
+    assert_eq!(verify(&guarded, VerifyMode::Hybrid).expect_err(&guarded).code, "E0400");
+    // Without the guard the cast fails for certain. One with an unknown number does not
+    // stop the program, and still teaches nothing.
+    let bare = guarded.replace("k == 3 || ", "");
+    let unknown = format!("import std.os;\n{}", bare.replace("f(3)", "f(os.args().len + 3)"));
+    traps("enum_contract", &unknown, "3\n");
+    assert_eq!(verify(&bare, VerifyMode::Hybrid).expect_err(&bare).code, "E0314");
 }
 
 #[test]
@@ -141,16 +150,22 @@ fn main() { f(null); }
     traps("removed_null", null, "f\n");
     let contracts = r#"
 fn half(n: int, d: int) -> int
-    requires n / d == n / d
-    ensures result / d == result / d
+    requires d == 0 || n / d == n / d
+    ensures d == 0 || result / d == result / d
 {
     let i = 0;
-    while i < 1 invariant n / d == n / d { i += 1; }
+    while i < 1 invariant d == 0 || n / d == n / d { i += 1; }
     println("h");
     prove(d != 0);
     return n;
 }
 fn main() { println(half(4, 0)); }
 "#;
-    traps("removed_contracts", contracts, "h\n");
+    // The contracts hold for zero and do not rule it out.
+    assert_eq!(verify(contracts, VerifyMode::Hybrid).expect_err(contracts).code, "E0400");
+    // Without the guards the first one divides by zero.
+    let bare = contracts.replace("d == 0 || ", "");
+    let unknown = format!("import std.os;\n{}", bare.replace("half(4, 0)", "half(4, os.args().len)"));
+    traps("removed_contracts", &unknown, "");
+    assert_eq!(verify(&bare, VerifyMode::Hybrid).expect_err(&bare).code, "E0404");
 }

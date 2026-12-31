@@ -34,7 +34,7 @@ pub(super) enum Claim<'t> {
 }
 
 impl Claim<'_> {
-    fn code(&self) -> &'static str {
+    pub(super) fn code(&self) -> &'static str {
         match self {
             Claim::Prove { .. } => "E0400",
             Claim::Contract { code, .. } => code,
@@ -47,7 +47,7 @@ impl Claim<'_> {
     }
 
     /// The kind and description shown in the report.
-    fn title(&self) -> (&str, &str) {
+    pub(super) fn title(&self) -> (&str, &str) {
         match self {
             Claim::Prove { text, .. } => ("prove", text),
             Claim::Contract { kind, text, .. } | Claim::Element { kind, text } => (kind, text),
@@ -103,7 +103,7 @@ impl Claim<'_> {
     }
 
     /// The message and hint for a goal that strict mode cannot leave to a check.
-    fn unproven(&self) -> (String, &'static str) {
+    pub(super) fn unproven(&self) -> (String, &'static str) {
         match self {
             Claim::Prove { text, .. } => (
                 format!("proof obligation '{text}' could not be proven statically"),
@@ -204,6 +204,7 @@ impl<'a> FnVerifier<'a> {
         if let ProveOutcome::Disproven(model) = &outcome {
             if self.refutes(model, &claim, state, &goal) {
                 let failing = match (site.1, &claim) {
+                    _ if self.inside.is_some() => self.inside.as_ref().map_or(site, |inside| inside.site),
                     (Check::Invariant(i), Claim::Contract { kind: PRESERVED, .. }) => (site.0, Check::Preserved(i)),
                     _ => site,
                 };
@@ -282,6 +283,10 @@ impl<'a> FnVerifier<'a> {
             Replay::Fails { inputs, locals } => {
                 let mut values = inputs;
                 values.retain(|(name, value)| *value != 0 || shown.iter().any(|(other, _)| other == name));
+                // The state of a callee's contract is about other variables.
+                if self.inside.as_ref().is_some_and(|inside| inside.callee.is_some()) {
+                    return Some(values);
+                }
                 // A parameter may have another value by now than its input.
                 let is_param = |slot| self.func.params.iter().any(|(_, param, _)| *param == slot);
                 for (slot, value) in locals.into_iter().filter(|(slot, _)| !is_param(*slot)) {
@@ -383,6 +388,10 @@ impl<'a> FnVerifier<'a> {
     }
 
     pub(super) fn error(&self, code: &'static str, span: Span, message: impl Into<String>) -> CompileError {
+        let (span, message) = match &self.inside {
+            Some(inside) => (inside.span, format!("{}: {}", inside.claim, message.into())),
+            None => (span, message.into()),
+        };
         CompileError::with_span(code, &self.func.file, &self.func.source, span, message)
     }
 
@@ -414,7 +423,7 @@ impl<'a> FnVerifier<'a> {
             kind: kind.to_string(),
             description: description.to_string(),
             file: self.func.file.clone(),
-            line: span.line,
+            line: self.inside.as_ref().map_or(span, |inside| inside.span).line,
             status,
             counterexample,
             missing: None,
