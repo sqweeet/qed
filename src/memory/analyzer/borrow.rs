@@ -176,7 +176,7 @@ impl Analyzer<'_> {
         except: Except,
     ) {
         if let Root::Param(param) = at.root {
-            let doubt = self.doubt_of(Release { param, via: !at.reach.is_tied(), field: at.field });
+            let doubt = self.doubt_of(Release { param, via: !at.reach.is_tied(), field: at.field, chain: false });
             self.note_other_releaser(doubt);
         }
         self.release_by_call(at, types, cause, span, except);
@@ -199,7 +199,7 @@ impl Analyzer<'_> {
         let mut doubt = 0;
         if let Root::Param(param) = at.root {
             let via = !at.reach.is_tied();
-            doubt = self.doubt_of(Release { param, via, field: at.field });
+            doubt = self.doubt_of(Release { param, via, field: at.field, chain: false });
             self.state.released.insert(doubt);
         }
         let dead = Rc::new(Dead { owner: self.root_name(at.root), cause, span });

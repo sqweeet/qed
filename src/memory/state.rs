@@ -32,6 +32,12 @@ pub(super) struct State {
     /// Chains of a parameter that some path freed: (parameter, field), with
     /// the plain fields that got a new value on each of these paths.
     pub dropped: BTreeMap<(usize, usize), BTreeSet<usize>>,
+    /// The same for objects that a plain field of a parameter leads to. The key
+    /// ends with true if there is only one: the field had it all the time.
+    pub dropped_via: BTreeMap<(usize, Option<usize>, bool), BTreeSet<usize>>,
+    /// Parameter, its plain field, and a plain field of the only object there,
+    /// which surely has a new value.
+    pub reset_via: BTreeSet<(usize, Option<usize>, usize)>,
 }
 
 /// An `own` field of the object that a root surely points to.
@@ -58,6 +64,8 @@ impl State {
             empty: BTreeSet::new(),
             split: BTreeSet::new(),
             dropped: BTreeMap::new(),
+            dropped_via: BTreeMap::new(),
+            reset_via: BTreeSet::new(),
         }
     }
 
@@ -214,6 +222,8 @@ impl State {
         self.empty.retain(|field| other.empty.contains(field));
         self.split.extend(&other.split);
         other.dropped.iter().for_each(|(field, fresh)| add_drop(&mut self.dropped, *field, fresh));
+        other.dropped_via.iter().for_each(|(at, fresh)| add_drop(&mut self.dropped_via, *at, fresh));
+        self.reset_via.retain(|field| other.reset_via.contains(field));
     }
 }
 

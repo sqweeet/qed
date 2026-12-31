@@ -65,6 +65,7 @@ impl Analyzer<'_> {
                 }
             }
         }
+        let chains = self.chains_behind(summary, &args);
         let replaced = || summary.exit.iter().flat_map(|e| e.replaced.iter().copied());
         for Fresh { param, offset, .. } in replaced().filter(|f| f.part.is_none()) {
             if let Some(root) = args.vals.get(param).and_then(|val| self.exact_root(val)) {
@@ -78,7 +79,8 @@ impl Analyzer<'_> {
         for fresh in replaced() {
             args.vals.get(fresh.param).into_iter().for_each(|val| self.refresh_arg(fresh, val, sources[fresh.param]));
         }
-        self.call_fields(summary, &args.vals, span);
+        self.call_fields(summary, &args, span);
+        self.end_chains_behind(chains, span);
         for (object, entry) in stores {
             self.hold_seen(&object, entry, &|target, own| target.outside(own), span)?;
         }
@@ -280,6 +282,9 @@ impl Analyzer<'_> {
             }
         }
         self.summary.leave(&exit);
+        for ((param, field, _), fresh) in &self.state.dropped_via {
+            add_drop(&mut self.summary.params[*param].drops_via, *field, fresh);
+        }
         for ((param, field), fresh) in &self.state.dropped {
             add_drop(&mut self.summary.params[*param].drops, *field, fresh);
         }

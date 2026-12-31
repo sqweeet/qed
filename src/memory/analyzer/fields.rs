@@ -12,11 +12,13 @@ use crate::diagnostics::Span;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::BinOp;
 
+use super::super::release::Release;
 use super::super::state::{add_drop, Ending, Except, Fate, Field};
 use super::super::summary::Summary;
 use super::super::types::{TyId, ANY};
 use super::super::value::{Cause, Dead, Held, Loan, Reach, Root, Val, BEYOND};
 use super::super::walk::each_expr;
+use super::mapping::Args;
 use super::Analyzer;
 
 /// Stands for every field of the root.
@@ -59,8 +61,9 @@ impl Ending for ChainGone<'_> {
 impl Analyzer<'_> {
     /// The field gets a new value. Returns false if it was empty, so that
     /// nothing is released.
-    pub(super) fn overwrite(&mut self, object: &Val, offset: usize, with_null: bool, span: Span) -> bool {
+    pub(super) fn overwrite(&mut self, object: &Val, (source, offset): (&TExpr, usize), with_null: bool, span: Span) -> bool {
         let Some(root) = self.exact_root(object) else {
+            self.some_chain_gone(object, (source, offset), &BTreeSet::new(), span);
             self.state.empty.clear();
             return true;
         };
@@ -93,6 +96,8 @@ impl Analyzer<'_> {
             let replaced = self.state.replaced.iter().filter(|f| f.param == param && f.part.is_none()).map(|f| f.offset);
             let known = replaced.chain(fresh.iter().copied()).collect();
             add_drop(&mut self.state.dropped, (param, field), &known);
+            let doubt = self.doubt_of(Release { param, via: false, field: Some(field), chain: true });
+            self.doubt_nodes(root, &nodes, doubt, span);
         }
         self.lose_chain((root, field), fresh, cause, span);
         let dead = Rc::new(Dead { owner: self.root_name(root), cause, span });
@@ -150,8 +155,8 @@ impl Analyzer<'_> {
     }
 
     /// What a call does to the fields of its arguments.
-    pub(super) fn call_fields(&mut self, summary: &Summary, args: &[Rc<Val>], span: Span) {
-        for (effect, val) in summary.params.iter().zip(args) {
+    pub(super) fn call_fields(&mut self, summary: &Summary, args: &Args, span: Span) {
+        for (effect, val) in summary.params.iter().zip(&args.vals) {
             if effect.ends && val.is_owned() {
                 self.origin_gone(val.taken, Cause::Changed, span);
             }
@@ -160,10 +165,11 @@ impl Analyzer<'_> {
         if changes(summary) {
             self.state.empty.clear();
         }
-        for (effect, val) in summary.params.iter().zip(args) {
-            if let Some(root) = self.exact_root(val) {
-                for (field, fresh) in &effect.drops {
-                    self.chain_gone((root, *field), fresh, Cause::Changed, span);
+        for (param, (effect, val)) in summary.params.iter().zip(&args.vals).enumerate() {
+            for (field, fresh) in &effect.drops {
+                match self.exact_root(val) {
+                    Some(root) => self.chain_gone((root, *field), fresh, Cause::Changed, span),
+                    None => self.some_chain_gone(val, (args.sources[param], *field), fresh, span),
                 }
             }
             for object in val.tied() {

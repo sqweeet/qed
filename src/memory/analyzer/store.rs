@@ -80,6 +80,7 @@ impl Analyzer<'_> {
                 self.store_into_value(&object, &val, span)?;
             } else if types.tracks(ty) {
                 let own = self.own_loans(&object, value);
+                self.reset_behind(source, &object.val, at);
                 self.hold_in(&self.known_part(source, &object.val), Some(at), ty, &val.val, &own, span)?;
             }
             let (base, value) = (with_object(base, source, object.expr), val.expr);
@@ -110,7 +111,7 @@ impl Analyzer<'_> {
         out.push(store_field(target.clone(), offset, new));
 
         let released = types.released_from(&target.ty, offset, ty);
-        if self.overwrite(&object, offset, given.val.is_nothing(), span) {
+        if self.overwrite(&object, (source, offset), given.val.is_nothing(), span) {
             let except = Except { slot: direct_local(&target), id: object.id };
             self.release(&object, Some(offset), &released, Cause::Changed, span, except);
             self.lose(&object, (&target.ty, Some(offset)), ty, Cause::Changed, span);
