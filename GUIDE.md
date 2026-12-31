@@ -799,6 +799,8 @@ impl Stack {
 
 Nodes may also point at each other through plain fields (`tail`, `prev`, `parent`). Set these pointers to `null` or to another node when you free the chain they lead into: after `list.head = null;`, reading `list.tail` is `E0406`. The same holds when a node loses the ones behind it, as in `list.head.next = null;`, also if another function does it or if a variable took the nodes with `move` and freed them.
 
+Three cases are not detected yet, not even under `--strict`: a plain pointer that lies in a node and leads to one behind it (`list.head.near = list.head.next; list.head.next = null;`), a pointer that a closure stores while another function runs it (`xs.each(fn(i: int) { b.p = b.a; });`), and a node owned by a `Vec` in another node (`tree.kids.clear();`). Set these pointers again yourself.
+
 The compiler does not tell the nodes of one chain apart, so it asks what happened to the `own` link:
 
 - The link was `null` before. Nothing is freed, and all pointers stay right. Say so with a test if the compiler cannot know it: `let last = list.tail; if last.next == null { last.next = new Node { ... }; }`. Without the test, `list.tail` cannot be read after the store. `list.tail.next = new Node { ... }; list.tail = list.tail.next;` needs no test, because `list.tail` gets a new value.
