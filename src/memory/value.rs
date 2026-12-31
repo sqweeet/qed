@@ -115,11 +115,14 @@ pub(super) struct Held {
     /// `Val::id` of the only object whose borrow is dead, if the holder has
     /// many of the same type. Zero if it may be any of them.
     pub only: u32,
+    /// The object itself, which nobody owned, came from the place of the
+    /// borrow. Whoever finds it in its new field reads from that place.
+    pub itself: bool,
 }
 
 impl Held {
     pub fn new(offset: Option<usize>, ty: TyId, loan: Loan) -> Self {
-        Self { offset, ty, loan: Some(loan), dead: None, at: None, within: None, only: 0 }
+        Self { offset, ty, loan: Some(loan), dead: None, at: None, within: None, only: 0, itself: false }
     }
 
     /// The same outside this function or loop, where ids mean nothing.
@@ -322,7 +325,7 @@ impl Val {
             h.offset == entry.offset
                 && h.ty == entry.ty
                 && h.loan == entry.loan
-                && (h.at, h.within, h.only) == (entry.at, entry.within, entry.only)
+                && (h.at, h.within, h.only, h.itself) == (entry.at, entry.within, entry.only, entry.itself)
                 && h.dead.is_some() == entry.dead.is_some()
         };
         if !self.held.iter().any(same) {

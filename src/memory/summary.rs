@@ -234,7 +234,7 @@ impl Summary {
             let same = |(at, held): &(usize, Held)| {
                 at == into
                     && (held.offset, held.ty, held.loan) == (entry.offset, entry.ty, entry.loan)
-                    && (held.at, held.within) == (entry.at, entry.within)
+                    && (held.at, held.within, held.itself) == (entry.at, entry.within, entry.itself)
                     && held.dead.is_some() == entry.dead.is_some()
             };
             if !mine.kept.iter().any(same) {

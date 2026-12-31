@@ -40,6 +40,8 @@ mod elements;
 mod evaluation;
 #[path = "memory_audit/inline.rs"]
 mod inline;
+#[path = "memory_audit/moved_borrows.rs"]
+mod moved_borrows;
 #[path = "memory_audit/moves.rs"]
 mod moves;
 #[path = "memory_audit/objects.rs"]
