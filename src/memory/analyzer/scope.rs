@@ -126,6 +126,7 @@ impl<'a> Analyzer<'a> {
     /// All borrows from `slot` end: its value moved, was freed, or went away.
     pub(super) fn end_root(&mut self, slot: usize, cause: Cause, span: Span) {
         let root = Root::Slot(slot);
+        self.leave_behind(root);
         let dead = Rc::new(Dead { owner: self.root_name(root), cause, span });
         self.end_loans(&RootGone(root), &dead, Except::default());
         self.unroot(root);

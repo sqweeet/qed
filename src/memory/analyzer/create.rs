@@ -118,6 +118,7 @@ impl Analyzer<'_> {
         part: &Val,
     ) {
         let ties = self.held(offset, ty, part);
+        let copied = self.copied_behind(part);
         let known = self.is_known(part, ty);
         let ty = self.ctx.types.id(ty);
         let (into, place) = match arena {
@@ -129,6 +130,13 @@ impl Analyzer<'_> {
         };
         into.known &= known;
         for mut entry in ties {
+            if let Some(loan) = entry.loan.as_mut().filter(|l| l.root == place) {
+                loan.root = Root::Holder;
+            }
+            into.hold(entry);
+        }
+        // A copied pointer may lead to an object that knows nothing itself.
+        for mut entry in copied {
             if let Some(loan) = entry.loan.as_mut().filter(|l| l.root == place) {
                 loan.root = Root::Holder;
             }

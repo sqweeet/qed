@@ -48,20 +48,29 @@ impl Analyzer<'_> {
         self.check_alive(value, span)?;
         if let (Some(root), Some(at)) = (self.exact_root(object), offset) {
             // A direct store replaces what the field held before.
-            for (rel, leaf) in self.ctx.types.leaves(ty) {
-                let offset = Some(at + rel);
+            for (rel, _) in self.ctx.types.leaves(ty) {
                 self.replace_field(root, at + rel);
-                if matches!(root, Root::Param(_)) && value.raw {
-                    let ty = self.ctx.types.id(&leaf);
-                    let loan = Loan::new(Root::Holder, Reach::Via, ty, offset);
-                    self.state.root_mut(root).hold(Held::new(offset, ty, loan));
-                }
             }
         }
         if let Some(at) = offset {
-            self.ctx.types.leaves(ty).iter().for_each(|(rel, _)| self.refresh(object, at + rel));
+            for (rel, leaf) in self.ctx.types.leaves(ty) {
+                self.refresh(object, at + rel);
+                if value.raw {
+                    self.hold_ownerless(object, at + rel, self.ctx.types.id(&leaf));
+                }
+            }
         }
         self.hold_value(object, offset, ty, value, own, span)
+    }
+
+    /// Something behind a parameter gets an object that nobody owns. It is
+    /// behind the parameter from now on, like the ones that were there before.
+    fn hold_ownerless(&mut self, object: &Val, offset: usize, ty: TyId) {
+        for target in object.loans.iter().filter(|l| matches!(l.root, Root::Param(_))) {
+            let offset = self.field_in(target, Some(offset));
+            let loan = Loan::new(Root::Holder, Reach::Via, ty, offset);
+            self.state.root_mut(target.root).hold(Held::new(offset, ty, loan));
+        }
     }
 
     /// Adds the borrows of `value` to those the object holds already.
@@ -89,8 +98,9 @@ impl Analyzer<'_> {
         }
         // The value may have been moved here without an owner. Its own borrows
         // are behind this field then. What it borrowed from itself is unknown
-        // from now on.
-        for entry in value.held.iter().filter(|h| !h.is_own()) {
+        // from now on. A copied pointer may lead to such an object as well.
+        let copied = self.copied_behind(value);
+        for entry in value.held.iter().filter(|h| !h.is_own()).chain(&copied) {
             self.check_hold(object, entry, span)?;
             for target in &object.loans {
                 let target = if target.reach.is_tied() { *target } else { Loan { reach: Reach::Beyond, ..*target } };
@@ -171,11 +181,24 @@ impl Analyzer<'_> {
 
     /// The object must not outlive what it borrows.
     fn check_hold(&mut self, object: &Val, entry: &Held, span: Span) -> Result<(), CompileError> {
+        let of = entry.loan.filter(|l| l.reach.is_tied() && matches!(l.root, Root::Slot(_)));
+        let inner = of.and_then(|l| self.state.root(l.root).held.iter().find_map(|h| h.dead.clone()));
+        let Some(dead) = entry.dead.clone().or(inner) else { return self.check_life(object, entry, span) };
+        // Whoever else can find it there would take it as valid.
+        let is_seen = object.loans.iter().any(|l| matches!(l.root, Root::Param(_)));
+        if is_seen || !self.is_null_field(object) && !self.stays_behind(object, entry) {
+            self.lend_at(dead.span);
+            return Err(self.dead_error("a value stored in this object", &dead, span));
+        }
+        self.check_life(object, entry, span)
+    }
+
+    fn check_life(&mut self, object: &Val, entry: &Held, span: Span) -> Result<(), CompileError> {
         if let Some(loan) = entry.loan {
             if self.is_arena(loan.root) {
                 self.check_arena_store(object, &loan, span)?;
-            } else if !object.loans.iter().any(|l| l.reach.is_tied() || matches!(l.root, Root::Param(_)))
-                && !self.is_null_field(object)
+            } else if !self.is_null_field(object)
+                && !self.stays_behind(object, entry)
             {
                 // An object of unknown origin: it may live longer than any local.
                 match loan.root {

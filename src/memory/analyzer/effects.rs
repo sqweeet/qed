@@ -161,6 +161,17 @@ impl Analyzer<'_> {
         let mut out = Vec::new();
         for (into, entry) in summary.exit.iter().flat_map(|e| &e.kept) {
             let Some(object) = args.vals.get(*into).filter(|v| !v.is_owned()) else { continue };
+            // A pointer from behind a plain field of the argument may lead to
+            // another local, which knows its own borrows. One that stays inside
+            // the same part of its root is not a borrow of the root.
+            if let Some(loan) = entry.loan.filter(|l| entry.is_own() && !l.reach.is_tied()) {
+                let mut found = Val::none();
+                self.map_loan(&Loan { root: Root::Param(*into), ..loan }, args, None, &mut found);
+                let inner = self.within_arg(*into, entry.offset, loan, args).map(|(root, _)| root);
+                let tied = found.tied().filter(|l| Some(l.root) != inner).map(|l| Held { loan: Some(*l), within: None, ..entry.clone() });
+                let copies = tied.chain(self.copied_behind(&found));
+                out.extend(copies.map(|e| (object.clone(), e)));
+            }
             // An unknown pointer matters only where the field counts as known.
             let unknown = entry.is_own() && entry.loan.is_some_and(|l| l.reach == Reach::Via);
             if unknown && !matches!(self.exact_root(object), Some(Root::Param(_))) {

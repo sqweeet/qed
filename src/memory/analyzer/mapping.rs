@@ -92,6 +92,11 @@ impl Analyzer<'_> {
                     out.add_loan(Loan::new(at.root, Reach::Via, ty, None));
                     out.add_loan(Loan::new(at.root, Reach::Beyond, ty, None));
                 }
+                let plain = Loan::new(at.root, Reach::Via, ty, None);
+                if matches!(at.root, Root::Slot(_)) && !self.is_arena(at.root) && !self.is_nowhere(&plain) {
+                    // An object without an owner is behind it.
+                    out.add_loan(plain);
+                }
             } else {
                 out.add_loan(Loan::new(at.root, Reach::Beyond, ty, at.field));
             }
@@ -111,7 +116,9 @@ impl Analyzer<'_> {
         let Some(loan) = held.loan.filter(|_| !held.is_own()) else { return vec![held.clone()] };
         let mut mapped = Val::none();
         self.map_loan(&loan, args, None, &mut mapped);
-        mapped.lasting().map(|l| Held { loan: Some(*l), ..held.clone() }).collect()
+        let mut out: Vec<Held> = mapped.lasting().map(|l| Held { loan: Some(*l), ..held.clone() }).collect();
+        out.extend(self.copied_behind(&mapped));
+        out
     }
 
     /// Where the memory of a release was, seen from the caller, and its types.

@@ -12,6 +12,10 @@ pub(super) type TyId = u32;
 /// The type `ptr`. Its pointers can lead to anything.
 pub(super) const ANY: TyId = 0;
 
+/// Not the value itself borrows this, but something that it leads to. The
+/// release of any part ends such a borrow.
+pub(super) const HIDDEN: TyId = 1;
+
 /// The type of pointers that are known only by the object they came with.
 pub(super) const UNKNOWN: TyId = TyId::MAX;
 
@@ -50,6 +54,9 @@ pub(super) struct Types<'a> {
     links: RefCell<HashMap<TyId, bool>>,
     pub(super) borrowers: RefCell<HashMap<TyId, bool>>,
     inline: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
+    /// What the program casts pointers to: where a `ptr` may lead.
+    pub(super) casts: RefCell<Vec<TyId>>,
+    pub(super) behind: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
     pub(super) shared: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
 }
 
@@ -75,9 +82,13 @@ impl<'a> Types<'a> {
             links: RefCell::default(),
             borrowers: RefCell::default(),
             inline: RefCell::default(),
+            casts: RefCell::default(),
+            behind: RefCell::default(),
             shared: RefCell::default(),
         };
         types.id(&Type::Ptr);
+        // No type of a program has this name.
+        types.id(&Type::Struct(None, "a hidden borrow".to_string()));
         types
     }
 
