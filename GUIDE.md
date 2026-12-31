@@ -147,7 +147,7 @@ What happens to a variable that the function uses:
 | changed, in the closure or after it was made | shared: both see every change | the closure gets its own copy and keeps it between the calls |
 
 - `move fn` is for a closure that leaves the function: `let n = 0; return move fn() -> int { n += 1; return n; };` counts its calls.
-- A shared variable behaves like a field: it lives on the heap as long as the function around it runs, and `move x` leaves an empty value in it. The counter of a `for` loop can be copied, but not changed by a closure (`E0309`): every round has its own.
+- A shared variable behaves like a field: it lives on the heap as long as the function around it runs, and `move x` leaves an empty value in it if `x` owns its value; `move` of a borrowed value gives a borrow and leaves the place as it is. The counter of a `for` loop can be copied, but not changed by a closure (`E0309`): every round has its own.
 - A closure has one owner, like a string. It can be stored in a field, `Vec`, `Option` or `Map` value, returned, and replaced; its captures are freed with it. It cannot be compared or be a key (`E0301`), or be cloned (`E0317`). A closure that was moved away stops the program when it is called.
 - A `fn(T) -> R`, named or not, fits where a `closure(T) -> R` is expected. The other way round is an error (`E0301`): a plain function pointer has no place for the captures. So C callbacks take only functions without captures.
 - A variable whose first function uses no variables is a plain function pointer. Give it the type if it gets a closure later: `let f: closure() -> int = fn() -> int => 1; f = fn() -> int => s.len;`.
@@ -656,6 +656,7 @@ fn work() -> int {
   ```
 - **`move a.b`:** takes the value out of an `own` field and leaves `null` there (an empty slice for `T[]`). An enum field gets its first variant without a payload, such as `None`, or else its first variant with a number, set to zero; if every variant holds memory, the move is an error. A plain field gives `E0321`: it has no ownership to give away. So does an enum of numbers without a variant equal to 0, because no variant could stay there.
 - **Returning an owned local:** `return buf;` automatically moves ownership to the caller (no drop inside the returning function).
+- **`move` of a borrowed value** has no owner to move: it gives a borrow and leaves the place as it is.
 - **Temporaries and unused results** are freed too: the operands of `a + b` and `f"..."`, the result of a call that nobody stores, an argument built inside a call.
 - **Order:** operands, arguments and elements are evaluated from left to right. An argument that a later argument of the same call releases is an error (`E0406`).
 - **Paths may differ:** a variable that holds an owned value on one path and a literal or a borrow on another is freed exactly when it owns the value. This costs one hidden slot, and only for such variables.
@@ -876,7 +877,7 @@ fn clamp(x: int, lo: int, hi: int) -> int
 ```
 
 - `requires <bool>` — preconditions verified at every call site (`E0402`).
-- `ensures <bool>` — postconditions verified on every exit, after the deferred statements (`result` binds the return value, `E0401`). Functions without a result are checked at their end too. A parameter in `ensures` means the value the caller passed, even if the body assigns the parameter.
+- `ensures <bool>` — postconditions verified on every exit, after the deferred statements (`result` binds the return value, `E0401`). Functions without a result are checked at their end too. A parameter in `ensures` means the value the caller passed, even if the body assigns the parameter or changes a struct, enum or tuple in place. That value is a copy of the fields: memory behind a pointer or a slice is read at the exit. If the body has released a part of such a parameter, `ensures` cannot use the whole of it (`E0406`); a number in it, like `p.x`, always works.
 - `invariant <bool>` — loop invariants checked on entry (base case) and preserved across loop body (inductive step, `E0403`).
 - `prove(<bool>);` — inline compile-time assertion (`E0400`).
 

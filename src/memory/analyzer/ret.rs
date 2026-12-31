@@ -58,7 +58,7 @@ impl<'a> Analyzer<'a> {
             self.open_scope(false);
             for ens in ensures {
                 let mut setup = Vec::new();
-                let cond = self.operand(&ens.expr, &mut setup)?.expr;
+                let cond = self.operand(&ens.expr, &mut setup).map_err(|e| self.explain_entry(e))?.expr;
                 checks.push((ens, cond, setup));
             }
         }
@@ -99,6 +99,20 @@ impl<'a> Analyzer<'a> {
         out.push(TStmt::Return { value: result, span, runtime_ensures });
         self.state.live = false;
         Ok(())
+    }
+
+    /// A postcondition means the values that the caller passed, and the body may
+    /// have released a part of one.
+    fn explain_entry(&self, mut error: CompileError) -> CompileError {
+        for (name, ..) in &self.func.params {
+            if error.message.starts_with(&format!("'{name}' points to freed memory")) {
+                error.hint = Some(format!(
+                    "in `ensures`, '{name}' is the value that the caller passed, and the body has released a part of it; \
+                     name only the numbers in it that you need, or keep '{name}' whole"
+                ));
+            }
+        }
+        error
     }
 
     /// Postconditions read the parameters and the result after the locals are

@@ -5476,6 +5476,8 @@ mod cstruct;
 mod border;
 #[path = "integration/nested_contracts.rs"]
 mod nested_contracts;
+#[path = "integration/entry_values.rs"]
+mod entry_values;
 #[path = "integration/pure_contracts.rs"]
 mod pure_contracts;
 #[path = "integration/self_values.rs"]
