@@ -325,6 +325,10 @@ impl<'a> Parser<'a> {
         if !self.check(&TokenKind::RBracket) {
             loop {
                 elems.push(self.parse_expr()?);
+                if elems.len() == 1 && self.eat(&TokenKind::Semicolon) {
+                    elems = self.parse_repeated(elems.remove(0), span)?;
+                    break;
+                }
                 if !self.eat(&TokenKind::Comma) || self.check(&TokenKind::RBracket) {
                     break;
                 }

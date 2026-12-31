@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::pkg::ResolvedProject;
+use crate::syntax::array;
 use crate::syntax::ast::{ImportDecl, ModuleAst};
 use crate::syntax::lexer::Lexer;
 use crate::syntax::parser::Parser;
@@ -106,6 +107,7 @@ pub fn load_program_with_project(
         native: NativeModules::default(),
     };
     loader.load_module(entry_path, None, 0)?;
+    loader.fill_arrays();
     let library = Library::ALL.map(|module| loader.path_to_id.get(&module.path()?).copied());
     let mut native = loader.native;
     native.foreign = has_foreign_code(&loader.modules);
@@ -134,6 +136,7 @@ pub fn with_library(program: &Program, wanted: &BTreeSet<Library>) -> Result<Opt
         let Some(path) = module.path() else { return Ok(None) };
         library[module as usize] = Some(loader.load_module(&path, None, 0)?);
     }
+    loader.fill_arrays();
     // One of them may have loaded another one.
     for module in Library::ALL {
         let path = module.path();
@@ -242,6 +245,11 @@ impl<'a> Loader<'a> {
                     .with_hint("use `import path as unique_name;` to rename one of the imports"));
                 }
             }
+            if imp.target == array::MODULE {
+                let target = self.array_module();
+                resolved_symbols.extend(imp.symbols.iter().map(|(name, span)| (name.clone(), (target, *span))));
+                continue;
+            }
             let (target_path, is_standard) = resolve_import_path(base_dir, imp, self.project);
             if is_standard {
                 self.native.include(&imp.target);
@@ -269,6 +277,33 @@ impl<'a> Loader<'a> {
         self.modules[id].imports = resolved_imports;
         self.modules[id].imported_symbols = resolved_symbols;
         Ok(id)
+    }
+
+    /// The module of the inline arrays. It stays empty until all lengths are
+    /// known.
+    fn array_module(&mut self) -> usize {
+        let next = self.modules.len();
+        let id = *self.path_to_id.entry(PathBuf::from(array::PATH)).or_insert(next);
+        if id == next {
+            self.modules.push(LoadedModule {
+                id,
+                path: PathBuf::from(array::PATH),
+                display_name: array::PATH.to_string(),
+                is_library: true,
+                sym_prefix: format!("qed_m{id}_array"),
+                source: String::new(),
+                ast: ModuleAst::default(),
+                imports: HashMap::new(),
+                imported_symbols: HashMap::new(),
+            });
+        }
+        id
+    }
+
+    fn fill_arrays(&mut self) {
+        let Some(&id) = self.path_to_id.get(Path::new(array::PATH)) else { return };
+        let lengths = array::lengths(self.modules.iter().flat_map(|module| &module.ast.imports));
+        (self.modules[id].source, self.modules[id].ast) = array::module(&lengths);
     }
 }
 

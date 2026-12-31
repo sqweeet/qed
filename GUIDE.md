@@ -1023,10 +1023,34 @@ fn send(vertices: Vertex[]) {
 ```
 
 - Fields: `u8`, `i8`, `i16`, `u16`, `i32`, `u32`, `int` (`int64_t`), `u64` (`uint64_t`), `f32`, `float` (`double`), `bool` (C `bool`, 1 byte), `str` (`const char *`), `ptr`, `*T` and other `extern struct`s. Write a C enum as `i32` and a C function pointer as `ptr` (only C can fill it: a QED function cannot be cast to `ptr`). `own` fields, slices, QED enums and ordinary structs are an error (`E0301`).
-- There are no inline arrays, bit fields, unions or packed structs. Replace `float m[4]` by four fields, or by a nested struct.
+- C's `float m[4]` is `m: f32[4];`, see [below](#inline-arrays). There are no bit fields, unions or packed structs.
 - In QED it is a struct like any other: `new`, `Vec<Color>`, `Color[]`, generics (`extern struct Pair<T> { a: T; b: T; }`), printing and `==`. `Color[]` is one block of 4-byte elements.
 - An `extern fn` or a C callback takes and returns it by pointer or by value. By value needs the C backend, which is the default; `--safe` and `--backend asm` report `E0328`. Pass a pointer there.
 - `size_of<T>()` is the size of one element of a `T[]`, and C's `sizeof` for an `extern struct`. It is an `int` known at compile time. A `bool` outside of an `extern struct` takes 8 bytes.
+
+##### Inline Arrays
+
+A field `data: u8[16];` of an `extern struct` is C's `uint8_t data[16]`: the elements lie inside of the struct. A type without a number, `u8[]`, is always a slice, which is a pointer and a length.
+
+```qed
+extern struct Point { x: i32; y: i32; }
+extern struct Header { kind: u8; name: u8[7]; size: int; corners: Point[2]; }     // 32 bytes
+
+fn main() {
+    let h = Header { kind: 1, name: [0; 7], size: 4, corners: [Point { x: 0, y: 0 }, Point { x: 8, y: 6 }] };
+    h.name[0] = 'q';
+    h.corners[1].x += 2;
+    for i in 0..h.name.len { print(h.name[i], ""); }      // 113 0 0 0 0 0 0
+    println(h.corners);                                   // [Point { x: 0, y: 0 }, Point { x: 10, y: 6 }]
+}
+```
+
+- Every index is checked, like that of a slice: proven, refuted with an error (`E0402`), or checked at run time. `h.name.len` is a constant that the prover knows. It does not know what an element holds after a write, so check that with `if` or `assert`.
+- The length is a number from 1 to 4096, not a `const`. Such a type stands only in a field of an `extern struct`; elsewhere it is `E0235`. For rows of rows, put the inner array into a struct.
+- Elements: all number types, and `extern struct`s that hold only numbers and arrays. `str`, `ptr` and `*T` in an array are an error (`E0301`), because the ownership rules could not follow them. Write `u8` for C's `bool` and `i32` for an enum.
+- A list with exactly as many values fills it, and `[0; 7]` repeats a number, a name or a struct of these. `[value; count]` makes a slice where no array is expected.
+- An array is a value: `let copy = h.name;` copies it, `==` compares all elements, and `for x in h.name` goes over a copy. `h.name[..]` and `h.name[1..4]` copy into a new slice, which has the methods of slices.
+- `h.name.ptr` is the address of the first element, for C: `fill(h.name.ptr, h.name.len)`. An index into it is not checked.
 
 **Variadic C functions** end their parameter list with `...`:
 
@@ -1496,7 +1520,7 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | Range | Category | Key Codes |
 | :--- | :--- | :--- |
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
-| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0233` wrong declaration of an interface; `E0234` a name that belongs to the compiler; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
+| `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0233` wrong declaration of an interface; `E0234` a name that belongs to the compiler; `E0235` an inline array in the wrong place or with a wrong length; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
 | `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0313` unknown field, or a write to a field that belongs to the standard library; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at; `E0326` a type does not have an interface, or a method does not fit it; `E0327` an interface used as something it is not, or a contract in it that names more than the parameters; `E0328` an `extern struct` passed by value in an assembly backend |
 | `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it; `E0420` value that cannot cross to another thread; `E0421` module variable used in a thread; `E0422` parallel loop that changes what it shares, or a thread that returns a part of its argument; `E0423` `attempt` in a program that gives functions to C |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |

@@ -1,3 +1,4 @@
+mod array;
 mod expr;
 mod format;
 mod interface;
@@ -326,7 +327,7 @@ impl<'a> Parser<'a> {
             let is_owned = self.eat(&TokenKind::Own);
             let f_name = self.expect_ident("E0203", "expected field name")?;
             self.expect_kind(&TokenKind::Colon, "E0203", "expected ':' after field name")?;
-            let f_ty = self.parse_type()?;
+            let f_ty = self.parse_declared_type(is_extern)?;
             if !self.eat(&TokenKind::Semicolon)
                 && !self.eat(&TokenKind::Comma)
                 && !self.check(&TokenKind::RBrace)
@@ -583,7 +584,7 @@ impl<'a> Parser<'a> {
                     }
                 } else {
                     self.expect_kind(&TokenKind::Colon, "E0205", "expected ':' after parameter name")?;
-                    self.parse_type()?
+                    self.parse_declared_type(false)?
                 };
                 let default = self.parse_default(is_extern)?;
                 if default.is_none() && params.last().is_some_and(|p: &Param| p.default.is_some()) {

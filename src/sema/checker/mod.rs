@@ -2,6 +2,7 @@ mod dynamic;
 mod keep;
 mod expr;
 mod args;
+mod array;
 pub(crate) mod clone;
 mod closure;
 pub(crate) mod equal;
@@ -175,6 +176,9 @@ impl<'a> FnChecker<'a> {
             }
             (Type::Pointer(_), Type::Ptr) => {
                 Some(format!("cast raw pointer explicitly with `as {}`", expected))
+            }
+            (Type::Slice(_), array) if self.array_layout(array).is_some() => {
+                Some("`data[..]` copies an inline array into a slice".to_string())
             }
             _ => self.interface_hint(expected, actual).or_else(|| closure::closure_hint(expected, actual)),
         }
@@ -371,6 +375,11 @@ impl<'a> FnChecker<'a> {
         let Some(layout) = self.struct_layouts.get(&key) else {
             return Err(self.err("E0313", span, "unknown struct layout"));
         };
+        if self.array_layout(base_ty.pointee()).is_some() {
+            return Err(self
+                .err("E0313", span, format!("'{field}' of the inline array '{base_ty}' cannot be changed"))
+                .with_hint("change an element, `data[i] = x`, or the whole array, `data = [...]`"));
+        }
         for (fname, fty, offset) in &layout.fields {
             if fname == field {
                 return Ok((*offset, fty.clone()));

@@ -6,6 +6,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::closures::{CLOSURE, ENV};
 use crate::sema::ir::{EnumDef, Container, Sealed, StructLayout};
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
+use crate::syntax::array::array_len;
 use crate::syntax::ast::{StructField, Type};
 use crate::syntax::loader::{LoadedModule, Program};
 
@@ -26,6 +27,40 @@ fn inline_key(ty: &Type) -> Option<String> {
         Type::Enum(key, _) => Some(key.clone()),
         _ => None,
     }
+}
+
+/// The type of the elements, if this is an inline array.
+fn array_elem<'a>(ty: &Type, layouts: &'a HashMap<String, StructLayout>) -> Option<&'a Type> {
+    let Type::Struct(Some(_), name) = ty else { return None };
+    array_len(name)?;
+    ty.struct_layout(layouts)?.fields.first().map(|(_, elem, _)| elem)
+}
+
+/// Elements are reached by an address that is computed while the program runs.
+/// The memory analysis cannot follow addresses that such elements hold.
+fn array_problem(elem: &Type, layouts: &HashMap<String, StructLayout>) -> Option<&'static str> {
+    match elem {
+        Type::Int | Type::U8 | Type::Narrow(_) | Type::Float | Type::F32 => None,
+        Type::Bool => Some("use `u8`: C stores a bool in one byte, and `x != 0` reads it"),
+        Type::Enum(..) => Some("use `i32` and convert with `as`"),
+        Type::Struct(..) => {
+            let Some(layout) = elem.struct_layout(layouts).filter(|layout| layout.c_align.is_some()) else {
+                return Some("declare the type of the elements as `extern struct`");
+            };
+            let holds = |ty: &Type| match array_elem(ty, layouts) {
+                Some(_) => false,
+                None => matches!(ty, Type::Struct(..)) && array_problem(ty, layouts).is_some() || is_address(ty),
+            };
+            layout.fields.iter().any(|(_, ty, _)| holds(ty)).then_some(ADDRESS)
+        }
+        _ => Some(ADDRESS),
+    }
+}
+
+const ADDRESS: &str = "an address in an array cannot be checked: declare a field for each one, or use a pointer to them";
+
+fn is_address(ty: &Type) -> bool {
+    matches!(ty, Type::Str | Type::Ptr | Type::Pointer(_) | Type::Slice(_))
 }
 
 pub(crate) fn build_struct_layouts(
@@ -205,12 +240,21 @@ impl Pending<'_> {
             Err(CompileError::with_span("E0301", &self.module.display_name, &self.module.source, span, message)
                 .with_hint(hint))
         };
+        if array_len(self.name).is_some() && array_problem(&self.types[0], layouts).is_some() {
+            // The field with this array reports it: it is in the program.
+            result.fields.push((self.fields[0].name.clone(), self.types[0].clone(), 0));
+            result.size_bytes = 8;
+            return Ok(result);
+        }
         let mut align = 1;
         for (StructField { name, is_owned, span, .. }, ty) in self.fields.iter().zip(&self.types) {
             let field = format!("field '{}.{name}'", self.name);
             if *is_owned {
                 return problem(*span, format!("{field} of an extern struct cannot own memory"),
                     "C does not follow the ownership rules: free the memory by hand, or keep it in a plain struct");
+            }
+            if let Some((elem, hint)) = array_elem(ty, layouts).and_then(|e| Some((e, array_problem(e, layouts)?))) {
+                return problem(*span, format!("{field}: an inline array cannot hold '{elem}'"), hint);
             }
             let field_align = match ty {
                 Type::Int | Type::Float | Type::Str | Type::Ptr | Type::Pointer(_) => 8,

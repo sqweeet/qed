@@ -5471,6 +5471,8 @@ mod narrow;
 mod unsigned;
 #[path = "integration/cstruct.rs"]
 mod cstruct;
+#[path = "integration/arrays.rs"]
+mod arrays;
 #[path = "integration/nested_contracts.rs"]
 mod nested_contracts;
 #[path = "integration/nested_targets.rs"]

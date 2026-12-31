@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::CompileError;
+use crate::syntax::array::array_len;
 use crate::syntax::ast::{Type, FN_VALUE, TUPLE};
 use crate::syntax::loader::Program;
 
@@ -34,7 +35,11 @@ impl Names {
     pub(super) fn add(&mut self, symbol: &str, template: &str, args: &[Type]) {
         let args = args.iter().map(|ty| self.shown(ty)).collect::<Vec<_>>();
         let args = args.join(", ");
-        let shown = if template.starts_with(TUPLE) { format!("({args})") } else { format!("{template}<{args}>") };
+        let shown = match array_len(template) {
+            Some(len) => format!("{args}[{len}]"),
+            None if template.starts_with(TUPLE) => format!("({args})"),
+            None => format!("{template}<{args}>"),
+        };
         self.instances.insert(symbol.to_string(), shown);
     }
 

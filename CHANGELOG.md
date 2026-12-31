@@ -35,6 +35,21 @@ fn main() {
 - The prover knows its range. It leaves what it cannot decide above the largest `int` to a check at run time, and its counterexamples reach the upper half.
 - A struct, enum, function or variable of the program that is called `u64` keeps its meaning.
 
+**Inline arrays** in an `extern struct`: `data: u8[16];` is C's `uint8_t data[16]`. [Guide](GUIDE.md#inline-arrays)
+
+```qed
+extern struct Packet { kind: u8; data: u8[16]; }
+
+fn main() {
+    let p = Packet { kind: 1, data: [0; 16] };
+    p.data[3] = 7;
+    println(p.data.len, p.data[3], size_of<Packet>());     // 16 7 17
+}
+```
+
+- Indexes are checked. Elements are numbers or `extern struct`s of numbers, and `rows: Row[4]` with an array in `Row` works.
+- `[value; count]` repeats a value, in a slice too: `let zeros = [0; 8];`.
+
 ### Changes
 
 - The C functions inside of `std/thread` can be called only by that module (`E0420`).

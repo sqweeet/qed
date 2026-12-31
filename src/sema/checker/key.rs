@@ -136,6 +136,10 @@ impl FnChecker<'_> {
             }
             return format!("match value {{ {arms}}}");
         }
+        if let Some((elem, _)) = self.array_layout(ty) {
+            let part = part("value[i]".to_string(), &elem);
+            return format!("let h = 0; for i in 0..value.len {{ h = h * {SPREAD} + {part}; }} return __qed_hash(h);");
+        }
         let Type::Struct(Some(module), symbol) = ty else { unreachable!("only values with parts are hashed here") };
         let layout = &self.struct_layouts[&format!("{module}::{symbol}")];
         let mut body = "let h = 0; ".to_string();
@@ -177,6 +181,7 @@ impl FnChecker<'_> {
                 let def = self.enums.values().find(|def| def.canonical_key == *key)?;
                 def.payloads.iter().flatten().find_map(|payload| self.key_problem(payload))
             }
+            array if self.array_layout(array).is_some() => self.key_problem(&self.array_layout(array)?.0),
             Type::Struct(Some(module), symbol) => {
                 let layout = self.struct_layouts.get(&format!("{module}::{symbol}"))?;
                 layout.fields.iter().find_map(|(name, ty, _)| {

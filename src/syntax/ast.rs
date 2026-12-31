@@ -167,7 +167,7 @@ impl fmt::Display for Type {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ModuleAst {
     pub imports: Vec<ImportDecl>,
     pub consts: Vec<ConstDecl>,
