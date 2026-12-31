@@ -108,3 +108,49 @@ fn main() {
 }
 "#, "500 124750 false\n");
 }
+
+/// `make str[n]` holds null texts. They are the empty text everywhere, so also
+/// as a key.
+#[test]
+fn a_null_text_is_the_empty_key() {
+    check_all("text_keys_null", r#"
+import std.map;
+import std.set;
+struct Name { own first: str; n: int; }
+fn main() {
+    let texts = make str[2];
+    let none = texts[0];
+    let m: *Map<str, int> = new_map();
+    println(m.contains(none), m.remove(none), m.entry(none, 3), m[""]);
+    m.insert("", 1);
+    println(m.contains(none), m[none], m.len, m.clone().contains(""), map.keys(m).get(0).len);
+    m.insert(none, 2);
+    for i in 0..50 { m.insert(f"{i}", i); }
+    println(m[""], m.len, m.remove(none), m.contains(""), m.len);
+    let s: *Set<str> = new_set();
+    println(s.contains(none), s.insert(none), s.insert(""), s.contains(""), set.items(s).len);
+    let names: *Map<Name, int> = new_map();
+    names.insert(Name { first: "", n: 1 }, 5);
+    println(names.contains(Name { first: none.clone(), n: 1 }));
+}
+"#, "false false 0 3\ntrue 1 1 true 0\n2 51 true false 50\nfalse true false true 1\ntrue\n");
+}
+
+/// A shift that copies the sign gave `h` and `~h` one hash, so half of all
+/// numbers shared theirs with another one.
+#[test]
+fn numbers_have_different_hashes() {
+    check_all("int_key_hashes", r#"
+import std.map;
+fn main() {
+    // Multiplied by the constant of the hash, these give h and ~h.
+    let inverse = 1;
+    for i in 0..6 { inverse *= 2 - (-7046029254386353131) * inverse; }
+    let same = 0;
+    for h in 1..1000 {
+        if map.hash_int_key(h * inverse) == map.hash_int_key(~h * inverse) { same += 1; }
+    }
+    println((-7046029254386353131) * inverse, same);
+}
+"#, "1 0\n");
+}

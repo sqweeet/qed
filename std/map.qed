@@ -30,7 +30,6 @@ struct Map<K, V> {
 const MIN_SLOTS: int = 8;
 const MAX_SLOTS: int = 2147483648;
 
-extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775807;
 extern fn strcmp(a: str, b: str) -> i32;
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 extern fn memset(p: ptr, byte: i32, n: int) -> ptr;
@@ -39,8 +38,10 @@ fn hash_int_key(x: int) -> int {
     return mix(x);
 }
 
+// A null text, such as an element of `make str[2]`, is an empty key. `len`
+// is 0 for it, and nothing below reads a text without bytes.
 fn hash_str_key(s: str) -> int {
-    let n = strlen(s);
+    let n = s.len;
     return hash_text(s, n, text_head(s, n), text_tail(s, n));
 }
 
@@ -49,9 +50,11 @@ fn keys_equal_str(a: str, b: str) -> bool {
 }
 
 fn clone_str_val(s: str) -> str {
-    let n = strlen(s);
+    let n = s.len;
     let buf = new u8[n + 1];
-    memcpy(buf as ptr, s as ptr, n);
+    if n > 0 {
+        memcpy(buf as ptr, s as ptr, n);
+    }
     return buf as str;
 }
 
@@ -132,7 +135,7 @@ impl<K, V> Map<K, V> {
     fn find(self, key: K) -> int {
         if __qed_is_text(key) {
             let text = __qed_text(key);
-            let n = strlen(text);
+            let n = text.len;
             let head = text_head(text, n);
             let tail = text_tail(text, n);
             return self.search(key, hash_text(text, n, head, tail), head, tail);
@@ -175,7 +178,7 @@ impl<K, V> Map<K, V> {
         let hash = 0;
         if __qed_is_text(k) {
             let text = __qed_text(k);
-            let n = strlen(text);
+            let n = text.len;
             head = text_head(text, n);
             tail = text_tail(text, n);
             hash = hash_text(text, n, head, tail);
@@ -201,7 +204,7 @@ impl<K, V> Map<K, V> {
         let hash = 0;
         if __qed_is_text(k) {
             let text = __qed_text(k);
-            let n = strlen(text);
+            let n = text.len;
             head = text_head(text, n);
             tail = text_tail(text, n);
             hash = hash_text(text, n, head, tail);
