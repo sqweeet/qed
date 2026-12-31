@@ -9,6 +9,11 @@
 //! to a block of another size only if it was cast or points into an array or
 //! another object. The drops of such a `T` go to `free` as before.
 //!
+//! Only structs that others hold (a `*T` in a field, a list or an enum) take
+//! part. C knows that the result of `malloc` has no other pointer to it, until
+//! the program stores it. A list of freed objects is such a store, so a loop
+//! over a `Vec` would read its length and data again at every step.
+//!
 //! The lists have no lock. A program that may run threads gets none, and a build
 //! with `-g` or `--no-opt` neither, so memory tools see every `free` there.
 use std::collections::{HashMap, HashSet};
@@ -45,9 +50,10 @@ impl Pooled {
         if found.any_cast {
             return Self::default();
         }
+        let held = held(&program.struct_layouts);
         found.made.retain(|ty| {
             let size = ty.size_bytes_with(&program.struct_layouts);
-            !found.excluded.contains(ty) && SIZES.contains(&size) && size % 8 == 0
+            held.contains(ty) && !found.excluded.contains(ty) && SIZES.contains(&size) && size % 8 == 0
         });
         Self(found.made)
     }
@@ -68,6 +74,23 @@ impl Pooled {
     pub(super) fn end(&self) -> &'static str {
         if self.any() { "qed_empty_pools(); " } else { "" }
     }
+}
+
+/// What the pointers inside structs, lists and enums lead to.
+fn held(layouts: &HashMap<String, StructLayout>) -> HashSet<Type> {
+    let mut held = HashSet::new();
+    for layout in layouts.values() {
+        let fields = layout.fields.iter().map(|(_, ty, _)| ty);
+        for mut ty in fields.chain(layout.enum_variants.iter().filter_map(|(_, ty)| ty.as_ref())) {
+            while let Type::Pointer(inner) | Type::Slice(inner) = ty {
+                if matches!(ty, Type::Pointer(_)) {
+                    held.insert((**inner).clone());
+                }
+                ty = inner;
+            }
+        }
+    }
+    held
 }
 
 fn pool(size: usize) -> String {

@@ -104,3 +104,37 @@ fn main() {
     assert!(!c_text("pool_sizes", source, &BuildOptions::default()).contains("qed_pools"));
     check_all("pool_sizes_run", source, "2 135\n");
 }
+
+/// A loop over an object that nothing else holds keeps its fields in registers.
+/// The lists would be a second pointer to it.
+#[test]
+fn objects_that_nothing_holds_use_malloc() {
+    let source = r#"
+import std.vec;
+struct Point { x: int; y: int; }
+struct Node { v: int; own items: *Vec<int>; }
+fn main() {
+    let sum = 0;
+    for round in 0..5 {
+        let all: *Vec<Point> = new_vec();
+        for i in 0..100 { all.push(Point { x: i, y: round }); }
+        for p in all { sum += p.x * p.y; }
+        let nodes: *Vec<*Node> = new_vec();
+        for i in 0..100 {
+            let items: *Vec<int> = new_vec();
+            items.push(i);
+            nodes.push(new Node { v: round, items: items });
+        }
+        for n in nodes { sum += n.v + n.items.get(0); }
+    }
+    println(sum);
+}
+"#;
+    let text = c_text("pool_held", source, &BuildOptions::default());
+    let gives: Vec<_> = text.lines().filter(|line| line.contains("qed_give(&qed_pools")).collect();
+    // `Node` and `Vec<int>`, but neither of the lists in `main`.
+    assert!(gives.iter().any(|line| line.contains(", 16);")) && gives.iter().any(|line| line.contains(", 24);")), "{gives:?}");
+    let alone = source.split("        let nodes").next().unwrap().to_string() + "    }\n    println(sum);\n}\n";
+    assert!(!c_text("pool_alone", &alone, &BuildOptions::default()).contains("qed_pools"));
+    check_all("pool_held_run", source, "75250\n");
+}
