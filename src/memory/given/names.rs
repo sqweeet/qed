@@ -14,6 +14,9 @@ pub(super) enum Name {
     /// Some object of an outer call of a recursive function. This is no name for
     /// a single one.
     Outside,
+    /// All objects that existed when the function started. This is no name for a
+    /// single one either.
+    Before,
     /// What an expression, given by its address, leads to.
     Expr(usize, usize),
     /// Objects that a call created: the call, and their name in the callee.
@@ -37,7 +40,7 @@ impl Names {
 
     /// Did the caller bring this object?
     pub fn is_param(&self, key: Key, func: usize) -> bool {
-        key != 0 && matches!(self.all[key as usize - 1], (of, Name::Param(..) | Name::Outside) if of == func)
+        key != 0 && matches!(self.all[key as usize - 1], (of, Name::Param(..) | Name::Outside | Name::Before) if of == func)
     }
 
     /// The function that the name belongs to.
@@ -53,8 +56,9 @@ impl Names {
 /// How names change when the program enters a function or leaves it.
 pub(super) struct Renames<'a> {
     pub one: &'a dyn Fn(Key) -> Key,
-    /// For the name of an object with a field: all that it may be.
-    pub each: &'a dyn Fn(Key) -> Vec<Key>,
+    /// For the name of an object with a field, and that field: all that it
+    /// may be.
+    pub each: &'a dyn Fn(Key, usize) -> Vec<Key>,
     /// For the names of objects that something is not.
     pub all: &'a dyn Fn(&BTreeSet<Key>) -> BTreeSet<Key>,
 }

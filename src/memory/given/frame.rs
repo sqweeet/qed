@@ -85,7 +85,7 @@ impl State {
 
     pub fn rename(&mut self, map: &dyn Fn(Key) -> Key) {
         let all = |keys: &BTreeSet<Key>| keys.iter().map(|key| map(*key)).filter(|key| *key != 0).collect();
-        let names = Renames { one: map, each: &|key| vec![map(key)], all: &all };
+        let names = Renames { one: map, each: &|key, _| vec![map(key)], all: &all };
         self.ptrs_mut().for_each(|ptr| ptr.rename(&names));
         self.heap.rename(&names);
         self.steps.rename(map);
@@ -173,18 +173,27 @@ impl State {
         }
     }
 
+    /// The names of objects that are not this one.
+    fn apart_from(&self, ptr: &Ptr) -> BTreeSet<Key> {
+        let mut out = &ptr.above | &ptr.apart;
+        if ptr.key != 0 {
+            out.extend(self.ptrs().filter(|p| p.key != 0 && p.key != ptr.key && p.apart.contains(&ptr.key)).map(|p| p.key));
+        }
+        out
+    }
+
     /// The pointer in a field, or in the element with the number in the variable
     /// `index`.
     pub fn load(&self, base: &Ptr, offset: usize, ty: TyId, index: Option<usize>) -> Ptr {
         let mut out = Ptr::default();
+        let (others, none) = (self.apart_from(base), BTreeSet::new());
         let mut above: Option<BTreeSet<Key>> = None;
         for tag in &base.tags {
             let targets = self.heap.targets(*tag, offset, ty);
             let cell = self.heap.cells.get(&(*tag, offset));
             for (key, dead) in cell.iter().flat_map(|cell| &cell.stale) {
                 let other = *key != 0
-                    && (base.apart.contains(key)
-                        || base.above.contains(key)
+                    && (others.contains(key)
                         || *key == base.key && index.is_some_and(|slot| self.steps.is_past(*key, offset, slot)));
                 if !other {
                     out.dead.get_or_insert_with(|| dead.clone());
@@ -205,7 +214,7 @@ impl State {
         if out.tags.is_empty() {
             return out;
         }
-        let twins: Vec<_> = out.places.iter().map(|place| self.heap.twins(&out.tags, place)).collect();
+        let twins: Vec<_> = out.places.iter().map(|place| self.heap.twins(&out.tags, place, if place.key == base.key { &others } else { &none })).collect();
         out.places.extend(twins.into_iter().flatten());
         out.above = above.unwrap_or_default();
         out.above.extend(&base.above);

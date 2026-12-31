@@ -16,29 +16,35 @@ use super::parts::pointers;
 use super::spot::Spot;
 use super::value::{Key, Ptr, Tag, Val};
 use super::walk::Frame;
-use super::{address, Active, Pass};
+use super::{address, Active, Context, Pass};
 
 /// What the names in a callee mean to its caller.
 struct Back {
     /// The arguments, and what they do not lead to.
     args: BTreeMap<Key, (Key, BTreeSet<Key>)>,
-    /// Those of arguments that are null: nothing happened to their objects.
-    nulls: BTreeSet<Key>,
     outside: Key,
-    others: BTreeSet<Key>,
+    /// Objects of outer calls, each with the field that somebody knows of.
+    others: BTreeSet<(Key, usize)>,
+    /// Everything that was there before the call, and the names of that.
+    before: Key,
+    known: BTreeSet<Key>,
 }
 
 impl Pass<'_> {
     /// None: the function does not return, as far as is known yet.
     pub(super) fn invoke(&mut self, func: usize, args: Vec<Val>, heap: Heap) -> Result<Option<Rc<Out>>, Fault> {
         self.reached.insert(func);
-        if let Some(active) = self.active.get_mut(&func) {
+        // A recursive function ends where its argument is null, so that is
+        // another call than one with an object.
+        let context: Context = (func, args.iter().map(|val| val.ptrs().all(|ptr| ptr.tags.is_empty())).collect());
+        if let Some(active) = self.active.get_mut(&context) {
             let (old, old_heap) = (active.args.clone(), active.heap.clone());
             active.args.iter_mut().zip(&args).for_each(|(mine, arg)| *mine = mine.join(arg));
             active.heap.join(&heap);
             active.changed |= active.args != old || active.heap != old_heap;
-            self.consulted.insert(func);
-            return Ok(active.out.clone());
+            let out = active.out.clone();
+            self.consulted.insert(context);
+            return Ok(out);
         }
         let key = (func, args, heap);
         if let Some(out) = self.cache.get(&key) {
@@ -48,9 +54,9 @@ impl Pass<'_> {
         let before = std::mem::take(&mut self.consulted);
         let out = match self.recursive[func] {
             false => Frame::run(self, func, args, heap)?.map(Rc::new),
-            true => self.settle(func, args, heap)?,
+            true => self.settle(&context, args, heap)?,
         };
-        self.consulted.remove(&func);
+        self.consulted.remove(&context);
         if self.consulted.is_empty() {
             self.cache.insert(key, out.clone());
         }
@@ -60,13 +66,13 @@ impl Pass<'_> {
 
     /// Runs a recursive function until neither its result nor what it gets from
     /// itself changes.
-    fn settle(&mut self, func: usize, args: Vec<Val>, heap: Heap) -> Result<Option<Rc<Out>>, Fault> {
-        self.active.insert(func, Active { args, heap, out: None, changed: false });
+    fn settle(&mut self, context: &Context, args: Vec<Val>, heap: Heap) -> Result<Option<Rc<Out>>, Fault> {
+        self.active.insert(context.clone(), Active { args, heap, out: None, changed: false });
         loop {
-            let active = self.active.get_mut(&func).expect("just added");
+            let active = self.active.get_mut(context).expect("just added");
             active.changed = false;
             let (args, heap, old) = (active.args.clone(), active.heap.clone(), active.out.clone());
-            let new = Frame::run(self, func, args, heap)?;
+            let new = Frame::run(self, context.0, args, heap)?;
             let joined = match (&old, new) {
                 (Some(old), Some(new)) => {
                     let mut out = Out::clone(old);
@@ -76,9 +82,9 @@ impl Pass<'_> {
                 (None, new) => new.map(Rc::new),
                 (old, None) => old.clone(),
             };
-            let active = self.active.get_mut(&func).expect("still there");
+            let active = self.active.get_mut(context).expect("still there");
             if joined == old && !active.changed {
-                self.active.remove(&func);
+                self.active.remove(context);
                 return Ok(joined);
             }
             active.out = joined;
@@ -149,9 +155,12 @@ impl<'a> Frame<'a, '_> {
         for &index in &lent {
             let copy = self.create(&args[index], COPY);
             self.state.pending.push(Val::of(copy.clone()));
-            let val = std::mem::replace(&mut vals[index], Val::of(copy.clone()));
+            let val = std::mem::take(&mut vals[index]);
             self.put(Spot::Behind { base: copy, offset: 0, element: None }, &args[index].ty, val);
         }
+        // What the first ones lead to is known only now.
+        let copies = &self.state.pending[self.state.pending.len() - lent.len()..];
+        lent.iter().zip(copies).for_each(|(index, copy)| vals[*index] = copy.clone());
         let result = self.run_callee(callee, vals, expr)?;
         let copies = self.state.pending.split_off(self.state.pending.len() - lent.len());
         if !self.state.live {
@@ -190,37 +199,32 @@ impl<'a> Frame<'a, '_> {
                 }
             }
         }
-        let mut nulls = BTreeSet::new();
-        for (index, (_, _, ty)) in self.pass.funcs[callee].params.iter().enumerate() {
-            for (at, _) in pointers(self.pass.types, ty) {
-                let known = vals.get(index).and_then(|val| val.0.iter().find(|(o, _)| *o == at));
-                if known.is_none_or(|(_, ptr)| ptr.tags.is_empty()) {
-                    nulls.insert(self.pass.names.get(callee, Name::Param(index, at)));
-                }
-            }
-        }
         // Objects of other calls that run the same functions have one name.
         let pass = &mut *self.pass;
         let outside = pass.names.get(callee, Name::Outside);
         let mut others = self.state.heap.holders();
-        others.extend(vals.iter().flat_map(Val::ptrs).flat_map(|ptr| ptr.places.iter().map(|place| place.key)));
-        others.retain(|key| pass.in_group(*key, callee) && !given.contains_key(key));
-        let inward = |key: Key| given.get(&key).copied().unwrap_or(if others.contains(&key) { outside } else { key });
+        others.extend(vals.iter().flat_map(Val::ptrs).flat_map(|ptr| ptr.places.iter().map(|place| (place.key, place.offset))));
+        others.retain(|(key, _)| pass.in_group(*key, callee) && !given.contains_key(key));
+        let outer: BTreeSet<Key> = others.iter().map(|(key, _)| *key).collect();
+        let inward = |key: Key| given.get(&key).copied().unwrap_or(if outer.contains(&key) { outside } else { key });
         let all = |keys: &BTreeSet<Key>| {
             let known = keys.iter().filter(|key| given.contains_key(key) || !pass.in_group(**key, callee));
             let mut out: BTreeSet<Key> = known.map(|key| inward(*key)).collect();
             // This also holds if there are none, as in the first call.
-            if pass.recursive[callee] && others.is_subset(keys) {
+            if pass.recursive[callee] && outer.is_subset(keys) {
                 out.insert(outside);
             }
             out
         };
-        let names_in = Renames { one: &inward, each: &|key| vec![inward(key)], all: &all };
+        let names_in = Renames { one: &inward, each: &|key, _| vec![inward(key)], all: &all };
         let mut heap = self.state.heap.clone();
         heap.rename(&names_in);
         let mut vals = vals;
         vals.iter_mut().flat_map(Val::ptrs_mut).for_each(|ptr| ptr.rename(&names_in));
-        let back = Back { args: back, nulls, outside, others };
+        let before = pass.names.get(callee, Name::Before);
+        let mut known: BTreeSet<Key> = self.known();
+        known.extend([Name::Before, Name::Outside].map(|name| self.pass.names.get(self.func, name)));
+        let back = Back { args: back, outside, others, before, known };
 
         let out = self.pass.invoke(callee, vals, heap).map_err(|fault| self.blame(fault, expr))?;
         let Some(out) = out else {
@@ -278,18 +282,18 @@ impl<'a> Frame<'a, '_> {
         // What an argument does not lead to, its parts do not lead to either.
         let widen = |keys: &BTreeSet<Key>| {
             let more = keys.iter().filter_map(|key| back.args.get(key)).flat_map(|(_, above)| above.iter().copied());
-            let more = more.chain(back.others.iter().copied().filter(|_| keys.contains(&back.outside)));
+            let more = more.chain(back.others.iter().map(|(key, _)| *key).filter(|_| keys.contains(&back.outside)));
+            let more = more.chain(back.known.iter().copied().filter(|_| keys.contains(&back.before)));
             keys.iter().map(|key| outward(*key)).chain(more).filter(|key| *key != 0).collect::<BTreeSet<Key>>()
         };
-        let each = |key: Key| match key == back.outside {
-            _ if back.nulls.contains(&key) => Vec::new(),
-            true => back.others.iter().copied().collect(),
+        let each = |key: Key, offset: usize| match key == back.outside {
+            true => back.others.iter().filter(|(_, at)| *at == offset).map(|(key, _)| *key).collect(),
             false => vec![outward(key)],
         };
         let names_out = Renames { one: &outward, each: &each, all: &widen };
         heap.rename(&names_out);
         result.ptrs_mut().for_each(|ptr| ptr.rename(&names_out));
-        let effects = out.effects.without(&back.nulls).renamed(&|key| outward(key), &widen, &retag);
+        let effects = out.effects.renamed(&|key| outward(key), &widen, &retag);
         let gone: Vec<Key> = out.gone.iter().map(|key| outward(*key)).filter(|key| *key != 0).collect();
         let left: Vec<(Key, usize)> = out.left.iter().map(|(key, at)| (outward(*key), *at)).filter(|(key, _)| *key != 0).collect();
 

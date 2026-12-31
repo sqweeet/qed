@@ -83,7 +83,7 @@ pub(super) struct Ptr {
 
 impl Place {
     pub fn renamed(self, names: &Renames) -> impl Iterator<Item = Place> {
-        (names.each)(self.key).into_iter().map(move |key| Place { key, ..self })
+        (names.each)(self.key, self.offset).into_iter().map(move |key| Place { key, ..self })
     }
 }
 

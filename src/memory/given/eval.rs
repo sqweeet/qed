@@ -92,10 +92,12 @@ impl<'a> Frame<'a, '_> {
             TExprKind::ArrayLit { elem_ty, elems, .. } => {
                 self.hold_all(elems.iter())?;
                 let array = self.create_array(expr);
-                for elem in self.state.pending.split_off(self.state.pending.len() - elems.len()) {
+                let held = self.state.pending.split_off(self.state.pending.len() - elems.len());
+                self.state.pending.push(Val::of(array.clone()));
+                for elem in held {
                     self.put(Spot::Behind { base: array.clone(), offset: 0, element: Some(None) }, elem_ty, elem);
                 }
-                Ok(Val::of(array))
+                Ok(self.state.pending.pop().expect("just pushed"))
             }
             TExprKind::NewStruct { field_inits, .. } => self.new_struct(expr, field_inits),
             // The constant elements of an array.
@@ -151,6 +153,8 @@ impl<'a> Frame<'a, '_> {
         let mut out = Val::default();
         for (at, _) in pointers(self.pass.types, &expr.ty) {
             let mut ptr = self.create(expr, COPY + at);
+            // Nobody knows what it leads to.
+            (ptr.above, ptr.apart) = Default::default();
             self.state.heap.foreign.insert(ptr.key);
             ptr.places.insert(super::heap::Heap::unknown(ptr.key));
             out.add(at, &ptr);

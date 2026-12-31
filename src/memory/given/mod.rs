@@ -52,6 +52,9 @@ pub(super) struct Take {
     pub freed: bool,
 }
 
+/// A function, and which of its arguments are null.
+type Context = (usize, Vec<bool>);
+
 /// A recursive function whose result is not stable yet.
 struct Active {
     args: Vec<Val>,
@@ -73,9 +76,9 @@ pub(super) struct Pass<'a> {
     takes: HashMap<usize, bool>,
     names: Names,
     cache: HashMap<(usize, Vec<Val>, Heap), Option<Rc<Out>>>,
-    active: HashMap<usize, Active>,
+    active: HashMap<Context, Active>,
     /// Functions whose early result was used.
-    consulted: BTreeSet<usize>,
+    consulted: BTreeSet<Context>,
     reached: HashSet<usize>,
 }
 
@@ -153,7 +156,10 @@ impl Pass<'_> {
             let mut val = Val::default();
             for (at, _) in parts::pointers(self.types, ty) {
                 let key = self.names.get(func, Name::Param(index, at));
-                let mut ptr = Ptr { key, tags: [Tag::New { site: key, old: false }].into(), ..Ptr::default() };
+                // There are no outer calls yet.
+                let above = BTreeSet::from([self.names.get(func, Name::Outside)]);
+                let apart = above.clone();
+                let mut ptr = Ptr { key, tags: [Tag::New { site: key, old: false }].into(), above, apart, ..Ptr::default() };
                 if !module {
                     heap.foreign.insert(key);
                     ptr.places.insert(Heap::unknown(key));

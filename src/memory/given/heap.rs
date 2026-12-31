@@ -32,11 +32,6 @@ pub(super) struct Heap {
     pub foreign: BTreeSet<u32>,
 }
 
-/// Are these the same field, as far as anybody knows?
-fn may_meet(a: &Place, b: &Place) -> bool {
-    (a.tag, a.offset) == (b.tag, b.offset) && (a.key == b.key || a.key == 0 || b.key == 0)
-}
-
 impl Heap {
     /// Does the tag stand for one object?
     pub fn is_single(&self, tag: Tag) -> bool {
@@ -67,14 +62,18 @@ impl Heap {
         }
     }
 
-    /// The other fields that may hold what this one holds.
-    pub fn twins(&self, tags: &BTreeSet<Tag>, place: &Place) -> BTreeSet<Place> {
+    /// The other fields that may hold what this one holds. `others`: objects
+    /// that are not the one with this field.
+    pub fn twins(&self, tags: &BTreeSet<Tag>, place: &Place, others: &BTreeSet<Key>) -> BTreeSet<Place> {
+        // One object may have two names: a variable has one, and who reads it
+        // from a field gives it another.
+        let may_be = |other: &Place| (other.tag, other.offset) == (place.tag, place.offset) && !others.contains(&other.key);
         let mut out = BTreeSet::new();
         for (a, b) in tags.iter().filter_map(|tag| self.pairs.get(tag)).flatten() {
-            if may_meet(a, place) {
+            if may_be(a) {
                 out.insert(*b);
             }
-            if may_meet(b, place) {
+            if may_be(b) {
                 out.insert(*a);
             }
         }
@@ -129,10 +128,10 @@ impl Heap {
     }
 
     pub fn rename(&mut self, names: &Renames) {
-        for cell in self.cells.values_mut() {
+        for ((_, offset), cell) in &mut self.cells {
             cell.above = (names.all)(&cell.above);
             for (key, dead) in std::mem::take(&mut cell.stale) {
-                for key in (names.each)(key) {
+                for key in (names.each)(key, *offset) {
                     cell.stale.entry(key).or_insert_with(|| dead.clone());
                 }
             }
@@ -146,10 +145,11 @@ impl Heap {
         }
     }
 
-    /// The names of all objects with fields that something is known about.
-    pub fn holders(&self) -> BTreeSet<Key> {
-        let stale = self.cells.values().flat_map(|cell| cell.stale.keys().copied());
-        stale.chain(self.pairs.values().flatten().flat_map(|(a, b)| [a.key, b.key])).collect()
+    /// All objects with fields that something is known about, and these fields.
+    pub fn holders(&self) -> BTreeSet<(Key, usize)> {
+        let stale = self.cells.iter().flat_map(|((_, offset), cell)| cell.stale.keys().map(|key| (*key, *offset)));
+        let pairs = self.pairs.values().flatten().flat_map(|(a, b)| [a, b]);
+        stale.chain(pairs.map(|place| (place.key, place.offset))).collect()
     }
 
     pub fn retag(&mut self, map: &dyn Fn(Tag) -> Tag) {
@@ -200,10 +200,8 @@ fn join_cell(cells: &mut BTreeMap<(Tag, usize), Cell>, place: (Tag, usize), cell
         cells.insert(place, cell.clone());
         return;
     };
-    if mine.tags.is_empty() {
-        mine.above = cell.above.clone();
-    } else if !cell.tags.is_empty() {
-        mine.above = &mine.above & &cell.above;
+    if !cell.tags.is_empty() {
+        mine.above = if mine.tags.is_empty() { cell.above.clone() } else { &mine.above & &cell.above };
     }
     mine.tags.extend(&cell.tags);
     mine.first |= cell.first;

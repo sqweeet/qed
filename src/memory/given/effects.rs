@@ -44,14 +44,6 @@ impl Effects {
         self.made.extend(&other.made);
     }
 
-    /// Without what could only happen to objects behind these pointers.
-    pub fn without(&self, nulls: &BTreeSet<Key>) -> Effects {
-        let mut out = self.clone();
-        out.gives.retain(|given| !nulls.contains(&given.key) && given.above.is_disjoint(nulls));
-        out.stores.retain(|stored| !nulls.contains(&stored.key) && !nulls.contains(&stored.base_key));
-        out
-    }
-
     /// The function creates a newer object in the same place.
     pub fn age(&mut self, site: u32) {
         let made = |tag: &Tag| tag.site() == site;

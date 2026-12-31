@@ -138,9 +138,16 @@ impl Frame<'_, '_> {
         self.effects.made.insert(site);
         self.effects.age(site);
         self.state.forget(site);
-        let recursive = self.pass.recursive[self.func];
-        let apart = recursive.then(|| self.pass.names.get(self.func, Name::Outside)).into_iter().collect();
-        Ptr { key: site, tags: [Tag::New { site, old: false }].into(), apart, ..Ptr::default() }
+        // It leads to nothing that is there already.
+        let mut above = self.known();
+        above.extend([Name::Before, Name::Outside].map(|name| self.pass.names.get(self.func, name)));
+        let apart = above.clone();
+        Ptr { key: site, tags: [Tag::New { site, old: false }].into(), above, apart, ..Ptr::default() }
+    }
+
+    /// The names of all objects that variables lead to.
+    pub(super) fn known(&self) -> BTreeSet<Key> {
+        self.state.ptrs().map(|ptr| ptr.key).filter(|key| *key != 0).collect()
     }
 }
 
