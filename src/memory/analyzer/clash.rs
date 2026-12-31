@@ -12,7 +12,7 @@ use super::super::state::{Ending, Fate};
 use super::super::summary::{param_of, Summary};
 use super::super::types::{TyId, UNKNOWN};
 use super::super::value::{Loan, Reach, Root, Val};
-use super::super::walk::direct_field;
+use super::super::walk::{direct_field, direct_local};
 use super::borrow::Released;
 use super::mapping::Args;
 use super::place::Trusted;
@@ -130,7 +130,8 @@ impl Analyzer<'_> {
         });
         // `w.next.peer` has the field `next` too, whatever types these have. So
         // only a field that is read straight from the parameter counts.
-        let is_direct = direct_field(source).is_some_and(|(slot, offset)| {
+        let named = || self.field_names.get(&direct_local(source)?).copied();
+        let is_direct = direct_field(source).or_else(named).is_some_and(|(slot, offset)| {
             loan.field == Some(offset) && self.exact_root(&self.state.slot(slot)) == Some(loan.root)
         });
         let is_exact = is_exact && is_direct && field == Some(ty);

@@ -56,7 +56,7 @@ use super::release::Release;
 use super::summary::{IndirectCalls, Part, Summary};
 use super::types::Types;
 use super::value::{may_match, Cause, Dead, Loan, Reach, Root, Val};
-use super::walk::each_expr;
+use super::walk::{direct_field, each_expr, each_stmt_in};
 use super::writes::Writes;
 
 /// Facts shared by all functions of the program.
@@ -117,6 +117,9 @@ struct Analyzer<'a> {
     /// The plan for the next attempt.
     wanted: Plan,
     slots: Slots,
+    /// Variables with one value only, read from a field of another variable:
+    /// `let l = env.l`.
+    field_names: HashMap<usize, (usize, usize)>,
     hidden: HashMap<usize, usize>,
     state: State,
     scopes: Vec<scope::Scope<'a>>,
@@ -201,6 +204,7 @@ impl<'a> Analyzer<'a> {
             plan,
             state: State::new(slots.types.len(), func.params.len()),
             slots,
+            field_names: field_names(func),
             hidden: HashMap::new(),
             scopes: Vec::new(),
             declared: HashMap::new(),
@@ -364,4 +368,15 @@ impl<'a> Analyzer<'a> {
     fn is_temp(&self, slot: usize) -> bool {
         slot >= self.func.slot_types.len()
     }
+}
+
+fn field_names(func: &TFunction) -> HashMap<usize, (usize, usize)> {
+    let mut out: HashMap<usize, Option<(usize, usize)>> = func.params.iter().map(|p| (p.1, None)).collect();
+    each_stmt_in(&func.body, &mut |stmt| {
+        if let TStmt::StoreLocal { slot, value, .. } = stmt {
+            let place = if out.contains_key(slot) { None } else { direct_field(value) };
+            out.insert(*slot, place);
+        }
+    });
+    out.into_iter().filter_map(|(slot, place)| Some((slot, place?))).collect()
 }
