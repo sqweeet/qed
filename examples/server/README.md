@@ -8,7 +8,7 @@ curl -H 'Content-Type: application/json' -d '{"title":"buy milk"}' http://127.0.
 qedc test examples/server/main.qed
 ```
 
-With TLS, which needs OpenSSL 3 (see the [guide](../../GUIDE.md#tls)):
+With TLS, which needs OpenSSL 3 or later (see the [guide](../../GUIDE.md#tls)):
 
 ```sh
 qedc run examples/server/tls.qed -- --port 8443 --cert chain.pem --key key.pem
@@ -48,10 +48,11 @@ Every read and write has a deadline for the whole head, body or answer, so a cli
 ## Limits
 
 - A handler that takes long holds its worker, and there are only a few. Start more with `--workers` if handlers wait for something.
-- Beyond `--connections` a client gets 503. The limit of open files of the system may be lower: then new clients wait until others leave.
+- Beyond `--connections` a client gets 503. The limit of open files of the system may be lower: then new clients wait on Linux until others leave, and macOS closes their connections.
 - No HTTP/2, no compression and no ranges. Files and bodies are held in memory.
-- A failed `assert`, a broken contract or a `panic` in a handler ends only its request: the client gets 500 and the connection closes. What the worker owned stays allocated, 12 KB each time in a small test, so repair such a handler. A failure while a handler holds the lock of the store poisons it, and then every request for notes gets 500 until the server starts again. `/metrics` does not count failed requests.
-- A failure in the code of the server itself, outside of a handler, also ends only the worker's turn, but the connection stays open without an answer.
+- A failed `assert`, a broken contract or a `panic` in a handler ends only its request: the client gets 500 and the connection closes. The request itself is freed, however large its body was. What the handler made stays allocated, together with about 2 KB of the server, so repair such a handler. A failure while a handler holds the lock of the store poisons it, and then every request for notes gets 500 until the server starts again. `/metrics` does not count failed requests.
+- A failure in the code of the server itself, outside of a handler, is treated in the same way. If an answer has already begun, the connection only closes.
+- A worker builds its routes again after a failure. If the routes themselves fail four times in a row, with a pause between the tries, the worker gives up. When no worker is left, the server ends with code 1.
 - The store is lost when the program ends and takes 10,000 notes at most.
 
 ## Speed
