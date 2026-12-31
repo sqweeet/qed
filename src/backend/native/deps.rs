@@ -78,7 +78,7 @@ pub(super) fn quoted_includes(file: &Path, text: &str) -> Option<Vec<PathBuf>> {
 }
 
 /// Where compilers, systems and package managers keep headers. They replace
-/// them as files, so size and time identify one. Projects live elsewhere.
+/// them as files, so `inputs::stamp` identifies one. Projects live elsewhere.
 const SYSTEM: &[&str] = &[
     "/usr/include", "/usr/lib", "/usr/local/include", "/Library/Developer",
     "/opt/homebrew", "/opt/local", "/nix/store", "/snap",

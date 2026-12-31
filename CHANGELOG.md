@@ -79,7 +79,7 @@ fn main() {
 - `qedc run`, `qedc test` and the new `qedc build --quick` cut the C of a program into parts by module, compile them in parallel and keep the objects in the cache. After an edit only the changed parts are compiled again. Such a program behaves the same and may be up to about 7% slower than one from plain `qedc build`, which still compiles one text: measure with that.
 - `qedc build` caches the object of the program, so a build without a change only links. [Guide](GUIDE.md#native-files-and-the-object-cache)
 - The object cache never hands out a wrong object: a header that is replaced during the compile, a nearer header behind `%:include`, a comment or a spliced line, and a changed compiler script are noticed. Every file has a checksum, so a damaged one is compiled again.
-- The cache is closed to other users, and one that others can write to is not used, with a warning. It is limited to 2 GiB, may be deleted during a build, and survives files dated in the future, which made every build fail. [Guide](GUIDE.md#native-files-and-the-object-cache)
+- On macOS and Linux the cache is closed to other users, and one that others can write to is not used, with a warning. The cache is limited to 2 GiB, may be deleted during a build, and survives files dated in the future, which made every build fail. [Guide](GUIDE.md#native-files-and-the-object-cache)
 - C code whose functions are named like those in the C of the program links with `run` as with `build`.
 - Temporary files of a killed build are removed by a later one.
 - Checking and proving takes about a fifth less time.
