@@ -39,6 +39,7 @@ mod spots;
 mod stmt;
 mod store;
 mod take;
+mod unchecked;
 mod within;
 
 use std::cell::RefCell;
@@ -54,6 +55,7 @@ use super::drops::DropGlue;
 use super::callgraph::Bodies;
 use super::literals::Literals;
 use super::state::State;
+use super::UncheckedFree;
 use super::release::Release;
 use super::summary::{IndirectCalls, Part, Summary};
 use super::types::Types;
@@ -102,6 +104,7 @@ pub(super) struct Outcome {
     pub body: Vec<TStmt>,
     pub slots: Slots,
     pub summary: Summary,
+    pub unchecked: BTreeSet<UncheckedFree>,
 }
 
 /// The value of an expression after its setup code has run.
@@ -139,6 +142,7 @@ struct Analyzer<'a> {
     /// `x.f = g(x.f)`: the field is replaced anyway, so passing it moves it.
     replaced_field: Option<(usize, usize)>,
     summary: Summary,
+    unchecked: BTreeSet<UncheckedFree>,
     /// Releases of memory that belongs to parameters. `Loan::doubt` counts
     /// from one.
     doubts: Vec<Release>,
@@ -184,7 +188,7 @@ pub(super) fn analyze_function(
         }
         return match result {
             Ok(body) => {
-                Ok(Outcome { body, slots: analyzer.slots, summary: analyzer.summary })
+                Ok(Outcome { body, slots: analyzer.slots, summary: analyzer.summary, unchecked: analyzer.unchecked })
             }
             Err(error) => Err((error, analyzer.summary)),
         };
@@ -219,6 +223,7 @@ impl<'a> Analyzer<'a> {
             pending: Vec::new(),
             replaced_field: None,
             summary: Summary::bottom(func),
+            unchecked: BTreeSet::new(),
             doubts: Vec::new(),
             releasers: BTreeMap::new(),
             returns: Vec::new(),

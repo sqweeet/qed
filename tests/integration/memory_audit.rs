@@ -70,6 +70,8 @@ mod structures;
 mod taken_parts;
 #[path = "memory_audit/travels.rs"]
 mod travels;
+#[path = "memory_audit/unchecked_frees.rs"]
+mod unchecked_frees;
 #[path = "memory_audit/value_exprs.rs"]
 mod value_exprs;
 #[path = "memory_audit/values.rs"]

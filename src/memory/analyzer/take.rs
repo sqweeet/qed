@@ -115,6 +115,7 @@ impl Analyzer<'_> {
         }
         // Null, or a pointer the programmer vouches for.
         self.note_raw_take(&res.val);
+        self.note_unchecked(&res.val, source, false);
         if let Some(slot) = direct_local(source) {
             let gone = Gone { freed: false, span, always: true };
             self.state.slot_mut(slot).gone = Some(gone);
