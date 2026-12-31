@@ -145,6 +145,17 @@ class Program:
             e, w = self.new('e', 'E', self.fresh()), self.object()
             self.lines += [f'{w}.e = made("late");', f'grow({rng.choice(self.owners)});']
             return rng.choice((f'if {w}.e != null {{ {w}.e.n = {e}; }}', f'set_n({w}, {e});', f'{w}.f = {e};', f'set_e({w}, {e});'))
+        if depth == 0 and rng.random() < 0.12:
+            # A callee moves a borrow between two objects around its end.
+            c, w, to = rng.choice(self.owners), self.holder(), self.new('w', 'W', rng.choice(('empty()', self.holder())))
+            w = self.new('w', 'W', w)
+            self.lines.append(f'{w}.{rng.choice(("e", "f"))} = new E {{ t: {c}.s, n: null }};')
+            call, read = rng.choice((
+                (f'both_go({c}, {to}, {w});', f'{to}.e'), (f'go_after({c}, {to}, {w});', f'{to}.f'),
+                (f'trade_go({c}, {to}, {w});', f'{to}.v.e'), (f'trade({to}, {w});', f'{to}.e'), (f'trade_let({to}, {w});', f'{to}.e'),
+                (f'({w}.e, {to}.f) = ({to}.f, {w}.e);', f'{to}.f')))
+            self.lines += [call] + [f'grow({c});'] * rng.randint(0, 1)
+            return f'show({read});'
         if depth == 0 and rng.random() < 0.45:
             kind, value = rng.choice((
                 ('E', lambda: self.node()), ('E', lambda: self.node()), ('E', lambda: self.fresh()), ('W', lambda: self.holder()),
