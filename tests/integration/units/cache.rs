@@ -464,6 +464,31 @@ fn an_installed_header_is_not_known_by_its_date_alone() {
     }
 }
 
+/// Next to `bin` lie the headers of the compiler, on Windows maybe a whole home
+/// folder. A new header there can also be nearer than the one that was used.
+#[test]
+fn a_nearer_header_is_noticed_in_the_folder_of_the_compiler() {
+    for (source, near) in [("native.c", "include"), ("tools/work/native.c", "work")] {
+        let p = Program(TestDir(temp_test_dir("near_compiler")));
+        let tools = p.0 .0.join("tools");
+        for dir in ["include", "more", "work"] {
+            fs::create_dir_all(tools.join(dir)).unwrap();
+        }
+        p.write("main.qed", "extern fn f() -> int;\nfn main() { println(f()); }\n");
+        p.write("tools/more/inner.h", "#define V 1\n");
+        p.write("tools/include/outer.h", "#include \"inner.h\"\n");
+        let first = if near == "include" { "#include <outer.h>" } else { "#include \"inner.h\"" };
+        p.write(source, &format!("{first}\nlong long f(void) {{ return V; }}\n"));
+        let flags = ["include", "more"].map(|dir| format!(" -isystem '{}'", quotable(&tools.join(dir)))).concat();
+        let path = front(&tools.join("bin"), &format!("exec \"$REAL\" \"$@\"{flags}"), &format!("return real(\"{}\");", flags.replace('\'', "\\\"")));
+        let native = p.0 .0.join(source);
+        let run = || p.qedc(&["run", "main.qed", native.to_str().unwrap()], &[("PATH", &path)]);
+        assert_eq!((run(), run()), ("1\n".into(), "1\n".into()), "{source}");
+        p.write(&format!("tools/{near}/inner.h"), "#define V 2\n");
+        assert_eq!(run(), "2\n", "{source}");
+    }
+}
+
 /// A function that other units use has a symbol, but one that no C code has.
 #[test]
 fn c_code_does_not_clash_with_a_unit() {
