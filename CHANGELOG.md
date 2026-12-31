@@ -283,7 +283,7 @@ These programs still compile. Check them for the following places.
 
 12. Names that begin with `__qed_` or `__impl_`, and `__Tuple2` or `__m0` with any number, belong to the compiler (`E0234`). Rename them. Other names may begin with `__`.
 
-11. Enums and C, all `E0301`: an enum with a variant outside of 32 bits in the signature of an `extern fn` or a callback, a callback with enum parameters that comes from a variable instead of a function name, and a variable behind `...` that holds a function with narrow or enum parameters.
+13. Enums and C, all `E0301`: an enum with a variant outside of 32 bits in the signature of an `extern fn` or a callback, a callback with enum parameters that comes from a variable instead of a function name, and a variable behind `...` that holds a function with narrow or enum parameters.
 
 `sort_by` and `sort_vec_by` take a `closure(T, T) -> int` now. Plain functions still fit. Tools that read the output of `qedc` should use `--json`: the text of the reports has changed, and `runtime_checked` now includes `asserts`. The checks inside the standard library are in `library_checks`.
 
