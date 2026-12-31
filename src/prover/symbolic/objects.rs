@@ -56,6 +56,7 @@ impl<'a> FnVerifier<'a> {
                 self.variables.insert(sym, obj);
                 SymVal::Obj(obj)
             }
+            (Type::Fn { .. }, _) => SymVal::NonNull,
             _ => SymVal::Opaque,
         }
     }

@@ -9,7 +9,7 @@ use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::objects::Identity;
-use super::obligation::Claim;
+use super::claim::Claim;
 use super::values::MAX_BYTES;
 use super::{FnVerifier, SymState, SymVal};
 
@@ -77,7 +77,8 @@ impl<'a> FnVerifier<'a> {
                 if let Some(place) = expr.taken_place() {
                     return self.take(place, state);
                 }
-                self.eval(callee, state)?;
+                let value = self.eval(callee, state)?;
+                self.check_filled(callee, &value, span, state)?;
                 self.call_blind(args, None, &expr.ty, self.world.indirect_effects(), state)?
             }
             TExprKind::BuiltinPrint { args, .. } => {

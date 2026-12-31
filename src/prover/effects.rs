@@ -8,6 +8,7 @@ use crate::sema::collect::is_memory;
 use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
+use super::empty::Empty;
 use super::enums::Enums;
 use super::fields::Natural;
 use super::hash::{HashMap, HashSet};
@@ -88,6 +89,7 @@ pub(super) struct World<'a> {
     pub layouts: &'a Table<String, StructLayout>,
     pub structs: Vec<StructInfo>,
     pub enums: Enums<'a>,
+    pub empty: Empty,
     ids: Table<String, StructId>,
     /// Element types whose pointers are also used with another type.
     pub punned_elems: HashSet<Type>,
@@ -134,6 +136,7 @@ impl<'a> World<'a> {
             layouts,
             structs,
             enums: Enums::new(layouts, enum_tags),
+            empty: Empty::default(),
             ids: keys.into_iter().cloned().zip(0..).collect(),
             punned_elems: HashSet::default(),
             effects: HashMap::default(),

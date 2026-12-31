@@ -13,15 +13,15 @@ impl FnChecker<'_> {
     /// The arms above take every value of this one. A number that is no variant
     /// counts: after an arm for each variant, `_` still takes those.
     pub(super) fn is_unreachable(&self, rows: &[Vec<Pat>], shape: &Shape, row: &[Pat]) -> bool {
-        let open = tested_enums(rows.iter().flatten().chain(row));
+        let open = self.tested_enums(rows.iter().flatten().chain(row));
         self.missing(rows, std::slice::from_ref(shape), row, &open).is_none()
     }
 
-    /// The enums without payloads that the last arm relies on. It takes a value
+    /// The enums that the last arm relies on. It takes a value
     /// it should not take only if all enums of one of these groups hold a number
     /// that is no variant. No group: the arms take such numbers too.
     pub(super) fn relied_enums(&self, rows: &[Vec<Pat>], shape: &Shape) -> Vec<Vec<Type>> {
-        let tested = tested_enums(rows.iter().flatten());
+        let tested = self.tested_enums(rows.iter().flatten());
         let is_missed = |open: &[Type]| self.missing(rows, std::slice::from_ref(shape), &[NONE], open).is_some();
         if tested.is_empty() || !is_missed(&tested) {
             return Vec::new();
@@ -92,21 +92,35 @@ impl FnChecker<'_> {
         }
         None
     }
-}
 
-/// The enums without payloads whose numbers the patterns compare.
-fn tested_enums<'p>(patterns: impl Iterator<Item = &'p Pat>) -> Vec<Type> {
-    let mut found = Vec::new();
-    let mut work: Vec<&Pat> = patterns.collect();
-    while let Some(pattern) = work.pop() {
-        match pattern {
-            Pat::Tuple(parts) | Pat::Or(parts) => work.extend(parts),
-            Pat::Variant { payload, .. } => work.extend(payload.as_deref()),
-            Pat::Value(value) if matches!(value.ty, Type::Enum(..)) && !found.contains(&value.ty) => found.push(value.ty.clone()),
-            Pat::Any(_) | Pat::Value(_) | Pat::Range { .. } => {}
+    /// The enums whose numbers the patterns compare and that may hold a number
+    /// of no variant: those without payloads, and those without a variant 0.
+    fn tested_enums<'p>(&self, patterns: impl Iterator<Item = &'p Pat>) -> Vec<Type> {
+        let mut found: Vec<Type> = Vec::new();
+        let mut work: Vec<&Pat> = patterns.collect();
+        while let Some(pattern) = work.pop() {
+            let tested = match pattern {
+                Pat::Tuple(parts) | Pat::Or(parts) => {
+                    work.extend(parts);
+                    continue;
+                }
+                Pat::Variant { of, payload, .. } => {
+                    work.extend(payload.as_deref());
+                    Some(of).filter(|ty| self.can_be_empty(ty))
+                }
+                Pat::Value(value) => Some(&value.ty).filter(|ty| matches!(ty, Type::Enum(..))),
+                Pat::Any(_) | Pat::Range { .. } => None,
+            };
+            if let Some(ty) = tested.filter(|ty| !found.contains(ty)) {
+                found.push(ty.clone());
+            }
         }
+        found
     }
-    found
+
+    pub(super) fn can_be_empty(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Enum(key, _) if self.find_enum_def_by_key(key).is_some_and(EnumDef::can_be_empty))
+    }
 }
 
 /// A number that no variant has.
@@ -127,7 +141,7 @@ fn narrow(pattern: &Pat, tag: i64, count: usize) -> Option<Vec<Pat>> {
     match pattern {
         Pat::Any(_) => Some(vec![NONE; count]),
         Pat::Tuple(parts) => Some(parts.clone()),
-        Pat::Variant { tag: own, payload } if *own == tag => Some(payload.iter().map(|p| (**p).clone()).collect()),
+        Pat::Variant { tag: own, payload, .. } if *own == tag => Some(payload.iter().map(|p| (**p).clone()).collect()),
         Pat::Value(_) if pattern.number() == Some(tag) => Some(Vec::new()),
         _ => None,
     }

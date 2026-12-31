@@ -5,7 +5,7 @@ use crate::prover::linear::{Form, LinExpr};
 use crate::prover::report::ObligationStatus;
 use crate::syntax::ast::Type;
 
-use super::obligation::Claim;
+use super::claim::Claim;
 use super::{FnVerifier, SymState, SymVal};
 
 impl FnVerifier<'_> {

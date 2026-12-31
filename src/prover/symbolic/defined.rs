@@ -10,7 +10,8 @@ use crate::prover::VerifyMode;
 use crate::sema::ir::{TContract, TFuncRef};
 use crate::syntax::ast::Type;
 
-use super::obligation::{Claim, PRESERVED};
+use super::claim::Claim;
+use super::obligation::PRESERVED;
 use super::{FnVerifier, SymState};
 
 /// Contracts of calls inside of contracts are followed this deep.
