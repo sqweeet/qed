@@ -73,6 +73,15 @@ impl StrBuf {
         self.len = len + put_int(__qed_offset(self.data, len) as *u8, n);
     }
 
+    fn append_u64(self, n: u64) {
+        if n > 9223372036854775807 {
+            self.append_int((n / 10) as int);
+            self.append_byte(('0' as int + (n % 10) as int) as u8);
+        } else {
+            self.append_int(n as int);
+        }
+    }
+
     // The shortest text that reads back to x. Use fmt.fixed for a set width.
     fn append_float(self, x: float) {
         self.reserve(NUMBER_ROOM);

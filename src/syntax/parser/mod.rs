@@ -196,6 +196,10 @@ impl<'a> Parser<'a> {
                         self.advance();
                         Some(if neg { n.wrapping_neg() } else { n })
                     }
+                    TokenKind::BigInt(n) if neg && n == i64::MIN.unsigned_abs() => {
+                        self.advance();
+                        Some(i64::MIN)
+                    }
                     _ => {
                         return Err(self.error_here(
                             "E0223",

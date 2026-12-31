@@ -106,11 +106,51 @@ fn u64_does_not_convert_on_its_own() {
         ("const A: u64 = 0 - 1;\nfn main() { println(A); }", "E0301", "-1"),
         ("fn main() { let a: int = 9223372036854775808; }", "E0301", "u64"),
         ("fn main() { let a: u32 = 9223372036854775808; }", "E0301", "u64"),
-        ("fn main() { println(-9223372036854775808); }", "E0301", "unary '-'"),
+        ("fn main() { println(-9223372036854775809); }", "E0301", "unary '-'"),
+        ("const A: u64 = 9223372036854775808;\nfn main() { println(-A); }", "E0301", "unary '-'"),
+        ("fn main() { let a: u64 = -9223372036854775808; }", "E0301", "-9223372036854775808"),
+        ("fn main() { let a: i32 = -9223372036854775808; }", "E0301", "-9223372036854775808"),
         ("fn main() { let a = 18446744073709551616; }", "E0107", "18446744073709551616"),
         ("fn main() { let a = [1, 2]; let i: u64 = 1; println(a[i]); }", "E0301", "index"),
     ] {
         let error = verify(source, VerifyMode::Hybrid).expect_err(source);
         assert!(error.code == code && error.to_string().contains(part), "{source}\n{error}");
     }
+}
+
+/// Without the sign the number is a `u64`.
+#[test]
+fn the_smallest_int_can_be_written() {
+    check_all("smallest_int", "const LOW: int = -9223372036854775808;
+enum Edge { Low = -9223372036854775808, High = 9223372036854775807 }
+fn or_low(x: int = -9223372036854775808) -> int { return x; }
+fn name(x: int) -> str {
+    return match x { -9223372036854775808 => \"low\", -9223372036854775807..=-1 => \"negative\", _ => \"other\" };
+}
+fn f(x: int) -> int requires x > -9223372036854775808 ensures result < x { return x - 1; }
+fn main() {
+    println(LOW, LOW == -9223372036854775807 - 1, or_low(), Edge.Low as int, [- 9223372036854775808, 1]);
+    println(name(LOW), name(LOW + 1), name(0), -9223372036854775808 as u64, -9223372036854775808 / 2, f(LOW + 1));
+    let x = -9223372036854775808 as float;
+    println(x, 0 - 9223372036854775807, 5 + -9223372036854775808);
+    for i in 1..=0 step -9223372036854775808 { println(i); }
+}", "-9223372036854775808 true -9223372036854775808 -9223372036854775808 [-9223372036854775808, 1]\n\
+low negative other 9223372036854775808 -4611686018427387904 -9223372036854775808\n\
+-9.223372036854776e+18 -9223372036854775807 -9223372036854775803\n1\n");
+}
+
+#[test]
+fn text_builders_write_u64() {
+    check_all("u64_writers", "import std.json; import std.strbuf;
+fn main() {
+    let w = json.new_writer();
+    w.begin_array();
+    for n in [0 as u64, 7, 9223372036854775807, 9223372036854775808, 9999999999999999999, 18446744073709551615] { w.unsigned(n); }
+    w.end_array();
+    let text = w.to_str();
+    println(text);
+    let b = strbuf.new_strbuf();
+    b.append(\"n=\"); b.append_u64(18446744073709551610); b.append_u64(3);
+    println(b.to_str());
+}", "[0,7,9223372036854775807,9223372036854775808,9999999999999999999,18446744073709551615]\nn=184467440737095516103\n");
 }

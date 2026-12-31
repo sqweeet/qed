@@ -75,7 +75,16 @@ impl<'a> Parser<'a> {
     fn parse_unary(&mut self) -> Result<Expr, CompileError> {
         if self.check(&TokenKind::Minus) {
             let span = self.advance().span;
+            let number = self.peek().clone();
             let expr = self.nested(Self::parse_unary)?;
+            // Without its sign the smallest `int` is a `u64`. A method call
+            // behind the number belongs to the number, so nothing may follow.
+            if number.kind == TokenKind::BigInt(i64::MIN.unsigned_abs())
+                && matches!(&expr.kind, ExprKind::Cast { expr: bits, .. }
+                    if bits.span == number.span && matches!(bits.kind, ExprKind::IntLit(_)))
+            {
+                return Ok(Expr { kind: ExprKind::IntLit(i64::MIN), span });
+            }
             return Ok(Expr {
                 kind: ExprKind::Unary {
                     op: UnaryOp::Neg,

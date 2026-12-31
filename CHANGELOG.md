@@ -55,6 +55,8 @@ fn main() {
 - The C functions inside of `std/thread` can be called only by that module (`E0420`).
 - The message of a Mutex that is locked twice by one thread names the place: `this thread already holds the lock of the Mutex (main.qed:9)`.
 - A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
+- `-9223372036854775808` is the smallest `int`. It was the error `E0301`.
+- `Writer.unsigned(n)` of `std/json` and `StrBuf.append_u64(n)` write a `u64`.
 
 ### Fixes
 
