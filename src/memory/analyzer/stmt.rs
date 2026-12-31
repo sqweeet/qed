@@ -9,6 +9,7 @@ use crate::syntax::ast::{BinOp, Type, TUPLE_VAR};
 use super::super::build::{compare, field, int, null, store, store_field, when};
 use super::super::state::{end_loans_of, Except};
 use super::super::value::{Cause, Dead, Gone, Owns, Root, Val};
+use super::super::walk::direct_local;
 use super::borrow::RootGone;
 use super::scope::Exit;
 use super::{Analyzer, Res};
@@ -129,8 +130,11 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let (if_so, if_not) = (self.null_fields(cond, true), self.null_fields(cond, false));
+        let source = cond;
         let cond = self.condition(cond, out)?;
         let mut before = self.state.clone();
+        self.state.absent.extend(null_local(source, true));
+        before.absent.extend(null_local(source, false));
         before.empty.extend(if_not);
         self.state.empty.extend(if_so);
         let then_out = self.block(then_body)?;
@@ -328,4 +332,15 @@ pub(super) fn is_constant(expr: &TExpr) -> bool {
             | TExprKind::NullLit
             | TExprKind::FuncRef { .. }
     )
+}
+
+/// The variable that is null if `cond` has the value `outcome`.
+fn null_local(cond: &TExpr, outcome: bool) -> Option<usize> {
+    let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind else { return None };
+    let is_null = |e: &TExpr| matches!(e.kind, TExprKind::NullLit);
+    match (op, outcome) {
+        (BinOp::Eq, true) | (BinOp::Neq, false) if is_null(rhs) => direct_local(lhs),
+        (BinOp::Eq, true) | (BinOp::Neq, false) if is_null(lhs) => direct_local(rhs),
+        _ => None,
+    }
 }

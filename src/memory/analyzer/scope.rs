@@ -84,6 +84,9 @@ impl<'a> Analyzer<'a> {
             match *exit {
                 Exit::Leave(slot) => {
                     if self.state.slot(slot).is_owned() {
+                        if self.state.absent.contains(&slot) {
+                            self.state.slot_mut(slot).taken = None;
+                        }
                         self.drop_owner(slot, out);
                     }
                 }

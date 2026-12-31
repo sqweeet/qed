@@ -34,6 +34,9 @@ pub(super) struct State {
     /// the plain fields that got a new value on each of these paths.
     pub dropped: BTreeMap<(usize, usize), BTreeSet<usize>>,
     pub above: Above,
+    /// Variables that are null on this path: freeing them at the end of their
+    /// scope frees no node of the chain they were taken from.
+    pub absent: BTreeSet<usize>,
 }
 
 /// An `own` field of the object that a root surely points to.
@@ -70,6 +73,7 @@ impl State {
             split: BTreeSet::new(),
             dropped: BTreeMap::new(),
             above: Above::default(),
+            absent: BTreeSet::new(),
         }
     }
 
@@ -83,6 +87,7 @@ impl State {
     pub fn set(&mut self, slot: usize, val: Val) {
         *self.slot_mut(slot) = val;
         self.above.forget(slot);
+        self.absent.remove(&slot);
     }
 
     pub fn slot_mut(&mut self, slot: usize) -> &mut Val {
@@ -228,6 +233,7 @@ impl State {
         self.empty.retain(|field| other.empty.contains(field));
         self.split.extend(&other.split);
         self.above.join(&other.above);
+        self.absent.retain(|slot| other.absent.contains(slot));
         other.dropped.iter().for_each(|(field, fresh)| add_drop(&mut self.dropped, *field, fresh));
     }
 }

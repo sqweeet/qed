@@ -200,6 +200,7 @@ fn main() {
 - Memory: deep trees whose nodes lead through several types overflowed the stack when they were freed.
 - Memory: a closure could not call another closure of the same type, kept in a variable around it, in the statement that replaces a string the other one reads (`E0406`).
 - Memory: loops that insert or remove nodes through a variable that walks the list or tree, as in `at.next = move at.next.next;`, `prev.next = move cur.next;` or `node.kids.insert(k, trie())`, were rejected with `E0406`. [Guide](GUIDE.md#linked-structures)
+- Memory: after `let n = move l.head; if n == null { return; }`, pointers such as `l.tail` counted as pointers to freed memory on the path that returns (`E0406`).
 - Memory: `a = a;` with a variable that owns memory was rejected with `E0406`.
 - Memory: valid programs were rejected with `E0406` when they passed on the error of a `Result<*T, E>`, took one entry out of a container and went on using the others, or moved an owned variable into a call whose later argument contains `?`, `if` or `match`.
 - Memory: a write into a nested struct was lost when its value needed temporaries: after `d.c.tag = s[0..1][0].tag % 2;`, `d.c.tag` had its old value, although `prove(d.c.tag < 2)` was proven.
