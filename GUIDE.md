@@ -1000,6 +1000,7 @@ extern "exit" fn c_exit(code: i32);
 
 - Every field of an ordinary QED struct (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`) occupies an **8-byte slot** in declaration order (`int64_t`, `double`, pointers in C). Do not mirror QED slices (`T[]`) directly in C structs — pass `slice.ptr` and `slice.len` instead. For a C struct with smaller fields use `extern struct`.
 - An `i32` parameter or result of an `extern fn` also takes and gives an `int`, without a cast: the low 32 bits are passed, a result is sign-extended. The other narrow types need matching values. As a function value, an `extern fn` with `i32` parameters has the type `fn(int) -> ...`. `bool` and `u8` results use the low byte of the C result.
+- An enum without payloads in the signature of an `extern fn` or of a callback is an `int` of C, 32 bits, as C enums are. A result may be a number that is none of the variants: a `match` without `_` on such an enum is checked at run time and is `E0319` under `--strict`. An enum with a variant outside of 32 bits is `E0301`; declare `u32` or `int` and cast. For a C enum with a type of its own (`enum E : uint8_t`), declare that type. Memory is different: an enum in a `Mode[]`, behind a `*Mode` or in an ordinary struct takes 8 bytes, so read C enums there as `i32`.
 - The names of C math functions (`sqrt`, `round`, `exp`, ...) belong to the C library. The C backend lets the compiler replace such a call with its own code, so give your own functions other names.
 - Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. They are compiled with `-O2` and [cached](#native-files-and-the-object-cache). Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
 
@@ -1035,7 +1036,7 @@ let text = make u8[64];
 snprintf(text.ptr as ptr, text.len, "%lld items, %.2f kg, %s", 3, 1.5, "ok");
 ```
 
-- Behind `...` you may pass numbers, strings, pointers and functions. Integers travel as 64 bits, so format them with `%lld`; `%d` and other `int` readers see the low half. Slices and structs are rejected (`E0301`).
+- Behind `...` you may pass numbers, enums without payloads, strings, pointers and functions. Integers and enums travel as 64 bits, so format them with `%lld`; `%d` and other `int` readers see the low half. Slices and structs are rejected (`E0301`).
 - `...` is required. Apple ARM64 passes these arguments on the stack, so a fixed parameter list would send garbage. Known C variadics (`printf` and `scanf` families, `open`, `fcntl`, `ioctl`, `execl`, `curl_easy_setopt` and others) are rejected without it (`E0323`).
 - A function value cannot hold a variadic function.
 
@@ -1053,7 +1054,7 @@ fn ascending(a: ptr, b: ptr) -> int {
 ```
 
 - Where a callback has `i32`, the QED function may use `i32` or `int`.
-- For a callback with `i32`, `u8`, `bool` or other narrow parameters, pass the function by its name. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
+- For a callback with `i32`, `u8`, `bool`, enum or other narrow parameters, pass the function by its name, also behind `...`. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
 - `null` is a valid argument for a callback parameter. Slices, functions and ordinary structs cannot be parameters of a callback; an `extern struct` can, by value with the C backend and by pointer with every backend.
 - A callback may run on another thread. The compiler checks threads that `std/thread` starts, not those that C code starts: a callback that C calls from another thread needs its own protection.
 
