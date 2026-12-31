@@ -2,7 +2,7 @@
 //! removal of old ones.
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
 use std::time::{Duration, SystemTime};
@@ -35,6 +35,7 @@ impl Store {
     /// None if there is no folder, or one that another user could have filled.
     pub fn open(root: &Path) -> Option<Self> {
         let dir = root.join("objects");
+        close(root, &dir);
         workdir::private_dir().recursive(true).create(&dir).ok()?;
         if let Err(problem) = check_owner(root, true).and_then(|()| check_owner(&dir, false)) {
             static ONCE: Once = Once::new();
@@ -52,10 +53,18 @@ impl Store {
         if !meta.is_file() || !is_private(&meta) {
             return None;
         }
-        let mut content = Vec::with_capacity(meta.len() as usize + 1);
+        // The end first: a damaged file may claim to be of any size.
+        let end = file.seek(SeekFrom::End(-(SEAL as i64))).ok()?;
+        let mut tail = [0; SEAL];
+        file.read_exact(&mut tail).ok()?;
+        if tail[..16] != seal(name, &[], end)[..16] {
+            return None;
+        }
+        file.rewind().ok()?;
+        let mut content = Vec::new();
         file.read_to_end(&mut content).ok()?;
         let end = content.len().checked_sub(SEAL)?;
-        if content[end..] != seal(name, &content[..end]) {
+        if content[end..] != seal(name, &content[..end], end as u64) {
             return None;
         }
         content.truncate(end);
@@ -69,7 +78,7 @@ impl Store {
 
     pub fn put(&self, name: &str, content: &[u8]) -> Option<()> {
         let path = self.dir.join(name);
-        let content = [content, &seal(name, content)].concat();
+        let content = [content, &seal(name, content, content.len() as u64)].concat();
         Staged::private(&self.dir, "tmp", &content).ok()?.publish(&path).ok()?;
         self.used.lock().unwrap().insert(path);
         Some(())
@@ -122,10 +131,10 @@ fn age(now: SystemTime, time: SystemTime) -> Duration {
     }
 }
 
-fn seal(name: &str, content: &[u8]) -> [u8; SEAL] {
+fn seal(name: &str, content: &[u8], len: u64) -> [u8; SEAL] {
     let mut seal = [0; SEAL];
     seal[..8].copy_from_slice(MARK);
-    seal[8..16].copy_from_slice(&(content.len() as u64).to_le_bytes());
+    seal[8..16].copy_from_slice(&len.to_le_bytes());
     seal[16..].copy_from_slice(&checksum(name, content).to_le_bytes());
     seal
 }
@@ -138,6 +147,32 @@ fn touch(path: &Path) {
 
 #[cfg(unix)]
 const FOREIGN: u32 = 0o022;
+
+/// Earlier versions left the access rights to the umask, which on many Linux
+/// systems lets the group write. Such a cache is closed and starts empty: what
+/// lies there may come from anybody. A folder that holds more than our objects
+/// is not ours to close.
+#[cfg(unix)]
+fn close(root: &Path, dir: &Path) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let is_open = |path: &Path| {
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && workdir::is_mine(&meta) && meta.mode() & FOREIGN != 0)
+    };
+    let shut = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(0o700)).is_ok();
+    let is_only_ours = || {
+        fs::read_dir(root).is_ok_and(|files| files.flatten().all(|file| file.path() == *dir))
+    };
+    let root_was_open = is_open(root) && fs::metadata(root).is_ok_and(|meta| meta.mode() & 0o1000 == 0);
+    if root_was_open && !(is_only_ours() && shut(root)) {
+        return;
+    }
+    if (root_was_open || is_open(dir)) && fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) && shut(dir) {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(not(unix))]
+fn close(_: &Path, _: &Path) {}
 
 /// Whoever can write to the folder decides what our programs do. The folder
 /// above it may be a shared one like /tmp, whose sticky bit keeps others from

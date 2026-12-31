@@ -1,5 +1,5 @@
 //! What an object file depends on besides its own source.
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::scan;
 
@@ -51,8 +51,9 @@ pub(super) fn stands_alone(text: &str) -> bool {
 
 /// Files that must stay absent: a new header next to `file` would be found
 /// before the one the compiler used. None if the text depends on something
-/// that cannot be followed.
-pub(super) fn quoted_includes(file: &Path, text: &str) -> Option<Vec<PathBuf>> {
+/// that cannot be followed. An installed header may ask for the next one of its
+/// name: that one is installed as well.
+pub(super) fn quoted_includes(file: &Path, text: &str, is_installed: bool) -> Option<Vec<PathBuf>> {
     let dir = file.parent().unwrap_or(Path::new("."));
     let text = scan::plain(text);
     if UNTRACKED.iter().any(|word| text.contains(word)) {
@@ -60,10 +61,16 @@ pub(super) fn quoted_includes(file: &Path, text: &str) -> Option<Vec<PathBuf>> {
     }
     let mut missing = Vec::new();
     for directive in text.lines().filter_map(|line| line.trim_start().strip_prefix('#')).map(str::trim_start) {
-        let name = match directive.strip_prefix("include_next").or(directive.strip_prefix("embed")) {
-            Some(_) => return None,
-            None => directive.strip_prefix("include").or(directive.strip_prefix("import")),
-        };
+        if directive.starts_with("embed") {
+            return None;
+        }
+        if let Some(name) = directive.strip_prefix("include_next").map(str::trim_start) {
+            if is_installed && name.starts_with(['<', '"']) {
+                continue;
+            }
+            return None;
+        }
+        let name = directive.strip_prefix("include").or(directive.strip_prefix("import"));
         let Some(name) = name.map(str::trim_start) else { continue };
         if let Some(name) = name.strip_prefix('"') {
             let candidate = dir.join(name.split('"').next()?);
@@ -80,15 +87,20 @@ pub(super) fn quoted_includes(file: &Path, text: &str) -> Option<Vec<PathBuf>> {
 /// Where compilers, systems and package managers keep headers. They replace
 /// them as files, so `inputs::stamp` identifies one. Projects live elsewhere.
 const SYSTEM: &[&str] = &[
-    "/usr/include", "/usr/lib", "/usr/local/include", "/Library/Developer",
+    "/usr/include", "/usr/lib", "/usr/local/include", "/usr/local/Cellar", "/usr/local/opt", "/Library/Developer",
     "/opt/homebrew", "/opt/local", "/nix/store", "/snap",
+];
+/// Folders where single packages come and go. A header there may look for one
+/// that is installed later.
+const PACKAGES: &[&str] = &[
+    "/usr/include", "/usr/local/include", "/usr/local/Cellar", "/usr/local/opt", "/opt/homebrew", "/opt/local",
 ];
 
 /// On Windows the headers come with the compiler, which can be anywhere:
 /// `C:/msys64/ucrt64` for `C:/msys64/ucrt64/bin/gcc.exe`. A compiler right
 /// under the root of a drive tells nothing.
 pub(super) fn windows_toolchain(compiler: &Path) -> Option<String> {
-    let text = plain_path(compiler);
+    let text = plain_path(&real(compiler));
     let (dir, _) = text.rsplit_once('/')?;
     let (root, _) = dir.rsplit_once('/')?;
     root.contains('/').then(|| format!("{root}/"))
@@ -96,15 +108,40 @@ pub(super) fn windows_toolchain(compiler: &Path) -> Option<String> {
 
 /// Windows ignores case and accepts both separators.
 fn plain_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/").to_lowercase()
+    let text = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    text.strip_prefix("//?/").map(str::to_string).unwrap_or(text)
+}
+
+/// Where the file is, whatever links and `..` lead there.
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| {
+        let mut plain = PathBuf::new();
+        for part in path.components() {
+            if part != Component::ParentDir || !plain.pop() {
+                plain.push(part);
+            }
+        }
+        plain
+    })
 }
 
 pub(super) fn is_system(path: &Path, toolchain: Option<&str>) -> bool {
+    let path = &real(path);
     // Several versions of Xcode stand side by side as `Xcode_16.4.app`.
     let xcode = path.strip_prefix("/Applications").ok().and_then(|rest| rest.iter().next()?.to_str());
     SYSTEM.iter().any(|dir| path.starts_with(dir))
         || xcode.is_some_and(|app| app.starts_with("Xcode") && app.ends_with(".app"))
         || toolchain.is_some_and(|dir| plain_path(path).starts_with(dir))
+}
+
+/// Can what an installed header finds change without a change of its own? The
+/// headers of a compiler come with it as a whole. On Windows they share a
+/// folder with the packages.
+pub(super) fn is_from_package(path: &Path, toolchain: Option<&str>) -> bool {
+    let path = &real(path);
+    let text = plain_path(path);
+    let is_builtin = ["/lib/gcc/", "/lib/clang/"].iter().any(|dir| text.contains(dir));
+    !is_builtin && (toolchain.is_some_and(|dir| text.starts_with(dir)) || PACKAGES.iter().any(|dir| path.starts_with(dir)))
 }
 
 /// /usr/local/include comes before the system headers in the search path.
@@ -136,7 +173,8 @@ mod tests {
             "/Applications/Xcode.app/a.h", "/Applications/Xcode_16.4.app/Contents/Developer/a.h"] {
             assert!(is_system(Path::new(path), None), "{path}");
         }
-        for path in ["/opt/work/app/config.h", "/usr/local/src/app/config.h", "/usr/src/app/config.h", "/Applications/My.app/a.h", "src/config.h"] {
+        for path in ["/opt/work/app/config.h", "/usr/local/src/app/config.h", "/usr/src/app/config.h", "/Applications/My.app/a.h", "src/config.h",
+            "/usr/lib/../../work/config.h"] {
             assert!(!is_system(Path::new(path), None), "{path}");
         }
         let toolchain = windows_toolchain(Path::new(r"D:\a\_temp\msys64\ucrt64\bin\gcc.exe"));
@@ -147,8 +185,22 @@ mod tests {
     }
 
     #[test]
+    fn headers_of_packages_are_told_from_those_of_the_compiler() {
+        for path in ["/usr/include/curl/curl.h", "/usr/local/include/a.h", "/opt/homebrew/include/a.h"] {
+            assert!(is_from_package(Path::new(path), None), "{path}");
+        }
+        for path in ["/usr/lib/gcc/x86_64-linux-gnu/14/include/stddef.h", "/Library/Developer/a.h", "/nix/store/x/include/a.h",
+            "/opt/homebrew/Cellar/llvm/20/lib/clang/20/include/stdint.h"] {
+            assert!(!is_from_package(Path::new(path), None), "{path}");
+        }
+        let toolchain = Some("c:/msys64/ucrt64/");
+        assert!(is_from_package(Path::new(r"C:\msys64\ucrt64\include\zlib.h"), toolchain));
+        assert!(!is_from_package(Path::new(r"C:\msys64\ucrt64\lib\gcc\include\stddef.h"), toolchain));
+    }
+
+    #[test]
     fn text_that_cannot_be_followed_is_refused() {
-        let includes = |text| quoted_includes(Path::new("none/a.c"), text);
+        let includes = |text| quoted_includes(Path::new("none/a.c"), text, false);
         assert_eq!(includes("#include <stdio.h>\n# include \"b.h\"\nint x;"), Some(vec![PathBuf::from("none/b.h")]));
         for text in ["/* c */ #include \"b.h\"", "%:include \"b.h\"", "#/**/include \"b.h\"", "#inc\\\nlude \"b.h\""] {
             assert_eq!(includes(text), Some(vec![PathBuf::from("none/b.h")]), "{text}");
@@ -157,5 +209,8 @@ mod tests {
             "__asm__(\".inc\" \"bin \\\"a\\\"\");", "char *t = __TI\\\nME__;"] {
             assert_eq!(includes(text), None, "{text}");
         }
+        let next = "#include_next <limits.h>";
+        assert_eq!(includes(next), None);
+        assert_eq!(quoted_includes(Path::new("/usr/include/limits.h"), next, true), Some(Vec::new()));
     }
 }

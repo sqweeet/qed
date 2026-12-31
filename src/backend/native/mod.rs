@@ -20,7 +20,7 @@ use super::embedded::Unit;
 use super::toolchain::Toolchain;
 use super::workdir::Workdir;
 use super::Target;
-use cache::{Cache, Finished};
+use cache::{Cache, Filing, Finished};
 use compiler::Compiler;
 
 /// The compiler, once it has told its version.
@@ -49,6 +49,7 @@ pub(super) struct Natives<'a> {
     sources: Vec<Source<'a>>,
     objects: Vec<Object>,
     work: &'a Workdir,
+    filing: Filing,
 }
 
 /// Does an object of an earlier build do?
@@ -74,8 +75,8 @@ impl<'a> Natives<'a> {
         let sources: Vec<Source> =
             generated.chain(units.iter().map(Source::Unit)).chain(files.iter().copied().map(Source::File)).collect();
         let cache = if sources.is_empty() { None } else { Cache::open(compiler.0.join().ok().flatten()) };
-        let objects = compile_all(cc, cache.as_ref(), &sources.iter().enumerate().collect::<Vec<_>>(), work, Reuse::Yes)?;
-        Ok(Self { sources, objects, work })
+        let (objects, filing) = compile_all(cc, cache, &sources.iter().enumerate().collect::<Vec<_>>(), work, Reuse::Yes)?;
+        Ok(Self { sources, objects, work, filing })
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
@@ -85,13 +86,14 @@ impl<'a> Natives<'a> {
     /// Compiles again what came from earlier builds. True if an object of them
     /// was not what the compiler makes.
     pub fn repair(&mut self, cc: &Toolchain) -> bool {
+        self.filing.finish();
         let found: Vec<usize> = (0..self.objects.len()).filter(|i| self.objects[*i].is_found).collect();
         let content = |object: &Object| std::fs::read(&object.path).ok();
         let before: Vec<_> = found.iter().map(|i| content(&self.objects[*i])).collect();
         let sources: Vec<_> = found.iter().map(|i| (*i, &self.sources[*i])).collect();
         let cache = Cache::open(Compiler::find(cc.program()));
         // The error of the linker says more than one from here.
-        let Ok(objects) = compile_all(cc, cache.as_ref(), &sources, self.work, Reuse::No) else { return false };
+        let Ok((objects, _)) = compile_all(cc, cache, &sources, self.work, Reuse::No) else { return false };
         let mut differs = false;
         for ((i, before), object) in found.into_iter().zip(before).zip(objects) {
             differs |= before.is_none() || before != content(&object);
@@ -103,10 +105,10 @@ impl<'a> Natives<'a> {
 
 /// The number of a source names its files.
 fn compile_all(
-    cc: &Toolchain, cache: Option<&Cache>, sources: &[(usize, &Source)], work: &Workdir, reuse: Reuse,
-) -> Result<Vec<Object>, CompileError> {
+    cc: &Toolchain, cache: Option<Cache>, sources: &[(usize, &Source)], work: &Workdir, reuse: Reuse,
+) -> Result<(Vec<Object>, Filing), CompileError> {
     if sources.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Filing::NONE));
     }
     // Long texts first, so that none of them starts when the rest is done.
     let mut order: Vec<usize> = (0..sources.len()).collect();
@@ -119,14 +121,12 @@ fn compile_all(
     let jobs = std::thread::available_parallelism().map_or(2, |n| n.get()).min(sources.len());
     in_parallel(sources.len(), jobs, |i| {
         let (number, source) = sources[order[i]];
-        let job = Job { cc, cache, work, number, reuse, finished: &finished };
+        let job = Job { cc, cache: cache.as_ref(), work, number, reuse, finished: &finished };
         *results[order[i]].lock().unwrap() = Some(job.object(source));
     });
-    if let Some(cache) = cache {
-        cache.keep(finished.into_inner().unwrap(), jobs);
-    }
-    cache::clean(cache);
-    results.into_iter().map(|r| r.into_inner().unwrap().expect("every source was built")).collect()
+    let filing = Filing::start(cache, finished.into_inner().unwrap(), jobs);
+    let objects: Result<_, _> = results.into_iter().map(|r| r.into_inner().unwrap().expect("every source was built")).collect();
+    Ok((objects?, filing))
 }
 
 /// Calls `work` for each number below `count`, on so many threads.

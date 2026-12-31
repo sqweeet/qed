@@ -53,7 +53,11 @@ impl Compiler {
         key.add(&version);
         for line in String::from_utf8_lossy(&version).lines() {
             if let Some(config) = line.strip_prefix("Configuration file: ") {
-                key.add(&fs::read(config).ok()?);
+                let text = fs::read_to_string(config).ok()?;
+                if !text.lines().all(is_plain_option) {
+                    return None;
+                }
+                key.add(text.as_bytes());
             }
         }
         for name in TRACKED {
@@ -63,6 +67,12 @@ impl Compiler {
             let content = fs::read(&program).ok()?;
             key.add(&content);
             if content.starts_with(b"#!") {
+                // It may read options from any file and add folders to the
+                // search path. Those of Nix never change, and take the rest
+                // from the environment.
+                if !program.canonicalize().is_ok_and(|path| path.starts_with("/nix/store")) || !environment_is_fixed() {
+                    return None;
+                }
                 add_environment(&mut key);
             }
         } else {
@@ -82,6 +92,28 @@ impl Compiler {
 fn version(program: &str) -> Option<Vec<u8>> {
     let output = Command::new(program).arg("--version").output().ok()?;
     output.status.success().then_some(output.stdout)
+}
+
+/// A line of a configuration file of clang that names no other file to read and
+/// no folder to search.
+fn is_plain_option(line: &str) -> bool {
+    const PLAIN: &[&str] = &["--sysroot", "-isysroot", "--target=", "-L", "-l", "-stdlib=", "-rtlib=", "-std=", "-O", "-m", "-D", "/"];
+    line.trim_start().starts_with('#') || line.split_whitespace().all(|word| PLAIN.iter().any(|option| word.starts_with(option)))
+}
+
+/// Do all options that the scripts of Nix take from the environment lead into
+/// its store?
+fn environment_is_fixed() -> bool {
+    std::env::vars_os()
+        .filter(|(name, _)| name.to_string_lossy().starts_with("NIX_CFLAGS"))
+        .all(|(_, value)| value.to_str().is_some_and(leads_into_the_store))
+}
+
+fn leads_into_the_store(options: &str) -> bool {
+    options.split_whitespace().all(|word| match word.find('/') {
+        Some(path) => word[path..].starts_with("/nix/store/") && !word.contains("..") && !word.starts_with('@'),
+        None => !word.starts_with(['@', '.']) && (!word.starts_with("-I") && word.starts_with('-')),
+    })
 }
 
 /// A script may pass on options from any variable, as the one of Nix does.
@@ -113,4 +145,25 @@ fn is_program(path: &Path) -> bool {
         let can_run = true;
         meta.is_file() && can_run
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_that_lead_to_other_files_are_told_apart() {
+        for line in ["", "# -I/a", "--sysroot=/Library/Developer/SDKs/MacOSX15.sdk", "-isysroot /a -L/b"] {
+            assert!(is_plain_option(line), "{line}");
+        }
+        for line in ["@more.cfg", "-I/a", "-isystem /a", "-include a.h", "-L/a @b"] {
+            assert!(!is_plain_option(line), "{line}");
+        }
+        for options in ["", " -frandom-seed=ab1 -isystem /nix/store/x-dev/include"] {
+            assert!(leads_into_the_store(options), "{options}");
+        }
+        for options in ["-I/home/me/include", "-isystem inc", "-Iinc", "@/nix/store/x/flags", "-I/nix/store/../../tmp"] {
+            assert!(!leads_into_the_store(options), "{options}");
+        }
+    }
 }
