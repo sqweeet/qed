@@ -1,4 +1,10 @@
 //! The C functions a contract may call. Any other may do everything.
+//!
+//! A name says what a function does only if `std` declares it. A program can
+//! link its own `access` that writes, so its own declarations count for
+//! nothing but the functions of `libm` that take and return only numbers.
+use crate::sema::ir::TFuncRef;
+use crate::syntax::ast::Type;
 
 pub(super) enum Foreign {
     /// Only reads, and returns a number.
@@ -7,24 +13,47 @@ pub(super) enum Foreign {
     Finds,
     /// Writes into one argument and returns a number.
     Fills(usize),
+    /// Only reads if its second argument is `null`, else it writes there where
+    /// in the first one it stopped.
+    Ends,
     /// Fills its first argument and returns it. True if it copies the second.
     Copies(bool),
     Unknown,
 }
 
-/// By the name in C. `std` declares some of them under other names.
-pub(super) fn known(symbol: &str) -> Foreign {
-    match symbol.strip_prefix('_').unwrap_or(symbol) {
-        "strlen" | "strcmp" | "strncmp" | "memcmp" | "atoll" | "atof" | "qed_fmt_parse" => Foreign::Reads,
+pub(super) fn known(function: Option<&TFuncRef>, in_library: bool) -> Foreign {
+    let Some(function) = function else { return Foreign::Unknown };
+    // Every symbol begins with `_`, before the name in C.
+    let symbol = function.target_sym.strip_prefix('_').unwrap_or(&function.target_sym);
+    let on_numbers = || function.param_types.iter().chain([&function.return_type]).all(Type::is_numeric);
+    match in_library {
+        true => in_std(symbol),
+        false if is_math(symbol) && !function.variadic && on_numbers() => Foreign::Reads,
+        false => Foreign::Unknown,
+    }
+}
+
+fn is_math(symbol: &str) -> bool {
+    matches!(
+        symbol,
         "sqrt" | "cbrt" | "hypot" | "pow" | "exp" | "exp2" | "expm1" | "log" | "log2" | "log10" | "log1p" | "sin"
-        | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh"
-        | "atanh" | "floor" | "ceil" | "round" | "trunc" | "fabs" | "fmod" | "remainder" | "copysign" | "fma"
-        | "fmin" | "fmax" | "rint" | "nearbyint" => Foreign::Reads,
+            | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh"
+            | "atanh" | "floor" | "ceil" | "round" | "trunc" | "fabs" | "fmod" | "remainder" | "copysign" | "fma"
+            | "fmin" | "fmax" | "rint" | "nearbyint"
+    )
+}
+
+/// By the name in C. `std` declares some of them under other names.
+fn in_std(symbol: &str) -> Foreign {
+    match symbol {
+        math if is_math(math) => Foreign::Reads,
+        "strlen" | "strcmp" | "strncmp" | "memcmp" | "atoll" | "atof" | "qed_fmt_parse" => Foreign::Reads,
         "access" | "qed_fs_is_file" | "qed_fs_is_dir" => Foreign::Reads,
         "qed_time_unix" | "qed_time_unix_ms" | "qed_time_monotonic_ms" => Foreign::Reads,
         "qed_atomic_load" | "qed_channel_len" | "qed_tcp_port" | "qed_thread_cpus" => Foreign::Reads,
         "memchr" | "strchr" | "strstr" => Foreign::Finds,
-        "strtod" | "qed_fmt_number" | "qed_time_iso_utc" => Foreign::Fills(1),
+        "strtod" => Foreign::Ends,
+        "qed_fmt_number" | "qed_time_iso_utc" => Foreign::Fills(1),
         "qed_fmt_fixed" => Foreign::Fills(2),
         "memcpy" | "memmove" => Foreign::Copies(true),
         "memset" => Foreign::Copies(false),

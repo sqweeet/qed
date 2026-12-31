@@ -5,6 +5,7 @@ use crate::prover::walk::{each_expr, each_stmt, nested, own_exprs, run_exprs};
 use crate::sema::global_use::{holds_function, thread_module};
 use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::Type;
+use crate::syntax::loader::Program;
 
 use super::stmt::is_panic;
 use super::foreign::{known, Foreign};
@@ -19,14 +20,20 @@ pub(super) struct Index<'a> {
     pub foreign_callbacks: bool,
     /// The functions that can do nothing a contract may not.
     quiet: HashSet<&'a str>,
+    /// The modules of `std`, as keys begin.
+    library: HashSet<String>,
 }
 
 impl<'a> Index<'a> {
-    pub fn new(checked: &'a CheckedProgram) -> Self {
+    pub fn new(program: &Program, checked: &'a CheckedProgram) -> Self {
+        let library = program.modules.iter().filter(|m| m.is_library).map(|m| format!("m{}", m.id)).collect();
         let all = || checked.functions.iter().chain(&checked.tests);
         let functions: HashMap<&str, &TFunction> = all().map(|f| (f.key.as_str(), f)).collect();
         let mut by_symbol: HashMap<&str, &str> = all().map(|f| (f.sym_name.as_str(), f.key.as_str())).collect();
-        for (key, f) in checked.func_registry.iter().filter(|(_, f)| f.is_extern) {
+        // A C function has the rights of its worst declaration.
+        let mut foreign: Vec<_> = checked.func_registry.iter().filter(|(_, f)| f.is_extern).collect();
+        foreign.sort_by_key(|(key, _)| (in_library(&library, key), key.as_str()));
+        for (key, f) in &foreign {
             by_symbol.entry(&f.target_sym).or_insert(key);
         }
         let mut taken: HashMap<&str, Type> = HashMap::new();
@@ -50,8 +57,11 @@ impl<'a> Index<'a> {
         let foreign_callbacks = checked.func_registry.iter().filter(|(key, f)| f.is_extern && !is_threads(key)).any(
             |(_, f)| holds_function(&f.return_type, &checked.struct_layouts) || f.param_types.iter().any(gives),
         );
-        let quiet = quiet_functions(&functions);
-        Self { checked, functions, by_symbol, taken: taken.into_iter().collect(), foreign_callbacks, quiet }
+        let quiet = foreign.iter().filter(|(key, f)| {
+            matches!(known(Some(f), in_library(&library, key)), Foreign::Reads | Foreign::Finds)
+        });
+        let quiet = quiet_functions(&functions, quiet.map(|(key, _)| key.as_str()));
+        Self { checked, functions, by_symbol, taken: taken.into_iter().collect(), foreign_callbacks, quiet, library }
     }
 
     /// The functions a value of this type may be.
@@ -72,19 +82,33 @@ impl<'a> Index<'a> {
         self.quiet.contains(key)
     }
 
+    pub fn foreign(&self, key: &str) -> Foreign {
+        known(self.checked.func_registry.get(key), in_library(&self.library, key))
+    }
+
     pub fn foreign_name<'b>(&'b self, key: &str, sym: &'b str) -> &'b str {
         self.checked.func_registry.get(key).map_or(sym, |f| f.display_name.as_str())
     }
 }
 
-/// Starts with all functions and leaves out what is not quiet itself or calls
-/// something that is not.
-fn quiet_functions<'a>(functions: &HashMap<&'a str, &'a TFunction>) -> HashSet<&'a str> {
-    let mut quiet: HashSet<&str> = functions.keys().copied().collect();
+fn in_library(library: &HashSet<String>, key: &str) -> bool {
+    key.split_once("::").is_some_and(|(module, _)| library.contains(module))
+}
+
+/// Starts with all functions and the quiet ones of C, and leaves out what is
+/// not quiet itself or calls something that is not.
+fn quiet_functions<'a>(
+    functions: &HashMap<&'a str, &'a TFunction>,
+    foreign: impl Iterator<Item = &'a str>,
+) -> HashSet<&'a str> {
+    let mut quiet: HashSet<&str> = functions.keys().copied().chain(foreign).collect();
     loop {
         let loud: Vec<&str> = quiet
             .iter()
-            .filter(|key| !functions[*key].body.iter().all(|s| is_quiet_stmt(s, functions, &|key| quiet.contains(key))))
+            .filter(|key| {
+                let quiet = |key: &str| quiet.contains(key);
+                functions.get(*key).is_some_and(|f| !f.body.iter().all(|s| is_quiet_stmt(s, functions, &quiet)))
+            })
             .copied()
             .collect();
         if loud.is_empty() {
@@ -116,10 +140,10 @@ fn is_quiet_expr(expr: &TExpr, functions: &HashMap<&str, &TFunction>, quiet: &dy
             | TExprKind::CallIndirect { .. }
             | TExprKind::NewStruct { .. }
             | TExprKind::ArrayLit { .. } => false,
-            TExprKind::Call { callee_key, target_sym, .. } => match functions.get(callee_key.as_str()) {
-                Some(f) => quiet(callee_key) && !f.param_owned.contains(&true),
-                None => matches!(known(target_sym), Foreign::Reads | Foreign::Finds),
-            },
+            TExprKind::Call { callee_key, .. } => {
+                let takes = functions.get(callee_key.as_str()).is_some_and(|f| f.param_owned.contains(&true));
+                quiet(callee_key) && !takes
+            }
             _ => true,
         };
     });

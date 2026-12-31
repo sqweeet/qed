@@ -1,18 +1,18 @@
 //! Calls inside of a contract, see `eval.rs`.
 use std::collections::BTreeSet;
 
-use crate::sema::ir::TExpr;
+use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
 use super::eval::{Checked, Eval, Frame, MOST_CONTEXTS};
-use super::foreign::{known, Foreign};
+use super::foreign::Foreign;
 use super::value::{leads_somewhere, Origin, Val};
 
 impl<'a> Eval<'a> {
     pub(super) fn call(&mut self, key: &'a str, sym: &str, args: &'a [TExpr], values: Vec<Val>, line: usize) -> Checked<Val> {
         let program = self.program;
         let Some(function) = program.functions.get(key).copied() else {
-            return self.call_foreign(program.foreign_name(key, sym), sym, &values, line);
+            return self.call_foreign(key, sym, args, &values, line);
         };
         for ((arg, value), owned) in args.iter().zip(&values).zip(&function.param_owned) {
             if *owned {
@@ -52,10 +52,12 @@ impl<'a> Eval<'a> {
         Ok(result.clone())
     }
 
-    fn call_foreign(&mut self, name: &str, sym: &str, values: &[Val], line: usize) -> Checked<Val> {
+    fn call_foreign(&mut self, key: &str, sym: &str, args: &[TExpr], values: &[Val], line: usize) -> Checked<Val> {
         let changes = |value: Option<&Val>| value.is_none_or(|value| value.outer);
-        match known(sym) {
+        let name = self.program.foreign_name(key, sym);
+        match self.program.foreign(key) {
             Foreign::Reads => Ok(Val::default()),
+            Foreign::Ends if args.get(1).is_some_and(|end| matches!(end.kind, TExprKind::NullLit)) => Ok(Val::default()),
             Foreign::Finds => Ok(values.first().cloned().unwrap_or_else(Val::top)),
             Foreign::Fills(at) if !changes(values.get(at)) => Ok(Val::default()),
             Foreign::Copies(from_second) if !changes(values.first()) => {

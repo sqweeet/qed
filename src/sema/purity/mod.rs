@@ -27,7 +27,7 @@ mod stmt;
 mod value;
 
 pub(super) fn check(program: &Program, checked: &CheckedProgram) -> Result<(), CompileError> {
-    let index = program::Index::new(checked);
+    let index = program::Index::new(program, checked);
     let mut errors = Vec::new();
     let mut look = |kind: &str, file: &str, source: &str, of: &str, expr: &TExpr, span: Span| {
         if let Some(effect) = eval::find_effect(&index, file, expr) {
@@ -77,8 +77,12 @@ fn describe(kind: &str, file: &str, source: &str, of: &str, span: Span, effect: 
             format!("{start}'{last}' {what} at {}:{}{through}", effect.file, effect.line)
         }
     };
-    CompileError::with_span("E0411", file, source, span, message).with_hint(
-        "a contract may run once, many times or not at all, so it may only read what it did not create: \
-         do this before the contract and name its result there, or use 'assert(...)', which always runs",
-    )
+    CompileError::with_span("E0411", file, source, span, message).with_hint(match kind {
+        "requires" => "let the caller do it: `let ok = pay(a, 5);`, and pass or require its result",
+        "ensures" => "do it in the body and use its result, or call it there with `assert(...)`, which always runs",
+        _ => {
+            "call it first and use its result: `let ok = pay(a, 5); prove(ok);`. \
+             `assert(...)` always runs and may have effects"
+        }
+    })
 }

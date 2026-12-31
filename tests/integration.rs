@@ -5470,6 +5470,8 @@ mod nested_contracts;
 mod pure_contracts;
 #[path = "integration/value_receivers.rs"]
 mod value_receivers;
+#[path = "integration/pure_foreign.rs"]
+mod pure_foreign;
 #[path = "integration/contract_operations.rs"]
 mod contract_operations;
 #[path = "integration/nested_targets.rs"]
