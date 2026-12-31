@@ -1,4 +1,5 @@
 //! The files an object is built from: which ones, and what is in them.
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -15,6 +16,7 @@ pub(super) struct Inputs {
     pub manifest: String,
     pub state: String,
     identities: Vec<Identity>,
+    folders: Vec<Option<std::time::SystemTime>>,
 }
 
 /// What a replaced or rewritten file cannot keep. `rename` and `cp -p` take the
@@ -44,22 +46,57 @@ impl Identity {
     }
 }
 
+/// When a folder was renamed last, if nothing was put into it since. A folder
+/// that is swapped and swapped back during a compile shows it here only: a new
+/// file changes both times, a new name just `ctime`.
+#[cfg(unix)]
+fn renamed(dir: &Path) -> Option<std::time::SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(dir).ok()?;
+    let changed = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(meta.ctime().try_into().ok()?, meta.ctime_nsec() as u32);
+    (Some(changed) != meta.modified().ok()).then_some(changed)
+}
+
+/// Windows keeps no such time.
+#[cfg(not(unix))]
+fn renamed(_: &Path) -> Option<std::time::SystemTime> {
+    None
+}
+
 /// None if the text of a file depends on something that cannot be followed.
-/// `own` is the text of the compiler itself, whose place says nothing.
+/// `own` is the text of the compiler itself, whose place says nothing and which
+/// looks for nothing that may be missing.
 pub(super) fn describe(files: &[PathBuf], own: Option<&Path>, toolchain: Option<&str>) -> Option<Inputs> {
-    let mut inputs = Inputs { manifest: String::new(), state: String::new(), identities: Vec::new() };
+    let mut inputs = Inputs { manifest: String::new(), state: String::new(), identities: Vec::new(), folders: Vec::new() };
     let mut state = Hash::new();
     let mut absent = Vec::new();
+    let mut texts = HashSet::new();
+    let mut folders = HashSet::new();
     for file in files.iter().filter(|file| Some(file.as_path()) != own) {
         inputs.identities.push(Identity::of(file)?);
-        if deps::is_system(file, toolchain) {
-            absent.extend(deps::local_override(file));
-            add_file(&mut state, file, None, toolchain)?;
-        } else {
-            let content = fs::read(file).ok()?;
-            absent.extend(deps::quoted_includes(file, &String::from_utf8_lossy(&content))?);
-            add_file(&mut state, file, Some(content), toolchain)?;
+        for dir in file.ancestors().skip(1).filter(|dir| !dir.as_os_str().is_empty()) {
+            if folders.insert(dir) {
+                inputs.folders.push(renamed(dir));
+            }
         }
+        let is_installed = deps::is_system(file, toolchain);
+        if is_installed {
+            absent.extend(deps::local_override(file));
+        }
+        let mut content = None;
+        if !is_installed || (own.is_none() && deps::is_from_package(file, toolchain)) {
+            let text = fs::read(file).ok()?;
+            absent.extend(deps::quoted_includes(file, &String::from_utf8_lossy(&text), is_installed)?);
+            // `#pragma once` and `#import` ask whether two files are the same
+            // one. A link that becomes a copy would change the answer.
+            let mut hash = Hash::new();
+            hash.add(&text);
+            if !text.is_empty() && !texts.insert(hash.hex()) {
+                return None;
+            }
+            content = (!is_installed).then_some(text);
+        }
+        add_file(&mut state, file, content, toolchain)?;
         inputs.manifest.push_str(line_safe(file)?);
         inputs.manifest.push('\n');
     }

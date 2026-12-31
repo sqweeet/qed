@@ -5,6 +5,7 @@
 //! of those files, so a changed file leads to another name and an old object
 //! is never picked up. Anything the manifest cannot describe is not cached.
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::super::embedded::Unit;
@@ -36,6 +37,8 @@ pub(super) struct Cache {
 pub(super) struct Entry<'a> {
     cache: &'a Cache,
     key: String,
+    /// The file if it is a text of the compiler itself.
+    own: Option<&'a Path>,
 }
 
 /// `QED_CACHE_DIR`, or the platform's directory for data that may be deleted.
@@ -75,6 +78,10 @@ impl Cache {
         }
         compiler.add(&version.stdout);
         let program = find_program(cc.program())?;
+        // Either adds options and search paths that we do not see.
+        if String::from_utf8_lossy(&version.stdout).contains("Configuration file: ") || is_script(&program) {
+            return None;
+        }
         compiler.add(&stamp(&program)?);
         for name in TRACKED {
             compiler.add(std::env::var_os(name).unwrap_or_default().as_encoded_bytes());
@@ -90,7 +97,7 @@ impl Cache {
         self.store.text(&format!("{}-{}.c", unit.name, hash.hex()), unit.source)
     }
 
-    pub fn entry(&self, cc: &Toolchain, source: &Path) -> Entry<'_> {
+    pub fn entry<'a>(&'a self, cc: &Toolchain, source: &Path, own: Option<&'a Path>) -> Entry<'a> {
         let mut hash = self.compiler.clone();
         for flag in cc.native_flags() {
             hash.add(flag.as_bytes());
@@ -99,7 +106,7 @@ impl Cache {
         hash.add(source.as_os_str().as_encoded_bytes());
         let absolute = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
         hash.add(absolute.as_os_str().as_encoded_bytes());
-        Entry { cache: self, key: hash.hex() }
+        Entry { cache: self, key: hash.hex(), own }
     }
 
     fn headers(&self) -> Option<&str> {
@@ -125,7 +132,9 @@ impl Entry<'_> {
     /// described exactly.
     pub fn inputs(&self, cc: &Toolchain, source: &Path, rule: &Path) -> Option<Inputs> {
         // Tells most of the files that cannot be cached, without a compiler.
-        deps::quoted_includes(source, &String::from_utf8_lossy(&fs::read(source).ok()?))?;
+        if self.own.is_none() {
+            deps::quoted_includes(source, &String::from_utf8_lossy(&fs::read(source).ok()?), false)?;
+        }
         let mut cmd = std::process::Command::new(cc.program());
         cmd.args(cc.native_flags()).arg("-M").arg("-MF").arg(rule).arg(source);
         cc.run(cmd).ok()?;
@@ -134,7 +143,7 @@ impl Entry<'_> {
 
     fn describe(&self, rule: &Path) -> Option<Inputs> {
         let files = deps::parse_rule(&fs::read_to_string(rule).ok()?)?;
-        inputs::describe(&files, None, self.cache.headers())
+        inputs::describe(&files, self.own, self.cache.headers())
     }
 
     /// Keeps the object if it was made from what the inputs hold: the compiler
@@ -155,4 +164,10 @@ fn find_program(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .flat_map(|dir| [dir.join(name), dir.join(format!("{name}.exe"))])
         .find(|p| p.is_file())
+}
+
+/// A script may take its options from anywhere.
+fn is_script(program: &Path) -> bool {
+    let mut start = [0; 2];
+    fs::File::open(program).and_then(|mut file| file.read_exact(&mut start)).is_ok() && start == *b"#!"
 }

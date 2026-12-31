@@ -68,22 +68,20 @@ impl Natives {
 }
 
 fn object(cc: &Toolchain, cache: Option<&Cache>, source: &Source) -> Result<Staged, CompileError> {
-    let work;
-    let path = match source {
-        Source::File(path) => *path,
-        Source::Unit(unit) => match cache.and_then(|c| c.unit(unit)) {
-            Some(path) => return object(cc, cache, &Source::File(&path)),
+    match (source, cache) {
+        (Source::File(path), None) => compile(cc, path, &[]),
+        (Source::File(path), Some(cache)) => cached(cc, &cache.entry(cc, path, None), path),
+        (Source::Unit(unit), _) => match cache.and_then(|cache| Some((cache, cache.unit(unit)?))) {
+            Some((cache, path)) => cached(cc, &cache.entry(cc, &path, Some(&path)), &path),
             None => {
-                work = Workdir::new()?;
-                let path = work.write(&format!("{}.c", unit.name), unit.source)?;
-                return compile(cc, &path, &[]);
+                let work = Workdir::new()?;
+                compile(cc, &work.write(&format!("{}.c", unit.name), unit.source)?, &[])
             }
         },
-    };
-    let Some(cache) = cache else {
-        return compile(cc, path, &[]);
-    };
-    let entry = cache.entry(cc, path);
+    }
+}
+
+fn cached(cc: &Toolchain, entry: &cache::Entry, path: &Path) -> Result<Staged, CompileError> {
     if let Some(object) = entry.lookup() {
         return Staged::new(&std::env::temp_dir(), "o", &object);
     }
