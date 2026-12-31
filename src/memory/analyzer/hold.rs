@@ -102,6 +102,10 @@ impl Analyzer<'_> {
         // from now on. A copied pointer may lead to such an object as well.
         let copied = self.copied_behind(value);
         for entry in value.held.iter().filter(|h| !h.is_own()).chain(&copied) {
+            if entry.itself && entry.ty == self.ctx.types.id(ty) {
+                self.hold_entry(object, Held { offset, itself: false, ..entry.clone() }, span)?;
+                continue;
+            }
             self.check_hold(object, entry, span)?;
             for target in &object.loans {
                 let target = if target.reach.is_tied() { *target } else { Loan { reach: Reach::Beyond, ..*target } };

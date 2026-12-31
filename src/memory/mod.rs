@@ -48,20 +48,35 @@ pub struct MemoryConfig {
     pub zeroize: bool,
 }
 
+/// A plain pointer is freed or gets an owner here. The compiler takes the word
+/// of the program that nothing uses another pointer to the object later.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UncheckedFree {
+    pub file: String,
+    pub line: usize,
+    pub start: usize,
+    /// The expression in the source, unless it is a call or the like.
+    pub pointer: Option<String>,
+    pub function: String,
+    /// Freed by `free`, or else by the new owner.
+    pub freed: bool,
+}
+
 /// Verifies memory safety (use after free or move `E0406`, double free `E0407`,
 /// arena escape `E0408`, changing an iterated container `E0410`) and lowers
-/// drops, `defer`, `move`, and `arena` blocks into explicit IR.
+/// drops, `defer`, `move`, and `arena` blocks into explicit IR. The result has the
+/// places that it could not check.
 pub fn analyze_and_lower(
     program: &mut CheckedProgram,
     cfg: &MemoryConfig,
-) -> Result<(), CompileError> {
+) -> Result<Vec<UncheckedFree>, CompileError> {
     let globals = globals::Globals::open(program)?;
-    analyze_program(program, cfg)?;
+    let unchecked = analyze_program(program, cfg)?;
     globals.close(program);
-    Ok(())
+    Ok(unchecked)
 }
 
-fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(), CompileError> {
+fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<Vec<UncheckedFree>, CompileError> {
     let layouts = program.struct_layouts.clone();
     let types = types::Types::new(&layouts);
     types.note_casts(program);
@@ -106,6 +121,11 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(
             let result = analyze_function(&ctx, test, &summaries, &mut Plan::default());
             tests.push(result.map_err(|(error, _)| error)?);
         }
+        // Every instance of a generic function has the same places.
+        let mut unchecked: Vec<UncheckedFree> =
+            done.iter().flatten().chain(&tests).flat_map(|outcome| outcome.unchecked.iter().cloned()).collect();
+        unchecked.sort();
+        unchecked.dedup_by(|a, b| (&a.file, a.start) == (&b.file, b.start));
         let helpers = ctx.glue.into_inner().finish();
         let literals = ctx.literals.into_inner().finish();
         for (func, outcome) in program.functions.iter_mut().zip(done) {
@@ -116,7 +136,7 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(
         }
         program.functions.extend(helpers);
         program.statics.extend(literals);
-        return Ok(());
+        return Ok(unchecked);
     }
 }
 
