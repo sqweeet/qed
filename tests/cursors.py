@@ -27,7 +27,8 @@ from ownership import MODES, PRELOAD, ROOT, build_guard, run
 
 PRELUDE = '''import std.vec { Vec, new_vec };
 struct N { v: int; own s: str; own a: *N; own b: *N; up: *N; own kids: *Vec<*N>; }
-struct L { own a: *N; own b: *N; at: *N; }
+struct L { own a: *N; own b: *N; at: *N; note: str; }
+struct W { at: *L; }
 struct V { v: int; own s: str; own a: *N; }
 fn mk(v: int, deep: int) -> *N {
     if deep == 0 { return null; }
@@ -44,6 +45,7 @@ fn hang(n: *N, own m: *N) { if n != null { n.b = m; } }
 fn last(n: *N) -> *N { let c = n; while c != null && c.a != null { c = c.a; } return c; }
 fn left(n: *N) -> *N { if n == null { return null; } return n.a; }
 fn either(n: *N, m: *N) -> *N { if n == null { return m; } return n; }
+fn rename(n: *N) { if n != null { n.s = f"r{n.v}"; } }
 fn drop_first(l: *L) { if l.a != null { l.a = move l.a.a; } }
 fn walk(h: *N, k: int) {
     let prev: *N = null; let cur = h;
@@ -60,7 +62,7 @@ COPIES = ['c', 'd']
 class Program:
     def __init__(self, rng):
         self.rng, self.loops, self.free = rng, 0, 0
-        self.lines = [('let h = mk(1, 5);', True), ('let l = new L { a: mk(3, 4), b: mk(4, 4), at: null };', True)]
+        self.lines = [('let h = mk(1, 5);', True), ('let l = new L { a: mk(3, 4), b: mk(4, 4), at: null, note: "" };', True)]
         self.lines += [(f'let {name}: *N = {rng.choice(["null", "h", "l.a"])};', True) for name in NAMES]
         self.lines.append(('let w = V { v: 5, s: f"w{h.v}", a: mk(5, 4) };', True))
         self.lines += [(f'let {name} = w;', True) for name in COPIES]
@@ -167,10 +169,20 @@ class EarlyProgram(Program):
         self.lines = [('let n = mk(9, 2); let m = mk(8, 2);', True), ('let t: *N = null; let o: *N = null;', True)]
         self.block(rng.randint(4, 10), 0)
         self.lines += [('show(t);', False), ('show(o);', False), ('show(l.at);', False), ('show(q.at);', False)]
-        self.calls = rng.choice(['early(l, l, null);', 'early(l, l, k.a);', 'early(l, k, null);', 'early(k, l, k.b);'])
+        self.calls = rng.choice(['early(l, l, null, w);', 'early(l, l, k.a, w);', 'early(l, k, null, w);', 'early(k, l, k.b, w);'])
 
     def pick(self):
         return self.rng.choice(['l.a', 'q.a', 'l.at', 'n', 'x', 'o'])
+
+    def copy(self, one):
+        """`w.at` leads to one of the lists as well. A text or a pointer is
+        read out of the new object there, and its place is changed."""
+        rng, new = self.rng, self.rng.choice('nnnm')
+        read = rng.choice(['w.at.note = w.at.at.s;', 'w.at.note = w.at.at.s;', 'l.note = q.at.s;', f'{one}.note = {new}.s;', 'w.at.note = q.at.s;'])
+        end = rng.choice(['{}.s = f"z{{1}}";', '{}.s = f"z{{1}}";', 'rename({});'])
+        steps = [(0.9, f'{one}.at = {new};'), (0.9, read), (0.4, end.format(new)), (0.9, f'{one}.a = move {new};'),
+                 (0.6, end.format(f'{one}.a')), (0.8, f'println({one}.note);')]
+        return f'if {new} != null {{ ' + ' '.join(step for chance, step in steps if rng.random() < chance) + ' }'
 
     def statement(self):
         rng, one, new = self.rng, self.rng.choice('lq'), self.rng.choice('nnnm')
@@ -189,6 +201,7 @@ class EarlyProgram(Program):
             (2, f'if {new} != null {{ {new}.{rng.choice("ab")} = null; }}'),
             (3, f'if {new} != null {{ {new}.up = {rng.choice(["n", "m", "x", "l.a", "l.at", "null"])}; }}'),
             (2, f'{new} = {rng.choice(["null", "mk(7, 2)"])};'),
+            (5, self.copy(one)),
             (1, f'cut({one}.a);'),
             (1, f'if {self.pick()} == null {{ return; }}'),
             (3, f'show({rng.choice(["t", "o", "l.at", "q.at"])});'),
@@ -197,9 +210,9 @@ class EarlyProgram(Program):
 
     def render(self):
         body = '\n'.join(f'    {line}' for line, _ in self.lines)
-        main = 'let l = new L { a: mk(3, 3), b: null, at: null }; let k = new L { a: mk(4, 2), b: null, at: null };'
-        ends = f'show(l.at); show(k.at); println("{END}");'
-        return f'{PRELUDE}fn early(l: *L, q: *L, x: *N) {{\n{body}\n}}\nfn main() {{ {main} {self.calls} {ends} }}\n'
+        main = 'let l = new L { a: mk(3, 3), b: null, at: null, note: "" }; let k = new L { a: mk(4, 2), b: null, at: null, note: "" }; let w = new W { at: l };'
+        ends = f'show(l.at); show(k.at); println(l.note, k.note); println("{END}");'
+        return f'{PRELUDE}fn early(l: *L, q: *L, x: *N, w: *W) {{\n{body}\n}}\nfn main() {{ {main} {self.calls} {ends} }}\n'
 
 
 def accepted(qedc, program, entry, binary, flags, codes):

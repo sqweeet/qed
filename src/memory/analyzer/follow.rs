@@ -11,8 +11,9 @@
 //!   does not lift this: another parameter may be the same object, so the
 //!   pointer may have been copied through it.
 //! - Until then nothing runs that could release or replace a part of the local,
-//!   which such a copy may point to as well. Only branches and stores of simple
-//!   values are left (`may_wait`).
+//!   which such a copy may point to as well, and no pointer is read and stored:
+//!   `w.list.note = w.list.tail.name;` looks like a borrow of `w` only. Only
+//!   branches and stores of simple values are left (`may_wait`).
 
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
@@ -74,24 +75,11 @@ impl Analyzer<'_> {
                 } else if moved_slot(value).is_some_and(waits) {
                     true
                 } else {
-                    !types.owns_field(&base.ty, *offset) && (matches!(value.kind, TExprKind::NullLit) || self.is_foreign(value))
+                    !types.owns_field(&base.ty, *offset) && matches!(value.kind, TExprKind::NullLit)
                 }
             }
             _ => false,
         }
-    }
-
-    /// A path from a variable that only leads to objects of the caller.
-    fn is_foreign(&self, value: &TExpr) -> bool {
-        let mut start = value;
-        while let TExprKind::FieldLoad { base, .. } = &start.kind {
-            start = base;
-        }
-        is_path(value)
-            && direct_local(start).is_some_and(|slot| {
-                let val = self.state.slot(slot);
-                val.owns == Owns::No && val.loans.iter().all(|l| matches!(l.root, Root::Param(_)))
-            })
     }
 
     fn owning_pointer(&self, value: &TExpr) -> Option<usize> {
