@@ -188,7 +188,12 @@ fn server_contains_a_handler_that_fails() {
 /// The router fails to build after a handler has poisoned a Mutex it needs.
 #[test]
 fn server_ends_if_no_worker_can_build_its_router() {
-    let program = SERVER.replace("    let r = new_router();\n", "    let r = new_router();\n    app.count.lock().value += 0;\n");
+    let program = SERVER
+        .replace("struct App { ", "struct App { own built: *AtomicInt; ")
+        .replace("import std.thread { ", "import std.thread { AtomicInt, new_atomic, ")
+        .replace("new App { ", "new App { built: new_atomic(0), ")
+        .replace("    let r = new_router();\n", "    let r = new_router();\n    app.count.lock().value += 0;\n    let built = app.built.clone();\n")
+        .replace("    return r;\n", "    r.on(\"GET\", \"/built\", move fn(q: *Request) -> *Response { return plain(200, f\"{built.load()}\\n\"); });\n    app.built.add(1);\n    return r;\n");
     let dir = with_http("server_routes", &program);
     let source = dir.0.join("main.qed");
     for (backend, workers) in [("c", "1"), ("c", "3"), ("asm", "1")] {
@@ -196,6 +201,12 @@ fn server_ends_if_no_worker_can_build_its_router() {
         build(source.to_str().unwrap(), &bin, backend);
         let (mut server, port, lines) = started(&bin, workers);
         assert!(get(&port, "/health").ends_with("ok\n"));
+        // A worker that begins later than the poison would never get a router.
+        let asked = Instant::now();
+        while !get(&port, "/built").ends_with(&format!("\r\n{workers}\n")) {
+            assert!(asked.elapsed() < Duration::from_secs(10), "{backend}, {workers}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(get(&port, "/poison").starts_with("HTTP/1.1 500 "), "{backend}, {workers}");
         if workers == "3" {
             // The others have their routers already, so the server goes on. It
@@ -237,7 +248,8 @@ fn server_builds_its_router_again() {
 fn server_contains_a_failure_of_its_own() {
     let dir = with_http("server_own", SERVER);
     let parser = dir.0.join("http/request.qed");
-    let text = fs::read_to_string(&parser).unwrap();
+    // Git may have given the file the line ends of Windows.
+    let text = fs::read_to_string(&parser).unwrap().replace("\r\n", "\n");
     let broken = text.replace("    let target = method_end + 1;\n", "    let target = method_end + 1;\n    if b[start] == 'X' { panic(\"a mistake of the server\"); }\n");
     assert_ne!(text, broken);
     fs::write(&parser, broken).unwrap();
