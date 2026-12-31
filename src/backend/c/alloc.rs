@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
+use super::constants::Constant;
 use super::expr::int_lit;
 use super::value::Val;
 use super::CGen;
@@ -63,12 +64,14 @@ impl CGen<'_> {
         let t = self.temp();
         if self.is_agg(ty) {
             let c = self.ctype(ty);
-            if let Some(data) = self.constant(size, inits) {
-                self.line(&format!("{c} {t}; memcpy(&{t}, {data}, {size});"));
-                return Val::atom(t);
+            let place = format!("&{t}");
+            if let Some(constant) = self.constant(size, inits) {
+                self.line(&format!("{c} {t};"));
+                self.copy(&place, 0, size, constant);
+            } else {
+                self.line(&format!("{c} {t} = {{{{0}}}};"));
+                self.fields(&place, 0, inits);
             }
-            self.line(&format!("{c} {t} = {{{{0}}}};"));
-            self.fields(&format!("&{t}"), 0, inits);
             return Val::atom(t);
         }
         let storage = self.object_storage(size, self.fills(ty, size, inits), arena);
@@ -88,18 +91,28 @@ impl CGen<'_> {
                 TExprKind::NewStruct { field_inits, arena_slot: None, size_bytes, .. } if self.is_agg(&init.ty) => {
                     let start = start + offset;
                     match self.constant(*size_bytes, field_inits) {
-                        Some(data) => self.line(&format!("memcpy((char *){base} + {start}, {data}, {size_bytes});")),
+                        Some(constant) => self.copy(base, start, *size_bytes, constant),
                         None => self.fields(base, start, field_inits),
                     }
                 }
-                _ => {
-                    let v = self.expr(init);
-                    self.stores += 1;
-                    let place = self.field(base, start + offset, field_ty);
-                    self.line(&format!("{place} = {};", v.s));
-                }
+                _ => self.store_field(base, start + offset, field_ty, init),
             }
         }
+    }
+
+    /// The constants have no effects, so the order of the other values is right.
+    fn copy(&mut self, base: &str, start: usize, size: usize, constant: Constant) {
+        self.line(&format!("memcpy((char *){base} + {start}, {}, {size});", constant.name));
+        for (offset, ty, value) in constant.live {
+            self.store_field(base, start + offset, ty, value);
+        }
+    }
+
+    fn store_field(&mut self, base: &str, offset: usize, ty: &Type, value: &TExpr) {
+        let v = self.expr(value);
+        self.stores += 1;
+        let place = self.field(base, offset, ty);
+        self.line(&format!("{place} = {};", v.s));
     }
 
     /// Whether storing the fields writes every byte of an object. The rest of a

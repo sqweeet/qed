@@ -253,3 +253,71 @@ fn main() {{ show(2.5); }}
         sum(1.0, 0.5), sum(2.0, 2.5), (99 * 7 + 1) % 256);
     check_all("cstruct_large_literal", &source, &(round(0) + &round(1)));
 }
+
+/// A few numbers of a large literal are known only at run time. They keep
+/// their order, their width and the padding around them.
+#[test]
+fn large_literals_store_what_is_not_constant() {
+    let list = |count: usize, live: &[(usize, &str)], one: &dyn Fn(usize) -> String| (0..count)
+        .map(|i| live.iter().find(|(at, _)| *at == i).map_or_else(|| one(i), |(_, text)| (*text).into()))
+        .collect::<Vec<_>>().join(", ");
+    let big = |k: usize| format!("Big {{ a: [{}], b: [{}], c: [{}], on: next(3) > 2, d: [{}], at: spot({k}), e: [{}] }}",
+        list(300, &[(0, "next(300) as u8"), (299, "next(-1) as u8")], &|i| format!("{}", i % 256)),
+        list(70, &[(7, "next(40000) as i16")], &|i| format!("-{i}")),
+        list(70, &[(1, "zero / zero"), (69, "0.1 as f32")], &|_| "-0.0".into()),
+        list(70, &[(3, "next(1 << 40)")], &|i| format!("{i}")),
+        list(2, &[(1, "Spot { x: next(9) as i32, y: 0.25 }")], &|_| "Spot { x: 4, y: 0.5 }".into()));
+    let source = format!("extern struct Spot {{ x: i32; y: float; }}
+extern struct Big {{ a: u8[300]; b: i16[70]; c: f32[70]; on: bool; d: int[70]; at: Spot; e: Spot[2]; }}
+fn next(x: int) -> int {{ print(x, \"\"); return x; }}
+fn spot(x: int) -> Spot {{ return Spot {{ x: next(x) as i32, y: 1.5 }}; }}
+fn show<T>(p: T) {{
+    let sum = 0;
+    for x in p.a {{ sum += x as int; }} for x in p.b {{ sum += x as int; }} for x in p.d {{ sum += x; }}
+    println(sum, p.a[0], p.a[299], p.b[7], p.b[69], p.c[0], p.c[1], p.c[69], p.on, p.d[3], p.at, p.e[0], p.e[1]);
+}}
+fn go(zero: f32) {{
+    for round in 0..2 {{
+        let p = {};
+        println();
+        show(p);
+        p.a[1] = 200;
+        let heap = new {};
+        println();
+        heap.d[0] = round;
+        show(heap);
+        free(heap);
+    }}
+}}
+fn main() {{ go(0.0); }}
+", big(5), big(6));
+    let sum = 44 + 255 + (1..299).map(|i| i % 256).sum::<i64>() - 25536 - (69 * 70 / 2 - 7) + (69 * 70 / 2 - 3) + (1 << 40);
+    let one = |k: usize, round: usize| format!("300 -1 40000 3 {} {k} 9 \n{} 44 255 -25536 -69 -0 nan 0.1 true 1099511627776 \
+Spot {{ x: {k}, y: 1.5 }} Spot {{ x: 4, y: 0.5 }} Spot {{ x: 9, y: 0.25 }}\n", 1u64 << 40, sum + round as i64);
+    check_all("cstruct_large_live", &source, &(one(5, 0) + &one(6, 0) + &one(5, 0) + &one(6, 1)));
+}
+
+/// One number that is not constant used to cost a store for each of the
+/// others, and this program took a minute and a half to build.
+#[test]
+fn one_live_number_costs_one_store() {
+    let dir = temp_test_dir("cstruct_live_stores");
+    let numbers = (0..4096).map(|i| if i == 9 { "x".into() } else { i.to_string() }).collect::<Vec<_>>().join(", ");
+    let source = format!("extern struct S {{ a: int[4096]; b: int[4096]; c: int[4096]; d: int[4096]; }}
+fn go(x: int) -> int {{
+    let s = S {{ a: [{numbers}], b: [{numbers}], c: [{numbers}], d: [{numbers}] }};
+    let sum = 0;
+    for v in s.a {{ sum += v; }} for v in s.b {{ sum += v; }} for v in s.c {{ sum += v; }} for v in s.d {{ sum += v; }}
+    return sum;
+}}
+fn main() {{ println(go(5)); }}\n");
+    write(&dir, &[("main.qed", &source)]);
+    let (text, _) = qed::compile_to_c(&dir.join("main.qed"), &BuildOptions::default()).unwrap();
+    assert!(text.lines().count() < 6000, "{} lines", text.lines().count());
+    let expected = format!("{}\n", 4 * (4095 * 4096 / 2 - 4));
+    // With `--safe` the function is longer than a conditional branch reaches.
+    for (mode, opts) in modes().into_iter().filter(|(mode, _)| ["c", "asm", "safe"].contains(mode)) {
+        assert_eq!(compile_and_run(&dir, "main.qed", opts), (0, expected.clone()), "{mode}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
