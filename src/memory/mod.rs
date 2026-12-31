@@ -5,6 +5,7 @@
 //! - `types`: what a type owns; `drops`: shared destructors; `deep`: those of types that contain each other
 //! - `part`: borrows that stay inside one part of an object
 //! - `summary`: what a call does to its arguments; `release`: memory it frees
+//! - `writes`: fields that a call may write
 //! - `literals`: arrays of literals that a call only reads
 //! - `callgraph`: the order of the analysis, callees first
 //! - `globals`: variables of modules, as parameters of the functions using them
@@ -28,6 +29,7 @@ mod summary;
 mod types;
 mod value;
 mod walk;
+mod writes;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -65,6 +67,7 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(
     let (order, taken) = callgraph::call_order(program);
     let bodies = callgraph::Bodies::new(program);
     let indirect = summary::IndirectCalls::new(program, &taken);
+    let writes = writes::Writes::new(program, &order);
     let mut plans = vec![Plan::default(); program.functions.len()];
     loop {
         let ctx = Context {
@@ -76,6 +79,7 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(
             zeroize: cfg.zeroize,
             literals: Default::default(),
             bodies: &bodies,
+            writes: &writes,
         };
         let mut summaries: HashMap<String, Summary> = HashMap::new();
         let mut done: Vec<Option<Outcome>> = (0..program.functions.len()).map(|_| None).collect();

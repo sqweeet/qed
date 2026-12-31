@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use super::spot::{Fresh, Spot};
 use super::types::TyId;
-use super::value::{Dead, Held, Loan, Owns, Root, Val};
+use super::value::{Dead, Held, Loan, Owns, Pieces, Root, Val};
+use crate::syntax::ast::Type;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct State {
@@ -27,7 +28,8 @@ pub(super) struct State {
     pub released: BTreeSet<u16>,
     /// `own` fields that hold null.
     pub empty: BTreeSet<Field>,
-    /// `own` fields that lost some nodes of their chain to another owner.
+    /// `own` fields that lost some nodes of their chain to an owner that nobody
+    /// follows. `Val::pieces` has the others.
     pub split: BTreeSet<Field>,
     /// Chains of a parameter that some path freed: (parameter, field), with
     /// the plain fields that got a new value on each of these paths.
@@ -38,10 +40,24 @@ pub(super) struct State {
     /// Parameter, its plain field, and a plain field of the only object there,
     /// which surely has a new value.
     pub reset_via: BTreeSet<(usize, Option<usize>, usize)>,
+    /// A plain field of a parameter leads to a node that lost the ones behind
+    /// it. The plain fields of the parameter that are right after that.
+    pub cut_via: BTreeMap<(usize, Option<usize>), BTreeSet<usize>>,
+    /// Types of nodes that gave the ones behind them to an owner that nobody
+    /// follows, reached through plain pointers. That part may live on.
+    pub unlinked: BTreeSet<TyId>,
+    /// Paths `a.b.c` that are null.
+    pub nulls: HashSet<Path>,
+    /// Plain fields of a parameter that are right although the release of this
+    /// number, a number of `Analyzer::doubts`, may have ended others.
+    pub kept: BTreeSet<(usize, usize, u16)>,
 }
 
 /// An `own` field of the object that a root surely points to.
 pub(super) type Field = (Root, usize);
+
+/// A variable, and the fields that lead on from there.
+pub(super) type Path = (usize, Vec<(Type, usize)>);
 
 /// Which borrowers survive when contents of an object are released.
 #[derive(Debug, Clone, Copy, Default)]
@@ -66,6 +82,10 @@ impl State {
             dropped: BTreeMap::new(),
             dropped_via: BTreeMap::new(),
             reset_via: BTreeSet::new(),
+            cut_via: BTreeMap::new(),
+            unlinked: BTreeSet::new(),
+            nulls: HashSet::new(),
+            kept: BTreeSet::new(),
         }
     }
 
@@ -73,6 +93,33 @@ impl State {
         match self.slots.get(slot) {
             Some(val) => val.clone(),
             None => Rc::new(Val::none()),
+        }
+    }
+
+    pub fn learn_nulls(&mut self, nulls: Vec<Path>) {
+        self.nulls.extend(nulls);
+    }
+
+    /// Plain pointer variables lead nowhere if they are null, and those that own
+    /// their object have no chain.
+    pub fn learn_null_slots(&mut self, slots: &[usize]) {
+        for &slot in slots {
+            match self.slot(slot).is_owned() {
+                true => self.slot_mut(slot).pieces.clear(),
+                false => self.set(slot, Val::none()),
+            }
+        }
+    }
+
+    /// Every variable that owns something.
+    pub fn owners(&self) -> impl Iterator<Item = &Val> {
+        self.slots.iter().map(|val| &**val).filter(|val| val.is_owned())
+    }
+
+    /// Changes the pieces of all variables that have some.
+    pub fn each_pieces(&mut self, change: impl Fn(&mut Pieces)) {
+        for val in self.slots.iter_mut().filter(|val| !val.pieces.is_empty()) {
+            change(&mut Rc::make_mut(val).pieces);
         }
     }
 
@@ -218,12 +265,18 @@ impl State {
         }
         self.replaced.retain(|field| other.replaced.contains(field));
         self.reset.retain(|field| other.reset.contains(field));
+        let before = self.released.clone();
         self.released.extend(&other.released);
         self.empty.retain(|field| other.empty.contains(field));
         self.split.extend(&other.split);
         other.dropped.iter().for_each(|(field, fresh)| add_drop(&mut self.dropped, *field, fresh));
         other.dropped_via.iter().for_each(|(at, fresh)| add_drop(&mut self.dropped_via, *at, fresh));
         self.reset_via.retain(|field| other.reset_via.contains(field));
+        other.cut_via.iter().for_each(|(at, fresh)| add_drop(&mut self.cut_via, *at, fresh));
+        self.unlinked.extend(&other.unlinked);
+        self.nulls.retain(|path| other.nulls.contains(path));
+        self.kept.retain(|field| other.kept.contains(field) || !other.released.contains(&field.2));
+        self.kept.extend(other.kept.iter().filter(|field| !before.contains(&field.2)));
     }
 }
 

@@ -240,14 +240,22 @@ impl Analyzer<'_> {
     }
 
     /// A pointer was read from a plain field. If it came from the caller, only
-    /// the caller knows whether an earlier release has ended it.
-    pub(super) fn read_unknown(&mut self, loan: Loan, out: &mut Val) {
+    /// the caller knows whether an earlier release has ended it. `inside` is the
+    /// chain that the pointer was found in.
+    pub(super) fn read_unknown(&mut self, loan: Loan, inside: Option<Release>, out: &mut Val) {
         if !matches!(loan.root, Root::Param(_)) || loan.reach.is_tied() || loan.doubt != 0 {
             return out.add_loan(loan);
         }
         self.summary.reads.insert(loan);
         let mut doubted = false;
         for doubt in self.state.released.clone() {
+            let is_kept = |field| matches!(loan.root, Root::Param(param) if self.state.kept.contains(&(param, field, doubt)));
+            if loan.reach == Reach::Via && loan.field.is_some_and(is_kept) {
+                continue;
+            }
+            if inside.is_some_and(|chain| loan.root == Root::Param(chain.param) && self.doubts[doubt as usize - 1] == chain) {
+                continue;
+            }
             if self.may_end(doubt, &loan) {
                 out.add_loan(Loan { doubt, ..loan });
                 doubted = true;

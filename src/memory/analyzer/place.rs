@@ -4,6 +4,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
+use super::super::release::Release;
 use super::super::spot::Fresh;
 use super::super::types::{TyId, ANY, HIDDEN, UNKNOWN};
 use super::super::value::{may_match, Held, Loan, Owns, Reach, Root, Val, BEYOND};
@@ -196,8 +197,16 @@ impl Analyzer<'_> {
         } else if let Some(unknown) = self.unknown_pointer(object, offset, id) {
             found.add_loan(unknown);
         }
+        // A node that is still there does not point to those that are gone.
+        let chain = match (object.root, object.field) {
+            (Root::Param(param), Some(field)) if object.reach.is_tied() => {
+                let release = Release { param, via: false, field: Some(field), chain: true };
+                (object.reach != Reach::Whole).then_some(release)
+            }
+            _ => None,
+        };
         for loan in found.loans {
-            self.read_unknown(loan, out);
+            self.read_unknown(loan, chain, out);
         }
         if out.dead.is_none() {
             out.dead = found.dead;

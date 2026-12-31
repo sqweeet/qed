@@ -9,14 +9,18 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::diagnostics::Span;
-use crate::sema::ir::TExpr;
+use crate::sema::ir::{TExpr, TExprKind};
+use crate::syntax::ast::Type;
 
 use super::super::release::Release;
-use super::super::state::{add_drop, Ending, Except, Fate};
+use super::super::state::{add_drop, Ending, Except, Fate, Field, Path};
 use super::super::summary::Summary;
-use super::super::types::{TyId, Types};
+use super::super::types::{TyId, Types, ANY};
 use super::super::value::{Cause, Dead, Held, Loan, Reach, Root, Val};
+use super::super::walk::{direct_field, direct_local};
+use super::super::writes::place;
 use super::mapping::Args;
+use super::pieces::is_changed;
 use super::Analyzer;
 
 /// Ends pointers into a lost chain that came out of a plain field of a parameter, or from
@@ -41,22 +45,39 @@ impl Ending for ChainDoubted<'_> {
     }
 }
 
+/// The new value of a field: what the program says, and what is known of it.
+pub(super) struct Given<'e> {
+    pub value: &'e TExpr,
+    pub val: &'e Val,
+}
+
+/// A chain that a callee freed behind a plain pointer, or its rest.
+pub(super) struct ChainEnd {
+    at: Loan,
+    nodes: Vec<TyId>,
+    fresh: BTreeSet<usize>,
+    /// The parameter whose fields `fresh` names, if a node lost its rest.
+    node_of: Option<usize>,
+}
+
 impl Analyzer<'_> {
     /// Borrows that may lead into the chain of a parameter's object are doubted.
-    pub(super) fn doubt_nodes(&mut self, owner: Root, nodes: &[TyId], doubt: u16, span: Span) {
+    pub(super) fn doubt_nodes(&mut self, owner: Root, nodes: &[TyId], doubt: u16, spare: Except, span: Span) {
         self.state.released.insert(doubt);
         let dead = Rc::new(Dead { owner: self.root_name(owner), cause: Cause::Changed, span });
-        self.end_loans(&ChainDoubted { owner, nodes, doubt, table: self.ctx.types }, &dead, Except::default());
+        self.end_loans(&ChainDoubted { owner, nodes, doubt, table: self.ctx.types }, &dead, spare);
     }
 
     /// The same as `chain_gone` for one of the objects that `object` may point
-    /// to. It owns nodes, but is none: which nodes of a chain lost the ones
-    /// behind them is not known.
-    pub(super) fn some_chain_gone(&mut self, object: &Val, (source, field): (&TExpr, usize), fresh: &BTreeSet<usize>, span: Span) {
+    /// to. `by` ran after `object` was read.
+    pub(super) fn some_chain_gone(&mut self, object: &Val, (source, field, by): (&TExpr, usize, &TExpr), fresh: &BTreeSet<usize>, span: Span) {
         let types = self.ctx.types;
         let nodes = types.trusted_nodes(&source.ty, Some(field));
-        if nodes.is_empty() || types.is_link(types.id(&source.ty)) {
+        if nodes.is_empty() {
             return;
+        }
+        if types.is_link(types.id(&source.ty)) {
+            return self.rest_gone(object, (source, by), &nodes, span);
         }
         let only = self.same_object(source, object).is_some();
         for loan in &object.loans {
@@ -68,6 +89,111 @@ impl Analyzer<'_> {
         }
     }
 
+    /// The node `object` lost the nodes behind it. Which ones of the chain these
+    /// are is not known, only that the node itself is not one of them.
+    fn rest_gone(&mut self, object: &Val, (source, by): (&TExpr, &TExpr), nodes: &[TyId], span: Span) {
+        let kept = self.keep_place(object, source).filter(|_| !is_changed(self, by, source));
+        let spare = Except { slot: direct_local(source), id: object.id };
+        for loan in &object.loans {
+            match (loan.reach, loan.root) {
+                (Reach::Inside | Reach::Cells, root) => {
+                    let Some(field) = loan.field.filter(|at| !self.is_split(root, *at)) else { continue };
+                    let fresh = kept.filter(|(place, _)| *place == root).map(|(_, at)| at).into_iter().collect();
+                    self.nodes_gone((root, field), &fresh, spare, span);
+                }
+                (Reach::Via | Reach::Beyond, Root::Param(_)) if !self.is_split_via(loan, nodes) => {
+                    let fresh = kept.filter(|(place, _)| *place == loan.root).map(|(_, at)| at).into_iter().collect();
+                    self.rest_gone_via(loan, nodes, &fresh, spare, span);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn is_split_via(&self, at: &Loan, nodes: &[TyId]) -> bool {
+        nodes.iter().any(|ty| {
+            self.state.unlinked.contains(ty)
+                || self.has_piece(|from| !from.reach.is_tied() && (from.root, from.ty) == (at.root, *ty))
+        })
+    }
+
+    /// The node behind a plain field of a parameter lost those behind it.
+    pub(super) fn rest_gone_via(&mut self, at: &Loan, nodes: &[TyId], fresh: &BTreeSet<usize>, spare: Except, span: Span) {
+        let Root::Param(param) = at.root else { return };
+        let known = self.replaced_in(param).chain(fresh.iter().copied()).collect();
+        add_drop(&mut self.state.cut_via, (param, at.field), &known);
+        let release = Release { param, via: true, field: at.field, chain: true };
+        self.keep_fields(release, fresh);
+        let doubt = self.doubt_of(release);
+        self.doubt_nodes(at.root, nodes, doubt, spare, span);
+    }
+
+    /// A node that `a.b` led to stays where it is, so `a.b` is still right. For
+    /// a parameter this is noted as if the field got the same value again.
+    fn keep_place(&mut self, object: &Val, source: &TExpr) -> Option<Field> {
+        let (slot, offset) = direct_field(source)?;
+        let known = self.state.slot(slot);
+        let root = if known.is_owned() { Root::Slot(slot) } else { self.exact_root(&known)? };
+        let is_plain = !self.type_of(root).is_some_and(|ty| self.ctx.types.owns_field(ty, offset));
+        if !is_plain {
+            return None;
+        }
+        if matches!(root, Root::Param(_)) {
+            self.replace_field(root, offset);
+            let ty = self.ctx.types.id(&source.ty);
+            for loan in &object.loans {
+                self.hold_at(&Loan::new(root, Reach::Whole, ANY, None), 0, Held::new(Some(offset), ty, *loan));
+            }
+        }
+        Some((root, offset))
+    }
+
+    /// The new value of a field came out of the same field of a node, as in
+    /// `before.next = move gone.next`: only `gone` leaves the chain.
+    pub(super) fn from_link(&self, given: &Given) -> bool {
+        let is_link = |ty: &Type| self.ctx.types.is_link(self.ctx.types.id(ty));
+        let place = given.value.taken_place().is_some_and(|place| match &place.kind {
+            TExprKind::FieldLoad { base, .. } => is_link(&base.ty),
+            _ => false,
+        });
+        place || given.val.taken.and_then(|(root, _)| self.type_of(root)).is_some_and(is_link)
+    }
+
+    pub(super) fn is_known_null(&self, object: &TExpr, offset: usize) -> bool {
+        path_of(object).is_some_and(|(slot, mut fields)| {
+            fields.push(place(&object.ty, offset));
+            self.state.nulls.contains(&(slot, fields))
+        })
+    }
+
+    /// `object.offset` is null from now on.
+    pub(super) fn learn_null(&mut self, object: &TExpr, offset: usize) {
+        if let Some((slot, mut fields)) = path_of(object).filter(|(slot, _)| !self.hidden.contains_key(slot)) {
+            fields.push(place(&object.ty, offset));
+            self.state.nulls.insert((slot, fields));
+        }
+    }
+
+    /// A field of some object of this type gets a new value.
+    pub(super) fn forget_null(&mut self, object: &Type, offset: usize, ty: &Type) {
+        let changed = place(object, offset);
+        let whole = matches!(ty, Type::Struct(..));
+        self.state.nulls.retain(|(_, fields)| !whole && !fields.contains(&changed));
+    }
+
+    /// The same for everything that the call may write.
+    pub(super) fn forget_nulls(&mut self, call: &TExpr) {
+        let writes = self.ctx.writes;
+        self.state.nulls.retain(|(_, fields)| !fields.iter().any(|(ty, at)| writes.in_itself(call, ty, *at)));
+    }
+
+    /// Paths that are null if the condition has the value `outcome`.
+    pub(super) fn nulls_if(&self, cond: &TExpr, outcome: bool) -> Vec<Path> {
+        self.null_places(cond, outcome, &|place| {
+            path_of(place).filter(|(slot, fields)| !fields.is_empty() && !self.hidden.contains_key(slot))
+        })
+    }
+
     /// The owner of the chain is behind a plain pointer of a parameter. `only`:
     /// no other object was there before.
     fn chain_gone_via(&mut self, at: &Loan, (nodes, only): (&[TyId], bool), fresh: &BTreeSet<usize>, span: Span) {
@@ -76,7 +202,7 @@ impl Analyzer<'_> {
         let known = reset.map(|(.., offset)| *offset).chain(fresh.iter().copied()).collect();
         add_drop(&mut self.state.dropped_via, (param, at.field, only), &known);
         let doubt = self.doubt_of(Release { param, via: true, field: at.field, chain: true });
-        self.doubt_nodes(at.root, nodes, doubt, span);
+        self.doubt_nodes(at.root, nodes, doubt, Except::default(), span);
     }
 
     /// The plain field at `offset` of an object gets a new value.
@@ -90,25 +216,55 @@ impl Analyzer<'_> {
 
     /// The chains that a callee freed behind plain pointers in its arguments,
     /// as the caller sees them before the call.
-    pub(super) fn chains_behind(&self, summary: &Summary, args: &Args) -> Vec<(Loan, Vec<TyId>, BTreeSet<usize>)> {
+    pub(super) fn chains_behind(&self, summary: &Summary, args: &Args) -> Vec<ChainEnd> {
         let mut out = Vec::new();
-        for (param, effect) in summary.params.iter().enumerate().take(args.vals.len()) {
-            for (field, fresh) in &effect.drops_via {
-                let release = Release { param, via: true, field: *field, chain: true };
-                let released = summary.released_types(&release);
-                let places = self.released_places(&release, &released, args);
-                out.extend(places.into_iter().map(|(at, nodes)| (at, nodes, fresh.clone())));
+        let mut add = |param: usize, field: Option<usize>, fresh: &BTreeSet<usize>, node_of: Option<usize>| {
+            let release = Release { param, via: true, field, chain: true };
+            for (at, mut nodes) in self.released_places(&release, &summary.released_types(&release), args) {
+                nodes.retain(|ty| self.ctx.types.is_link(*ty));
+                out.push(ChainEnd { at, nodes, fresh: fresh.clone(), node_of });
             }
+        };
+        for (param, effect) in summary.params.iter().enumerate().take(args.vals.len()) {
+            effect.drops_via.iter().for_each(|(field, fresh)| add(param, *field, fresh, None));
+            effect.cuts_via.iter().for_each(|(field, fresh)| add(param, *field, fresh, Some(param)));
         }
         out
     }
 
-    pub(super) fn end_chains_behind(&mut self, chains: Vec<(Loan, Vec<TyId>, BTreeSet<usize>)>, span: Span) {
-        for (at, nodes, fresh) in chains {
+    pub(super) fn end_chains_behind(&mut self, chains: Vec<ChainEnd>, args: &Args, span: Span) {
+        for ChainEnd { at, nodes, fresh, node_of } in chains {
+            if let Some(param) = node_of {
+                // The fields are those of the argument itself.
+                let root = self.exact_root(&args.vals[param]);
+                let fresh = if root == Some(at.root) { fresh } else { BTreeSet::new() };
+                match at.field.filter(|_| at.reach.is_tied()) {
+                    Some(field) if self.is_split(at.root, field) => {}
+                    Some(field) => {
+                        self.nodes_gone((at.root, field), &fresh, Except::default(), span);
+                    }
+                    None => self.rest_gone_via(&at, &nodes, &fresh, Except::default(), span),
+                }
+                continue;
+            }
             match at.field {
                 Some(field) if at.reach.is_tied() => self.chain_gone((at.root, field), &fresh, Cause::Changed, span),
                 _ => self.chain_gone_via(&at, (&nodes, false), &fresh, span),
             }
         }
+    }
+}
+
+/// `a.b.c` without calls and indexes.
+fn path_of(expr: &TExpr) -> Option<Path> {
+    match &expr.kind {
+        TExprKind::LoadLocal(slot) => Some((*slot, Vec::new())),
+        TExprKind::Cast { expr, .. } => path_of(expr),
+        TExprKind::FieldLoad { base, offset, .. } => {
+            let (slot, mut fields) = path_of(base)?;
+            fields.push(place(&base.ty, *offset));
+            Some((slot, fields))
+        }
+        _ => None,
     }
 }

@@ -8,7 +8,7 @@ use crate::sema::ir::{TExpr, TStmt};
 
 use super::super::build::store;
 use super::super::state::{end_loans_of, Ending, Except};
-use super::super::value::{Cause, Dead, Loan, Owns, Reach, Root, Val};
+use super::super::value::{Cause, Dead, Loan, Owns, Pieces, Reach, Root, Val};
 use super::borrow::RootGone;
 use super::{Analyzer, Res};
 
@@ -203,7 +203,7 @@ impl<'a> Analyzer<'a> {
         let known = self.state.slot(slot);
         let ty = self.ctx.types.id(&self.slots.types[slot]);
         let mut val =
-            Val { owns: Owns::No, text: false, gone: None, held: Vec::new(), ..(*known).clone() };
+            Val { owns: Owns::No, text: false, gone: None, held: Vec::new(), pieces: Pieces::new(), ..(*known).clone() };
         val.lent |= self.ctx.types.is_data_enum(&self.slots.types[slot]);
         val.add_loan(Loan::new(Root::Slot(slot), Reach::Whole, ty, None));
         val

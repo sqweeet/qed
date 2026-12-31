@@ -1,6 +1,7 @@
 //! What the analysis knows about one pointer-like value: who frees it, which
 //! owners it points into, and whether using it is still allowed.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::diagnostics::Span;
@@ -177,6 +178,19 @@ pub(super) struct Gone {
     pub always: bool,
 }
 
+/// Nodes that left a chain, see `pieces.rs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Piece {
+    /// Plain fields of the chain's owner that got a new value since.
+    pub fresh: BTreeSet<usize>,
+    /// Others stayed behind, and plain pointers may lead to both.
+    pub split: bool,
+    /// The chain has got nodes from elsewhere since.
+    pub mixed: bool,
+}
+
+pub(super) type Pieces = BTreeMap<Loan, Piece>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Val {
     pub owns: Owns,
@@ -212,6 +226,8 @@ pub(super) struct Val {
     pub id: u32,
     /// This is all that an `own` field held before a `move a.b`.
     pub taken: Option<(Root, usize)>,
+    /// The chains that nodes in this owned value came from.
+    pub pieces: Pieces,
 }
 
 impl Val {
@@ -234,6 +250,7 @@ impl Val {
             dead: None,
             id: 0,
             taken: None,
+            pieces: Pieces::new(),
         }
     }
 
@@ -368,7 +385,9 @@ impl Val {
             dead: self.dead.clone().or_else(|| other.dead.clone()),
             id: if self.id == other.id { self.id } else { 0 },
             taken: self.taken.filter(|_| self.taken == other.taken),
+            pieces: self.pieces.clone(),
         };
+        add_pieces(&mut out.pieces, &other.pieces);
         for loan in &other.loans {
             out.add_loan(*loan);
         }
@@ -377,5 +396,15 @@ impl Val {
         }
         out.carriers = self.join_carriers(other);
         out
+    }
+}
+
+/// Fields that are fresh on one path only do not count.
+pub(super) fn add_pieces(into: &mut Pieces, more: &Pieces) {
+    for (from, piece) in more {
+        let known = into.entry(*from).or_insert_with(|| piece.clone());
+        known.fresh.retain(|at| piece.fresh.contains(at));
+        known.split |= piece.split;
+        known.mixed |= piece.mixed;
     }
 }

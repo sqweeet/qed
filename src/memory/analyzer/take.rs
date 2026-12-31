@@ -271,10 +271,13 @@ impl Analyzer<'_> {
             None => Except::default(),
         };
         let whole = self.note_taken(&object, offset);
+        let pieces = self.pieces_of(&object, &source_object.ty, offset);
+        self.learn_null(&source_object, offset);
+        self.settle_pieces();
         self.release(&res.val, None, &types, Cause::Taken, span, except);
         self.lose(&object, (&source_object.ty, Some(offset)), &field_ty, Cause::Taken, span);
         let known = self.is_known(&object, &source_object.ty);
-        let mut val = Val { id: self.fresh_id(), taken: whole, known, buffer: res.val.buffer, ..Val::owned() };
+        let mut val = Val { id: self.fresh_id(), taken: whole, known, pieces, buffer: res.val.buffer, ..Val::owned() };
         held.into_iter().for_each(|entry| val.hold(entry));
         Ok(Res { expr, val })
     }
@@ -311,7 +314,7 @@ impl Analyzer<'_> {
         Ok(val)
     }
 
-    fn peek(&mut self, object: &TExpr) -> Result<Val, CompileError> {
+    pub(super) fn peek(&mut self, object: &TExpr) -> Result<Val, CompileError> {
         match &object.kind {
             TExprKind::LoadLocal(slot) => Ok(self.load_local(*slot, object)?.val),
             TExprKind::FieldLoad { base, offset, field_ty } => {

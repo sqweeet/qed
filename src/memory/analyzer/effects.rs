@@ -32,6 +32,9 @@ impl Analyzer<'_> {
         let tracked = self.ctx.types.tracks(&whole.ty);
         let Some(summary) = summary else {
             self.state.empty.clear();
+            self.forget_nulls(whole);
+            let owned: Vec<Rc<Val>> = vals.iter().cloned().map(Rc::new).collect();
+            self.pass_pieces(None, &owned, span);
             self.call_unknown(sources, &vals);
             // An `extern` function: nothing is known about its result.
             let id = self.fresh_id();
@@ -43,7 +46,7 @@ impl Analyzer<'_> {
         // Everything is translated first: the releases change what is known.
         let known = self.call_origins(summary, &args);
         let result = if tracked { self.call_result(summary, &args, &whole.ty, span) } else { Val::none() };
-        let result = Val { known: known && summary.result.known, ..result };
+        let result = Val { known: known && summary.result.known, pieces: self.given_pieces(summary, &args), ..result };
         let stores = self.stores_of_call(summary, &args);
         let moved = self.parts_moved(summary, &args, span);
         let mut releases = Vec::new();
@@ -70,17 +73,23 @@ impl Analyzer<'_> {
         for Fresh { param, offset, .. } in replaced().filter(|f| f.part.is_none()) {
             if let Some(root) = args.vals.get(param).and_then(|val| self.exact_root(val)) {
                 self.replace_field(root, offset);
+                if self.type_of(root).is_some_and(|ty| self.ctx.types.owns_field(ty, offset)) {
+                    self.refresh_pieces(root, offset);
+                }
             }
         }
         for (at, types, except) in releases {
             self.release_by_call(at, &types, Cause::Changed, span, except);
+            self.released_part(at, &types, span);
         }
         self.call_losses(summary, &args, &behind, span);
         for fresh in replaced() {
             args.vals.get(fresh.param).into_iter().for_each(|val| self.refresh_arg(fresh, val, sources[fresh.param]));
         }
-        self.call_fields(summary, &args, span);
-        self.end_chains_behind(chains, span);
+        self.pass_pieces(Some(summary), &args.vals, span);
+        self.call_fields(summary, &args, whole);
+        self.end_chains_behind(chains, &args, span);
+        self.forget_nulls(whole);
         for (object, entry) in stores {
             self.hold_seen(&object, entry, &|target, own| target.outside(own), span)?;
         }
@@ -128,7 +137,7 @@ impl Analyzer<'_> {
             let mut unknown = Val::none();
             for loan in found.loans.into_iter().filter(|l| !l.reach.is_tied()) {
                 if !self.only_same_object(read, &loan, args) {
-                    self.read_unknown(loan, &mut unknown);
+                    self.read_unknown(loan, None, &mut unknown);
                 }
             }
             self.note_use(&unknown);
@@ -227,7 +236,7 @@ impl Analyzer<'_> {
         };
         found.loans.into_iter().for_each(|loan| out.add_loan(loan));
         for loan in unknown.loans {
-            self.read_unknown(loan, &mut out);
+            self.read_unknown(loan, None, &mut out);
         }
         for held in &result.held {
             self.map_held(held, args).into_iter().for_each(|entry| out.hold(entry));
@@ -274,6 +283,9 @@ impl Analyzer<'_> {
         if self.state.vague {
             return;
         }
+        for index in 0..self.func.params.len() {
+            self.owner_lost(self.func.params[index].1, Span::dummy());
+        }
         let mut exit = Exit { replaced: self.state.replaced.clone(), kept: Vec::new() };
         for index in 0..self.func.params.len() {
             self.summary.params[index].hides |= !self.state.root(Root::Param(index)).known;
@@ -284,6 +296,9 @@ impl Analyzer<'_> {
         self.summary.leave(&exit);
         for ((param, field, _), fresh) in &self.state.dropped_via {
             add_drop(&mut self.summary.params[*param].drops_via, *field, fresh);
+        }
+        for ((param, field), fresh) in &self.state.cut_via {
+            add_drop(&mut self.summary.params[*param].cuts_via, *field, fresh);
         }
         for ((param, field), fresh) in &self.state.dropped {
             add_drop(&mut self.summary.params[*param].drops, *field, fresh);

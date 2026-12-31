@@ -29,6 +29,7 @@ mod mapping;
 mod order;
 mod owned;
 mod parts;
+mod pieces;
 mod place;
 mod ret;
 mod scope;
@@ -56,6 +57,7 @@ use super::summary::{IndirectCalls, Part, Summary};
 use super::types::Types;
 use super::value::{may_match, Cause, Dead, Loan, Reach, Root, Val};
 use super::walk::each_expr;
+use super::writes::Writes;
 
 /// Facts shared by all functions of the program.
 pub(super) struct Context<'a> {
@@ -67,6 +69,7 @@ pub(super) struct Context<'a> {
     pub zeroize: bool,
     pub literals: RefCell<Literals>,
     pub bodies: &'a Bodies,
+    pub writes: &'a Writes,
 }
 
 /// Decisions that change how a whole function is analyzed. Each one is found
