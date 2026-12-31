@@ -146,6 +146,8 @@ struct Analyzer<'a> {
     returns: Vec<ret::Returned>,
     /// Where locals were moved into plain fields.
     plain_moves: Vec<Span>,
+    /// The statement being analyzed. What a scope frees at its end is reported there.
+    now: Span,
     /// A part of a copied struct was replaced through a pointer to the copy.
     broken_copy: Option<CompileError>,
     /// Such a copy got an owner in this attempt.
@@ -220,6 +222,7 @@ impl<'a> Analyzer<'a> {
             releasers: BTreeMap::new(),
             returns: Vec::new(),
             plain_moves: Vec::new(),
+            now: Span::dummy(),
             broken_copy: None,
             owned_copies: false,
             last_id: 0,

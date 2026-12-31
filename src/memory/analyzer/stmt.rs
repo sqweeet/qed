@@ -38,6 +38,13 @@ impl<'a> Analyzer<'a> {
     ) -> Result<(), CompileError> {
         let mark = self.temps_mark();
         self.settle_pieces();
+        if let TStmt::StoreLocal { span, .. }
+        | TStmt::StoreField { span, .. }
+        | TStmt::StoreIndex { span, .. }
+        | TStmt::Expr(TExpr { span, .. }) = stmt
+        {
+            self.now = *span;
+        }
         match stmt {
             TStmt::StoreLocal { slot, value, span } => self.store_local(*slot, value, *span, out)?,
             TStmt::StoreField { base, offset, field_ty, value, span } => {

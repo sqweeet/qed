@@ -284,7 +284,7 @@ impl Analyzer<'_> {
             return;
         }
         for index in 0..self.func.params.len() {
-            self.owner_lost(self.func.params[index].1, Span::dummy());
+            self.owner_lost(self.func.params[index].1, self.now);
         }
         let mut exit = Exit { replaced: self.state.replaced.clone(), kept: Vec::new() };
         for index in 0..self.func.params.len() {

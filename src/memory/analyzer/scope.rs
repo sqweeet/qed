@@ -159,7 +159,7 @@ impl<'a> Analyzer<'a> {
     /// Frees what `slot` owns.
     pub(super) fn drop_owner(&mut self, slot: usize, out: &mut Vec<TStmt>) {
         self.note_slot_freed(slot);
-        self.taken_gone(slot, Cause::LeftScope, Span::dummy());
+        self.taken_gone(slot, Cause::LeftScope, self.now);
         if self.state.slot(slot).owns == Owns::No {
             let types = self.ctx.types;
             let code = self.ctx.glue.borrow_mut().drop_text(types, &mut self.slots, slot);
