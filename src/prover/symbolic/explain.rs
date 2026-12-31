@@ -47,10 +47,10 @@ impl FnVerifier<'_> {
                 facts.push(fact);
             }
         };
-        let mut slots: Vec<_> = state.env.iter().filter(|(slot, _)| is_visible(&self.func.slot_names[**slot])).collect();
+        let mut slots: Vec<_> = state.env.iter().filter(|(slot, _)| is_visible(self.slot_name(**slot))).collect();
         slots.sort_unstable_by_key(|(slot, _)| **slot);
         for (slot, val) in slots {
-            let name = &self.func.slot_names[*slot];
+            let name = self.slot_name(*slot);
             match val {
                 SymVal::Lin(e) => self.value_fact(name, e, &names).into_iter().for_each(&mut add),
                 SymVal::Slice(e) => self.value_fact(&format!("{name}.len"), e, &names).into_iter().for_each(&mut add),
@@ -125,9 +125,9 @@ impl FnVerifier<'_> {
         let mut slots: Vec<_> = state.env.iter().collect();
         slots.sort_unstable_by_key(|(slot, _)| **slot);
         for (slot, val) in slots {
-            let name = &self.func.slot_names[*slot];
+            let name = self.slot_name(*slot);
             match val {
-                SymVal::Lin(e) => found.push((name.clone(), e)),
+                SymVal::Lin(e) => found.push((name.to_string(), e)),
                 SymVal::Slice(e) => found.push((format!("{name}.len"), e)),
                 SymVal::Str(id) => found.extend(state.text.get(id).map(|e| (format!("{name}.len"), e))),
                 _ => {}
@@ -141,7 +141,7 @@ impl FnVerifier<'_> {
                     // An unknown read from a field is named after its place.
                     let name = &self.solver.symbol(var).name;
                     if e.constant == 0 && name.contains('.') {
-                        found.push((name.clone(), e));
+                        found.push((name.to_string(), e));
                     }
                 }
             }

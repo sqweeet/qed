@@ -22,7 +22,6 @@ fn call(f: fn(int) -> int) -> int { return f(2); }
 fn area_of(s: Shape) -> int { return s.area(); }
 fn area_in<T: Shape>(s: T) -> int { return s.area(); }
 fn filled<T>(n: int) -> T[] requires n >= 0 { return make T[n]; }
-fn needs(f: fn(int) -> int, x: int) -> int requires f(x) > 0 { return x; }
 fn say(x: int) -> int { println("say"); return x; }
 "#;
 
@@ -65,7 +64,6 @@ fn empty_function_values_stop_the_program() {
         ("map", "let m = new_map<int, fn(int) -> int>(); m[1] = twice; println(1); let n = 0; for i in 0..m.cap { n += m.vals[i](1); } println(n);"),
         ("moved", "let a = [Named { f: twice, name: \"a\" + \"b\" }]; let b = move a[0]; println(b.name.len - 1); println(a[0].f(2));"),
         ("cast", "let a = make int[8]; let p = a.ptr as ptr as *Plain; println(1); println(p.f(2));"),
-        ("contract", "let a = make fn(int) -> int[2]; println(1); println(needs(a[1], 3));"),
         ("defer", "let a = make fn(int) -> int[2]; defer println(a[1](1)); println(1);"),
         ("closure", "let a = make fn(int) -> int[2]; println(1); println([1, 2].map(a[1]));"),
     ] {
@@ -75,6 +73,9 @@ fn empty_function_values_stop_the_program() {
     // happen needs nothing.
     let order = "let a = make fn(int) -> int[2]; if a.len > 5 && a[1](1) > 0 { println(9); } println(a[1](say(2)));";
     stops("order", "", order, "", "", FN, "E0409");
+    let needs = "fn needs(f: fn(int) -> int, x: int) -> int requires f(x) > 0 { return x; }\n";
+    let contract = "let a = make fn(int) -> int[2]; println(1); println(needs(a[1], 3));";
+    stops("contract", needs, contract, "", "1\n", FN, "E0409");
     let thread = "let a = make fn() -> int[2]; println(1); let t = thread.spawn(a[1]); println(t.join());";
     stops("thread", "import std.thread;\n", thread, "", "1\n", FN, "E0409");
 }
@@ -119,6 +120,40 @@ fn c_code_can_leave_empty_values() {
     let c = "#include <stdlib.h>\nvoid wipe(void **p) { p[0] = 0; }\nvoid *fresh(void) { return calloc(4, 8); }\n";
     stops("c_wipe", top, "let p = new Plain { f: twice, n: 1 }; println(p.f(2)); wipe(p); println(p.f(2));", c, "4\n", FN, "E0409");
     stops("c_fresh", top, "let p = fresh(); println(p.n); println(p.f(2));", c, "0\n", FN, "E0409");
+}
+
+/// A callback gets the object of the program back as a `ptr`. Nothing says that
+/// C has cleared it, and nothing can prove that it has not: the check stays, and
+/// the report counts it like an `assert`.
+#[test]
+fn objects_that_c_only_keeps_are_checked_while_the_program_runs() {
+    let top = "extern fn keep_it(object: ptr, back: fn(ptr) -> void);
+extern fn turn();
+extern fn wipe_it(object: ptr);
+fn back(raw: ptr) { let object = raw as *Plain; println(object.f(object.n)); }
+";
+    let c = "static void *kept; static void (*call)(void *);
+void keep_it(void *object, void (*back)(void *)) { kept = object; call = back; }
+void turn(void) { call(kept); }
+void wipe_it(void **object) { object[0] = 0; }
+";
+    for (name, end, expected) in [("kept", "turn();", (0, "8\n8\n")), ("wiped", "wipe_it(a as ptr); turn();", (1, "8\n"))] {
+        let source = format!("{top}{TYPES}\nfn main() {{ let a = new Plain {{ f: twice, n: 4 }}; keep_it(a as ptr, back); turn(); {end} }}\n");
+        let report = verify(&source, VerifyMode::Strict).unwrap_or_else(|e| panic!("{name}: {e}")).format_text(name);
+        // One in `back` and one in `call`, which has a function of the same type.
+        assert!(report.contains("(2 by assert)") && !report.contains("Q.E.D."), "{name}: {report}");
+        let dir = temp_test_dir(&format!("empty_{name}"));
+        fs::write(dir.join("main.qed"), &source).unwrap();
+        fs::write(dir.join("native.c"), c).unwrap();
+        for (mode, mut opts) in modes() {
+            opts.extra_c_files = vec![dir.join("native.c")];
+            let (status, out) = compile_and_run(&dir, "main.qed", opts);
+            let (printed, reason) = out.split_once("RUNTIME CONTRACT VIOLATION: ").unwrap_or((&out, ""));
+            assert_eq!((status, printed), expected, "{name}, {mode}: {out}");
+            assert_eq!(reason.contains(FN), status == 1, "{name}, {mode}: {out}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 /// Nothing is asked of a program that only drops, counts or fills such memory.

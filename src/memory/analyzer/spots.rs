@@ -42,7 +42,10 @@ impl Analyzer<'_> {
             Val { id, raw: arg.raw, ..Val::borrowed(arg.loans.iter().map(|l| l.part(Some(field), ty)).collect()) }
         };
         match fresh.part {
-            None => self.refresh(arg, fresh.offset),
+            None => {
+                self.refresh_behind(arg, &source.ty, fresh.offset);
+                self.refresh(arg, fresh.offset);
+            }
             Some(Inner::Only(field, ty)) => self.refresh(&part(field, ty), fresh.offset),
             Some(Inner::Each(None, ty)) => self.clear_elements(arg, (ty, fresh.offset), &[]),
             Some(Inner::Each(Some(field), ty)) => {

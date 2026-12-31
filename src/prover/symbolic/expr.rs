@@ -4,6 +4,7 @@ use crate::prover::checks::Check;
 use crate::prover::linear::{Form, LinExpr};
 use crate::prover::prepare::is_replaced;
 use crate::prover::solver::Origin;
+use crate::prover::walk::each_expr;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{BinOp, Type};
 
@@ -174,13 +175,20 @@ impl<'a> FnVerifier<'a> {
         }
 
         let mut run = self.branch(state, lhs, &left, is_and);
-        let skip = self.branch(state, lhs, &left, !is_and);
+        let mut skip = self.branch(state, lhs, &left, !is_and);
         let right = if run.terminated {
             // Neutral for the operator, as the left operand decides.
             if is_and { Form::True } else { Form::False }
         } else {
             self.eval(rhs, &mut run)?.form()
         };
+        if !run.terminated && !skip.terminated && self.only_reads(rhs) {
+            // Nothing was written, so the names of the fields that the right side
+            // has read hold here as well: `i < 0 || i >= v.len`.
+            for (key, val) in &run.fields {
+                skip.fields.entry(*key).or_insert_with(|| val.clone());
+            }
+        }
         if is_and {
             self.join(state, &left, run, skip);
             Ok(Form::and(left, right).bounded())
@@ -188,6 +196,21 @@ impl<'a> FnVerifier<'a> {
             self.join(state, &left, skip, run);
             Ok(Form::or(left, right).bounded())
         }
+    }
+
+    fn only_reads(&self, expr: &TExpr) -> bool {
+        let mut simple = true;
+        each_expr(expr, &mut |e| {
+            simple &= matches!(
+                e.kind,
+                TExprKind::LoadLocal(_)
+                    | TExprKind::IntLit(_)
+                    | TExprKind::Binary { .. }
+                    | TExprKind::FieldLoad { .. }
+                    | TExprKind::SliceLen { .. }
+            );
+        });
+        simple
     }
 
     /// The state in which a condition came out as `outcome`.
@@ -225,7 +248,8 @@ impl<'a> FnVerifier<'a> {
             return Ok(self.symbol("__qed_len".into(), (0, max), Origin::Lost));
         };
         let limit = Form::le(&len, &LinExpr::constant(max));
-        if !self.proven(state, &limit) {
+        // A contract may skip the allocation, or not run at all.
+        if !self.in_contract && !self.proven(state, &limit) {
             state.assume(limit);
         }
         Ok(len)

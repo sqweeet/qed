@@ -34,12 +34,17 @@ impl<'a> FnVerifier<'a> {
 
         let kind = format!("call requires {}", callee.display_name);
         for (i, goal) in self.contracts_of(&callee.requires, &mut env, state).into_iter().enumerate() {
-            let text = &callee.requires[i].raw_text;
+            let contract = &callee.requires[i];
+            let text = &contract.raw_text;
             let claim = match by_index {
                 true => Claim::Element { kind: &kind, text },
                 false => Claim::Contract { code: "E0402", kind: &kind, text },
             };
-            self.oblige(state, goal, claim, span, (span, Check::Requires(i)))?;
+            let site = (span, Check::Requires(i));
+            std::mem::swap(&mut env, &mut state.env);
+            let gap = self.gap(state, contract, Some(callee), &claim, span, site);
+            std::mem::swap(&mut env, &mut state.env);
+            self.oblige_with(state, gap?, goal, claim, span, site)?;
         }
 
         self.read_summaries.insert(key);

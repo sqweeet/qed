@@ -214,22 +214,80 @@ fn a_header_reached_through_a_system_folder_is_read() {
 }
 
 /// `#pragma once` looks at a link and its target as one file, at a copy maybe
-/// not.
+/// not. gcc does not list a header that it skips, so a front takes `b.h` out of
+/// the list for compilers that do. The dates are fixed: gcc compares them.
 #[cfg(unix)]
 #[test]
 fn a_link_that_becomes_a_copy_is_noticed() {
-    let once = "#pragma once\n#ifdef S\n#undef V\n#define V 2\n#else\n#define V 1\n#define S\n#endif\n";
-    let p = Project::new("link_to_copy", &[
+    const ONCE: &str = "#pragma once\n#ifdef S\n#undef V\n#define V 2\n#else\n#define V 1\n#define S\n#endif\n";
+    let set_date = |path: &Path, seconds| {
+        let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        fs::File::options().append(true).open(path).unwrap().set_modified(date).unwrap();
+    };
+    let near = "#include \"a.h\"\n#include \"b.h\"\n";
+    let far = "#include <a.h>\n#include <b.h>\n";
+    for (what, includes, a, b) in [("next to the source", near, "a.h", "b.h"), ("in the search path", far, "one/a.h", "two/b.h")] {
+        for is_link in [true, false] {
+            for (hide, once) in [(true, "#include"), (false, "#include"), (true, "#import")] {
+                let what = format!("{what}, link {is_link}, hidden {hide}, {once}");
+                let includes = includes.replace("#include", once);
+                let p = Project::new("skipped_header", &[
+                    ("main.qed", MAIN),
+                    ("value.c", &format!("{includes}int value(void) {{ return V; }}\n")),
+                    ("one/none.h", ""),
+                    ("two/none.h", ""),
+                    (a, ONCE),
+                    ("front.sh", &format!(
+                        "{} -Ione -Itwo \"$@\" || exit $?\n{hide} || exit 0\nwhile [ $# -gt 0 ]; do\n    \
+                         if [ \"$1\" = -MF ]; then sed 's/[^ ]*b\\.h//g' \"$2\" > \"$2.new\" && cat \"$2.new\" > \"$2\"; fi\n    shift\ndone\n",
+                        real_compiler(),
+                    )),
+                ]);
+                let (a, b) = (p.dir.0.join(a), p.dir.0.join(b));
+                set_date(&a, 1_000_000_000);
+                if is_link {
+                    std::os::unix::fs::symlink(&a, &b).unwrap();
+                } else {
+                    fs::write(&b, ONCE).unwrap();
+                    set_date(&b, 1_000_000_000);
+                }
+                let path = front(&p);
+                let fresh = p.dir.0.join("fresh");
+                let check = |value: &str, step: &str| {
+                    let _ = fs::remove_dir_all(&fresh);
+                    let clean = p.run_with(RUN, &[("PATH", &path), ("QED_CACHE_DIR", fresh.to_str().unwrap())]);
+                    assert_eq!(p.run_with(RUN, &[("PATH", &path)]), clean, "{what}, {step}");
+                    assert!(value.is_empty() || clean == value, "{what}, {step}: {clean}");
+                };
+                // Compilers disagree on a copy with the same date.
+                check(if is_link { "1" } else { "" }, "first");
+                fs::remove_file(&b).unwrap();
+                fs::write(&b, ONCE).unwrap();
+                set_date(&b, 1_100_000_000);
+                check("2", "a copy with another date");
+                fs::write(&b, ONCE.replace("V 2", "V 3")).unwrap();
+                check("3", "another text");
+            }
+        }
+    }
+}
+
+/// One header that several folders name in their own way is still one file.
+#[cfg(unix)]
+#[test]
+fn a_header_with_pragma_once_can_be_included_twice() {
+    let p = Project::new("included_twice", &[
         ("main.qed", MAIN),
-        ("value.c", "#include \"a.h\"\n#include \"b.h\"\nint value(void) { return V; }\n"),
-        ("a.h", once),
+        ("value.c", "#include \"x/x.h\"\n#include \"y/y.h\"\nint value(void) { return V; }\n"),
+        ("x/x.h", "#pragma once\n#include \"../common.h\"\n"),
+        ("y/y.h", "#pragma once\n#include \"../common.h\"\nint y;\n"),
+        ("common.h", "#pragma once\n#define V 1\n"),
     ]);
-    std::os::unix::fs::symlink("a.h", p.dir.0.join("b.h")).unwrap();
     assert_eq!(p.run(RUN), "1");
-    fs::remove_file(p.dir.0.join("b.h")).unwrap();
-    p.write("b.h", once);
-    let fresh = p.dir.0.join("fresh");
-    assert_eq!(p.run(RUN), p.run_with(RUN, &[("QED_CACHE_DIR", fresh.to_str().unwrap())]));
+    let objects = p.objects();
+    p.write("value.c", "#include \"x/x.h\"\n#include \"y/y.h\"\nint value(void) { return V + 1; }\n");
+    assert_eq!(p.run(RUN), "2");
+    assert_eq!(p.objects(), objects + 1, "the object was not kept");
 }
 
 /// Whoever can write to the cache decides what the program does.

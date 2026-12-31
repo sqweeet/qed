@@ -7,6 +7,7 @@
 use std::collections::HashMap as Table;
 
 use crate::diagnostics::Span;
+use crate::sema::border::Border;
 use crate::sema::checker::show::SHOW;
 use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::sema::names::is_written;
@@ -24,6 +25,10 @@ pub(super) struct Source {
     pub text: String,
     /// The file, its text and the place, unless C code is the source.
     pub at: Option<(String, String, Span)>,
+    /// C holds the object for the program and could clear it, but nothing in the
+    /// program says so. The check stays, and strict mode counts it like an
+    /// `assert`: a program has no way to prove what C does.
+    pub is_lent: bool,
 }
 
 #[derive(Debug, Default)]
@@ -43,22 +48,7 @@ impl Empty {
         for func in functions.iter().chain(tests).filter(|func| !func.is_library) {
             found.function(func);
         }
-        let foreign = |text: String| Source { text, at: None };
-        for (key, callee) in world.registry.iter().filter(|(_, f)| f.is_extern) {
-            let source = foreign(format!("the C function '{}' can hand out memory with zeros", callee_name(key, callee)));
-            // C fills what these lead to, or calls a function with it.
-            let from_c = callee.param_types.iter().filter(|ty| matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. }));
-            from_c.chain([&callee.return_type]).for_each(|ty| found.reached(ty, &source));
-        }
-        // The library brings its pointers back to their own type.
-        let source = foreign("a pointer to memory of this type is also used with another type".to_string());
-        let own = functions.iter().chain(tests).filter(|func| !func.is_library);
-        conversions(own, world.registry, &mut |from, to| {
-            let is_pointer = |ty: &Type| matches!(ty, Type::Ptr | Type::Pointer(_) | Type::Str);
-            if from != to && is_pointer(from) && is_pointer(to) {
-                [from, to].iter().for_each(|ty| if let Type::Pointer(inside) = ty { found.held(inside, false, &source) });
-            }
-        });
+        found.foreign(world, functions, tests);
         Self(found.found)
     }
 
@@ -103,10 +93,6 @@ impl Empty {
             *stmt = TStmt::Block(std::mem::take(then_body));
         }
     }
-}
-
-fn callee_name<'a>(key: &'a str, callee: &'a TFuncRef) -> &'a str {
-    if callee.display_name.is_empty() { key } else { &callee.display_name }
 }
 
 /// The functions that hand a function value on if it is not empty.
@@ -206,15 +192,15 @@ impl Finder<'_> {
     /// The library fills its memory before it hands any of it out, so only the
     /// code of the program counts.
     fn function(&mut self, func: &TFunction) {
-        let source = |text: String, span: Span| Source { text, at: Some((func.file.clone(), func.source.clone(), span)) };
+        let source = |text: String, span: Span| Source { text, at: Some((func.file.clone(), func.source.clone(), span)), is_lent: false };
         let mut checked: HashSet<*const TExpr> = HashSet::default();
         each_stmt(&func.body, &mut |stmt: &TStmt| {
             own_exprs(stmt, &mut |e| each_expr(e, &mut |e: &TExpr| match &e.kind {
                 TExprKind::MakeSlice { elem_ty, .. } => {
-                    self.zeroed(elem_ty, &source(format!("`make {elem_ty}[...]` fills its elements with zeros"), e.span));
+                    self.held(elem_ty, true, &source(format!("`make {elem_ty}[...]` fills its elements with zeros"), e.span));
                 }
                 TExprKind::NewArray { elem_ty, .. } => {
-                    self.zeroed(elem_ty, &source(format!("`new {elem_ty}[...]` fills its elements with zeros"), e.span));
+                    self.held(elem_ty, true, &source(format!("`new {elem_ty}[...]` fills its elements with zeros"), e.span));
                 }
                 // `v[i].x` reads the element itself, after a check of `i`.
                 TExprKind::IndexLoad { base, index, .. } if is_checked(index) => {
@@ -226,11 +212,11 @@ impl Finder<'_> {
                         && !checked.contains(&std::ptr::from_ref(e))
                         && !matches!(base.kind, TExprKind::LoadLocal(slot) if func.slot_names[slot] == "__qed_for_iter") =>
                 {
-                    self.zeroed(elem, &source("the memory of a container has room for elements that nobody has stored".into(), e.span));
+                    self.held(elem, true, &source("the memory of a container has room for elements that nobody has stored".into(), e.span));
                 }
                 _ => {
                     if let Some(place) = e.taken_place() {
-                        self.zeroed(&place.ty, &source("`move` leaves zeros behind".into(), e.span));
+                        self.held(&place.ty, true, &source("`move` leaves zeros behind".into(), e.span));
                     }
                 }
             }));
@@ -254,43 +240,56 @@ impl Finder<'_> {
         }
     }
 
-    fn zeroed(&mut self, ty: &Type, source: &Source) {
-        self.held(ty, true, source);
+    /// Memory from C and memory that is used with two types.
+    fn foreign(&mut self, world: &World, functions: &[TFunction], tests: &[TFunction]) {
+        // The library brings its pointers back to their own type.
+        let own = || functions.iter().chain(tests).filter(|func| !func.is_library);
+        let mut changes: HashSet<(Type, Type)> = HashSet::default();
+        conversions(own(), world.registry, &mut |from, to, _| {
+            if from != to {
+                changes.insert((from.clone(), to.clone()));
+            }
+        });
+        let is_bare = |ty: &Type| matches!(ty, Type::Ptr | Type::Str);
+        let text = "a pointer to memory of another type is used as one to this type".to_string();
+        let source = Source { text, at: None, is_lent: false };
+        for (from, to) in &changes {
+            match (from, to) {
+                (Type::Pointer(a), Type::Pointer(b)) => [a, b].iter().for_each(|ty| self.held(ty, false, &source)),
+                // The program has given its own object away as a `ptr` before.
+                (_, Type::Pointer(inner)) if is_bare(from) && !changes.contains(&(to.clone(), Type::Ptr)) => {
+                    self.held(inner, false, &source);
+                }
+                _ => {}
+            }
+        }
+        let typed = Border::new(world.registry, world.layouts, std::iter::empty(), None);
+        self.written(&typed, "the C functions of the program can leave zeros in memory of this type", false);
+        self.written(&world.border, "C code gets an object that leads to such a value", true);
+    }
+
+    fn written(&mut self, border: &Border, text: &str, is_lent: bool) {
+        for ty in border.written().filter(|ty| self.is_never_zero(ty)).cloned().collect::<Vec<_>>() {
+            self.found.entry(ty).or_insert_with(|| Source { text: text.to_string(), at: None, is_lent });
+        }
     }
 
     /// Everything that lies in a value of this type, up to the pointers in it.
     /// With `is_zero` an enum has the variant 0, and not every other one too.
     fn held(&mut self, ty: &Type, is_zero: bool, source: &Source) {
-        self.walk(ty, is_zero, false, source);
-    }
-
-    /// The same, and what its pointers lead to.
-    fn reached(&mut self, ty: &Type, source: &Source) {
-        self.walk(ty, false, true, source);
-    }
-
-    fn walk(&mut self, ty: &Type, is_zero: bool, behind: bool, source: &Source) {
         let mut seen: HashSet<Type> = HashSet::default();
-        // C knows about a function that it gets itself. What counts is memory.
-        let mut work = vec![(ty.clone(), !behind)];
-        while let Some((ty, in_memory)) = work.pop() {
-            if in_memory && !seen.insert(ty.clone()) {
+        let mut work = vec![ty.clone()];
+        while let Some(ty) = work.pop() {
+            if !seen.insert(ty.clone()) {
                 continue;
             }
-            if in_memory && self.is_never_zero(&ty) {
+            if self.is_never_zero(&ty) {
                 self.found.entry(ty.clone()).or_insert_with(|| source.clone());
             }
-            match &ty {
-                Type::Pointer(inner) | Type::Slice(inner) if behind => work.push(((**inner).clone(), true)),
-                Type::Fn { params, ret } if behind && !in_memory => {
-                    work.extend(params.iter().chain([&**ret]).map(|ty| (ty.clone(), true)));
-                }
-                _ => {}
-            }
             let Some(layout) = key_of(&ty).and_then(|key| self.layouts.get(&key)) else { continue };
-            work.extend(layout.enum_variants.iter().filter(|(tag, _)| !is_zero || *tag == 0).filter_map(|(_, p)| Some((p.clone()?, true))));
+            work.extend(layout.enum_variants.iter().filter(|(tag, _)| !is_zero || *tag == 0).filter_map(|(_, payload)| payload.clone()));
             if !layout.is_data_enum {
-                work.extend(layout.fields.iter().map(|(_, ty, _)| (ty.clone(), true)));
+                work.extend(layout.fields.iter().map(|(_, ty, _)| ty.clone()));
             }
         }
     }

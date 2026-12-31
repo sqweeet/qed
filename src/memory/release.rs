@@ -13,6 +13,9 @@ pub(super) struct Release {
     pub param: usize,
     pub via: bool,
     pub field: Option<usize>,
+    /// The field lost its chain of nodes, so that no plain pointer to one of
+    /// them can be right.
+    pub chain: bool,
 }
 
 impl Release {

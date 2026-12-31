@@ -87,7 +87,7 @@ impl<'a> FnVerifier<'a> {
                 self.given(state, goal, claim, inv.span, (this.span, Check::Invariant(i)));
                 continue;
             }
-            self.oblige(state, goal, claim, inv.span, (this.span, Check::Invariant(i)))?;
+            self.oblige_contract(state, inv, goal, claim, inv.span, (this.span, Check::Invariant(i)))?;
         }
         Ok(())
     }
