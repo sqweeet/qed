@@ -31,11 +31,12 @@ pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
                 result(arg(0), "the result of the thread, ")?;
             }
             "Channel.send" => sendable(threads, entry, &arg(1).ty, "")?,
+            "Waiter.park_read" | "Waiter.park_write" => sendable(threads, entry, &arg(2).ty, "")?,
             "new_mutex" => sendable(threads, entry, &arg(0).ty, "")?,
             "parallel_map" => result(arg(2), "the result of the loop, ")?,
             // Every call has to be recognized, or its checks would be missing.
             name if !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') || name.is_empty() => {
-                let message = format!("'{name}' of 'std.thread' cannot be checked");
+                let message = format!("'{name}' cannot be checked for threads");
                 return Err(error(entry.func, "E0420", entry.span, message, "use simpler type arguments"));
             }
             _ => {}

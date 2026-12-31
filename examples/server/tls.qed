@@ -1,0 +1,15 @@
+// The same server with TLS. It needs OpenSSL, see README.md.
+
+import std.tcp { Conn };
+import std.tls { tls_server };
+import "cli.qed" { settings, run };
+
+fn main() -> int {
+    let s = settings();
+    if s == null { return 2; }
+    let tls = match tls_server(s.cert, s.key) {
+        Ok(t) => t,
+        Err(e) => { eprintln(f"--cert and --key: {e}"); return 1; }
+    };
+    return run(s, "https", fn(conn: *Conn) -> bool => tls.secure(conn).is_ok());
+}

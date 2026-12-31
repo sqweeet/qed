@@ -1,48 +1,86 @@
-// The server: one thread accepts, and a fixed number of workers answer.
+// The server: one thread accepts, and a small pool of workers answers.
 //
-// The connections go to the workers through a channel. A closure belongs to one
-// thread, so every worker builds its own router from its own clone of the
-// application.
+// A connection that waits for its client is parked and needs no worker, whether
+// it is idle, has sent half a request or does not read its answer. A closure
+// belongs to one thread, so every worker builds its own router from its own
+// clone of the application.
+//
+// A failed check or `panic` in a handler ends only its request: see `Desk`.
 
 import std.os;
 import std.time;
-import std.tcp { Listener, Conn, NetError };
-import std.thread { Channel, Task, new_channel, start };
-import "request.qed" { Request };
-import "input.qed" { Input, Limits, Trouble, new_input };
-import "response.qed" { Response, failure };
+import std.tcp { Listener, Conn, NetError, Waiter, Parked, Event, new_waiter };
+import std.thread { AtomicInt, Channel, Task, attempt, new_atomic, new_channel, start };
+import "input.qed" { Input, Limits, Reading, Trouble, new_input, new_reading };
+import "response.qed" { failure };
 import "router.qed" { Router };
 import "date.qed" { Clock, new_clock };
 
 struct Options {
     workers: int;
-    queue: int;          // connections that may wait for a worker
+    connections: int;    // open at the same time
     limits: Limits;
+}
+
+// What a connection waits for.
+enum Phase { Request, Answer, Goodbye }
+
+// All that a parked connection keeps.
+struct Session {
+    phase: Phase;
+    begun: bool;          // a part of the request is there
+    head: bool;           // the request in work was a HEAD
+    keep: bool;           // another request may follow the answer
+    own reading: *Reading;
+    rest: u8[];           // received and not used yet
+    own unsent: *StrBuf;  // null if there is nothing
+    sent: int;            // of `unsent`
+    drained: int;
+}
+
+fn new_session() -> *Session {
+    return new Session {
+        phase: Phase.Request, begun: false, head: false, keep: true, reading: new_reading(), rest: make u8[0], unsent: null, sent: 0, drained: 0,
+    };
 }
 
 // How often a waiting thread looks whether it has to stop.
 const LOOK_MS: int = 50;
 
+// How long a worker stays with a client after an answer, if there are workers
+// to spare. That saves a busy client the way through the waiter.
+const STAY_MS: int = 1;
+
 // Answers until the program is asked to stop, see `os.catch_stop`. Then the
-// workers finish the requests that have arrived.
-fn serve<A>(listener: *Listener, app: *A, routes: fn(*A) -> *Router, options: Options) {
-    let queue: *Channel<*Conn> = new_channel(max_one(options.queue));
+// workers finish the requests that have begun. `prepare` sees every connection
+// first, for example to turn TLS on, and says whether to keep it. It must not wait.
+fn serve<A>(listener: *Listener, app: *A, routes: fn(*A) -> *Router, options: Options, prepare: closure(*Conn) -> bool) {
+    let waiting: *Waiter<*Session> = new_waiter();
+    let last: *Waiter<*Session> = new_waiter();
+    let open = new_atomic(0);
     let workers: *Vec<*Task> = new_vec();
-    for i in 0..max_one(options.workers) {
-        let mine = app.clone();
-        let jobs = queue.clone();
-        let limits = options.limits;
+    let crew = max_one(options.workers);
+    for i in 0..crew {
+        let desk = new Desk<A> { app: app.clone(), first: waiting.clone(), last: last.clone(), open: open.clone(), held: new_channel(1), routes: routes, crew: crew, limits: options.limits };
         workers.push(start(move fn() {
-            let router = routes(mine);
-            let clock = new_clock();
-            while let Some(conn) = jobs.recv() { talk(conn, router, clock, jobs, limits); }
+            // What a failed worker owned stays allocated. The next one starts anew.
+            loop {
+                let mine = desk.clone();
+                match attempt(move fn() -> bool { work(mine); return true; }) {
+                    Ok(done) => return,
+                    Err(why) => { if let Some(p) = desk.held.try_recv() { apologize(p, desk.first, desk.limits); } }
+                }
+            }
         }));
     }
     while !os.stop_requested() {
         match listener.accept_for(LOOK_MS) {
             Ok(conn) => {
-                // Only this thread sends, so there is room if it sees room.
-                if queue.len() < max_one(options.queue) { queue.send(conn); } else { turn_away(conn); }
+                conn.set_deadline(options.limits.head_ms);
+                if open.load() >= max_one(options.connections) { turn_away(conn); continue; }
+                if !prepare(conn) { continue; }
+                open.add(1);
+                waiting.park_read(conn, new_session());
             }
             Err(e) => {
                 // Too many open files, for example. Connections that end help.
@@ -50,7 +88,7 @@ fn serve<A>(listener: *Listener, app: *A, routes: fn(*A) -> *Router, options: Op
             }
         }
     }
-    queue.close();
+    waiting.close();
     while workers.len > 0 { workers.pop().join(); }
 }
 
@@ -65,66 +103,245 @@ fn turn_away(own conn: *Conn) {
     let _ = conn.write("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
 }
 
-// All requests of one connection.
-fn talk(own conn: *Conn, router: *Router, clock: *Clock, jobs: *Channel<*Conn>, limits: Limits) {
-    let input = new_input(conn, limits);
-    let out = new_strbuf();
-    let first = true;
-    while request_comes(input, jobs, limits, first) {
-        first = false;
-        let request = match read_request(input, limits) {
-            Ok(r) => r,
-            Err(Trouble.Gone) => return,
-            Err(Trouble.Refuse(status)) => {
-                refuse(input, status, clock, limits);
-                return;
-            }
+// All that a worker needs. The handles lead to what the workers share, but
+// `held` is only for one of them: there it leaves its connection while the
+// application runs. If that fails, the worker is gone, and the code around it
+// finds the connection there.
+struct Desk<A> {
+    own app: *A;
+    own first: *Waiter<*Session>;
+    own last: *Waiter<*Session>;    // for the time after the program was asked to stop
+    own open: *AtomicInt;
+    own held: *Channel<*Parked<*Session>>;
+    routes: fn(*A) -> *Router;
+    crew: int;
+    limits: Limits;
+}
+
+impl<A> Desk<A> {
+    fn clone(self) -> *Desk<A> {
+        return new Desk<A> {
+            app: self.app.clone(), first: self.first.clone(), last: self.last.clone(), open: self.open.clone(), held: self.held.clone(),
+            routes: self.routes, crew: self.crew, limits: self.limits,
         };
-        let response = router.handle(request);
-        let keep = request.keeps_alive() && !os.stop_requested() && jobs.len() == 0;
-        out.clear();
-        response.encode(out, clock.date(), request.minor, keep, request.method == "HEAD");
-        input.conn.set_deadline(limits.write_ms);
-        if let Err(e) = input.conn.write_buf(out) { return; }
-        if !keep { break; }
     }
-    leave(input);
 }
 
-fn read_request(input: *Input, limits: Limits) -> Result<*Request, Trouble> {
-    let request = input.read_head(limits)?;
-    input.read_body(request, limits)?;
-    return Ok(request);
-}
-
-// Waits for the next request. A silent connection has to go if the server stops,
-// and one that had an answer already also if another one waits for a worker.
-fn request_comes(input: *Input, jobs: *Channel<*Conn>, limits: Limits, first: bool) -> bool {
-    let end = time.monotonic_ms() + if first { limits.head_ms } else { limits.idle_ms };
-    while !input.has_more() {
-        if input.conn.wait_readable(LOOK_MS) { return true; }
-        if os.stop_requested() || !first && jobs.len() > 0 || time.monotonic_ms() >= end { return false; }
+fn work<A>(desk: *Desk<A>) {
+    let routes = desk.routes;
+    let worker = new Worker {
+        router: routes(desk.app), clock: new_clock(), input: new_input(desk.limits), out: new_strbuf(),
+        open: desk.open.clone(), held: desk.held.clone(), crew: desk.crew, limits: desk.limits,
+    };
+    while let Some(p) = desk.first.next() {
+        let place = if p.event == Event.Stopped { desk.last } else { desk.first };
+        worker.turn(p, place);
     }
-    return true;
+    while desk.last.len() > 0 {
+        if let Some(p) = desk.last.next_for(LOOK_MS) { worker.turn(p, desk.last); }
+    }
 }
 
-fn refuse(input: *Input, status: int, clock: *Clock, limits: Limits) {
-    let out = new_strbuf();
-    failure(status, "the request cannot be read").encode(out, clock.date(), 1, false, false);
-    input.conn.set_deadline(limits.write_ms);
-    if let Ok(n) = input.conn.write_buf(out) { leave(input); }
+// The answer after a failure. Any worker sends it, like the rest of a long one.
+fn apologize(own p: *Parked<*Session>, place: *Waiter<*Session>, limits: Limits) {
+    let s = p.value;
+    s.keep = false;
+    s.phase = Phase.Answer;
+    s.unsent = new_strbuf();
+    s.sent = 0;
+    failure(500, "the server failed").encode(s.unsent, new_clock().date(), 1, false, s.head);
+    p.conn.set_deadline(limits.write_ms);
+    place.park_write(move p.conn, move p.value);
 }
 
-// Closing with bytes unread would reset the connection, and the client could
-// lose the answer. So the rest is read first, for a short time.
-fn leave(input: *Input) {
-    input.conn.finish();
-    input.conn.set_deadline(500);
-    let rest = make u8[4096];
-    for i in 0..256 {
-        match input.conn.read(rest) {
-            Ok(n) => { if n == 0 { return; } }
-            Err(e) => return,
+struct Worker {
+    own router: *Router;
+    own clock: *Clock;
+    own input: *Input;
+    own out: *StrBuf;
+    own open: *AtomicInt;
+    own held: *Channel<*Parked<*Session>>;    // see `Desk`
+    crew: int;     // all workers
+    limits: Limits;
+}
+
+// What to do with a connection after a turn.
+enum Next { Read, Write, Handle, End }
+
+impl Worker {
+    // Does what can be done for a connection without waiting, and parks it.
+    fn turn(self, own given: *Parked<*Session>, place: *Waiter<*Session>) {
+        let p = move given;
+        let next = self.step(p.conn, p.value, p.event);
+        loop {
+            if next == Next.Handle {
+                p = self.handle(p);
+                next = self.send(p.conn, p.value);
+                // The next request may be here already, unless this was the last one.
+                if next == Next.Read && p.value.phase == Phase.Request { next = self.read_on(p.conn, p.value, false); }
+            } else if next == Next.Read && self.may_stay(p.value) && p.conn.wait_readable(STAY_MS) {
+                next = self.step(p.conn, p.value, Event.Ready);
+            } else {
+                break;
+            }
         }
+        match next {
+            Next.Read => place.park_read(move p.conn, move p.value),
+            Next.Write => place.park_write(move p.conn, move p.value),
+            Next.Handle | Next.End => { self.open.add(-1); }
+        }
+    }
+
+    // Only between two requests, and only while every connection could have a
+    // worker of its own: so nobody waits for this one.
+    fn may_stay(self, s: *Session) -> bool {
+        return s.phase == Phase.Request && !s.begun && self.open.load() <= self.crew;
+    }
+
+    fn step(self, conn: *Conn, s: *Session, event: Event) -> Next {
+        match s.phase {
+            Phase.Goodbye => return if event == Event.TimedOut { Next.End } else { self.drain(conn, s) },
+            Phase.Answer => {
+                if event == Event.TimedOut { return Next.End; }
+                self.input.load(s.rest);
+                let next = self.write_on(conn, s);
+                if next != Next.Read || s.phase != Phase.Request { return next; }
+                // The next request may be here already.
+                return self.read_on(conn, s, false);
+            }
+            Phase.Request => {}
+        }
+        self.input.load(s.rest);
+        if event == Event.TimedOut { return if s.begun { self.refuse(conn, s, 408) } else { Next.End }; }
+        return self.read_on(conn, s, true);
+    }
+
+    // Reads once at most, so that no client keeps a worker for itself. `Handle`
+    // if a request is complete.
+    fn read_on(self, conn: *Conn, s: *Session, fill: bool) -> Next {
+        if fill {
+            match self.input.fill(conn) {
+                Ok(some) => {}
+                Err(Trouble.Gone) => return Next.End,
+                // A byte may arrive just when the time is over. Then this is the end,
+                // as if it had not come: an answer would get a new deadline, and
+                // with TLS it would have to wait for the rest of the handshake.
+                Err(Trouble.Refuse(status)) => return if s.begun { self.refuse(conn, s, status) } else { Next.End },
+            }
+        }
+        // An answer has just been sent. Without one the old deadline goes on, or a
+        // client could stretch it with bytes that are no request yet.
+        let answered = !fill;
+        if self.input.has_more() {
+            if !s.begun {
+                s.begun = true;
+                conn.set_deadline(self.limits.head_ms);
+            }
+            let had_head = s.reading.request != null;
+            match self.input.advance(s.reading, self.limits) {
+                Ok(true) => return Next.Handle,
+                Ok(false) => {
+                    if s.reading.request != null && !had_head { conn.set_deadline(self.limits.body_ms); }
+                    if s.reading.invite {
+                        s.reading.invite = false;
+                        let line = f"HTTP/1.1 100 Continue\r\n\r\n";
+                        self.out.clear();
+                        self.out.append(line);
+                        // This fits, or the client has not read the answers before.
+                        match conn.try_write_buf(self.out, 0) {
+                            Ok(n) => { if n != line.len { return Next.End; } }
+                            Err(e) => return Next.End,
+                        }
+                    }
+                }
+                Err(Trouble.Gone) => return Next.End,
+                Err(Trouble.Refuse(status)) => return self.refuse(conn, s, status),
+            }
+        }
+        if !s.begun {
+            // Only connections with a request in work outlive the server.
+            if os.stop_requested() { return Next.End; }
+            if answered { conn.set_deadline(self.limits.idle_ms); }
+        }
+        s.rest = self.input.rest();
+        return Next.Read;
+    }
+
+    // The only place where the application runs. The answer is in `out`.
+    fn handle(self, own p: *Parked<*Session>) -> *Parked<*Session> {
+        let reading = move p.value.reading;
+        p.value.reading = new_reading();
+        p.value.begun = false;
+        let request = reading.request;
+        let head = request.method == "HEAD";
+        p.value.head = head;
+        self.held.send(p);
+        let response = self.router.handle(request);
+        let keep = request.keeps_alive() && !os.stop_requested();
+        self.out.clear();
+        response.encode(self.out, self.clock.date(), request.minor, keep, head);
+        let back = self.held.try_recv().unwrap();
+        back.value.keep = keep;
+        return back;
+    }
+
+    fn refuse(self, conn: *Conn, s: *Session, status: int) -> Next {
+        s.keep = false;
+        self.out.clear();
+        failure(status, "the request cannot be read").encode(self.out, self.clock.date(), 1, false, false);
+        return self.send(conn, s);
+    }
+
+    // Sends `out`. `Read` if all of it is gone and another request may follow.
+    fn send(self, conn: *Conn, s: *Session) -> Next {
+        conn.set_deadline(self.limits.write_ms);
+        let n = match conn.try_write_buf(self.out, 0) { Ok(n) => n, Err(e) => return Next.End };
+        if n < self.out.len {
+            s.phase = Phase.Answer;
+            s.rest = self.input.rest();
+            s.unsent = move self.out;
+            self.out = new_strbuf();
+            s.sent = n;
+            return Next.Write;
+        }
+        return self.written(conn, s);
+    }
+
+    fn write_on(self, conn: *Conn, s: *Session) -> Next {
+        match conn.try_write_buf(s.unsent, s.sent) {
+            Ok(n) => { s.sent += n; }
+            Err(e) => return Next.End,
+        }
+        if s.sent < s.unsent.len { return Next.Write; }
+        s.unsent = null;
+        return self.written(conn, s);
+    }
+
+    fn written(self, conn: *Conn, s: *Session) -> Next {
+        if s.keep {
+            s.phase = Phase.Request;
+            return Next.Read;
+        }
+        // Closing with bytes unread would reset the connection, and the client
+        // could lose the answer. So the rest is read first, for a short time.
+        conn.finish();
+        conn.set_deadline(500);
+        s.phase = Phase.Goodbye;
+        s.rest = make u8[0];
+        return self.drain(conn, s);
+    }
+
+    fn drain(self, conn: *Conn, s: *Session) -> Next {
+        for i in 0..16 {
+            match conn.try_read(self.input.buf, 0) {
+                Ok(None) => return Next.Read,
+                Ok(Some(n)) => {
+                    s.drained += n;
+                    if n == 0 || s.drained > 1048576 { return Next.End; }
+                }
+                Err(e) => return Next.End,
+            }
+        }
+        return Next.Read;
     }
 }

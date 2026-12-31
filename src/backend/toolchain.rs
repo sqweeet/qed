@@ -32,6 +32,10 @@ const GCC: &str = "-fno-ipa-cp";
 /// macOS always has clang, whose float casts can saturate like `fcvtzs`.
 const CLANG_ONLY: &[&str] = &["-fno-strict-float-cast-overflow", "-DQED_SAT_F2I", "-fbracket-depth=1024"];
 
+/// macOS has no headers for its own TLS library, so std/tls takes OpenSSL from
+/// Homebrew. The compiler looks there last and ignores a missing directory.
+pub(super) const HOMEBREW_OPENSSL: &str = "/opt/homebrew/opt/openssl@3";
+
 #[derive(Clone, Copy)]
 pub(super) struct Toolchain {
     pub target: Target,
@@ -88,7 +92,9 @@ impl Toolchain {
     pub fn native_flags(&self) -> Vec<&'static str> {
         let mut flags = self.common_flags();
         flags.extend(["-O2", "-c"]);
-        if self.target != Target::Arm64Macos {
+        if self.target == Target::Arm64Macos {
+            flags.extend(["-idirafter", "/opt/homebrew/opt/openssl@3/include"]);
+        } else {
             flags.push(GCC);
         }
         flags

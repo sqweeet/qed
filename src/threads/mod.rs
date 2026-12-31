@@ -28,6 +28,13 @@ use crate::syntax::ast::Type;
 
 pub fn check(program: &CheckedProgram) -> Result<(), CompileError> {
     handles::check(program)?;
+    // Connections and what is parked with them come back in another thread.
+    if let Some(home) = waiter_module(program) {
+        let mut calls = Threads::of(program, home);
+        // The other functions of the module take nothing that another thread gets.
+        calls.entries.retain(|entry| entry.key.contains("Waiter"));
+        crossing::check(&calls)?;
+    }
     let Some(threads) = Threads::new(program) else { return Ok(()) };
     crossing::check(&threads)?;
     failures::check(&threads)?;
@@ -35,18 +42,19 @@ pub fn check(program: &CheckedProgram) -> Result<(), CompileError> {
     sharing::check(&threads)
 }
 
-/// A call of the program into `std/thread`.
+/// A call of the program into `std/thread`, or into `std/tcp` for a waiter.
 struct Entry<'a> {
     func: &'a TFunction,
     /// `spawn`, `Channel.send`
     name: String,
+    key: &'a str,
     args: &'a [TExpr],
     span: Span,
 }
 
 struct Threads<'a> {
     program: &'a CheckedProgram,
-    /// The module `std/thread`: `m3`.
+    /// The module that is called: `m3`.
     home: &'a str,
     functions: HashMap<&'a str, &'a TFunction>,
     /// Functions used as values, by type.
@@ -71,7 +79,10 @@ fn exprs_of<'a>(func: &'a TFunction, f: &mut dyn FnMut(&'a TExpr)) {
 
 impl<'a> Threads<'a> {
     fn new(program: &'a CheckedProgram) -> Option<Self> {
-        let home = thread_module(program)?;
+        Some(Self::of(program, thread_module(program)?))
+    }
+
+    fn of(program: &'a CheckedProgram, home: &'a str) -> Self {
         let mut out = Self {
             program,
             home,
@@ -91,18 +102,24 @@ impl<'a> Threads<'a> {
                 }
                 TExprKind::Call { callee_key, args, .. } if outside && module(callee_key) == home => {
                     let shown = program.func_registry.get(callee_key).map_or("", |f| f.display_name.as_str());
-                    out.entries.push(Entry { func, name: plain_name(shown), args, span: e.span });
+                    out.entries.push(Entry { func, name: plain_name(shown), key: callee_key, args, span: e.span });
                 }
                 _ => {}
             });
         }
-        Some(out)
+        out
     }
 
     /// The functions that a call through a value of this type may reach.
     fn targets(&self, ty: &Type) -> &[&'a TFunction] {
         self.taken.get(ty).map(Vec::as_slice).unwrap_or_default()
     }
+}
+
+/// The module `std/tcp`, if the program uses a waiter.
+fn waiter_module(program: &CheckedProgram) -> Option<&str> {
+    let mut handles = program.struct_layouts.iter().filter(|(_, layout)| layout.release.is_some());
+    handles.find_map(|(key, _)| key.split_once("::").filter(|(_, name)| name.starts_with("Waiter")).map(|(home, _)| home))
 }
 
 fn error(func: &TFunction, code: &'static str, span: Span, message: String, hint: &str) -> CompileError {
@@ -122,5 +139,5 @@ fn plain_name(shown: &str) -> String {
             _ => {}
         }
     }
-    out.strip_prefix("thread.").map(str::to_string).unwrap_or(out)
+    out.strip_prefix("thread.").or_else(|| out.strip_prefix("tcp.")).map(str::to_string).unwrap_or(out)
 }
