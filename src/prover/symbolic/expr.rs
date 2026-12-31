@@ -92,6 +92,12 @@ impl<'a> FnVerifier<'a> {
             TExprKind::IndexLoad { base, index, elem_ty, is_slice, .. } => {
                 let mut from = self.eval(base, state)?;
                 let at = self.eval(index, state)?;
+                if let (SymVal::Obj(obj), TExprKind::IntLit(0), false) = (&from, &index.kind, is_slice) {
+                    // The struct that `p` leads to, as in `p.x`.
+                    if self.world.struct_id(&expr.ty) == Some(self.objects[*obj].ty) {
+                        return Ok(from);
+                    }
+                }
                 if is_replaced(self.world, base, std::slice::from_ref(index)) {
                     from = SymVal::Opaque;
                 }
