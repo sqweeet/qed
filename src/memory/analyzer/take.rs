@@ -114,7 +114,7 @@ impl Analyzer<'_> {
             return Err(self.borrowed_take_error(source, &res.val, taker, span));
         }
         // Null, or a pointer the programmer vouches for.
-        self.note_raw_take(&res.val);
+        self.note_given(&res.val, source, false);
         if let Some(slot) = direct_local(source) {
             let gone = Gone { freed: false, span, always: true };
             self.state.slot_mut(slot).gone = Some(gone);
@@ -127,6 +127,15 @@ impl Analyzer<'_> {
             val.hold(Held { itself: true, ..Held::new(None, loan.ty, *loan) });
         }
         Ok(Res { expr: res.expr, val })
+    }
+
+    /// `expr` has no owner that is known here. What else leads to it is a
+    /// matter for the whole program, see `given`.
+    pub(super) fn note_given(&mut self, val: &Val, expr: &TExpr, freed: bool) {
+        self.note_raw_take(val);
+        if !val.is_nothing() && !self.func.is_library {
+            self.takes.push(super::super::given::Take { span: expr.span, shape: format!("{expr:?}"), freed });
+        }
     }
 
     /// The caller may know more about a pointer from a plain field.

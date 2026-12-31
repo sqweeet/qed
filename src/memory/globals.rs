@@ -16,7 +16,7 @@ use crate::sema::visit::exprs_mut;
 use crate::syntax::ast::Type;
 
 /// Slots with such a name have no name in messages.
-const PARAMETER: &str = "__qed_module_memory";
+pub(super) const PARAMETER: &str = "__qed_module_memory";
 
 #[derive(Default)]
 pub(super) struct Globals {
@@ -129,10 +129,7 @@ impl Globals {
                 }
             });
             if let Some((span, name)) = found {
-                let what = match name.contains("__qed_fn_") {
-                    true => "this function".to_string(),
-                    false => format!("'{name}'"),
-                };
+                let what = if is_named(&name) { format!("'{name}'") } else { "this function".to_string() };
                 let message = format!("{what} uses variables of a module that hold memory, so it cannot be a value");
                 return Err(CompileError::with_span("E0406", &func.file, &func.source, span, message)
                     .with_hint("call it by its name, or pass it what it needs as an argument"));
@@ -166,6 +163,11 @@ impl Globals {
             _ => {}
         });
     }
+}
+
+/// False for the functions that the compiler makes from function values.
+pub(super) fn is_named(name: &str) -> bool {
+    !name.contains("__qed_")
 }
 
 /// Every expression that may run, with the contracts that do.

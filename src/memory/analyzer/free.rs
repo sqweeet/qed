@@ -38,7 +38,7 @@ impl Analyzer<'_> {
         }
         if let Some(owned) = self.field_of(target) {
             if !owned {
-                self.note_raw_take(&val);
+                self.note_given(&val, target, true);
             }
             if owned && self.object_in_arena(target)? {
                 return Err(self.arena_free_error(target, span));
@@ -50,7 +50,7 @@ impl Analyzer<'_> {
         if val.literal || val.tied().next().is_some() {
             return Err(self.free_borrowed_error(target, &val, span));
         }
-        self.note_raw_take(&val);
+        self.note_given(&val, target, true);
         let expr = self.spill(res.expr, out);
         self.drop_loaded(&expr, out);
         Ok(())
@@ -88,7 +88,7 @@ impl Analyzer<'_> {
         if borrowed && (old.is_owned() || !self.consume_param(target, &res.val)) {
             return Err(self.free_borrowed_error(target, &old, span));
         }
-        self.note_raw_take(&old);
+        self.note_given(&old, target, true);
         let expr = match old.owns {
             Owns::Yes => self.slots.load(slot, span),
             _ => self.spill(res.expr, out),

@@ -8,6 +8,7 @@
 //! - `literals`: arrays of literals that a call only reads
 //! - `callgraph`: the order of the analysis, callees first
 //! - `globals`: variables of modules, as parameters of the functions using them
+//! - `given`: objects in plain fields that are freed or get an owner
 //! - `analyzer`: checks and lowers one function
 
 mod analyzer;
@@ -16,6 +17,7 @@ mod callgraph;
 mod deep;
 mod drops;
 mod freed;
+mod given;
 mod globals;
 mod links;
 mod literals;
@@ -101,6 +103,9 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<(
             let result = analyze_function(&ctx, test, &summaries, &mut Plan::default());
             tests.push(result.map_err(|(error, _)| error)?);
         }
+        let takes: Vec<&[given::Take]> =
+            done.iter().flatten().chain(&tests).map(|outcome| outcome.takes.as_slice()).collect();
+        given::check(program, &types, &indirect, &order, &takes)?;
         let helpers = ctx.glue.into_inner().finish();
         let literals = ctx.literals.into_inner().finish();
         for (func, outcome) in program.functions.iter_mut().zip(done) {
