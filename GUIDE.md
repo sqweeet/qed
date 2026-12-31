@@ -411,7 +411,7 @@ fn log_msg(msg: str) { // omitting `-> Type` means `-> void`
 }
 ```
 
-- **Parameter limit:** up to 8 integer/pointer arguments and 8 float arguments per function.
+- **Parameter limit:** up to 8 integer/pointer arguments and 8 float arguments per function (`E0306`). A struct counts as one integer argument, whatever its size, also in an `extern fn`.
 - **Return checking:** every control-flow path of a non-`void` function must return a value (`E0305`).
 
 ### Default Arguments
@@ -1054,7 +1054,7 @@ fn ascending(a: ptr, b: ptr) -> int {
 
 - Where a callback has `i32`, the QED function may use `i32` or `int`.
 - For a callback with `i32`, `u8`, `bool` or other narrow parameters, pass the function by its name. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
-- `null` is a valid argument for a callback parameter. Slices, structs and functions cannot be parameters of a callback.
+- `null` is a valid argument for a callback parameter. Slices, functions and ordinary structs cannot be parameters of a callback; an `extern struct` can, by value with the C backend and by pointer with every backend.
 - A callback may run on another thread. The compiler checks threads that `std/thread` starts, not those that C code starts: a callback that C calls from another thread needs its own protection.
 
 ---

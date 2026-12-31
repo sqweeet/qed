@@ -3,7 +3,9 @@
 //! QED passes every integer in 64 bits. C leaves the upper bits of an `int`,
 //! `bool` or `uint8_t` undefined, in the parameters of a callback as well as in
 //! the result of a C function called through a function value. An adapter
-//! clears them. It is ordinary typed IR, so every backend compiles it.
+//! clears them. It is ordinary typed IR, so every backend compiles it. Apple
+//! ARM64 also packs such parameters when they are on the stack; the C backend
+//! reads them there with the types of `CheckedProgram::callbacks`.
 use std::collections::HashMap;
 
 use crate::diagnostics::Span;
@@ -23,11 +25,13 @@ pub fn add_adapters(program: &mut CheckedProgram) {
         module: String::new(),
         made: HashMap::new(),
         functions: Vec::new(),
+        callbacks: HashMap::new(),
     };
     for f in program.functions.iter_mut().chain(&mut program.tests) {
         adapters.module = module(&f.key).to_string();
         exprs_mut(&mut f.body, &mut |e| adapters.expr(e));
     }
+    program.callbacks = adapters.callbacks;
     program.functions.append(&mut adapters.functions);
 }
 
@@ -38,6 +42,7 @@ struct Adapters<'a> {
     /// Adapter symbols by target and declared parameter types.
     made: HashMap<(&'a str, Vec<Type>), String>,
     functions: Vec<TFunction>,
+    callbacks: HashMap<String, Vec<Type>>,
 }
 
 impl<'a> Adapters<'a> {
@@ -124,6 +129,9 @@ impl<'a> Adapters<'a> {
         let name = format!("__callback_{}", self.functions.len());
         let sym_name = format!("_qed{name}");
         let slot_names: Vec<String> = (0..slot_types.len()).map(|i| format!("p{i}")).collect();
+        if !declared.is_empty() {
+            self.callbacks.insert(sym_name.clone(), declared.to_vec());
+        }
         self.functions.push(TFunction {
             key: format!("m0::{name}"),
             name: format!("callback for {}", target.display_name),
