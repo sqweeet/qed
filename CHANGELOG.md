@@ -172,7 +172,7 @@ fn main() {
 **C and native code**
 
 - `build`, `run` and `test` compile through C at `-O3`. `--backend asm` selects the generator of qedc, `-g` adds debug data, and compiled C files are cached. [Guide](GUIDE.md#code-generation)
-- The object cache compiles a damaged object again, does not keep an object whose source or header changed during the compile, and is closed to other users: one that others can write to is not used, with a warning. [Guide](GUIDE.md#native-files-and-the-object-cache)
+- The object cache compiles a damaged object again, does not keep an object whose source or header changed during the compile, and is closed to other users. It is off if the C compiler is a script. [Guide](GUIDE.md#native-files-and-the-object-cache)
 - Functions that nothing calls are left out of the program, memory that is filled right away is not cleared first, and the C compiler knows which slices cannot overlap because of their element types. Printing a float is faster.
 - `extern fn` can take a variable number of arguments (`...`), and C can call QED functions. [Guide](GUIDE.md#11-c-interoperability-ffi)
 
