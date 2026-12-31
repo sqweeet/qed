@@ -11,6 +11,7 @@ functions, until the owner of the string replaces it and somebody reads the old
 one. The compiler has to reject that read. A rejected line is removed and the
 rest is tried again. What is accepted runs under tests/ownership_guard.c with
 and without overwriting freed memory, and must print the same text both times.
+With --owners, a program may only go wrong if its report counts an unchecked free.
 """
 import argparse
 import collections
@@ -43,6 +44,7 @@ fn made(s: str) -> *E { return new E { t: s, n: null }; }
 fn born(c: *C) -> *E { let w = empty(); w.e = new E { t: c.s, n: null }; return w.e; }
 fn hung(c: *C) -> *W { let w = empty(); w.f = new E { t: c.s, n: null }; w.e = w.f; return w; }
 fn both(e: *E) -> *B { return new B { it: e, two: e }; }
+fn moved(c: *C, w: *W) -> *W { let r = empty(); r.e = w.e; grow(c); return r; }
 fn same<T>(x: T) -> T { return x; }
 fn put<T>(q: *Q<T>, x: T) { q.v = x; }
 fn first(w: *W) -> *E { return w.e; }
@@ -51,9 +53,15 @@ fn set_e(w: *W, e: *E) { w.e = e; }
 fn set_n(w: *W, e: *E) { if w.e != null { w.e.n = e; } }
 fn pass(to: *W, from: *W) { to.e = from.e; }
 fn pass_f(to: *W, from: *W) { set_e(to, from.f); }
+fn both_go(c: *C, to: *W, from: *W) { to.e = from.e; grow(c); }
+fn go_after(c: *C, to: *W, from: *W) { let e = from.f; grow(c); to.f = e; }
+fn trade(a: *W, b: *W) { (a.e, b.e) = (b.e, a.e); }
+fn trade_let(a: *W, b: *W) { let t = a.e; a.e = b.f; b.f = t; }
+fn trade_go(c: *C, a: *W, b: *W) { (a.v.e, b.e) = (b.e, a.v.e); grow(c); }
 fn swap(w: *W) { if w.b != null { w.e = w.b.it; } }
 fn sink(w: *W) { if w.b != null { w.b.two = w.e; } }
 fn slot(w: *W) { w.v.e = w.f; w.f = w.v.e; }
+fn end(own e: *E) {}
 fn eat(own w: *W, to: *W) { to.f = w.e; }
 fn keep(w: *W) { g.e = w.e; }
 fn has(k: K) -> *E { match k { K.One(e) => { return e; } K.Many(w) => { return w.e; } _ => { return null; } } }
@@ -140,7 +148,7 @@ class Program:
         if depth == 0 and rng.random() < 0.45:
             kind, value = rng.choice((
                 ('E', lambda: self.node()), ('E', lambda: self.node()), ('E', lambda: self.fresh()), ('W', lambda: self.holder()),
-                ('W', lambda: rng.choice(scope['W'])), ('B', lambda: f'new B {{ it: {self.node()}, two: null }}'), ('B', lambda: f'both({self.node()})'),
+                ('W', lambda: rng.choice(scope['W'])), ('W', lambda: f'moved({rng.choice(self.owners)}, {self.object()})'), ('B', lambda: f'new B {{ it: {self.node()}, two: null }}'), ('B', lambda: f'both({self.node()})'),
                 ('Slice', lambda: f'[{self.node()}, {self.node()}]'), *[('Tuple', lambda: f'({self.node()}, 1)')] * self.tuples,
                 ('V', lambda: rng.choice((f'V {{ e: {self.node()}, q: 2 }}', f'{self.object()}.v'))),
                 ('Q', lambda: f'new Q<*E> {{ v: {self.node()} }}'), ('K', lambda: f'K.One({self.node()})'), ('K', lambda: f'K.Many({self.holder()})'),
@@ -156,6 +164,14 @@ class Program:
         options += [f'set_e({w}, {e});', f'set_n({w}, {e});', f'pass({w}, {self.object()});', f'pass_f({w}, {self.object()});', f'swap({w});', f'swap({w});',
                     f'sink({w});', f'slot({w});', f'keep({w});', f'{w}.give({self.object()});', f'{w}.f = {self.fresh()};', f'eat({w}, {self.object()});',
                     f'show({e});', f'grow({rng.choice(self.owners)});', f'{w}.b = both({e});']
+        # A callee moves pointers between two objects, perhaps before or after
+        # the end of the borrow.
+        c, other = rng.choice(self.owners), self.object()
+        options += [f'both_go({c}, {w}, {other});', f'go_after({c}, {w}, {other});', f'trade({w}, {other});', f'trade_let({w}, {other});',
+                    f'trade_go({c}, {w}, {other});', f'({w}.e, {other}.f) = ({other}.f, {w}.e);']
+        if self.tuples:
+            # Plain pointers that are freed or get an owner.
+            options += [f'free({w}.{rng.choice("ef")});', f'end({e});', f'let {self.name("t")} = ({e}, 1);']
         options += [f'{s}[1] = {e};' for s in scope['Slice']] + [f'put({q}, {e});' for q in scope['Q']]
         options += [f'{x} = {e};' for x in scope['E']] + [f'{o}.w = {self.holder()};' for o in scope['O']]
         if depth < 2:
@@ -170,13 +186,17 @@ class Program:
 
 
 def accepted(qedc, program, entry, binary, flags, codes):
-    """Removes rejected lines until the program compiles."""
+    """Removes rejected lines until the program compiles. Returns the source,
+    and whether the report counts a free that the compiler did not check."""
     while program.lines:
         source = program.render()
         entry.write_text(source)
         built = run([qedc, 'build', entry, *flags, '-o', binary])
         if built.returncode == 0:
-            return source
+            found = re.search(rb'(\d+) unchecked free', built.stderr)
+            # One is in `pair`, which this program may not call.
+            idle = not any('pair(' in line for line in program.lines)
+            return source, found is not None and int(found.group(1)) > idle
         text = (built.stdout + built.stderr).decode()
         code, line = re.search(r'error\[(E\d+)\]', text), re.search(r'\.qed:(\d+):', text)
         at = int(line.group(1)) - FIRST - 1 if line else -1
@@ -187,13 +207,13 @@ def accepted(qedc, program, entry, binary, flags, codes):
         name = re.match(r'let (\w+) = ', gone)
         if name:
             program.lines = [line for line in program.lines if not re.search(rf'\b{name.group(1)}\b', line)]
-    return None
+    return None, False
 
 
 def check(qedc, guard, folder, seed, codes, owners=False):
     program = Program(random.Random(seed), owners)
     entry, binary = folder / f'b{seed}.qed', folder / f'b{seed}'
-    source = accepted(qedc, program, entry, binary, MODES[seed % len(MODES)], codes)
+    source, counted = accepted(qedc, program, entry, binary, MODES[seed % len(MODES)], codes)
     if source is None:
         return 'dropped'
     keep = run([binary], **{PRELOAD: str(guard)}, GUARD_KEEP='1')
@@ -204,6 +224,8 @@ def check(qedc, guard, folder, seed, codes, owners=False):
     bad_frees = counts and counts.group(2, 3) != (b'0', b'0')
     crashed = int(fault.group(1)) >= 4096 if fault else not counts
     if not same or bad_frees or crashed:
+        if owners and counted:
+            return 'wrong, but counted'
         raise AssertionError(f'seed {seed}: same output {same}, {wipe.stderr[-200:]!r}, status {wipe.returncode}\n{source}')
     entry.unlink()
     binary.unlink()
@@ -216,7 +238,7 @@ def main():
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--cases', type=int, default=200)
     parser.add_argument('--jobs', type=int, default=4)
-    parser.add_argument('--owners', action='store_true', help='also put pointers from plain fields into tuples, which own them: a known gap')
+    parser.add_argument('--owners', action='store_true', help='also free pointers from plain fields and give them to owners. The compiler does not check that, but it has to count it')
     parser.add_argument('--brief', action='store_true', help='print only the seeds that fail')
     args = parser.parse_args()
     codes, results, failed = collections.Counter(), collections.Counter(), []
