@@ -18,11 +18,11 @@ All changes since 0.3.
 
 **Many TCP connections with few threads.** `Waiter<T>` of `std/tcp` keeps connections that wait, each with a value, and gives them back when they can go on, their deadline is over, or the waiter is closed. It uses `epoll`, `kqueue` or `WSAPoll`. `Conn` has `try_read` and `try_write_buf`, which never wait. [Guide](GUIDE.md#many-connections)
 
-`examples/server` uses it: idle and slow clients hold no worker, `--workers` is now twice the number of processors, and `--connections` limits the open connections. A handler that fails ends only its request, with the answer 500.
+`examples/server` uses it: idle and slow clients hold no worker, `--workers` is now twice the number of processors, and `--connections` limits the open connections. A handler that fails ends only its request, with the answer 500. The memory of the request is given back; what the handler itself had made stays allocated. If no worker can build its routes any more, `serve` gives `false` and the server ends with code 1.
 
-**TLS** for servers and clients: `std/tls` encrypts connections of `std/tcp` with OpenSSL 3. Clients always check certificates and host names. Only programs that import the module need OpenSSL. `examples/server/tls.qed` is the example server with TLS. [Guide](GUIDE.md#tls)
+**TLS** for servers and clients: `std/tls` encrypts connections of `std/tcp` with OpenSSL 3 or later. Clients always check certificates and host names. Only programs that import the module need OpenSSL. `examples/server/tls.qed` is the example server with TLS. [Guide](GUIDE.md#tls)
 
-**Deadlocks end the program with a message** that names the places, instead of waiting forever: threads that wait for each other's Mutex or `join`, and programs in which every thread waits. There is no false alarm for threads that sleep, compute, read or run C code. [Guide](GUIDE.md#deadlocks)
+**Deadlocks end the program with a message** that names the places, instead of waiting forever: threads that wait for each other's Mutex or `join`, and programs in which every thread waits. If work inside of `attempt` takes part, only that work fails. There is no false alarm for threads that sleep, compute, read or run C code. [Guide](GUIDE.md#deadlocks)
 
 **`attempt` of `std/thread` contains a failure**, for example to one request of a server. A failed check or `panic` in the work gives an `Err`, and the program goes on. A Mutex that the work held is poisoned: `lock()` fails until `reset(value)`, and `is_poisoned()` asks. Without `attempt` a failure ends the whole program as before. [Guide](GUIDE.md#work-that-may-fail)
 
@@ -76,10 +76,7 @@ fn main() {
 - Trees, lists and other programs with many small objects are faster. A dropped struct of 16 to 64 bytes that other objects can hold gives its memory to the next `new` of that size, up to 1 MB for each size. The memory it keeps can hold back more than that: a page returns to the system only when every object in it is free. A program that made 6 million objects of 32 bytes and dropped them in scattered order kept 184 MB, and 120 MB before this change. Programs with threads, sockets or C functions of their own, and builds with `-g`, `--no-opt`, `--safe` or `--backend asm` use only `malloc` and `free`.
 - A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
 - A null text, such as an element of `make str[2]`, is the empty text as a key of a Map or Set. It ended the program with a read of address 0.
-
-### Known limits
-
-- The hash of Map and Set has no secret, as in 0.3. Somebody who chooses the keys can make a Map slow: 20,000 text keys made to collide took about 300 ms to insert on an Apple M5 Pro, and 20,000 other keys about 1 ms. The time grows with the square of the number of keys, and such keys are quick to make. Limit how many keys from outside go into one Map.
+- Programs that use `std/math` or other functions of libm need no `-lm` on Linux any more.
 
 ### Faster builds
 
@@ -99,6 +96,7 @@ fn main() {
 - **Deadlocks:** a thread that waits in C code, for a connection or for input counts as running, so a wait for such a thread is not reported.
 - **Inline arrays** stand only in fields of an `extern struct`, have 1 to 4096 elements, and cannot hold `str`, `ptr` or `*T`.
 - **`u64`:** the prover does not reason about products and divisors that are not constants when a value may be above 9223372036854775807; such checks stay in the program.
+- The hash of Map and Set has no secret, as in 0.3. Somebody who chooses the keys can make a Map slow: 20,000 text keys made to collide took about 300 ms to insert on an Apple M5 Pro, and 20,000 other keys about 1 ms. The time grows with the square of the number of keys, and such keys are quick to make. Limit how many keys from outside go into one Map.
 - The limits of 0.3 below still hold, except these: deadlocks are found now, `attempt` keeps a failed check from ending the whole program, `std/tcp` has TLS and can wait for many connections, and an `extern struct` can hold inline arrays.
 
 ## 0.3 (Unreleased)

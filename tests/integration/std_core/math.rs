@@ -31,3 +31,34 @@ true false true false true false false\n1 1 2 1 -1 3\n180 true\n");
         assert!(String::from_utf8_lossy(&output.stderr).contains("integer overflow"), "{call}: {output:?}");
     }
 }
+
+/// Linux keeps the functions of math in a library of their own. Nobody has to
+/// name it, for C files and for `extern fn` of the program as well.
+#[test]
+fn the_math_library_needs_no_flag() {
+    let dir = TestDir(temp_test_dir("math_library"));
+    // The values come at run time, so the C compiler cannot work them out.
+    fs::write(dir.0.join("main.qed"), r#"import std.math;
+import std.os;
+extern fn tgamma(x: float) -> float;
+extern fn root(x: float) -> float;
+fn main() {
+    let one = os.args().len as float + 1.0;
+    println((math.sin(one) * 1000.0) as int, (math.pow(one + 1.0, 10.5) * 10.0) as int, math.fmod(one * 7.5, 2.0));
+    println(math.round(tgamma(one * 5.0)), math.round(root(one * 27.0)));
+}
+"#).unwrap();
+    fs::write(dir.0.join("root.c"), "#include <math.h>\ndouble root(double x) { return cbrt(x); }\n").unwrap();
+    let mut all = crate::backend_audit::modes();
+    all.push(("quick", BuildOptions { quick: true, ..Default::default() }));
+    for (mode, opts) in all {
+        let opts = BuildOptions { extra_c_files: vec![dir.0.join("root.c")], ..opts };
+        assert!(opts.link_flags.is_empty());
+        assert_eq!(compile_and_run(&dir.0, "main.qed", opts), (0, "841 14481 1.5\n24 3\n".into()), "{mode}");
+    }
+    // Without a C file one call of the compiler does everything.
+    fs::write(dir.0.join("alone.qed"), "import std.math;\nimport std.os;\nfn main() { println((math.exp(os.args().len as float + 1.0) * 1000.0) as int); }\n").unwrap();
+    for (mode, opts) in crate::backend_audit::modes() {
+        assert_eq!(compile_and_run(&dir.0, "alone.qed", opts), (0, "2718\n".into()), "{mode}");
+    }
+}

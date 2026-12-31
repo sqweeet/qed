@@ -41,7 +41,7 @@ struct Reading {
     own request: *Request;     // null until the head is there
     own body: *Vec<u8>;
     need: int;
-    seen: int;                 // so many bytes have no end of the head
+    seen: int;                 // so many bytes were looked at for the end of the head
     room: int;                 // for the trailer
     invite: bool;              // the client waits for "100 Continue"
 }
@@ -161,9 +161,9 @@ impl Input {
             if self.line(0)? < 0 { return Ok(false); }
             self.start += 2;
         }
-        let found = self.empty_line(r.seen);
+        let found = self.empty_line(r.seen)?;
         if found < 0 {
-            r.seen = max_i(0, self.end - self.start - 3);
+            r.seen = self.end - self.start;
             if self.end - self.start == self.buf.len { return Err(Trouble.Refuse(431)); }
             return Ok(false);
         }
@@ -176,13 +176,17 @@ impl Input {
         return Ok(true);
     }
 
-    // The position of "\r\n\r\n", where the first `seen` bytes have none.
-    fn empty_line(self, seen: int) -> int {
+    // The position of "\r\n\r\n", or -1 if it is missing. The first `seen` bytes
+    // were looked at before. A line break of another kind is an error at once:
+    // the end that a client with bare '\n' waits for would never be found.
+    fn empty_line(self, seen: int) -> Result<int, Trouble> {
         let b = self.buf;
-        for i in self.start + seen..self.end - 3 {
-            if b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n' { return i; }
+        for i in self.start + seen..self.end {
+            let after = i > self.start && b[i - 1] == '\r';
+            if after != (b[i] == '\n') { return Err(Trouble.Refuse(BAD)); }
+            if after && i >= self.start + 3 && b[i - 2] == '\n' { return Ok(i - 3); }
         }
-        return -1;
+        return Ok(-1);
     }
 
     // The length of the line that comes next, or -1 if its end is missing. More

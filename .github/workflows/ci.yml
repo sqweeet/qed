@@ -89,10 +89,10 @@ jobs:
         run: ./target/release/qedc test examples/verified/main.qed --strict
 
       - name: Test C interop
-        run: ./target/release/qedc run examples/c_ffi/main.qed examples/c_ffi/native.c -lm --strict
+        run: ./target/release/qedc run examples/c_ffi/main.qed examples/c_ffi/native.c --strict
 
       - name: Train the XOR network
-        run: ./target/release/qedc run examples/neural_net/xor_net.qed -lm
+        run: ./target/release/qedc run examples/neural_net/xor_net.qed
 
       - name: Package native compiler and standard library
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/package.py

@@ -1,5 +1,5 @@
-// QED Standard Library: numbers. Float functions come from libm, so programs
-// that use them link with -lm on Linux.
+// QED Standard Library: numbers. Float functions come from libm, which qedc
+// links by itself.
 
 const PI: float = 3.141592653589793;
 const TAU: float = 6.283185307179586;

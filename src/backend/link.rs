@@ -7,7 +7,7 @@ use crate::syntax::loader::NativeModules;
 
 use super::native::{self, Identity, Natives};
 use super::output::{self, Staged};
-use super::toolchain::{Toolchain, HOMEBREW_OPENSSL};
+use super::toolchain::{homebrew_openssl, Toolchain};
 use super::workdir::Workdir;
 use super::{embedded, Target};
 
@@ -178,7 +178,9 @@ fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: &Staged) -> R
     }
     if job.modules.tls {
         if job.target == Target::Arm64Macos {
-            cmd.arg(format!("-L{HOMEBREW_OPENSSL}/lib"));
+            if let Some(openssl) = homebrew_openssl() {
+                cmd.arg(format!("-L{}", openssl.lib));
+            }
         }
         cmd.args(["-lssl", "-lcrypto"]);
     }
@@ -187,6 +189,11 @@ fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: &Staged) -> R
     }
     if (job.modules.thread || job.modules.tcp) && job.target != Target::X86_64Windows {
         cmd.arg("-pthread");
+    }
+    if job.target == Target::X86_64Linux {
+        // The other systems have these functions in the library of C. It comes
+        // last, because every file and library before it may need it.
+        cmd.arg("-lm");
     }
     cc.run(cmd).map(drop)
 }
@@ -205,8 +212,8 @@ fn is_about_openssl(err: &CompileError) -> bool {
 
 fn openssl_hint(target: Target) -> &'static str {
     match target {
-        Target::Arm64Macos => "std/tls needs OpenSSL 3 from Homebrew, because macOS has no headers for its own TLS library: run `brew install openssl@3` and retry",
-        Target::X86_64Linux => "std/tls needs the headers and library of OpenSSL 3; install libssl-dev (Debian/Ubuntu) or openssl-devel (Fedora) and retry",
-        Target::X86_64Windows => "std/tls needs MinGW-w64 OpenSSL 3 (openssl/ssl.h + libssl) available to gcc; install the matching MinGW openssl package and retry",
+        Target::Arm64Macos => "std/tls needs OpenSSL 3 or later from Homebrew, because macOS has no headers for its own TLS library: run `brew install openssl` and retry",
+        Target::X86_64Linux => "std/tls needs the headers and library of OpenSSL 3 or later; install libssl-dev (Debian/Ubuntu) or openssl-devel (Fedora) and retry",
+        Target::X86_64Windows => "std/tls needs MinGW-w64 OpenSSL 3 or later (openssl/ssl.h + libssl) available to gcc; install the matching MinGW openssl package and retry",
     }
 }
