@@ -474,6 +474,7 @@ let d = a.add(b).len_sq(); // method chaining works directly
 
 - All fields must be specified in `new Struct { ... }`.
 - Inside `impl`, `self` without a type annotation automatically has type `*StructName`.
+- `self: StructName` takes a copy, as every parameter of that type does: `p.bump()` with a pointer `p` gets what `let v = p[0]` gives and leaves `*p` as it is. Parts that the struct owns still belong to the original, so `own self: StructName` is refused for such a struct called through a pointer (`E0406`). Methods of an interface take `self` without a type. Any other type of `self` is an error at the call (`E0301`).
 - A method without `self` belongs to the type itself: `fn origin() -> *Vec2 { ... }` is called as `Vec2.origin()`. Enums can have them too, `Color.parse("red")`; generic types cannot be called this way. A method may have the name `new`: `Queue.new()`.
 - Use `own self` if a method consumes/takes ownership of the receiver. Such a method needs a struct created with `new`; a struct stored by value has no owner to give away (`E0406`).
 - A method called on a struct stored by value gets its address. If the method returns or stores `self`, that is a borrow of the variable, object or buffer that holds the struct.

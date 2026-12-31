@@ -222,6 +222,9 @@ fn main() {
 - Apple ARM64: a callback with `extern struct`s by value got wrong numbers in the `i32`, `u8`, `bool` and other narrow parameters behind them once the arguments reached the stack.
 - Apple ARM64: a C function called through a variable got wrong numbers in the `i32` parameters behind `extern struct`s by value once the arguments reached the stack.
 - An enum that C returned or passed to a callback had garbage in its upper half: `next() == Col.Red` was `false` for a C function that returned `RED`, which is -1. It is a C `int` now, see [breaking changes](#programs-that-behave-differently).
+- A method with `self: P` called through a `*P` gets a copy of the struct. The C backend stopped with `E0502`.
+- A method of `P` whose `self` has another type, such as `self: *Q`, could read memory behind the object. Calling it is an error now (`E0301`).
+- Prover: the fields of `p[0]` are those of `p`, so after `let v = p[0]` it knows `v.x`.
 
 ### Breaking changes
 
