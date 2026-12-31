@@ -359,3 +359,61 @@ fn a_failure_in_another_unit_comes_back_to_its_attempt() {
     let whole = Command::new(p.0 .0.join("app.bin")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&whole.stdout).replace("\r\n", "\n"), split);
 }
+
+/// The parts of 0.4 together: units, contained failures on stderr, inline
+/// arrays, `u64`, a thread and the runtime of `std/tcp` in one program.
+#[test]
+fn units_carry_failures_arrays_and_wide_numbers() {
+    let p = Program::new();
+    let packets = r#"
+import std.thread { attempt };
+extern struct Row { cells: u64[3]; }
+extern struct Packet { kind: u8; data: u8[4]; rows: Row[2]; }
+let failed = 0;
+fn cell(own p: *Packet, i: int) -> Result<u64, str> {
+    return attempt(move fn() -> u64 { println("cell", i); return p.rows[1].cells[i]; });
+}
+fn count(r: Result<u64, str>) -> str {
+    match r { Ok(n) => { return f"{n}"; } Err(why) => { failed += 1; return "failed"; } }
+}
+"#;
+    p.write("packets.qed", &(packets.to_string() + &padding("pack", 24)));
+    p.write(
+        "main.qed",
+        r#"
+import packets as packets;
+import other as other;
+import std.thread { attempt, start };
+import std.tcp { listen };
+fn packet() -> *packets.Packet {
+    let p = new packets.Packet { kind: 7, data: [255; 4], rows: [packets.Row { cells: [18446744073709551615; 3] }; 2] };
+    p.rows[1].cells[2] = p.rows[0].cells[0] / 3;
+    return p;
+}
+fn main() {
+    println(packets.pack_all() ^ other.far_all());
+    println(packets.count(packets.cell(packet(), 2)));
+    println(packets.count(packets.cell(packet(), other.seen() + 3)));
+    let server = listen("127.0.0.1", 0).unwrap();
+    let zero = other.seen() as u64;
+    println("failed", packets.failed, server.port() > 0);
+    let work = start(move fn() { println(5 / zero); });
+    work.join();
+}
+"#,
+    );
+    let expected_out = "cell 2\n6148914691236517205\ncell 3\nfailed\nfailed 1 true\n";
+    let expected_err = "RUNTIME CONTRACT VIOLATION: precondition 'i >= 0 && i < 3' of 'array.u64[3].get' failed at packets.qed:7\nRUNTIME CONTRACT VIOLATION: division by zero\n";
+    let check = |what: &[&str], run: std::process::Output| {
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+        let (out, err) = (text(&run.stdout), text(&run.stderr));
+        assert_eq!(run.status.code(), Some(1), "{what:?}: {out}{err}");
+        assert!(out.ends_with(expected_out) && err.ends_with(expected_err), "{what:?}: {out}{err}");
+    };
+    check(&["run"], p.output(&["run", "main.qed"], &[]));
+    assert!(p.objects().len() >= 4, "{:?}", p.objects());
+    for flags in [&["--quick"][..], &[], &["--backend", "asm"], &["--safe"]] {
+        p.qedc(&[&["build", "main.qed", "-o", "app.bin"], flags].concat(), &[]);
+        check(flags, Command::new(p.0 .0.join("app.bin")).output().unwrap());
+    }
+}
