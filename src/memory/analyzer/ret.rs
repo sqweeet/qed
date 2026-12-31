@@ -87,6 +87,7 @@ impl<'a> Analyzer<'a> {
                 raw_text: ens.raw_text.clone(),
                 message: None,
                 runtime_failure: Some(format!("postcondition '{}' failed", ens.raw_text)),
+                relies_on: Vec::new(),
                 span: ens.span,
                 emit_runtime_check: true,
             });

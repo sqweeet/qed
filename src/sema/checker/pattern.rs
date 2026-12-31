@@ -13,7 +13,7 @@ use super::FnChecker;
 
 /// A checked pattern.
 #[derive(Clone)]
-enum Pat {
+pub(super) enum Pat {
     /// `_`, or a name for the value.
     Any(Option<(String, Span)>),
     Tuple(Vec<Pat>),
@@ -23,7 +23,7 @@ enum Pat {
     Or(Vec<Pat>),
 }
 
-const NONE: Pat = Pat::Any(None);
+pub(super) const NONE: Pat = Pat::Any(None);
 
 /// Where a matched value is. The parts of `match (a, b)` stay where they are.
 #[derive(Clone)]
@@ -43,7 +43,7 @@ impl Pat {
     }
 
     /// The number that a constant pattern stands for.
-    fn number(&self) -> Option<i64> {
+    pub(super) fn number(&self) -> Option<i64> {
         let Pat::Value(value) = self else { return None };
         match value.kind {
             TExprKind::IntLit(number) => Some(number),
@@ -119,7 +119,7 @@ impl FnChecker<'_> {
         for arm in arms {
             let pattern = self.check_pattern(&arm.pattern, shape, arm.span)?;
             let row = vec![pattern.clone()];
-            if self.missing(&rows, std::slice::from_ref(shape), &row).is_none() {
+            if self.is_unreachable(&rows, shape, &row) {
                 return Err(self
                     .err("E0319", arm.span, "unreachable match arm: the arms above take all of its values")
                     .with_hint("remove this arm, or move it up"));
@@ -135,23 +135,27 @@ impl FnChecker<'_> {
             body.extend(rest?);
             checked.push((self.condition(place, &pattern), body, arm.span));
         }
-        if let Some(missing) = self.missing(&rows, std::slice::from_ref(shape), &[NONE]) {
+        if let Some(missing) = self.missing(&rows, std::slice::from_ref(shape), &[NONE], &[]) {
             return Err(self
                 .err("E0319", span, format!("non-exhaustive match: nothing takes '{}'", missing[0]))
                 .with_hint("handle all values or add a wildcard arm `_ => { ... }`"));
         }
+        let relies_on = self.relied_enums(&rows, shape);
         let mut chain: Option<Vec<TStmt>> = None;
         for (cond, body, span) in checked.into_iter().rev() {
             chain = Some(match (cond, chain) {
                 (None, _) => body,
-                // The arms above take everything else, unless a cast made an
-                // enum out of a number that none of its variants has.
-                (Some(cond), None) if self.tests_plain_enum(&cond) => {
+                // The arms above take everything else, unless an enum holds a
+                // number that none of its variants has. Then this arm must not
+                // run, whatever its pattern says: a payload read as another
+                // type would follow.
+                (Some(cond), None) if !relies_on.is_empty() => {
                     let guard = TStmt::Prove {
                         cond,
                         raw_text: String::new(),
                         message: None,
                         runtime_failure: Some("match got a value that is not one of the variants of its enum".to_string()),
+                        relies_on: relies_on.clone(),
                         span,
                         emit_runtime_check: false,
                     };
@@ -162,13 +166,6 @@ impl FnChecker<'_> {
             });
         }
         Ok(chain.unwrap_or_default())
-    }
-
-    fn tests_plain_enum(&self, cond: &TExpr) -> bool {
-        match &cond.kind {
-            TExprKind::Binary { lhs, rhs, .. } => self.tests_plain_enum(lhs) || self.tests_plain_enum(rhs),
-            _ => matches!(cond.ty, Type::Enum(..)),
-        }
     }
 
     fn check_pattern(&mut self, pattern: &MatchPattern, shape: &Shape, span: Span) -> Result<Pat, CompileError> {
@@ -335,7 +332,7 @@ impl FnChecker<'_> {
         load(at, 8, &ty)
     }
 
-    fn payload_type(&self, ty: &Type, tag: i64) -> Option<Type> {
+    pub(super) fn payload_type(&self, ty: &Type, tag: i64) -> Option<Type> {
         let Type::Enum(key, _) = ty else { return None };
         let def = self.find_enum_def_by_key(key)?;
         let at = def.variants.iter().position(|(_, t)| *t == tag)?;
@@ -377,62 +374,12 @@ impl FnChecker<'_> {
         }
         Ok(())
     }
-
-    /// A value that `wanted` takes and no row does, one text for each column.
-    fn missing(&self, rows: &[Vec<Pat>], shapes: &[Shape], wanted: &[Pat]) -> Option<Vec<String>> {
-        let Some(shape) = shapes.first() else { return rows.is_empty().then(Vec::new) };
-        let (rest, others) = (&shapes[1..], &wanted[1..]);
-        if let Pat::Or(parts) = &wanted[0] {
-            let with = |part: &Pat| [std::slice::from_ref(part), others].concat();
-            return parts.iter().find_map(|part| self.missing(rows, shapes, &with(part)));
-        }
-        let mut flat = Vec::new();
-        rows.iter().for_each(|row| spread(row, &mut flat));
-        // Every value of the column by its number, with the types of its parts.
-        let cases: Option<Vec<(i64, String, Vec<Shape>)>> = match shape {
-            Shape::Parts(types) => Some(vec![(0, String::new(), types.iter().cloned().map(Shape::Of).collect())]),
-            Shape::Of(Type::Bool) => Some(vec![(0, "false".into(), vec![]), (1, "true".into(), vec![])]),
-            Shape::Of(ty @ Type::Enum(key, _)) => self.find_enum_def_by_key(key).map(|def| {
-                let case = |(name, tag): &(String, i64)| {
-                    (*tag, name.clone(), self.payload_type(ty, *tag).into_iter().map(Shape::Of).collect())
-                };
-                def.variants.iter().map(case).collect()
-            }),
-            Shape::Of(ty) => self
-                .tuple_parts(ty)
-                .map(|parts| vec![(0, String::new(), parts.into_iter().map(|(ty, _)| Shape::Of(ty)).collect())]),
-        };
-        let Some(cases) = cases else {
-            // Numbers and text: the same constant, or a pattern for all.
-            let is_same = |row: &Pat| match (row, &wanted[0]) {
-                (Pat::Any(_), _) => true,
-                (Pat::Value(TExpr { kind: TExprKind::StrLit(a), .. }), Pat::Value(TExpr { kind: TExprKind::StrLit(b), .. })) => a == b,
-                (row, wanted) => row.number().is_some() && row.number() == wanted.number(),
-            };
-            let rows: Vec<_> = flat.iter().filter(|row| is_same(&row[0])).map(|row| row[1..].to_vec()).collect();
-            let mut found = self.missing(&rows, rest, others)?;
-            found.insert(0, "_".to_string());
-            return Some(found);
-        };
-        for (tag, name, parts) in cases {
-            let Some(first) = narrow(&wanted[0], tag, parts.len()) else { continue };
-            let rows: Vec<_> =
-                flat.iter().filter_map(|row| Some([narrow(&row[0], tag, parts.len())?, row[1..].to_vec()].concat())).collect();
-            let shapes = [&parts[..], rest].concat();
-            if let Some(mut found) = self.missing(&rows, &shapes, &[&first[..], others].concat()) {
-                let after = found.split_off(parts.len());
-                let text = if parts.is_empty() { name } else { format!("{name}({})", found.join(", ")) };
-                return Some(std::iter::once(text).chain(after).collect());
-            }
-        }
-        None
-    }
 }
 
 /// The type of a matched value, or the types of values that only stand next to
 /// each other.
 #[derive(Clone)]
-enum Shape {
+pub(super) enum Shape {
     Of(Type),
     Parts(Vec<Type>),
 }
@@ -450,23 +397,4 @@ impl std::fmt::Display for Shape {
 
 pub(super) fn is_tuple_literal(expr: &Expr) -> bool {
     matches!(&expr.kind, ExprKind::NewStruct { name, is_heap: false, .. } if name.starts_with(TUPLE))
-}
-
-/// One row for each alternative in the first column.
-fn spread(row: &[Pat], out: &mut Vec<Vec<Pat>>) {
-    match &row[0] {
-        Pat::Or(parts) => parts.iter().for_each(|part| spread(&[std::slice::from_ref(part), &row[1..]].concat(), out)),
-        _ => out.push(row.to_vec()),
-    }
-}
-
-/// The parts of the pattern for values of this case, or None if it takes none.
-fn narrow(pattern: &Pat, tag: i64, count: usize) -> Option<Vec<Pat>> {
-    match pattern {
-        Pat::Any(_) => Some(vec![NONE; count]),
-        Pat::Tuple(parts) => Some(parts.clone()),
-        Pat::Variant { tag: own, payload } if *own == tag => Some(payload.iter().map(|p| (**p).clone()).collect()),
-        Pat::Value(_) if pattern.number() == Some(tag) => Some(Vec::new()),
-        _ => None,
-    }
 }

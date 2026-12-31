@@ -2,8 +2,7 @@
 use crate::diagnostics::{CompileError, Span};
 use crate::prover::checks::Check;
 use crate::prover::solver::Origin;
-use crate::sema::ir::{TExpr, TExprKind, TStmt};
-use crate::syntax::ast::{BinOp, Type};
+use crate::sema::ir::{TExpr, TStmt};
 
 use super::obligation::Claim;
 use super::{FnVerifier, SymState, SymVal};
@@ -85,19 +84,20 @@ impl<'a> FnVerifier<'a> {
                 state.assume(form);
                 state.terminated |= self.unreachable(state);
             }
-            TStmt::Prove { cond, raw_text, runtime_failure: Some(failure), span, .. } => {
+            TStmt::Prove { cond, relies_on, span, .. } if !relies_on.is_empty() => {
                 let site = (*span, Check::Prove);
-                match matched_type(cond) {
-                    None => self.oblige_apart(state, cond, Claim::Range { text: raw_text, failure }, site)?,
-                    Some(ty) if self.world.enums.is_open(ty) => {
-                        self.oblige_apart(state, cond, Claim::Match { ty }, site)?;
-                    }
-                    Some(_) => {
-                        let goal = self.eval(cond, state)?.form();
-                        self.checks.visit(site.0, site.1, true);
-                        state.assume(goal);
-                    }
+                let open = relies_on.iter().find(|group| group.iter().all(|ty| self.world.enums.is_open(ty)));
+                if let Some(ty) = open.and_then(|group| group.first()) {
+                    self.oblige_apart(state, cond, Claim::Match { ty }, site)?;
+                } else {
+                    // The arms above take all other values.
+                    let goal = self.eval(cond, state)?.form();
+                    self.checks.visit(site.0, site.1, true);
+                    state.assume(goal);
                 }
+            }
+            TStmt::Prove { cond, raw_text, runtime_failure: Some(failure), span, .. } => {
+                self.oblige_apart(state, cond, Claim::Range { text: raw_text, failure }, (*span, Check::Prove))?;
             }
             TStmt::Prove { cond, raw_text, message, span, .. } => {
                 let claim = Claim::Prove { text: raw_text, message: message.as_deref() };
@@ -174,15 +174,5 @@ impl<'a> FnVerifier<'a> {
         }
         state.terminated = true;
         Ok(())
-    }
-}
-
-/// The enum in `value == A || value == B`, the last arm of a `match`. The other
-/// check that the compiler adds is a chain of `&&` about a range.
-fn matched_type(cond: &TExpr) -> Option<&Type> {
-    match &cond.kind {
-        TExprKind::Binary { op: BinOp::Or, lhs, .. } => matched_type(lhs),
-        TExprKind::Binary { op: BinOp::Eq, lhs, .. } => Some(&lhs.ty),
-        _ => None,
     }
 }

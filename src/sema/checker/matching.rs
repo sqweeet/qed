@@ -360,6 +360,7 @@ fn chain(arms: Vec<Arm>, ty: &Type, takes_rest: bool, is_enum: bool) -> Vec<TStm
                     raw_text: String::new(),
                     message: None,
                     runtime_failure: Some(message),
+                    relies_on: vec![vec![ty.clone()]],
                     span,
                     emit_runtime_check: false,
                 };
