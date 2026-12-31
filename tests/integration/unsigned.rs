@@ -118,6 +118,49 @@ fn u64_does_not_convert_on_its_own() {
     }
 }
 
+/// The result of written numbers is the exact one or an error. It wrapped
+/// silently, so that `0 - 9223372036854775808` was a large positive number.
+#[test]
+fn written_u64_numbers_do_not_wrap() {
+    for (value, text) in [
+        ("0 - 9223372036854775808", "-9223372036854775808 does not fit in 'u64'"),
+        ("0-9223372036854775808", "-9223372036854775808 does not fit in 'u64'"),
+        ("-9223372036854775808 - 9223372036854775808", "-9223372036854775808 does not fit in 'u64'"),
+        ("9223372036854775808 - 18446744073709551615", "-9223372036854775807 does not fit in 'u64'"),
+        ("18446744073709551615 + 1", "18446744073709551616 does not fit in 'u64'"),
+        ("1 + (18446744073709551614 + 2)", "18446744073709551616 does not fit in 'u64'"),
+        ("18446744073709551615 * 2", "36893488147419103230 does not fit in 'u64'"),
+        ("18446744073709551615 * 18446744073709551615", "the result does not fit in 'u64'"),
+        ("9223372036854775808 << 1", "18446744073709551616 does not fit in 'u64'"),
+    ] {
+        for source in [format!("fn main() {{ println({value}); }}"), format!("const A = {value};\nfn main() {{ println(A); }}"),
+            format!("fn main() {{ let a: u64 = {value}; println(a); }}")] {
+            let error = verify(&source, VerifyMode::Hybrid).expect_err(&source);
+            assert!(error.code == "E0301" && error.message.contains(text), "{source}\n{error}");
+        }
+    }
+    let values = [
+        ("18446744073709551615 - 1", "18446744073709551614"), ("18446744073709551615 / 2", "9223372036854775807"),
+        ("(18446744073709551615 - 9223372036854775808) * 2 + 1", "18446744073709551615"), ("~9223372036854775808", "9223372036854775807"),
+        ("18446744073709551615 % 10", "5"), ("18446744073709551615 >> 63", "1"),
+        // Named numbers and conversions wrap as every `u64` does.
+        ("K + 1", "0"), ("18446744073709551615 as u64 + 1", "0"), ("(5 as u64) - 6", "18446744073709551615"),
+    ];
+    let consts: String = values.iter().enumerate().map(|(i, (value, _))| format!("const C{i} = {value};\n")).collect();
+    let prints: String = values.iter().enumerate().map(|(i, (value, _))| format!("    println({value}, C{i});\n")).collect();
+    let expected: String = values.iter().map(|(_, text)| format!("{text} {text}\n")).collect();
+    check_all("u64_written", &format!("const K: u64 = 18446744073709551615;\n{consts}fn main() {{\n{prints}}}\n"), &expected);
+}
+
+/// `-(-9223372036854775808)` is the first `u64` above the largest `int`. The
+/// error said that -9223372036854775808 does not fit, which nobody asked for.
+#[test]
+fn the_smallest_int_can_be_negated_for_u64() {
+    check_all("u64_negated", "const A: u64 = -(-9223372036854775808);
+fn main() { let b: u64 = -(-9223372036854775808); println(A, b, b == 9223372036854775808); }\n",
+        "9223372036854775808 9223372036854775808 true\n");
+}
+
 /// Without the sign the number is a `u64`.
 #[test]
 fn the_smallest_int_can_be_written() {

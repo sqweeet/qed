@@ -6,6 +6,7 @@ use crate::sema::ir::*;
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
 use crate::syntax::ast::*;
 
+use super::literal::{fold_u64, is_written, WRAPS};
 use super::narrow;
 use super::typecall::call;
 use super::FnChecker;
@@ -77,11 +78,19 @@ impl<'a> FnChecker<'a> {
                                 format!("unary '~' requires a whole number, found '{}'", tinner.ty),
                             ));
                         }
+                        if let (TExprKind::IntLit(n), true) = (&tinner.kind, tinner.ty.is_u64()) {
+                            return Ok(TExpr { kind: TExprKind::IntLit(!n), ty: tinner.ty, span });
+                        }
                         Ok(narrow::unary(UnaryOp::BitNot, tinner, span))
                     }
                 }
             }
             ExprKind::Binary { op, lhs, rhs } => self.check_binary(*op, lhs, rhs, span),
+            // A decimal number that needs a `u64`.
+            ExprKind::Cast { expr: inner, .. } if matches!(inner.kind, ExprKind::IntLit(_)) && is_written(expr, &self.module.source) => {
+                let kind = self.check_expr(inner)?.kind;
+                Ok(TExpr { kind, ty: Type::Narrow(Narrow::U64), span })
+            }
             ExprKind::Cast { expr: inner, target_ty } => {
                 let tinner = self.check_expr(inner)?;
                 let resolved = resolve_type(
@@ -869,6 +878,15 @@ impl<'a> FnChecker<'a> {
         let want = compares.then(|| tlhs.ty.clone());
         let mut trhs = self.check_expr_expected(rhs, want.as_ref())?;
         self.fit_operands(&mut tlhs, &mut trhs)?;
+        if let (TExprKind::IntLit(a), TExprKind::IntLit(b), true) = (&tlhs.kind, &trhs.kind, tlhs.ty.is_u64() && trhs.ty.is_u64()) {
+            let source = &self.module.source;
+            if is_written(lhs, source) && is_written(rhs, source) {
+                if let Some(result) = fold_u64(op, *a, *b) {
+                    let n = result.map_err(|text| self.err("E0301", span, text).with_hint(WRAPS))?;
+                    return Ok(TExpr { kind: TExprKind::IntLit(n), ty: tlhs.ty, span });
+                }
+            }
+        }
         if is_equality {
             // `circle == shape` as well as `shape == circle`.
             tlhs = self.to_interface(tlhs, &trhs.ty);
