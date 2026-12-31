@@ -7,7 +7,7 @@
 
 Nodes own the next ones, a list owns the first, and plain pointers lead into the
 middle. A node has two of them: `up` starts with the node in front, and `o` often
-leads to one behind. Random functions, closures and loops link, cut, move and free parts of
+leads to one behind, or in a new node to one beside it. Random functions, closures and loops link, cut, move and free parts of
 these chains while the plain pointers stay. As in tests/borrow_paths.py, a
 rejected line is removed, and what is accepted runs under
 tests/ownership_guard.c with and without overwriting freed memory.
@@ -48,6 +48,10 @@ fn rest(n: *N) -> *N { return move n.next; }
 fn last(l: *L) -> *N { let n = l.head; for i in 0..9 { if n != null && n.next != null { n = n.next; } } return n; }
 fn find(l: *L, v: int) -> *N { let n = l.head; for i in 0..9 { if n != null && n.val != v { n = n.next; } } return n; }
 fn flip(l: *L) { let done: *N = null; let n = move l.head; for i in 0..9 { if n != null { let x = move n.next; n.next = move done; done = move n; n = move x; } } l.head = move done; }
+fn again(l: *L) { let a = move l.head; if a != null { a.val += 1; } l.head = move a; }
+fn wrap(l: *L, v: int) { let a = move l.head; l.head = new N { val: v, name: f"n{v}", next: move a, kid: null, up: null, o: null }; }
+fn pop(l: *L) { let a = move l.head; if a != null { l.head = move a.next; } }
+fn grow(v: int, up: *N, o: *N) -> *N { let n = new N { val: v, name: f"n{v}", next: null, kid: null, up: up, o: null }; n.kid = new N { val: v + 1, name: "kid", next: null, kid: null, up: n, o: o }; return n; }
 fn take_one(l: *L) { l.tail = null; l.cur = null; if l.head != null && l.head.next != null && l.head.next.kid == null { let d = move l.head.next; l.head.next = move d.next; } }
 '''
 
@@ -127,6 +131,7 @@ class Program:
         plain = lambda: rng.choice((f'{l}.tail', f'{l}.cur', f'{l}.cur', *(['b.at'] if 'b.at' in self.nodes else [])))
         options = [f'{plain()} = {self.node()};' for _ in range(5)] + [f'{plain()} = null;'] * 2
         options += [f'push({l}, {rng.randint(30, 40)});', f'front({l}, {rng.randint(40, 50)});', f'clear({l});', f'flip({l});', f'take_one({l});']
+        options += [f'again({l});', f'wrap({l}, {rng.randint(60, 70)});', f'pop({l});']
         options += [f'{l}.head = null;', f'{l}.head = {self.fresh()};', f'{l}.tail = last({l});', f'show({self.node()});']
         options += [self.guarded(lambda at: f'{self.link(at)} = {rng.choice(("null", self.fresh()))};') for _ in range(4)]
         options += [self.guarded(lambda at: f'{rng.choice(("cut", "prune", "show"))}({at});'), self.guarded(lambda at: f'after({at}, {rng.randint(50, 60)});')]
@@ -136,6 +141,7 @@ class Program:
         options += [self.guarded(lambda at: f'{at}.o = {self.other(at)};') for _ in range(4)]
         options += [self.guarded(lambda at: f'show({at}.o);'), self.guarded(lambda at: f'{at}.o = null;')]
         options += [self.guarded(self.led_behind) for _ in range(4)]
+        options += [self.guarded(self.beside) for _ in range(3)] + [self.put_back(l) for _ in range(2)]
         for w in self.owned:
             options += [f'{w} = null;', f'eat({w});', f'{l}.head = move {w};', f'if {w} != null {{ {self.link(w)} = null; }}', f'if {w} != null {{ {plain()} = {self.link(w)}; }}']
             options += [self.guarded(lambda at: f'if {at}.next == null {{ {at}.next = move {w}; }}')]
@@ -152,6 +158,22 @@ class Program:
         to = rng.choice((link, f'last({self.list()})'))
         ends = (f'{link} = null;', f'{link} = {self.fresh()};', f'cut({at});', f'{at}.o = null; {link} = null;', '')
         return f'{at}.o = {to}; {rng.choice(ends)}'
+
+    def beside(self, at):
+        """A new node points at one beside it or in front, and that goes or not."""
+        rng, (link, side) = self.rng, self.rng.sample((f'{at}.next', f'{at}.kid'), 2)
+        to, v = rng.choice((side, side, at, f'{at}.up')), rng.randint(80, 90)
+        made = rng.choice((f'new N {{ val: {v}, name: "new", next: null, kid: null, up: {to}, o: null }}', f'grow({v}, {at}, {to})', f'grow({v}, {to}, null)'))
+        read = rng.choice((f'show({link}.up);', f'if {link}.kid != null {{ show({link}.kid.o); }}'))
+        return f'{link} = {made}; {rng.choice((f"{side} = null;", f"{side} = null;", ""))} if {link} != null {{ {read} }}'
+
+    def put_back(self, l):
+        """The first node points behind itself while a function takes it out."""
+        rng = self.rng
+        call = rng.choice((f'again({l});', f'wrap({l}, {rng.randint(60, 70)});', f'pop({l}); if {l}.head == null {{ {l}.head = row(90); }}'))
+        first = f'{l}.head'
+        cut = rng.choice((f'{first}.next = null;', f'if {first}.next != null {{ {first}.next.next = null; }}'))
+        return f'if {first} != null && {first}.next != null {{ {rng.choice((first, first + ".next"))}.o = {first}.next.next; {call} {cut} show({first}.o); if {first}.next != null {{ show({first}.next.o); }} }}'
 
     def moved(self, at):
         """Takes a part out of its chain, and then it goes somewhere."""
