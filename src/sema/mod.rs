@@ -148,6 +148,7 @@ fn check_expanded(
         statics,
         uses_std_net: program.uses_std_net,
         raw_arrays: Default::default(),
+        callbacks: Default::default(),
         names: Default::default(),
     };
     globals::check_order(program, &consts, &checked)?;

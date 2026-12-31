@@ -153,3 +153,42 @@ fn safe_mode_clears_whole_slices() {
     assert_eq!(compile_and_run(&dir, "main.qed", opts), (0, "true\ntrue\n".into()));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Runs with the C backend, the only one that passes a struct by value.
+fn check_by_value(name: &str, source: &str, c: &str, expected: &str) {
+    let dir = temp_test_dir(name);
+    write(&dir, &[("main.qed", source), ("native.c", c)]);
+    for (mode, mut opts) in modes().into_iter().filter(|(mode, _)| mode.starts_with('c')) {
+        opts.extra_c_files = vec![dir.join("native.c")];
+        assert_eq!(compile_and_run(&dir, "main.qed", opts), (0, expected.into()), "{mode}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Structs use up the registers. Apple ARM64 packs the narrow arguments behind
+/// them on the stack, other systems give each a word. A struct of floats takes
+/// vector registers, a large one a pointer, and none is split.
+#[test]
+fn callbacks_find_narrow_arguments_on_the_stack() {
+    check_by_value("cstruct_stack", include_str!("cstruct/stack.qed"), include_str!("cstruct/stack.c"),
+        &lines(include_str!("cstruct/stack.txt")));
+}
+
+/// A struct is one parameter for the limit, in QED and for C.
+#[test]
+fn eight_structs_are_the_limit() {
+    let source = |count: usize| {
+        let list = |text: &dyn Fn(usize) -> String| (0..count).map(text).collect::<Vec<_>>().join(", ");
+        let params = list(&|i| format!("p{i}: P"));
+        (format!("extern struct P {{ a: int; b: int; }}
+fn sum({params}) -> int {{ return {}; }}
+fn main() {{ println(sum({})); }}\n", list(&|i| format!("p{i}.a * p{i}.b")).replace(", ", " + "),
+            list(&|i| format!("P {{ a: {i}, b: {i} }}"))),
+        format!("extern struct P {{ a: int; b: int; }}\nextern fn sum({params}) -> int;\nfn main() {{}}\n"))
+    };
+    check_all("cstruct_eight", &source(8).0, "140\n");
+    verify(&source(8).1, VerifyMode::Hybrid).unwrap();
+    for text in [source(9).0, source(9).1] {
+        assert_eq!(verify(&text, VerifyMode::Hybrid).unwrap_err().code, "E0306");
+    }
+}

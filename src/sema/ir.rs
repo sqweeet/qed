@@ -233,6 +233,9 @@ pub struct CheckedProgram {
     /// True when the program resolved the canonical std/net module anywhere.
     pub uses_std_net: bool,
     pub raw_arrays: RawArrays,
+    /// Functions that only C calls, by symbol, with the parameter types C
+    /// declares. `backend::adapters` makes them.
+    pub callbacks: HashMap<String, Vec<Type>>,
     pub names: super::names::Names,
 }
 
