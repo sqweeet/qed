@@ -133,24 +133,24 @@ impl Entry<'_> {
     pub fn inputs(&self, cc: &Toolchain, source: &Path, rule: &Path) -> Option<Inputs> {
         // Tells most of the files that cannot be cached, without a compiler.
         if self.own.is_none() {
-            deps::quoted_includes(source, &String::from_utf8_lossy(&fs::read(source).ok()?), false)?;
+            deps::includes(source, &String::from_utf8_lossy(&fs::read(source).ok()?), false)?;
         }
         let mut cmd = std::process::Command::new(cc.program());
-        cmd.args(cc.native_flags()).arg("-M").arg("-MF").arg(rule).arg(source);
-        cc.run(cmd).ok()?;
-        self.describe(rule)
+        cmd.args(cc.native_flags()).args(["-v", "-M", "-MF"]).arg(rule).arg(source).env("LC_ALL", "C");
+        let report = cc.run(cmd).ok()?.stderr;
+        self.describe(rule, deps::search_path(&String::from_utf8_lossy(&report)))
     }
 
-    fn describe(&self, rule: &Path) -> Option<Inputs> {
+    fn describe(&self, rule: &Path, search: Option<Vec<PathBuf>>) -> Option<Inputs> {
         let files = deps::parse_rule(&fs::read_to_string(rule).ok()?)?;
-        inputs::describe(&files, self.own, self.cache.headers())
+        inputs::describe(&files, search, self.own, self.cache.headers())
     }
 
     /// Keeps the object if it was made from what the inputs hold: the compiler
     /// has read the same files, and all of them are what they were before.
     pub fn store(&self, object: &Path, before: &Inputs, rule: &Path) -> Option<()> {
         let content = fs::read(object).ok()?;
-        if self.describe(rule)? != *before {
+        if self.describe(rule, before.search.clone())? != *before {
             return None;
         }
         self.cache.store.put(&self.object(&before.state), &content)?;
