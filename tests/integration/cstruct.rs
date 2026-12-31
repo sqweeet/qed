@@ -174,6 +174,25 @@ fn callbacks_find_narrow_arguments_on_the_stack() {
         &lines(include_str!("cstruct/stack.txt")));
 }
 
+/// A call through a variable knows an `i32` as an `int` and an enum as a word.
+#[test]
+fn function_values_pack_narrow_arguments_on_the_stack() {
+    check_by_value("cstruct_functions", include_str!("cstruct/functions.qed"), include_str!("cstruct/functions.c"),
+        &lines(include_str!("cstruct/functions.txt")));
+}
+
+/// The assembly backends point to the place, not to the adapter behind it.
+#[test]
+fn a_refused_function_value_has_a_place() {
+    let dir = temp_test_dir("cstruct_value_place");
+    write(&dir, &[("main.qed", "extern struct P { a: int; }\nextern fn take(p: P, n: i32) -> int;\nfn main() { let f = take; }\n")]);
+    let (_, opts) = modes().into_iter().find(|(mode, _)| !mode.starts_with('c')).unwrap();
+    let error = qed::compile_to_binary(&dir.join("main.qed"), &dir.join("out"), &opts).unwrap_err();
+    assert_eq!(error.code, "E0328");
+    assert!(error.to_string().contains("main.qed:3:21"), "{error}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A struct is one parameter for the limit, in QED and for C.
 #[test]
 fn eight_structs_are_the_limit() {

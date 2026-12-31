@@ -217,6 +217,7 @@ fn main() {
 - Type inference now finds the same enum type that the program writes out.
 - Function values work in shared libraries and in `test` blocks.
 - Apple ARM64: a callback with `extern struct`s by value got wrong numbers in the `i32`, `u8`, `bool` and other narrow parameters behind them once the arguments reached the stack.
+- Apple ARM64: a C function called through a variable got wrong numbers in the `i32` parameters behind `extern struct`s by value once the arguments reached the stack.
 - An enum that C returned or passed to a callback had garbage in its upper half: `next() == Col.Red` was `false` for a C function that returned `RED`, which is -1. It is a C `int` now, see [breaking changes](#programs-that-behave-differently).
 
 ### Breaking changes
