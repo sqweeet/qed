@@ -207,7 +207,10 @@ impl<'a> FnVerifier<'a> {
                     (Check::Invariant(i), Claim::Contract { kind: PRESERVED, .. }) => (site.0, Check::Preserved(i)),
                     _ => site,
                 };
-                if let Some(values) = self.replay(model, state, &goal, failing) {
+                // Only a number that is no variant gets to the last arm of a
+                // match in vain. Nothing here says that there is one.
+                let is_doubt = matches!(claim, Claim::Match { .. });
+                if let Some(values) = self.replay(model, state, &goal, failing, is_doubt) {
                     return Err(self.refuted(&claim, values, span));
                 }
             }
@@ -266,12 +269,14 @@ impl<'a> FnVerifier<'a> {
     /// The values with which the check really fails. Where the function cannot
     /// be run here, the model has to be about its inputs alone, or the check
     /// has to fail each time the program gets there, whatever the values are.
-    fn replay(&mut self, model: &Counterexample, state: &SymState, goal: &Form, site: Site) -> Option<Vec<(String, i64)>> {
+    /// With `is_doubt` only a run that fails counts.
+    fn replay(&mut self, model: &Counterexample, state: &SymState, goal: &Form, site: Site, is_doubt: bool) -> Option<Vec<(String, i64)>> {
         let given = model.values.range(..self.inputs);
         let inputs: Inputs = given.map(|(&var, &value)| (self.solver.symbol(var).name.clone(), value)).collect();
         let shown = self.format_model(model, state);
         match self.machine.as_mut()?.replay(self.func, &inputs, site) {
             Replay::Holds => None,
+            Replay::Unknown if is_doubt => None,
             Replay::Unknown if model.inputs_only && !state.skipped => Some(shown),
             Replay::Unknown => self.proven(state, &goal.negate()).then(Vec::new),
             Replay::Fails { inputs, locals } => {

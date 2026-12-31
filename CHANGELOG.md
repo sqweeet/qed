@@ -210,6 +210,8 @@ fn main() {
 - Pattern errors name both types: `let Ok(text) = f()` for a function that returns `str` said "undefined variable".
 - Prover: a typed pointer from C may lead inside a known object. Proofs that ignored this were wrong.
 - `b[f()] += 5` and `a[f()].x += 5` called `f` twice.
+- `match` with an enum inside of a tuple or a payload, such as `Ok(C.R)`: a number that is no variant (from C, a pointer cast, or zeroed memory if no variant is 0) went into the last arm if that arm had another variant, such as `Err(e)`, and its payload was read with the wrong type. `--strict` accepted it. The program stops there now, and `--strict` reports `E0319`.
+- `match`: a `_` arm after arms for all variants of an enum inside of a pattern was rejected as unreachable, although it takes the numbers that are no variants.
 - Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - `--safe`: two threads that used the same string literal for the first time at once could read garbage.
@@ -265,7 +267,7 @@ These programs still compile. Check them for the following places.
 
 8. More false claims are found: a counterexample, an index outside of `new T[n]`, or a wrong invariant that 0.2.0 left to a runtime check is an error now. Under `--strict`, some claims are no longer proven (`E0400`, `E0401`, `E0405`) because 0.2.0 ignored a second pointer to the same object. This includes a field after a write through another typed pointer, in a program where C functions take or return typed pointers. Check the value again with `if`, or read it before the write.
 
-9. Under `--strict`, a cast to an enum needs a proof that the number is a variant (`E0314`, `E0319`).
+9. Under `--strict`, a cast to an enum needs a proof that the number is a variant (`E0314`, `E0319`). A `match` with an enum inside of a pattern needs a `_` if the enum may hold a number that is no variant.
 
 10. Names that begin with `__qed_` or `__impl_`, and `__Tuple2` or `__m0` with any number, belong to the compiler (`E0234`). Rename them. Other names may begin with `__`.
 

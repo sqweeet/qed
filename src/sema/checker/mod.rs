@@ -1,3 +1,4 @@
+mod coverage;
 mod dynamic;
 mod keep;
 mod expr;

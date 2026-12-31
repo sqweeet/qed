@@ -5380,6 +5380,8 @@ mod type_calls;
 mod map_index;
 #[path = "integration/match_patterns.rs"]
 mod match_patterns;
+#[path = "integration/nested_enums.rs"]
+mod nested_enums;
 #[path = "integration/enum_fields.rs"]
 mod enum_fields;
 #[path = "integration/enum_methods.rs"]
