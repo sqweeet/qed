@@ -5466,6 +5466,8 @@ mod names;
 mod narrow;
 #[path = "integration/cstruct.rs"]
 mod cstruct;
+#[path = "integration/border.rs"]
+mod border;
 #[path = "integration/nested_contracts.rs"]
 mod nested_contracts;
 #[path = "integration/pure_contracts.rs"]

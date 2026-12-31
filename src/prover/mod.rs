@@ -73,7 +73,7 @@ fn verify(
     let unwraps = library::find_unwraps(functions);
     let mut world = World::new(func_registry, struct_layouts, enum_tags, functions, tests);
     world.statics = statics.iter().map(|data| (data.sym.as_str(), data.values.len())).collect();
-    world.enums.find_sources(func_registry, functions, tests, mode == VerifyMode::Hybrid);
+    world.enums.find_sources(&world.border, functions, tests, mode == VerifyMode::Hybrid);
     for func in functions.iter_mut().chain(tests.iter_mut()) {
         prepare::order_stores(func, &world);
     }

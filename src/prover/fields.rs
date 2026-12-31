@@ -60,17 +60,13 @@ impl World<'_> {
 
     /// The `int` fields that only statements of the program write.
     fn written_here(&self, functions: &[&TFunction], statics: &[Static]) -> FieldSet {
-        let mut foreign: Vec<Type> = self.punned_elems.iter().cloned().collect();
-        for callee in self.registry.values().filter(|callee| callee.is_extern) {
-            foreign.extend(callee.param_types.iter().chain([&callee.return_type]).flat_map(parts));
-        }
+        let mut foreign: Vec<Type> = self.punned_elems.iter().chain(self.border.written()).cloned().collect();
         let mut negative = Vec::new();
         let mut created = vec![false; self.structs.len()];
         for func in functions {
             each_stmt(&func.body, &mut |stmt| own_exprs(stmt, &mut |e| each_expr(e, &mut |e| match &e.kind {
-                // Also the arguments that `...` stands for.
-                TExprKind::Call { callee_key, args, .. } if self.registry.get(callee_key).is_none_or(|f| f.is_extern) => {
-                    foreign.extend(args.iter().flat_map(|arg| parts(&arg.ty)));
+                TExprKind::Call { callee_key, args, .. } if !self.registry.contains_key(callee_key) => {
+                    foreign.extend(args.iter().map(|arg| arg.ty.clone()));
                 }
                 TExprKind::NewStruct { .. } => {
                     let object = if let Type::Pointer(inner) = &e.ty { inner } else { &e.ty };
@@ -140,18 +136,5 @@ impl World<'_> {
 
     pub(super) fn is_natural_field(&self, field: usize) -> bool {
         self.natural.0.borrow().contains(field)
-    }
-}
-
-/// The type itself, or what a callback takes and returns.
-fn parts(ty: &Type) -> Vec<Type> {
-    match ty {
-        Type::Fn { params, ret, .. } => params.iter().chain([&**ret]).flat_map(parts).collect(),
-        Type::Pointer(inner) | Type::Slice(inner) => {
-            let mut all = parts(inner);
-            all.push(ty.clone());
-            all
-        }
-        _ => vec![ty.clone()],
     }
 }

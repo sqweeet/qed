@@ -4,7 +4,8 @@
 //! into a variable, and nothing proves these.
 use std::collections::HashMap as Table;
 
-use crate::sema::ir::{StructLayout, TContract, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
+use crate::sema::border::Border;
+use crate::sema::ir::{StructLayout, TContract, TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
 use super::hash::HashSet;
@@ -57,25 +58,19 @@ impl<'a> Enums<'a> {
 
     /// Storage of this type is written by code that knows nothing of variants.
     pub(super) fn open_storage(&mut self, ty: &Type) {
-        self.open.extend(self.held(ty, false));
+        self.open.extend(self.held(ty));
     }
 
     /// `unproven_casts` is set if casts may stay unproven.
     pub(super) fn find_sources(
         &mut self,
-        registry: &Table<String, TFuncRef>,
+        border: &Border,
         functions: &[TFunction],
         tests: &[TFunction],
         unproven_casts: bool,
     ) {
-        for callee in registry.values().filter(|f| f.is_extern) {
-            self.open.extend(self.held(&callee.return_type, true));
-            for ty in &callee.param_types {
-                // C calls a function with whatever it likes.
-                if matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. }) {
-                    self.open.extend(self.held(ty, true));
-                }
-            }
+        for ty in border.written() {
+            self.open.extend(self.held(ty));
         }
 
         // A container never hands out elements it has not stored before.
@@ -102,11 +97,6 @@ impl<'a> Enums<'a> {
                     {
                         self.open_zeroed(elem_ty);
                     }
-                    TExprKind::Cast { from_ty: Type::Fn { params, .. }, to_ty, .. }
-                        if !matches!(to_ty, Type::Fn { .. }) =>
-                    {
-                        params.iter().for_each(|ty| self.open.extend(self.held(ty, true)));
-                    }
                     // `v[i].x` reads the element itself, after a check of `i`.
                     TExprKind::IndexLoad { base, index, .. } if is_checked(index) => {
                         checked.insert(std::ptr::from_ref::<TExpr>(base));
@@ -118,7 +108,7 @@ impl<'a> Enums<'a> {
                             && !checked.contains(&std::ptr::from_ref(e))
                             && !matches!(base.kind, TExprKind::LoadLocal(slot) if func.slot_names[slot] == "__qed_for_iter") =>
                     {
-                        self.open.extend(self.held(elem, false));
+                        self.open.extend(self.held(elem));
                     }
                     TExprKind::Cast { .. } if unproven_casts => self.open_cast(e),
                     _ => {
@@ -149,7 +139,7 @@ impl<'a> Enums<'a> {
 
     /// All bytes of a value of this type are zero.
     fn open_zeroed(&mut self, ty: &Type) {
-        let zeroed = self.held(ty, false);
+        let zeroed = self.held(ty);
         self.open.extend(zeroed.into_iter().filter(|key| !self.tags[*key].contains(&0)));
     }
 
@@ -160,22 +150,12 @@ impl<'a> Enums<'a> {
         Some((i128::from(*tags.first()?), i128::from(*tags.last()?)))
     }
 
-    /// Plain enums stored in a value of this type, or also behind its pointers.
-    fn held(&self, ty: &Type, behind: bool) -> HashSet<&'a str> {
+    /// Plain enums stored in a value of this type, not behind its pointers.
+    fn held(&self, ty: &Type) -> HashSet<&'a str> {
         let (mut found, mut seen) = (HashSet::default(), HashSet::default());
         let mut work = vec![ty.clone()];
         while let Some(ty) = work.pop() {
             let key = match ty {
-                Type::Pointer(inner) | Type::Slice(inner) => {
-                    work.extend(behind.then_some(*inner));
-                    continue;
-                }
-                Type::Fn { params, ret } => {
-                    if behind {
-                        work.extend(params.into_iter().chain([*ret]));
-                    }
-                    continue;
-                }
                 Type::Enum(key, _) => key,
                 Type::Struct(Some(module), name) => format!("{module}::{name}"),
                 _ => continue,
