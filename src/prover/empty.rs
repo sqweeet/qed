@@ -17,6 +17,7 @@ use super::checks::{Check, Checks};
 use super::effects::World;
 use super::hash::{HashMap, HashSet};
 use super::puns::conversions;
+use super::trusted::{has_room, layout_of, raw_results};
 use super::walk::{each_expr, each_expr_mut, each_stmt, each_stmt_mut, own_exprs, own_exprs_mut};
 
 /// Where an empty value comes from.
@@ -208,7 +209,7 @@ impl Finder<'_> {
                 }
                 // `v.data[i]` may read memory that nobody has filled.
                 TExprKind::FieldLoad { base, field_ty: Type::Pointer(elem), .. }
-                    if self.is_container(&base.ty)
+                    if has_room(&base.ty, self.layouts)
                         && !checked.contains(&std::ptr::from_ref(e))
                         && !matches!(base.kind, TExprKind::LoadLocal(slot) if func.slot_names[slot] == "__qed_for_iter") =>
                 {
@@ -221,11 +222,6 @@ impl Finder<'_> {
                 }
             }));
         });
-    }
-
-    /// `Vec` and `Map`: their memory has room for more than they hold.
-    fn is_container(&self, ty: &Type) -> bool {
-        key_of(ty.pointee()).and_then(|key| self.layouts.get(&key)).is_some_and(|layout| layout.sealed.is_some())
     }
 
     /// The tags of the variants, for an enum with payloads.
@@ -263,6 +259,10 @@ impl Finder<'_> {
                 _ => {}
             }
         }
+        let raw = Source { text: "a function of the library made it from a `ptr`".to_string(), at: None, is_lent: false };
+        for ty in raw_results(functions, tests, world.registry, world.layouts) {
+            self.held(&ty, false, &raw);
+        }
         let typed = Border::new(world.registry, world.layouts, std::iter::empty(), None);
         self.written(&typed, "the C functions of the program can leave zeros in memory of this type", false);
         self.written(&world.border, "C code gets an object that leads to such a value", true);
@@ -286,20 +286,12 @@ impl Finder<'_> {
             if self.is_never_zero(&ty) {
                 self.found.entry(ty.clone()).or_insert_with(|| source.clone());
             }
-            let Some(layout) = key_of(&ty).and_then(|key| self.layouts.get(&key)) else { continue };
+            let Some(layout) = layout_of(&ty, self.layouts) else { continue };
             work.extend(layout.enum_variants.iter().filter(|(tag, _)| !is_zero || *tag == 0).filter_map(|(_, payload)| payload.clone()));
             if !layout.is_data_enum {
                 work.extend(layout.fields.iter().map(|(_, ty, _)| ty.clone()));
             }
         }
-    }
-}
-
-fn key_of(ty: &Type) -> Option<String> {
-    match ty {
-        Type::Enum(key, _) => Some(key.clone()),
-        Type::Struct(Some(module), name) => Some(format!("{module}::{name}")),
-        _ => None,
     }
 }
 

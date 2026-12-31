@@ -5424,6 +5424,8 @@ mod prover_patterns;
 mod prover_control;
 #[path = "integration/prover_enums.rs"]
 mod prover_enums;
+#[path = "integration/enum_containers.rs"]
+mod enum_containers;
 #[path = "integration/prover_replay.rs"]
 mod prover_replay;
 #[path = "integration/natural_fields.rs"]

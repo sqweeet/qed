@@ -154,12 +154,16 @@ impl<'a> World<'a> {
             }
         }
         let border = Border::new(registry, layouts, functions.iter().chain(tests), None);
-        world.find_puns(functions, tests, &border);
-        world.border = border;
+        let all = functions.iter().chain(tests);
+        world.find_puns(all.clone().filter(|func| !func.is_library), &border);
         for info in world.structs.iter().filter(|info| info.punned) {
             info.fields.iter().for_each(|(_, ty, _)| world.enums.open_storage(ty));
         }
         world.punned_elems.iter().for_each(|ty| world.enums.open_storage(ty));
+        // The casts of the library matter for what a write can change, and not
+        // for the numbers in an enum.
+        world.find_puns(all, &border);
+        world.border = border;
         world.find_effects(functions, tests);
         world
     }

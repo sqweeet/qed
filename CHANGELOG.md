@@ -215,7 +215,8 @@ fn main() {
 - `make fn(int) -> int[2]` and `make Shape[2]` hold values that nobody has stored. `--strict` accepted a call of such a function, which ended in a memory fault, and an empty value of an interface counted as one of the first type that has it. The same goes for functions in structs and tuples, behind `move`, in unfilled memory of a `Vec` or a `Map`, from C and behind a pointer cast. Such a use stops the program with a message now, and `--strict` reports `E0409`. An object that C only keeps as a `ptr` for a callback is checked too, and `--strict` counts that check like an `assert`. Programs that cannot have an empty value get no checks. [Guide](GUIDE.md#empty-values)
 - An enum with payloads and no variant `0`, such as `enum E { N = 1, A(int), B(str) }`: a zeroed value went into the last arm, and its payload was read with the wrong type.
 - `match`: a `_` arm after arms for all variants of an enum inside of a pattern was rejected as unreachable, although it takes the numbers that are no variants.
-- Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
+- Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`, a `Map` or a `Set` (`m.vals[i]`). The same goes for a value that a function of `std.thread` makes from a `ptr` of the program.
+- Prover: `--strict` refused a `match` without `_` on an enum without a variant `0` if the program sorted such values or sent them through a `Mutex` or a `Channel`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - `--safe`: two threads that used the same string literal for the first time at once could read garbage.
 - macOS: `lock()` could stop the program with "this thread already holds the lock of the Mutex" although it did not, when one thread ended while another took its first lock.
@@ -305,6 +306,7 @@ How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs t
 ### Known limits
 
 - **Interfaces:** a generic type can have an interface only as a bound, not as a value. The `impl` stands in the module of the type. There is no conversion back to the concrete type. A caller knows only the contract of the interface.
+- **Sorting interface values:** `sort_by` on a slice `Shape[]` is `E0406` inside of `sort.qed`. Use a `Vec<Shape>` and `sort.sort_vec_by(v, ...)`.
 - **Tuples:** `<` and `sort()` are not defined for them. C functions cannot take them.
 - **Closures:** they cannot be compared or cloned, and C callbacks take only functions without captures. The prover does not know what a closure returns. If a closure reads a string, it cannot be called in the statement that replaces this string inside another closure of the same type: with `let r = fn() -> int { return s.len; };`, the statement `s = s + f"{r()}";` there is `E0406`. Call it before: `let n = r(); s = s + f"{n}";`. Outside of a closure the statement compiles. [Guide](GUIDE.md#borrowed-values)
 - **Threads:** two threads that wait for each other are not detected. A failed check in any thread ends the whole program. The prover knows only the type of a value that comes from `lock()`, `load()` or `recv()`.
