@@ -2,6 +2,10 @@
 //! They are compiled in parallel and their objects are cached.
 mod cache;
 mod deps;
+mod hash;
+mod inputs;
+mod scan;
+mod store;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,12 +23,9 @@ enum Source<'a> {
     File(&'a Path),
 }
 
-enum Object {
-    Cached(PathBuf),
-    Temporary(Staged),
-}
-
-pub(super) struct Natives(Vec<Object>);
+/// Objects of this build. What the cache holds is copied, so that the linker
+/// reads what was checked.
+pub(super) struct Natives(Vec<Staged>);
 
 /// Separates files to compile from objects and archives for the linker.
 pub(super) fn split(files: &[PathBuf]) -> (Vec<&Path>, Vec<&Path>) {
@@ -43,7 +44,7 @@ impl Natives {
         }
         let cache = Cache::open(cc);
         let next = AtomicUsize::new(0);
-        let results: Vec<Mutex<Option<Result<Object, CompileError>>>> =
+        let results: Vec<Mutex<Option<Result<Staged, CompileError>>>> =
             sources.iter().map(|_| Mutex::new(None)).collect();
         let jobs = std::thread::available_parallelism().map_or(2, |n| n.get()).min(sources.len());
         std::thread::scope(|scope| {
@@ -62,14 +63,11 @@ impl Natives {
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        self.0.iter().map(|o| match o {
-            Object::Cached(path) => path.as_path(),
-            Object::Temporary(file) => file.path(),
-        })
+        self.0.iter().map(Staged::path)
     }
 }
 
-fn object(cc: &Toolchain, cache: Option<&Cache>, source: &Source) -> Result<Object, CompileError> {
+fn object(cc: &Toolchain, cache: Option<&Cache>, source: &Source) -> Result<Staged, CompileError> {
     let work;
     let path = match source {
         Source::File(path) => *path,
@@ -78,24 +76,25 @@ fn object(cc: &Toolchain, cache: Option<&Cache>, source: &Source) -> Result<Obje
             None => {
                 work = Workdir::new()?;
                 let path = work.write(&format!("{}.c", unit.name), unit.source)?;
-                return compile(cc, &path, &[]).map(Object::Temporary);
+                return compile(cc, &path, &[]);
             }
         },
     };
     let Some(cache) = cache else {
-        return compile(cc, path, &[]).map(Object::Temporary);
+        return compile(cc, path, &[]);
     };
     let entry = cache.entry(cc, path);
     if let Some(object) = entry.lookup() {
-        return Ok(Object::Cached(object));
+        return Staged::new(&std::env::temp_dir(), "o", &object);
     }
-    let started = std::time::SystemTime::now();
     let list = Staged::new(&std::env::temp_dir(), "d", &[])?;
+    let Some(inputs) = entry.inputs(cc, path, list.path()) else {
+        return compile(cc, path, &[]);
+    };
     let object = compile(cc, path, &["-MD".as_ref(), "-MF".as_ref(), list.path().as_os_str()])?;
-    Ok(match entry.store(object.path(), list.path(), started) {
-        Some(cached) => Object::Cached(cached),
-        None => Object::Temporary(object),
-    })
+    // Without it the next build compiles again.
+    let _ = entry.store(object.path(), &inputs, list.path());
+    Ok(object)
 }
 
 fn compile(cc: &Toolchain, source: &Path, extra: &[&std::ffi::OsStr]) -> Result<Staged, CompileError> {
