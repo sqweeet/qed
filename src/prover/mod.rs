@@ -14,6 +14,7 @@ mod replay;
 pub mod report;
 pub mod solver;
 mod symbolic;
+mod trusted;
 pub(crate) mod walk;
 
 use crate::diagnostics::CompileError;
@@ -75,7 +76,7 @@ fn verify(
     let unwraps = library::find_unwraps(functions);
     let mut world = World::new(func_registry, struct_layouts, enum_tags, functions, tests);
     world.statics = statics.iter().map(|data| (data.sym.as_str(), data.values.len())).collect();
-    world.enums.find_sources(&world.border, functions, tests, mode == VerifyMode::Hybrid);
+    world.enums.find_sources(&world.border, world.registry, functions, tests, mode == VerifyMode::Hybrid);
     world.empty = Empty::find(&world, functions, tests);
     for func in functions.iter_mut().chain(tests.iter_mut()) {
         prepare::order_stores(func, &world);

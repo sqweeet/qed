@@ -52,13 +52,13 @@ impl World<'_> {
         }
     }
 
-    pub(super) fn find_puns(&mut self, functions: &[TFunction], tests: &[TFunction], border: &Border) {
+    pub(super) fn find_puns<'f>(&mut self, functions: impl Iterator<Item = &'f TFunction> + Clone, border: &Border) {
         let mut pairs: Vec<(Type, Type)> = Vec::new();
-        conversions(functions.iter().chain(tests), self.registry, &mut |from, to, _| {
+        conversions(functions.clone(), self.registry, &mut |from, to, _| {
             pairs.push((from.clone(), to.clone()));
         });
         pairs.retain(|(from, to)| self.pun(from, to));
-        self.find_foreign(functions, tests, &pairs, border);
+        self.find_foreign(functions, &pairs, border);
         self.spread_puns();
     }
 

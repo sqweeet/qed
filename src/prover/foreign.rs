@@ -19,7 +19,9 @@ struct Foreign {
 }
 
 impl World<'_> {
-    pub(super) fn find_foreign(&mut self, functions: &[TFunction], tests: &[TFunction], casts: &[(Type, Type)], border: &Border) {
+    pub(super) fn find_foreign<'f>(
+        &mut self, functions: impl Iterator<Item = &'f TFunction>, casts: &[(Type, Type)], border: &Border,
+    ) {
         let mut found = Foreign::default();
         for callee in self.registry.values().filter(|callee| callee.is_extern) {
             callee.param_types.iter().for_each(|ty| self.given(ty, &mut found));
@@ -43,7 +45,7 @@ impl World<'_> {
                 self.taken(ty, &mut found);
             }
         }
-        for func in functions.iter().chain(tests) {
+        for func in functions {
             each_stmt(&func.body, &mut |stmt| own_exprs(stmt, &mut |e| each_expr(e, &mut |e| match &e.kind {
                 // Also the arguments that `...` stands for.
                 TExprKind::Call { callee_key, args, .. } if self.registry.get(callee_key).is_none_or(|f| f.is_extern) => {
