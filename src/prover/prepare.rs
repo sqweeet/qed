@@ -57,6 +57,8 @@ impl Copies<'_> {
             }
             TExprKind::FieldLoad { .. } => self.in_param(expr) && self.can_copy(expr),
             TExprKind::SliceLen { slice } => self.in_param(slice),
+            // A number, also after the body has released the text. Null has the length 0.
+            TExprKind::StrLen { expr: text } => self.in_param(text) || self.is_param(text),
             _ => false,
         };
         if !stale {
@@ -80,12 +82,14 @@ impl Copies<'_> {
         self.made.push(TStmt::StoreLocal { slot, value, span: self.func.span });
     }
 
+    fn is_param(&self, expr: &TExpr) -> bool {
+        matches!(&expr.kind, TExprKind::LoadLocal(slot) if self.func.params.iter().any(|(_, param, _)| param == slot))
+    }
+
     /// The expression reads the storage of a struct passed by value.
     fn in_param(&self, expr: &TExpr) -> bool {
         match &expr.kind {
-            TExprKind::LoadLocal(slot) => {
-                expr.ty.is_value_struct() && self.func.params.iter().any(|(_, param, _)| param == slot)
-            }
+            TExprKind::LoadLocal(_) => expr.ty.is_value_struct() && self.is_param(expr),
             TExprKind::FieldLoad { base, .. } => base.ty.is_value_struct() && self.in_param(base),
             _ => false,
         }
