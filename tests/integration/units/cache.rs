@@ -66,9 +66,10 @@ static int real(const char *more) {
 "#;
 
 /// Puts a program in front of the C compiler and returns the PATH that finds
-/// it. On Unix it is a script, where `$REAL` is the compiler. Windows starts
-/// only an `.exe` under the name `gcc`, never a `.bat`, so there it is the body
-/// of a `main` in C.
+/// it. On Unix it starts a script, where `$REAL` is the compiler: a script in
+/// the place of the compiler would turn the cache off. Windows starts only an
+/// `.exe` under the name `gcc`, never a `.bat`, so there it is the body of a
+/// `main` in C.
 fn front(dir: &Path, script: &str, c: &str) -> String {
     let path = std::env::var("PATH").unwrap();
     let file = format!("{COMPILER}{}", std::env::consts::EXE_SUFFIX);
@@ -81,9 +82,15 @@ fn front(dir: &Path, script: &str, c: &str) -> String {
         let out = Command::new(&real).arg("-s").arg(&source).arg("-o").arg(&new).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     } else {
-        fs::write(&new, format!("#!/bin/sh\nREAL='{}'\n{script}\n", real.display())).unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // In the text of the program, which is what the cache knows it by.
+        let source = dir.join("front.c");
+        let script = format!("REAL='{}'\n{script}\n", real.display());
+        fs::write(&source, format!(
+            "#include <unistd.h>\nint main(int n, char **a) {{\n    char *all[256] = {{\"sh\", \"-c\", {script:?}, \"sh\"}};\n    \
+             for (int i = 1; i < n && i < 250; i++) all[i + 3] = a[i];\n    execv(\"/bin/sh\", all);\n    return 1;\n}}\n",
+        )).unwrap();
+        let out = Command::new(&real).arg(&source).arg("-o").arg(&new).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
     move_file(&new, &dir.join(file));
     let dirs = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path));
@@ -190,11 +197,6 @@ fn a_header_saved_just_before_the_build_is_cached() {
     let _ = fs::remove_file(compiler.gate.with_extension("read"));
     assert_eq!(p.qedc(NATIVE, &vars), "1\n");
     assert!(!compiler.gate.with_extension("read").exists(), "compiled again");
-    // A script may pass on any variable.
-    if cfg!(unix) {
-        assert_eq!(p.qedc(NATIVE, &[vars[0], ("SOME_FLAGS", "-DA")]), "1\n");
-        assert!(compiler.gate.with_extension("read").exists(), "found an object of another environment");
-    }
 }
 
 /// `xcode-select` may put another compiler behind the same front while a build
@@ -320,16 +322,23 @@ fn a_cache_that_others_can_write_to_is_not_used() {
     assert!(p.objects().iter().all(|o| mode(o) == 0o600));
 
     for (path, open) in [(&folder, 0o777), (&folder, 0o770), (&root, 0o777), (&folder, 0o1777)] {
+        // Not ours to close as long as something else lies in it.
+        fs::write(root.join("notes.txt"), "").unwrap();
         set(path, open);
         let before = p.objects().len();
         p.write("main.qed", &MAIN.replace("shapes.build(3)", &format!("shapes.build({before})")));
         let out = p.output(&["run", "main.qed"], &[]);
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{said}");
-        assert_eq!(said.matches("does not use the object cache").count(), 1, "{open:o}: {said}");
-        assert!(said.contains(path.to_str().unwrap()), "{said}");
-        assert_eq!(p.objects().len(), before, "{open:o}");
-        set(path, 0o755);
+        if path == &root {
+            assert_eq!(said.matches("does not use the object cache").count(), 1, "{open:o}: {said}");
+            assert!(said.contains(path.to_str().unwrap()), "{said}");
+            assert_eq!(p.objects().len(), before, "{open:o}");
+            fs::remove_file(root.join("notes.txt")).unwrap();
+            p.qedc(&["run", "main.qed"], &[]);
+        }
+        // Closed again, and nothing is left of what others may have written.
+        assert_eq!((mode(&root), mode(&folder)), (0o700, 0o700), "{open:o}");
     }
     p.write("main.qed", MAIN);
     // Like /tmp: others can write there, but not replace what is ours.
@@ -384,18 +393,13 @@ fn a_nearer_header_is_noticed_behind_every_spelling() {
     }
 }
 
-/// A script or a small front in the place of the compiler is known by its text.
+/// A small front in the place of the compiler is known by its text.
 #[test]
-fn a_changed_compiler_script_compiles_again() {
+fn a_changed_front_of_the_compiler_compiles_again() {
     let p = with_native("long long f(void) { return VALUE; }\n");
-    let mut path = String::new();
     for value in ["1", "2"] {
-        path = front_with_value(&p, value);
+        let path = front_with_value(&p, value);
         assert_eq!(p.qedc(NATIVE, &[("PATH", &path)]), format!("{value}\n"));
-    }
-    // Only a script counts with its environment.
-    if cfg!(unix) {
-        assert_eq!(p.qedc(NATIVE, &[("PATH", &path), ("MORE", "-UVALUE -DVALUE=3")]), "3\n");
     }
 }
 
