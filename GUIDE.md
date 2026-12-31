@@ -875,9 +875,13 @@ fn first(b: *Box) -> int requires cut(b) { return 1; }
 // error[E0411]: the 'requires' in 'first' has a side effect: 'cut' changes the field 'Box.xs' at main.qed:2
 ```
 
-- Refused are writes to fields, elements and variables of modules, `free`, `move` out of a field, giving a value to an `own` parameter, printing, files, locks, random numbers, and C functions that are not known to only read. It does not matter how many calls lead there, or whether the call goes through a method, an interface, a function value or a closure. The contracts of the called functions follow the same rule.
+- Refused are writes to fields, elements and variables of modules, `free`, `move` out of a field, giving a value to an `own` parameter, printing, files, locks, random numbers, and C functions that may do any of this. It does not matter how many calls lead there, or whether the call goes through a method, an interface, a function value or a closure. The contracts of the called functions follow the same rule.
 - A contract may change what it creates itself: strings, a local `Vec` or `Map`, a sorted copy. Recursion and the reading functions of `std` work too.
 - `assert(cond, "msg")` always runs, so it may have effects. Inside a function that a contract calls it may not.
+- A method that changes a struct changes the object that holds it: `prove(b.p.up())` is refused also when `p` is stored in `b` by value. On a copy it is allowed: `let c = b.p; return c.up();`.
+- Of your own `extern` functions a contract may call only those of `libm` that take and return nothing but numbers, such as `extern fn sqrt(x: float) -> float`. The compiler cannot see what other C code does, whatever its name.
+- Some functions of `std` that look like reading are refused too: a `json.Document` remembers the last array item, so `item`, `find` and everything that takes a path (`text`, `integer`, `has`) change it (`member` and `text_at` do not), `os.args()` builds its list anew, and `fs.read_file` opens a file. Call them first and use the result.
+- A proven contract does not run, so it also does not stop the program where a function it calls would: at a `panic`, a failed `assert`, an `unwrap()` of nothing or an endless loop. The prover concludes nothing from the end of such a function. If the stop matters, use `assert`, or call the function before.
 - To check the result of a call with an effect, make the call first: `let ok = cut(b); prove(ok);`.
 
 ### Automatic Safety Obligations
