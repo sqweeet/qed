@@ -167,7 +167,7 @@ impl<'a> FnVerifier<'a> {
         for (i, ens) in self.func.ensures.iter().enumerate() {
             let goal = self.contract(ens, state);
             let claim = Claim::Contract { code: "E0401", kind: "ensures", text: &ens.raw_text };
-            self.oblige(state, goal, claim, span, (span, Check::Ensures(i)))?;
+            self.oblige_contract(state, ens, goal, claim, span, (span, Check::Ensures(i)))?;
         }
         if let Some(exits) = &mut self.exits {
             exits.push((state.clone(), result));
