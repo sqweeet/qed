@@ -192,3 +192,45 @@ fn main() {{ println(sum({})); }}\n", list(&|i| format!("p{i}.a * p{i}.b")).repl
         assert_eq!(verify(&text, VerifyMode::Hybrid).unwrap_err().code, "E0306");
     }
 }
+
+/// One store for each number of these arrays kept the C compiler busy for
+/// minutes. The values cover each element type, padding and nesting.
+#[test]
+fn large_literals_are_constant_data() {
+    let numbers = |count: usize, one: &dyn Fn(usize) -> String| (0..count).map(one).collect::<Vec<_>>().join(", ");
+    let part = |k: usize, live: &str| format!(
+        "Part {{ tag: {k}, a: [{}], b: [{}], c: [{}], d: [{}], on: true, at: Spot {{ x: -{k}, y: {live} }} }}",
+        numbers(100, &|i| format!("{}", (i * 7 + k) % 256)), numbers(50, &|i| format!("-{}", i * 300 + k)),
+        numbers(40, &|i| format!("{i}.5")), numbers(60, &|i| format!("-{}", i * 1000000007)));
+    let source = format!("extern struct Spot {{ x: i32; y: float; }}
+extern struct Part {{ tag: u8; a: u8[100]; b: i16[50]; c: f32[40]; d: int[60]; on: bool; at: Spot; }}
+extern struct Part2 {{ first: Part; second: Part; }}
+fn sum(p: Part) -> float {{
+    let s = 0.0;
+    for x in p.a {{ s += x as float; }} for x in p.b {{ s += x as float; }}
+    for x in p.c {{ s += x as float; }} for x in p.d {{ s += x as float; }}
+    return s + p.at.x as float + p.at.y;
+}}
+fn show(live: float) {{
+    for round in 0..2 {{
+        let two = Part2 {{ first: {}, second: {} }};
+        println(sum(two.first), sum(two.second), two.first == two.second, two.second.on, two.second.tag);
+        two.first.a[0] = 9;
+        println(two.first.a[0], two.first.a[99], two.second.b[49], two.second.c[39], two.second.d[59]);
+        let heap = new {};
+        heap.d[1] = round;
+        println(heap.d[1], heap.d[2], heap.at);
+        free(heap);
+    }}
+}}
+fn main() {{ show(2.5); }}
+", part(1, "0.5"), part(2, "live"), part(3, "1.5"));
+    let sum = |k: f64, y: f64| {
+        let a: f64 = (0..100).map(|i| f64::from((i * 7 + k as i32) % 256)).sum();
+        let b: f64 = (0..50).map(|i| f64::from(i * 300) + k).sum();
+        a - b + (0..40).map(|i| f64::from(i) + 0.5).sum::<f64>() - 1770.0 * 1000000007.0 - k + y
+    };
+    let round = |i: usize| format!("{} {} false true 2\n9 {} -14702 39.5 -59000000413\n{i} -2000000014 Spot {{ x: -3, y: 1.5 }}\n",
+        sum(1.0, 0.5), sum(2.0, 2.5), (99 * 7 + 1) % 256);
+    check_all("cstruct_large_literal", &source, &(round(0) + &round(1)));
+}

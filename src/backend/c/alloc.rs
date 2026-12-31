@@ -1,7 +1,7 @@
 //! Heap and arena values: arrays, slices, structs and built strings.
 use std::collections::BTreeMap;
 
-use crate::sema::ir::TExpr;
+use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
 use super::expr::int_lit;
@@ -61,21 +61,45 @@ impl CGen<'_> {
         &mut self, ty: &Type, size: usize, inits: &[(usize, Type, TExpr)], arena: Option<usize>,
     ) -> Val {
         let t = self.temp();
-        let base = if self.is_agg(ty) {
+        if self.is_agg(ty) {
             let c = self.ctype(ty);
+            if let Some(data) = self.constant(size, inits) {
+                self.line(&format!("{c} {t}; memcpy(&{t}, {data}, {size});"));
+                return Val::atom(t);
+            }
             self.line(&format!("{c} {t} = {{{{0}}}};"));
-            format!("&{t}")
-        } else {
-            let storage = self.object_storage(size, self.fills(ty, size, inits), arena);
-            self.line(&format!("void *{t} = {storage};"));
-            t.clone()
-        };
+            self.fields(&format!("&{t}"), 0, inits);
+            return Val::atom(t);
+        }
+        let storage = self.object_storage(size, self.fills(ty, size, inits), arena);
+        self.line(&format!("void *{t} = {storage};"));
         for (offset, field_ty, init) in inits {
             let v = self.expr(init);
-            let place = self.field(&base, *offset, field_ty);
+            let place = self.field(&t, *offset, field_ty);
             self.line(&format!("{place} = {};", v.s));
         }
         Val::atom(t)
+    }
+
+    /// Fills a zeroed inline struct. A literal inside of it needs no copy.
+    fn fields(&mut self, base: &str, start: usize, inits: &[(usize, Type, TExpr)]) {
+        for (offset, field_ty, init) in inits {
+            match &init.kind {
+                TExprKind::NewStruct { field_inits, arena_slot: None, size_bytes, .. } if self.is_agg(&init.ty) => {
+                    let start = start + offset;
+                    match self.constant(*size_bytes, field_inits) {
+                        Some(data) => self.line(&format!("memcpy((char *){base} + {start}, {data}, {size_bytes});")),
+                        None => self.fields(base, start, field_inits),
+                    }
+                }
+                _ => {
+                    let v = self.expr(init);
+                    self.stores += 1;
+                    let place = self.field(base, start + offset, field_ty);
+                    self.line(&format!("{place} = {};", v.s));
+                }
+            }
+        }
     }
 
     /// Whether storing the fields writes every byte of an object. The rest of a
