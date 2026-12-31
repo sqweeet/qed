@@ -159,6 +159,26 @@ fn a_script_in_the_place_of_the_compiler_turns_the_cache_off() {
     assert_eq!(p.objects(), 0);
 }
 
+/// The system passes over a file that has the name of the compiler and cannot
+/// run.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_run_is_not_the_compiler() {
+    let p = Project::new("not_a_program", &[("main.qed", MAIN), ("value.c", "int value(void) { return V; }"), ("none/clang", "text"), ("none/cc", "text")]);
+    for value in ["1", "2"] {
+        p.write("front.c", &format!(
+            "#include <unistd.h>\nint main(int n, char **a) {{\n    char *all[256] = {{\"{0}\", \"-DV={value}\"}};\n    \
+             for (int i = 1; i < n && i < 250; i++) all[i + 1] = a[i];\n    execv(all[0], all);\n    return 1;\n}}\n", real_compiler(),
+        ));
+        let bin = p.dir.0.join(value);
+        fs::create_dir(&bin).unwrap();
+        let built = Command::new(real_compiler()).arg(p.dir.0.join("front.c")).arg("-o").arg(bin.join(COMPILER)).status().unwrap();
+        assert!(built.success());
+        let path = format!("{}:{}:{}", p.dir.0.join("none").display(), bin.display(), std::env::var("PATH").unwrap());
+        assert_eq!(p.run_with(RUN, &[("PATH", &path)]), value);
+    }
+}
+
 /// A damaged file may say that it is larger than any memory.
 #[cfg(unix)]
 #[test]

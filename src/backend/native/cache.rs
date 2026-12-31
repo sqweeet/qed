@@ -160,10 +160,25 @@ impl Entry<'_> {
     }
 }
 
+/// The file that `Command` starts. Windows adds `.exe` to the name and passes
+/// over a file without it; it looks next to qedc first.
 fn find_program(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .flat_map(|dir| [dir.join(name), dir.join(format!("{name}.exe"))])
-        .find(|p| p.is_file())
+    let own = if cfg!(windows) { std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) } else { None };
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    own.into_iter()
+        .chain(std::env::split_paths(&std::env::var_os("PATH")?))
+        .map(|dir| dir.join(&file))
+        .find(|path| is_program(path))
+}
+
+fn is_program(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| {
+        #[cfg(unix)]
+        let can_run = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+        #[cfg(not(unix))]
+        let can_run = true;
+        meta.is_file() && can_run
+    })
 }
 
 /// A script may take its options from anywhere.
