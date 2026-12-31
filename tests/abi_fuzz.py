@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Passes random C structs and narrow numbers between QED and C by value.
+"""Passes random C structs, enums and narrow numbers between QED and C by value.
 
     cargo build --release
     python3 tests/abi_fuzz.py --seed 1 --cases 100
@@ -7,7 +7,8 @@
 Each program declares a few `extern struct`s with nested structs and inline
 arrays, and the same types in C. QED calls C functions, and C calls QED
 functions, with up to eight integers or structs and eight floats, so that many
-arguments land on the stack. Both sides print what they receive. The expected
+arguments land on the stack. Every C function is also called through a variable
+and handed back to C as a callback. Both sides print what they receive. The expected
 text comes from the values in this file, with and without the optimizer.
 Only the C backend passes structs by value, so the others are not tested.
 """
@@ -40,6 +41,15 @@ class Gen:
         self.rng = rng
         # Name of a struct to its fields: name, type and length (0: no array).
         self.structs = {}
+        # Name of an enum to the numbers of its variants V0, V1, ...
+        self.enums = {}
+
+    def enum(self):
+        rng = self.rng
+        small = [-1, 0, 1, 2, 127, 128, 255, 256, -128, -129, 65535, -32769, 2**31 - 1, -2**31, rng.randint(-2**31, 2**31 - 1)]
+        # Without a negative number the C type is unsigned.
+        pool = [n for n in small if n >= 0] if rng.random() < 0.3 else small
+        self.enums[f'E{len(self.enums)}'] = rng.sample(pool, rng.randint(1, 5))
 
     def struct(self):
         rng = self.rng
@@ -66,6 +76,8 @@ class Gen:
         rng = self.rng
         if ty in self.structs:
             return [[self.value(t) for _ in range(n)] if n else self.value(t) for _, t, n in self.structs[ty]]
+        if ty in self.enums:
+            return rng.choice(self.enums[ty])
         if ty == 'bool':
             return rng.random() < 0.5
         if ty in FLOATS:
@@ -74,14 +86,21 @@ class Gen:
         return rng.getrandbits(bits) - (0 if ty[0] == 'u' else 1 << (bits - 1))
 
     def show(self, ty, value):
-        """The value as QED prints it, which is also its literal in QED."""
+        """The value as QED prints it."""
+        if ty in self.enums:
+            return f'V{self.enums[ty].index(value)}'
         if ty not in self.structs:
             return str(value).lower()
         fields = [f'{name}: ' + (f'[{", ".join(self.show(t, x) for x in v)}]' if n else self.show(t, v))
                   for (name, t, n), v in zip(self.structs[ty], value)]
         return f'{ty} {{ {", ".join(fields)} }}'
 
+    def literal(self, ty, value):
+        return f'{ty}.{self.show(ty, value)}' if ty in self.enums else self.show(ty, value)
+
     def c_value(self, ty, value):
+        if ty in self.enums:
+            return f'{ty}_{self.show(ty, value)}'
         if ty in self.structs:
             fields = ['{' + ', '.join(self.c_value(t, x) for x in v) + '}' if n else self.c_value(t, v)
                       for (_, t, n), v in zip(self.structs[ty], value)]
@@ -93,12 +112,20 @@ class Gen:
     def c_print(self, ty, place):
         if ty in self.structs:
             return f'show_{ty}(&{place});'
+        if ty in self.enums:
+            return f'fputs(name_{ty}({place}), stdout);'
         if ty == 'bool':
             return f'fputs({place} ? "true" : "false", stdout);'
         if ty in FLOATS:
             return f'printf("%.1f", (double){place});'
         sign, wide = ('PRIu64', 'uint64_t') if ty[0] == 'u' else ('PRIi64', 'int64_t')
         return f'printf("%" {sign}, ({wide}){place});'
+
+    def c_enum(self, name):
+        variants = ', '.join(f'{name}_V{i} = {n if n > -2**31 else "-2147483647 - 1"}' for i, n in enumerate(self.enums[name]))
+        cases = ' '.join(f'case {name}_V{i}: return "V{i}";' for i in range(len(self.enums[name])))
+        return (f'typedef enum {{ {variants} }} {name};\n'
+                f'static const char *name_{name}({name} x) {{ switch (x) {{ {cases} default: return "?"; }} }}')
 
     def c_struct(self, name):
         fields = ' '.join(f'{C_TYPES.get(t, t)} {f}{f"[{n}]" if n else ""};' for f, t, n in self.structs[name])
@@ -116,7 +143,7 @@ class Gen:
     def params(self, passed):
         """Up to eight integers or structs and up to eight floats."""
         rng = self.rng
-        whole = [rng.choice(passed) if rng.random() < 0.4 else rng.choice(NARROW + ['int', 'u64'])
+        whole = [rng.choice(passed) if rng.random() < 0.4 else rng.choice(NARROW + ['int', 'u64', *self.enums])
                  for _ in range(rng.choice([rng.randint(1, 8), 8]))]
         types = whole + [rng.choice(FLOATS) for _ in range(rng.choice([0, rng.randint(0, 8), 8]))]
         rng.shuffle(types)
@@ -127,6 +154,8 @@ def program(rng):
     gen = Gen(rng)
     for _ in range(rng.randint(1, 4)):
         gen.struct()
+    for _ in range(rng.randint(1, 3)):
+        gen.enum()
     passed = [name for name in gen.structs if gen.size(name) < 700]
     if not passed:
         return program(rng)
@@ -137,11 +166,15 @@ def program(rng):
         c += [gen.c_struct(name), f'int64_t size_{name}(void) {{ return sizeof({name}); }}']
         body.append(f'println(size_{name}() == size_of<{name}>());')
         want.append('true')
+    for name, numbers in gen.enums.items():
+        qed.append(f'enum {name} {{ ' + ', '.join(f'V{i} = {n}' for i, n in enumerate(numbers)) + ' }')
+        c.append(gen.c_enum(name))
     for index in range(5):
         types = gen.params(passed)
-        result = rng.choice(passed if rng.random() < 0.6 else list(C_TYPES))
+        result = rng.choice(passed if rng.random() < 0.6 else [*C_TYPES, *gen.enums])
         values, back = [gen.value(t) for t in types], gen.value(result)
         shown = [gen.show(t, v) for t, v in zip(types, values)]
+        texts = [gen.literal(t, v) for t, v in zip(types, values)]
         params = ', '.join(f'p{i}: {t}' for i, t in enumerate(types))
         c_params = ', '.join(f'{C_TYPES.get(t, t)} p{i}' for i, t in enumerate(types))
         c_result = C_TYPES.get(result, result)
@@ -151,20 +184,27 @@ def program(rng):
         c += [f'{c_result} take_{index}({c_params}) {{',
               *(f'    {gen.c_print(t, f"p{i}")} {c_line} memset(&p{i}, 0, sizeof p{i});' for i, t in enumerate(types)),
               f'    fflush(stdout); {c_result} back = {gen.c_value(result, back)}; return back;', '}']
-        body += [f'let a{index}_{i}: {t} = {text};' for i, (t, text) in enumerate(zip(types, shown))]
+        body += [f'let a{index}_{i}: {t} = {text};' for i, (t, text) in enumerate(zip(types, texts))]
         args = ', '.join(f'a{index}_{i}' for i in range(len(types)))
         body.append(f'println(take_{index}({args}));')
         body += [f'println(a{index}_{i});' for i in range(len(types))]
         want += [*shown, gen.show(result, back), *shown]
+        # Through a variable, where an `i32` of C is an `int`.
+        args = ', '.join(f'a{index}_{i}{" as int" if t == "i32" else ""}' for i, t in enumerate(types))
+        body.append(f'let f{index} = take_{index}; println(f{index}({args}));')
+        want += [*shown, gen.show(result, back)]
         # C calls.
         qed += [f'extern fn call_{index}(f: fn({", ".join(types)}) -> {result}) -> int;',
                 f'fn give_{index}({params}) -> {result} {{',
-                *(f'    println(p{i});' for i in range(len(types))), f'    return {gen.show(result, back)};', '}']
+                *(f'    println(p{i});' for i in range(len(types))), f'    return {gen.literal(result, back)};', '}']
         c += [f'int64_t call_{index}({c_result} (*f)({c_params})) {{',
               *(f'    {C_TYPES.get(t, t)} p{i} = {gen.c_value(t, v)};' for i, (t, v) in enumerate(zip(types, values))),
               f'    {c_result} r = f({", ".join(f"p{i}" for i in range(len(types)))});',
               f'    {gen.c_print(result, "r")} {c_line} fflush(stdout); return {index};', '}']
         body.append(f'println(call_{index}(give_{index}));')
+        want += [*shown, gen.show(result, back), str(index)]
+        # C calls a function of its own that went through QED.
+        body.append(f'println(call_{index}(take_{index}));')
         want += [*shown, gen.show(result, back), str(index)]
     # Copies between lists, arrays and the heap.
     name = rng.choice(passed)
