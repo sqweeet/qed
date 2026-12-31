@@ -186,7 +186,10 @@ fn validate_selective_imports(program: &Program) -> Result<(), CompileError> {
         .collect();
 
     for module in &program.modules {
-        for (sym_name, &(target_mod, span)) in &module.imported_symbols {
+        let mut imported: Vec<_> = module.imported_symbols.iter().collect();
+        // The first mistake in the text, not in the map.
+        imported.sort_by_key(|(_, (_, span))| span.start);
+        for (sym_name, &(target_mod, span)) in imported {
             if !exports_by_mod[target_mod].contains(sym_name.as_str()) {
                 return Err(CompileError::with_span(
                     "E0253",

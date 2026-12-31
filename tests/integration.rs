@@ -2001,6 +2001,13 @@ fn main() -> int {
     assert_eq!(code, 0);
     assert_eq!(out, "100 20 9 3\n");
 
+    // The first name in the text, not in a hash map.
+    fs::write(dir.join("first.qed"), "import std.math { zeta, PI, alpha, beta, gamma, delta };\nfn main() {}\n").unwrap();
+    for _ in 0..20 {
+        let err = qed::verify_file(&dir.join("first.qed"), VerifyMode::Hybrid, true).unwrap_err().to_string();
+        assert!(err.contains("E0253") && err.contains("'zeta'"), "{err}");
+    }
+
     // Missing selectively imported symbol must fail with E0253
     fs::write(
         dir.join("bad.qed"),

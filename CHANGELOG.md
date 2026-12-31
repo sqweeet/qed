@@ -60,6 +60,7 @@ fn main() {
 
 - Apple ARM64: a callback with `extern struct`s by value got wrong numbers in the `i32`, `u8`, `bool` and other narrow parameters behind them once the arguments reached the stack.
 - A large literal of an `extern struct` with inline arrays no longer makes the C compiler run for minutes.
+- An import of several names that do not exist always reports the first one.
 
 ## 0.3 (Unreleased)
 
