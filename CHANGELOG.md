@@ -73,6 +73,7 @@ fn main() {
 - The C functions inside of `std/thread` can be called only by that module (`E0420`).
 - The message of a Mutex that is locked twice by one thread names the place: `this thread already holds the lock of the Mutex (main.qed:9)`.
 - A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
+- Programs that use `std/math` or other functions of libm need no `-lm` on Linux any more.
 
 ### Faster builds
 

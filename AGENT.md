@@ -8,7 +8,7 @@
 **QED** (*Quod Erat Demonstrandum*) — системный компилируемый язык:
 - **Простой C-подобный синтаксис** с обязательными `;`, без `.h`-хедеров, с чистыми `import`-ами.
 - **Нативный компилятор** под ARM64 macOS, x86_64 Linux и Windows. По умолчанию генерирует C и собирает его системным компилятором с `-O3`, для `--safe` и других платформ — ассемблер. На выходе реальный бинарник (не VM и не интерпретатор).
-- **Прямой C FFI (`extern fn`)** и линковка `.c`-файлов / библиотек (`-lm`, `-framework`).
+- **Прямой C FFI (`extern fn`)** и линковка `.c`-файлов / библиотек (`-lz`, `-framework`).
 - **Встроенная формальная верификация** (`requires`, `ensures`, `invariant`, `prove`, автопроверка деления на 0) с математическими доказательствами и генерацией реальных контрпримеров.
 - **LLM-first UX**: `--json` вывод всех ошибок/контрпримеров/отчётов, осмысленные `hint`, встроенные `test "..."`, и актуальная спецификация через `qedc spec`.
 
@@ -287,7 +287,7 @@ src/
 - **Расширение оптимизатора (`src/opt/`):** регистровая аллокация для hot-локалов, инлайнинг мелких функций, хвостовая рекурсия (TCO).
 - **Расширение `--safe`:** anti-debug / integrity checks, полиморфная перегенерация ключей.
 - **Расширение стандартной библиотеки (`std/`):** один модуль на тему, тесты в `tests/integration/std_core/`. Каждый модуль обязан проходить `qedc verify --strict` при импорте. Операции на `==` и `<` для `Vec<T>` и `Map<K,V>` пиши свободными generic-функциями: методы generic-структуры инстанцируются все сразу для каждого `T`.
-- **C-части `std/` (`src/backend/*_adapter.c`):** модуль подключает свой файл через `NativeModules` в `src/syntax/loader.rs` и список в `src/backend/embedded.rs`. Код обязан собираться на macOS, Linux и MinGW, без функций libm: программы на Linux линкуются без `-lm`. `std/json_text.qed`, `std/json_parse.qed` и `std/sort_text.qed` — внутренние части `json` и `sort`, их API может меняться.
+- **C-части `std/` (`src/backend/*_adapter.c`):** модуль подключает свой файл через `NativeModules` в `src/syntax/loader.rs` и список в `src/backend/embedded.rs`. Код обязан собираться на macOS, Linux и MinGW. `-lm` на Linux `link.rs` добавляет сам, последним. `std/json_text.qed`, `std/json_parse.qed` и `std/sort_text.qed` — внутренние части `json` и `sort`, их API может меняться.
 - **Ручки `std/thread` и `std/tcp`** освобождают себя сами: структура с полями `core: ptr` и `release: fn(ptr) -> void` (`src/sema/collect/layout.rs`). Такая ручка может переходить в другой поток. `tcp_adapter.c` работает с неблокирующими сокетами и `poll`, общий срок хранится в соединении, SIGPIPE не возникает.
 - **Много соединений (`src/backend/waiter/`):** `types.h` — общие типы и состояние движка, `epoll.h`, `kqueue.h`, `poll.h` (Windows) — движки, `waiter.c` — таблица соединений, куча сроков и функции для `std/tcp`. Файлы склеиваются с `tcp_adapter.c` в `embedded.rs`. Движок сообщает номер места с поколением, а не указатель: другой поток мог уже закрыть соединение. `-DPOLL_ENGINE` включает `poll.h` на любой системе. `Waiter.park_*` проверяет `src/threads/crossing.rs` (E0420). Тесты: `tests/integration/waiter.rs`, `server_crowd.rs`, `server_failures.rs` (отказ обработчика в `examples/server`).
 - **TLS (`std/tls.qed`, `src/backend/tls_adapter.c`):** OpenSSL 3 или новее, линкуется только если программа импортирует `std/tls` (`link.rs`, на macOS из Homebrew: список версий — `OPENSSL` в `toolchain.rs`, заголовки и библиотека всегда из одной). Текст склеивается после `tcp_adapter.c` и `waiter/` в один файл и вставляет `Layer` между `Conn` и сокетом. Своей криптографии нет, проверку сертификата отключить нельзя. Тесты: `tests/integration/tls.rs` (сертификаты создаёт программа `openssl`).
@@ -394,8 +394,8 @@ cargo test && cargo build --release
 ./target/release/qedc test examples/verified/main.qed --strict
 
 # 3. C FFI + нативная нейросеть на ARM64
-./target/release/qedc run examples/c_ffi/main.qed examples/c_ffi/native.c -lm --strict
-./target/release/qedc run examples/neural_net/xor_net.qed -lm
+./target/release/qedc run examples/c_ffi/main.qed examples/c_ffi/native.c --strict
+./target/release/qedc run examples/neural_net/xor_net.qed
 
 # 4. После правок src/memory/: случайные программы под контролем каждого free (macOS и Linux)
 python3 tests/ownership.py --cases 200

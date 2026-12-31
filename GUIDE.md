@@ -969,7 +969,7 @@ strict = false           # default: false
 safe = false             # default: false
 # target = "x86_64-linux"
 c_files = ["c_src/helper.c"]
-libs = ["m"]             # passed as -lm (or raw -L... / -Wl,... flags)
+libs = ["z"]             # passed as -lz (or raw -L... / -Wl,... flags)
 frameworks = []          # macOS only: passed as -framework <Name>
 
 [dependencies]
@@ -1004,7 +1004,7 @@ extern "exit" fn c_exit(code: i32);
 - Every field of an ordinary QED struct (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`) occupies an **8-byte slot** in declaration order (`int64_t`, `double`, pointers in C). Do not mirror QED slices (`T[]`) directly in C structs — pass `slice.ptr` and `slice.len` instead. For a C struct with smaller fields use `extern struct`.
 - An `i32` parameter or result of an `extern fn` also takes and gives an `int`, without a cast: the low 32 bits are passed, a result is sign-extended. The other narrow types need matching values. As a function value, an `extern fn` with `i32` parameters has the type `fn(int) -> ...`. `bool` and `u8` results use the low byte of the C result.
 - The names of C math functions (`sqrt`, `round`, `exp`, ...) belong to the C library. The C backend lets the compiler replace such a call with its own code, so give your own functions other names.
-- Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. They are compiled with `-O2` and [cached](#native-files-and-the-object-cache). Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
+- Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lz -framework Foundation`) or permanently via `[build]` in `qed.toml`. They are compiled with `-O2` and [cached](#native-files-and-the-object-cache). Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
 
 #### Structs with the Layout of C
 
@@ -1115,8 +1115,6 @@ fn ascending(a: ptr, b: ptr) -> int {
 | **`std/tls`** | [TLS for connections of `std/tcp`](#tls): `tls_client()`, `tls_client_with(roots)`, `tls_server(chain, key)`. Needs OpenSSL 3 or later. |
 | **`std/net`** | [Binary HTTP and file transfers](#binary-http) plus text requests with `Response { status: int; own body: str; error: str; own headers: str; }` with `ok() -> bool` and `header(name: str) -> str` (case-insensitive, last value trimmed, missing => empty owned string); `get(url: str) -> *Response`, `post_json(url: str, body: str) -> *Response` (10 s timeout, `Content-Type: application/json`), `request(method: str, url: str, headers: str[], body: str, timeout_ms: int) -> *Response`. Methods: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`; HTTP/HTTPS only; no redirect following; 4 MiB in-memory response and 64 KiB header limits; stable error strings `invalid_argument`, `invalid_url`, `invalid_header`, `timeout`, `tls`, `too_large`, `invalid_text`, `network`. `invalid_url` covers malformed schemes/hosts/brackets and invalid ports (including libcurl `CURLE_URL_MALFORMAT`); TLS error classification uses named libcurl `CURLE_SSL*`/`CURLE_PEER_FAILED_VERIFICATION` constants. Uses the system libcurl through a small built-in C adapter; programs resolving the canonical `std/net` are linked with `-lcurl` automatically (no manual C file/flag). `QED_NET_CA_FILE` optionally selects a local CA file for TLS; certificate and hostname verification stay enabled. |
 | **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>()`, `with_capacity<T>(n)`, `from_slice<T>(items: T[])` *(copies strings)*, `extend_slice<T>(v, items)`, `index_of<T>(v, x) -> int`, `contains<T>(v, x) -> bool`. Methods: `push(own x)`, `get(i)` or `v[i]`, `set(i, own x)` or `v[i] = x`, `check_index(i)` *(returns `i`, requires it in range)*, `first()`, `last()`, `pop()`, `insert(i, own x)`, `remove(i)` *(keeps the order)*, `swap_remove(i)` *(O(1))*, `swap(i, j)`, `reverse()`, `extend(own other: *Vec<T>)`, `reserve(extra)`, `truncate(n)`, `is_empty()`, `clear()` |
-
-Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqrt`, `sin`, etc.), pass `-lm` or add `libs = ["m"]` in `qed.toml`.
 
 **libcurl dependency for `std/net`:** linking a program that resolves the standard `std/net` module requires system libcurl development headers (`curl/curl.h`) and library (`-lcurl`): supplied by the macOS SDK/Xcode Command Line Tools on macOS, `libcurl4-openssl-dev` / `libcurl-devel` on Linux, and the matching MinGW-w64 libcurl package on Windows. `qedc verify`/`qedc asm` and programs that do not use `std/net` never require libcurl. Missing headers/library produce `E0502` with a platform hint. DNS resolution and TLS trust use the platform libcurl backend; certificate and hostname verification are always enabled (no insecure/downgrade switch, no localhost exception). `QED_NET_CA_FILE` may point at an explicit CA file via `CURLOPT_CAINFO`; an explicitly set but unreadable file reports `tls`. The system trust store is never modified. DNS behavior/timeouts follow the linked libcurl build and system resolver.
 

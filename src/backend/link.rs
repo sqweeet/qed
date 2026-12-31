@@ -190,6 +190,11 @@ fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: &Staged) -> R
     if (job.modules.thread || job.modules.tcp) && job.target != Target::X86_64Windows {
         cmd.arg("-pthread");
     }
+    if job.target == Target::X86_64Linux {
+        // The other systems have these functions in the library of C. It comes
+        // last, because every file and library before it may need it.
+        cmd.arg("-lm");
+    }
     cc.run(cmd).map(drop)
 }
 
