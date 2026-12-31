@@ -83,6 +83,27 @@ fn main() {{
 }
 
 #[test]
+fn a_circle_may_be_long() {
+    const MANY: usize = 60;
+    let line = "  main.qed:14: lock() waits for the Mutex locked at main.qed:12";
+    let mut waits = vec![line; 16];
+    waits.push("  and more");
+    stuck("deadlock_long", &format!(r#"
+fn main() {{
+{BUSY}    let (go, ready) = (new_channel<int>({MANY}), new_channel<int>({MANY}));
+    let all: *Vec<*Mutex<int>> = new_vec();
+    for i in 0..{MANY} {{ all.push(new_mutex(i)); }}
+    for i in 0..{MANY} {{ let (a, b) = (all.get(i).clone(), all.get((i + 1) % {MANY}).clone()); let (go2, ready2) = (go.clone(), ready.clone()); start(move fn() {{ let g = a.lock();
+        ready2.send(1); go2.recv();
+        b.lock(); }}); }}
+    for i in 0..{MANY} {{ ready.recv(); }}
+    for i in 0..{MANY} {{ go.send(1); }}
+    while true {{ time.sleep_ms(5); }}
+}}
+"#), CIRCLE, &waits);
+}
+
+#[test]
 fn a_circle_may_lead_through_a_join() {
     stuck("deadlock_join", &format!(r#"
 fn main() {{

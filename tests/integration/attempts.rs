@@ -8,7 +8,7 @@ const HEAD: &str = r#"
 import std.thread { attempt, start, spawn, new_mutex, new_channel, new_atomic, parallel_for, parallel_map, Channel, Mutex, Guard };
 import std.option { Option };
 import std.result { Result };
-import std.vec { Vec, new_vec };
+import std.vec { Vec, new_vec }; import std.time;
 struct Row { own name: str; n: int; }
 fn none() -> Option<int> { return Option.None; }
 fn show(r: Result<int, str>) { match r { Ok(v) => { println("ok", v); } Err(e) => { println("failed:", e); } } }
@@ -22,7 +22,7 @@ fn says(name: &str, body: &str, expected: &str) {
     fs::write(&entry, format!("{HEAD}{body}")).unwrap();
     for (mode, opts) in modes() {
         let (code, text) = compile_and_run(&dir.0, "main.qed", opts);
-        let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with("RUNTIME ") && !l.starts_with("ASSERTION ")).collect();
+        let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with("RUNTIME ") && !l.starts_with("ASSERTION ") && !l.starts_with("  main.qed:")).collect();
         assert_eq!((code, lines.join("\n")), (0, expected.trim().to_string()), "{name}, {mode}: {text}");
     }
 }
@@ -200,6 +200,112 @@ fn main() {
     }));
 }
 "#, "true true\nok 2970");
+}
+
+/// The end of another thread may make a deadlock. It fails work that waits, not
+/// the thread that ends.
+#[test]
+fn the_last_helper_may_end_late() {
+    says("attempt_late", r#"
+fn main() {
+    let c = new_channel<int>(1);
+    let d = c.clone();
+    start(move fn() { time.sleep_ms(60); });
+    show(attempt(move fn() -> int { return d.recv().unwrap_or(0); }));
+    let d2 = c.clone();
+    start(move fn() { time.sleep_ms(60); });
+    show(attempt(move fn() -> int {
+        let e = d2.clone();
+        let t = spawn(move fn() -> int { return e.recv().unwrap_or(0); });
+        return t.join();
+    }));
+    c.send(7); // ends the thread of the work above
+    let full = new_channel<int>(1);
+    full.send(1);
+    let d3 = full.clone();
+    start(move fn() { time.sleep_ms(60); });
+    show(attempt(move fn() -> int { d3.send(2); return 0; }));
+    println(full.recv().unwrap_or(0), full.len());
+    let m = new_mutex(5);
+    let (n, k) = (m.clone(), m.clone());
+    let (go, ready) = (new_channel<int>(1), new_channel<int>(1));
+    let (go2, ready2) = (go.clone(), ready.clone());
+    let u = start(move fn() { let g = n.lock(); ready2.send(1); go2.recv(); g.value += 1; });
+    ready.recv();
+    start(move fn() { time.sleep_ms(60); });
+    show(attempt(move fn() -> int { return k.lock().value; }));
+    go.send(1);
+    u.join();
+    println(m.is_poisoned());
+    println(m.lock().value);
+}
+"#, r#"
+failed: deadlock: every thread waits
+failed: deadlock: every thread waits
+failed: deadlock: every thread waits
+1 0
+failed: deadlock: every thread waits
+false
+6
+"#);
+}
+
+/// The thread that begins to wait last is not contained, but other work is.
+#[test]
+fn contained_work_gives_way_to_the_rest_of_the_program() {
+    says("attempt_other", r#"
+fn main() {
+    let c = new_channel<int>(1);
+    let d = c.clone();
+    let t = start(move fn() {
+        let d = d.clone();
+        show(attempt(move fn() -> int { return d.recv().unwrap_or(0); }));
+    });
+    time.sleep_ms(60);
+    t.join();
+    let d2 = c.clone();
+    show(attempt(move fn() -> int {
+        parallel_for(64, d2, fn(c: *Channel<int>, i: int) { if i == 63 { c.recv(); } });
+        return 0;
+    }));
+    let m = new_mutex(1);
+    let n = m.clone();
+    let g = m.lock();
+    let u = start(move fn() {
+        let n = n.clone();
+        show(attempt(move fn() -> int { return n.lock().value; }));
+    });
+    time.sleep_ms(60);
+    u.join();
+    println(g.value);
+}
+"#, r#"
+failed: deadlock: every thread waits
+failed: deadlock: every thread waits
+failed: deadlock: these wait for each other
+1
+"#);
+}
+
+/// The value comes in the last moment of the last helper: it always counts.
+#[test]
+fn a_value_that_just_arrives_is_no_deadlock() {
+    says("attempt_just", r#"
+fn main() {
+    let got = 0;
+    for round in 0..3000 {
+        let c = new_channel<int>(1);
+        let (d, m) = (c.clone(), new_mutex(1));
+        let n = m.clone();
+        start(move fn() { n.lock().value += 1; d.send(round); });
+        match attempt(move fn() -> int { let a = c.recv().unwrap_or(-1); return a + m.lock().value; }) {
+            Ok(v) => { if v == round + 2 { got += 1; } }
+            Err(why) => { println(why); }
+        }
+    }
+    println(got);
+}
+"#, "3000");
 }
 
 #[test]
