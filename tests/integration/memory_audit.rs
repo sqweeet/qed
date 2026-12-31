@@ -30,6 +30,8 @@ mod chains_front;
 mod chains_gone;
 #[path = "memory_audit/chains_holder.rs"]
 mod chains_holder;
+#[path = "memory_audit/chains_within.rs"]
+mod chains_within;
 #[path = "memory_audit/clashes.rs"]
 mod clashes;
 #[path = "memory_audit/control_flow.rs"]
