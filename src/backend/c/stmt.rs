@@ -1,7 +1,7 @@
 //! Statement lowering.
 use crate::sema::effects::has_effects;
-use crate::sema::ir::{TContract, TExpr, TStmt};
-use crate::syntax::ast::Type;
+use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
+use crate::syntax::ast::{BinOp, Type};
 
 use super::value::Val;
 use super::CGen;
@@ -159,6 +159,10 @@ impl CGen<'_> {
                 if let Some(i) = init {
                     self.stmt(i);
                 }
+                // A `-g` build has no line to spare for the pragma.
+                if self.debug.is_none() && step.as_deref().is_some_and(steps_by_variable) {
+                    self.line("QED_NO_UNROLL");
+                }
                 self.line("for (;;) {");
                 self.invariants(invariants);
                 if let Some(c) = cond {
@@ -212,4 +216,14 @@ impl CGen<'_> {
             }
         }
     }
+}
+
+/// Is it `i += k` with a `k` that is no constant? Unrolled, such a loop needs
+/// `2 * k`, `3 * k` and so on in registers. That takes them from the loop
+/// around it, and nothing in the body becomes simpler in return.
+fn steps_by_variable(step: &TStmt) -> bool {
+    let TStmt::StoreLocal { slot, value, .. } = step else { return false };
+    let TExprKind::Binary { op: BinOp::Add, lhs, rhs, .. } = &value.kind else { return false };
+    let is = |e: &TExpr, slot: usize| matches!(e.kind, TExprKind::LoadLocal(s) if s == slot);
+    is(lhs, *slot) && !matches!(rhs.kind, TExprKind::IntLit(_))
 }

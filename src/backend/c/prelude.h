@@ -1,5 +1,10 @@
 
 /* Operations of generated C. */
+#ifdef __clang__
+#define QED_NO_UNROLL _Pragma("clang loop unroll(disable)")
+#else
+#define QED_NO_UNROLL _Pragma("GCC unroll 1")
+#endif
 /* A null string is an empty text. */
 static inline i64 qed_len(const char *s) { return (i64)strlen(s ? s : ""); }
 static inline int qed_strcmp(const char *a, const char *b) { return strcmp(a ? a : "", b ? b : ""); }
