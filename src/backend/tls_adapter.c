@@ -297,9 +297,17 @@ static int is_address(const char *host) {
     return inet_pton(AF_INET, host, raw) == 1 || inet_pton(AF_INET6, host, raw) == 1;
 }
 
-/* The certificate has to be for this host. */
-static int expect_host(SSL *ssl, const char *host) {
+/* The certificate has to be for this host. A dot at the end only tells the
+ * search for the address that the name is complete. No certificate has it, and
+ * a server must not get it (RFC 6066, 3). */
+static int expect_host(SSL *ssl, const char *full) {
     X509_VERIFY_PARAM *p = SSL_get0_param(ssl);
+    char host[256];
+    size_t len = strlen(full);
+    if (len > 1 && full[len - 1] == '.') len--;
+    if (len >= sizeof host) return 0;
+    memcpy(host, full, len);
+    host[len] = 0;
     if (is_address(host)) return X509_VERIFY_PARAM_set1_ip_asc(p, host);
     X509_VERIFY_PARAM_set_hostflags(p, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
     return X509_VERIFY_PARAM_set1_host(p, host, 0) && SSL_set_tlsext_host_name(ssl, host);

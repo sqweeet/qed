@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 /// A key and certificates made for this test: `good` and `other` are signed by
 /// `ca`, `old` is over, and only `good` names this computer.
 fn certificates(dir: &Path) {
-    let homebrew = "/opt/homebrew/opt/openssl@3/bin/openssl";
-    let program = if Path::new(homebrew).exists() { homebrew } else { "openssl" };
+    let homebrew = ["openssl@4", "openssl@3", "openssl"].map(|name| format!("/opt/homebrew/opt/{name}/bin/openssl"));
+    let program = homebrew.iter().find(|path| Path::new(path).exists()).map_or("openssl", |path| path.as_str());
     let openssl = |line: &str| {
         let out = Command::new(program).args(line.split(' ')).current_dir(dir).output().expect("this test needs the program openssl");
         assert!(out.status.success(), "{line}\n{}", String::from_utf8_lossy(&out.stderr));
@@ -147,6 +147,68 @@ cannot read the certificate: No such file or directory
 cannot read the trusted certificates: no certificate or crl found
 connected
 the connection has TLS already
+");
+}
+
+/// `localhost.` is the same host as `localhost`, and the check is as strict.
+#[test]
+fn tls_takes_a_name_with_a_dot_at_the_end() {
+    runs("tls_dot", r#"
+fn show<T>(own r: Result<T, str>) {
+    match move r { Ok(x) => println("connected"), Err(e) => println(e) }
+}
+fn main() {
+    let l = opened();
+    let port = l.port();
+    let t = start(move fn() {
+        for i in 0..4 {
+            let c = l.accept_for(20000).unwrap();
+            c.set_deadline(20000);
+            with(if i == 1 { "other" } else { "good" }).secure(c).unwrap();
+            let buf = make u8[8];
+            let _ = c.read(buf);
+        }
+    });
+    let client = trusting();
+    for i in 0..2 { show<*Conn>(client.connect("localhost.", port, 20000)); }
+    show<*Conn>(client.connect("localhost", port, 20000));
+    show<*Conn>(tls_client().unwrap().connect("localhost.", port, 20000));
+    t.join();
+    for name in [".", "..", ".localhost."] { show<*Conn>(client.connect(name, port, 20000)); }
+}
+"#, "\
+connected
+the certificate is not trusted: hostname mismatch
+connected
+the certificate is not trusted: unable to get local issuer certificate
+this is no host name
+this is no host name
+this is no host name
+");
+}
+
+/// A missing name of a file is an error. It must not mean what the system trusts.
+#[test]
+fn tls_takes_no_missing_files() {
+    runs("tls_null", r#"
+fn why<T>(own r: Result<T, str>) -> bool {
+    match move r { Ok(x) => { println("accepted"); }, Err(e) => { println(e); } }
+    return true;
+}
+fn main() {
+    let none: str = null;
+    why<*TlsClient>(tls_client_with(none));
+    why<*TlsClient>(tls_client_with(null));
+    why<*TlsServer>(tls_server(none, "DIR/good.key"));
+    why<*TlsServer>(tls_server("DIR/good.pem", none));
+    why<*TlsClient>(tls_client());
+}
+"#, "\
+no file with trusted certificates was given
+no file with trusted certificates was given
+no file with a certificate was given
+no file with a key was given
+accepted
 ");
 }
 
