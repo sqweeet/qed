@@ -1,6 +1,8 @@
 //! What an object file depends on besides its own source.
 use std::path::{Path, PathBuf};
 
+use super::scan;
+
 /// Reads the make rule that `-MD` writes: `out: a.c b.h \`.
 pub(super) fn parse_rule(rule: &str) -> Option<Vec<PathBuf>> {
     // The target may hold a drive letter: its colon has no blank after it.
@@ -52,22 +54,15 @@ pub(super) fn stands_alone(text: &str) -> bool {
 /// that cannot be followed.
 pub(super) fn quoted_includes(file: &Path, text: &str) -> Option<Vec<PathBuf>> {
     let dir = file.parent().unwrap_or(Path::new("."));
+    let text = scan::plain(text);
     if UNTRACKED.iter().any(|word| text.contains(word)) {
         return None;
     }
     let mut missing = Vec::new();
-    for line in text.lines() {
-        let Some(rest) = line.trim_start().strip_prefix('#') else {
-            // A directive may follow a comment on the same line.
-            if line.contains('#') && line.contains("include") {
-                return None;
-            }
-            continue;
-        };
-        let rest = rest.trim_start();
-        let name = match rest.strip_prefix("include_next").or(rest.strip_prefix("embed")) {
+    for directive in text.lines().filter_map(|line| line.trim_start().strip_prefix('#')).map(str::trim_start) {
+        let name = match directive.strip_prefix("include_next").or(directive.strip_prefix("embed")) {
             Some(_) => return None,
-            None => rest.strip_prefix("include").or(rest.strip_prefix("import")),
+            None => directive.strip_prefix("include").or(directive.strip_prefix("import")),
         };
         let Some(name) = name.map(str::trim_start) else { continue };
         if let Some(name) = name.strip_prefix('"') {
@@ -155,7 +150,11 @@ mod tests {
     fn text_that_cannot_be_followed_is_refused() {
         let includes = |text| quoted_includes(Path::new("none/a.c"), text);
         assert_eq!(includes("#include <stdio.h>\n# include \"b.h\"\nint x;"), Some(vec![PathBuf::from("none/b.h")]));
-        for text in ["#include NAME", "/* c */ #include \"b.h\"", "const char *t = __TIME__;", "__asm__(\".incbin \\\"a\\\"\");"] {
+        for text in ["/* c */ #include \"b.h\"", "%:include \"b.h\"", "#/**/include \"b.h\"", "#inc\\\nlude \"b.h\""] {
+            assert_eq!(includes(text), Some(vec![PathBuf::from("none/b.h")]), "{text}");
+        }
+        for text in ["#include NAME", "const char *t = __TIME__;", "__asm__(\".incbin \\\"a\\\"\");",
+            "__asm__(\".inc\" \"bin \\\"a\\\"\");", "char *t = __TI\\\nME__;"] {
             assert_eq!(includes(text), None, "{text}");
         }
     }

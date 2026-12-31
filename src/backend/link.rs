@@ -5,9 +5,10 @@ use std::process::Command;
 use crate::diagnostics::CompileError;
 use crate::syntax::loader::NativeModules;
 
-use super::native::{self, Natives};
-use super::output::{self, Staged, Workdir};
+use super::native::{self, Identity, Natives};
+use super::output::{self, Staged};
 use super::toolchain::Toolchain;
+use super::workdir::Workdir;
 use super::{embedded, Target};
 
 /// Text for the C compiler driver.
@@ -43,19 +44,24 @@ pub struct LinkJob<'a> {
 }
 
 pub fn link_binary(job: &LinkJob) -> Result<(), CompileError> {
+    link_with(job, native::identify(job.target))
+}
+
+/// For a build that has asked for the compiler while it did something else.
+pub(crate) fn link_with(job: &LinkJob, compiler: Identity) -> Result<(), CompileError> {
     output::check_link_paths(job.entry, job.extra_files, job.output, job.emit_asm)?;
     let cc = Toolchain { target: job.target, strip: job.strip, debug: job.debug, optimize: job.optimize };
-    build(job, &cc).map_err(|err| {
+    build(job, &cc, compiler).map_err(|err| {
         if job.modules.net && err.code == "E0502" { err.with_hint(curl_hint(job.target)) } else { err }
     })
 }
 
-fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
+fn build(job: &LinkJob, cc: &Toolchain, compiler: Identity) -> Result<(), CompileError> {
     // Several builds may export assembly to the same path, so the compiler
     // reads its own copy.
     let work = Workdir::new()?;
     let main = match job.code {
-        Generated::Units(texts) => return build_units(job, cc, texts, &work),
+        Generated::Units(texts) => return build_units(job, cc, compiler, texts, &work),
         Generated::Assembly(text) => work.write("main.s", text)?,
         Generated::C(text) => {
             let source = work.write("main.c", text)?;
@@ -83,7 +89,7 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
     }
 
     let (object, natives) = std::thread::scope(|scope| {
-        let natives = scope.spawn(|| Natives::build(cc, &[], &units, &sources, &work));
+        let natives = scope.spawn(|| Natives::build(cc, compiler, &[], &units, &sources, &work));
         let object = compile(cc, &main, "-c", work.file("main.o"));
         (object, natives.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     });
@@ -100,11 +106,11 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
 }
 
 /// Every unit has an object of its own, compiled now or in an earlier build.
-fn build_units(job: &LinkJob, cc: &Toolchain, texts: &[String], work: &Workdir) -> Result<(), CompileError> {
+fn build_units(job: &LinkJob, cc: &Toolchain, compiler: Identity, texts: &[String], work: &Workdir) -> Result<(), CompileError> {
     let binary = staged_binary(job)?;
     let adapters = adapters(job);
     let (files, inputs) = native::split(job.extra_files);
-    let mut objects = Natives::build(cc, texts, &adapters, &files, work)?;
+    let mut objects = Natives::build(cc, compiler, texts, &adapters, &files, work)?;
     link(job, cc, None, &mut objects, &inputs, &binary)?;
     binary.publish(job.output)
 }
@@ -115,9 +121,9 @@ fn adapters(job: &LinkJob) -> Vec<embedded::Unit> {
     embedded::units(modules, job.code.uses_runtime())
 }
 
-/// A crash may have damaged an object in the cache. So if the linker fails,
-/// objects of earlier builds are compiled again, and only a difference is a
-/// reason to link once more.
+/// The cache checks its objects, but should one be wrong all the same, a failed
+/// link is not the end: objects of earlier builds are compiled again, and only
+/// a difference is a reason to link once more.
 fn link(
     job: &LinkJob, cc: &Toolchain, main: Option<&Path>, natives: &mut Natives, inputs: &[&Path], binary: &Staged,
 ) -> Result<(), CompileError> {

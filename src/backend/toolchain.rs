@@ -43,7 +43,11 @@ pub(super) struct Toolchain {
 
 impl Toolchain {
     pub fn program(&self) -> &'static str {
-        match self.target {
+        Self::name(self.target)
+    }
+
+    pub fn name(target: Target) -> &'static str {
+        match target {
             Target::Arm64Macos => "clang",
             Target::X86_64Linux => "cc",
             // MinGW-w64/UCRT gcc: assembles Intel syntax into COFF and links PE64.

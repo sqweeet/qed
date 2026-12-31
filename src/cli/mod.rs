@@ -8,10 +8,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use crate::backend::{Codegen, Target};
+use crate::backend::{workdir::Workdir, Codegen, Target};
 use crate::diagnostics::CompileError;
 use crate::opt::OptConfig;
 use crate::pkg::{self, ProjectManifest};
@@ -20,8 +19,6 @@ use crate::prover::VerifyMode;
 use crate::BuildOptions;
 
 use self::args::{parse_common_args, ParsedArgs};
-
-static RUN_BIN_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 struct ResolvedCli {
     input: PathBuf,
@@ -426,14 +423,17 @@ fn cmd_build(args: &[String]) {
 fn cmd_exec(args: &[String], is_test: bool) {
     let parsed = parse_or_exit(args);
     let resolved = resolve_cli_project(&parsed);
-    let pid = process::id();
-    let seq = RUN_BIN_SEQ.fetch_add(1, Ordering::SeqCst);
     let exe_ext = if resolved.target.unwrap_or_else(Target::host) == Target::X86_64Windows {
         ".exe"
     } else {
         ""
     };
-    let tmp_bin = env::temp_dir().join(format!("qed_exec_{}_{}{}", pid, seq, exe_ext));
+    // Its lock tells other builds that the program may still run.
+    let work = match Workdir::new() {
+        Ok(work) => work,
+        Err(e) => report_error_and_exit(&e, parsed.json),
+    };
+    let tmp_bin = work.file(&format!("program{exe_ext}"));
 
     let opts = BuildOptions {
         target: resolved.target,
@@ -461,7 +461,10 @@ fn cmd_exec(args: &[String], is_test: bool) {
 
     let report = match crate::compile_to_binary(&resolved.input, &tmp_bin, &opts) {
         Ok(r) => r,
-        Err(e) => report_error_and_exit(&e, parsed.json),
+        Err(e) => {
+            drop(work);
+            report_error_and_exit(&e, parsed.json)
+        }
     };
 
     if is_test && !parsed.json {
@@ -481,10 +484,7 @@ fn cmd_exec(args: &[String], is_test: bool) {
 
     let tests = is_test.then(|| test::run(&tmp_bin, &parsed.program_args, &report.tests, parsed.filter.as_deref()));
     let status = if is_test { None } else { Some(Command::new(&tmp_bin).args(&parsed.program_args).status()) };
-    let _ = fs::remove_file(&tmp_bin);
-    if parsed.debug {
-        let _ = fs::remove_dir_all(crate::backend::link::debug_bundle(&tmp_bin));
-    }
+    drop(work);
 
     let failed = |e: io::Error| -> ! {
         eprintln!("error: failed to execute compiled binary: {}", e);
