@@ -15,6 +15,7 @@ pub mod ir;
 pub(crate) mod mono;
 pub mod names;
 mod no_value;
+mod purity;
 pub(crate) mod types;
 pub mod visit;
 
@@ -150,6 +151,7 @@ fn check_expanded(
     };
     globals::check_order(program, &consts, &checked)?;
     buffers::find(program, &mut checked)?;
+    purity::check(program, &checked)?;
     Ok(checked)
 }
 

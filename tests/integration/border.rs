@@ -224,6 +224,36 @@ fn main() {{ let m = thread.new_mutex(new F {{ c: C.R }}); {call} let g = m.lock
     verify(&program("vc(1, 2);"), VerifyMode::Strict).unwrap();
 }
 
+/// The place where C or a cast puts the number lies behind another pointer. It
+/// must not get into the last arm, whose payload is read, nor index a table.
+#[test]
+fn an_enum_behind_a_cast_or_dots_is_checked_wherever_it_goes() {
+    let uses = [
+        ("nested", "E0319", "fn go(z: Z) -> str { let r: Result<Z, str> = Ok(z); return match r { Ok(Z.P) => \"p\", Ok(Z.Q) => \"q\", Err(e) => e }; }"),
+        ("flat", "E0319", "fn go(z: Z) -> str { return match z { Z.P => \"p\", Z.Q => \"q\" }; }"),
+        ("table", "E0405", "fn look(z: Z, a: int[]) -> int requires a.len == 2 { return a[z as int]; }\nfn go(z: Z) -> int { return look(z, [1, 2]); }"),
+    ];
+    let dots = "W vf(int n, ...) { va_list l; va_start(l, n); W *p = va_arg(l, W *); va_end(l); *p = 77; return 0; }";
+    let ways = [
+        ("dots", "extern fn vf(n: i32, ...) -> int;\nfn main() { let z = [Z.P]; vf(1, z.ptr); println(go(z[0])); }", dots),
+        ("field", "struct I { p: *int; }\nstruct H { p: *Z; }\nfn main() { let n = new int[1]; n[0] = 77; let i = new I { p: n }; let h = i as ptr as *H; println(go(h.p[0])); }", ""),
+        ("slice", "struct I { p: int[]; }\nstruct H { p: Z[]; }\nfn main() { let i = new I { p: [77] }; let h = i as ptr as *H; println(go(h.p[0])); }", ""),
+        ("pointer", "fn main() { let n = new int[1]; n[0] = 77; let c = new *int[1]; c[0] = n; let h = c as ptr as **Z; println(go(h[0][0])); }", ""),
+        ("vec", "import std.vec;\nfn main() { let v: *Vec<int> = new_vec(); v.push(77); let h = v as ptr as *Vec<Z>; for z in h { println(go(z)); } }", ""),
+        ("result", "struct K { f: fn() -> int; }\nstruct L { f: fn() -> Z; }\nfn n() -> int { return 77; }\nfn main() { let k = new K { f: n }; let l = k as ptr as *L; println(go(l.f())); }", ""),
+    ];
+    for (way, main, c) in ways {
+        for (name, code, go) in uses {
+            let (import, main) = main.split_once(";\n").filter(|_| main.starts_with("import")).map_or((String::new(), main), |(i, rest)| (format!("{i};\n"), rest));
+            stops(&format!("{way} {name}"), code, false, &format!("{import}enum Z {{ P, Q }}\n{go}\n{main}"), c);
+        }
+    }
+    // The parameter is an enum on one side only.
+    refuses("parameter", "E0301", "enum Z { P, Q }\nfn go(z: Z) -> int { return [1, 2][z as int]; }
+struct K { f: fn(Z) -> int; }\nstruct L { f: fn(int) -> int; }
+fn main() { let k = new K { f: go }; let l = k as ptr as *L; println(l.f(77)); }");
+}
+
 /// Their bits are no number, so no call may clear a part of them.
 #[test]
 fn an_enum_with_payloads_is_not_narrow() {

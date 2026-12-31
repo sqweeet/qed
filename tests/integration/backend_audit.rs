@@ -1,6 +1,8 @@
 use super::*;
 use qed::backend::Codegen;
 
+#[path = "backend_audit/cache.rs"]
+mod cache;
 #[path = "backend_audit/driver.rs"]
 mod driver;
 #[path = "backend_audit/ffi.rs"]

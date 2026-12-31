@@ -3800,13 +3800,12 @@ fn main() {
         dir.join("call_rhs.qed"),
         r#"
 fn side(p: *int) -> bool {
-    p[0] += 1;
-    return false;
+    return p[0] > 0;
 }
 fn main() {
     let p = new int[1];
     prove(true && side(p));
-    println(p[0]);
+    println(p[0] + 1);
 }
 "#,
     )
@@ -5380,6 +5379,8 @@ mod type_calls;
 mod map_index;
 #[path = "integration/match_patterns.rs"]
 mod match_patterns;
+#[path = "integration/nested_enums.rs"]
+mod nested_enums;
 #[path = "integration/enum_fields.rs"]
 mod enum_fields;
 #[path = "integration/enum_methods.rs"]
@@ -5469,6 +5470,14 @@ mod cstruct;
 mod border;
 #[path = "integration/nested_contracts.rs"]
 mod nested_contracts;
+#[path = "integration/pure_contracts.rs"]
+mod pure_contracts;
+#[path = "integration/value_receivers.rs"]
+mod value_receivers;
+#[path = "integration/pure_foreign.rs"]
+mod pure_foreign;
+#[path = "integration/contract_operations.rs"]
+mod contract_operations;
 #[path = "integration/nested_targets.rs"]
 mod nested_targets;
 #[path = "integration/given_operands.rs"]

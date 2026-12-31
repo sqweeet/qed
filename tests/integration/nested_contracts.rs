@@ -7,8 +7,8 @@ use super::*;
 
 const GET: &str = "import std/os;
 struct S { k: int; list: int[]; }
-fn get(q: int, i: int) -> int requires i >= 0 && i < 3 { println(\"get\", i); return q; }
-fn sum(a: int, b: int, c: int) -> int requires get(a, 0) == a && get(b, c) == b { return a + b; }
+fn get(q: int, i: int) -> int requires i >= 0 && i < 3 { return q * 10 + i; }
+fn sum(a: int, b: int, c: int) -> int requires get(a, 0) == a * 10 && get(b, c) == b * 10 + c { return a + b; }
 fn none() -> int { return os.args().len; }
 impl S {
     fn at(self, i: int) -> int requires i >= 0 && i < 2 { return self.k * 10 + i; }
@@ -34,15 +34,16 @@ fn stops(cases: &[(&str, &str, &str)]) {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `get` returns both of its arguments, so each contract tells what it was given.
 #[test]
 fn an_inner_check_reads_its_own_arguments() {
     let source = format!("{GET}
-fn less(q: int, i: int) requires get(q, i - 5) == 1 {{ println(q, i); }}
-fn moved(q: int, i: int) requires get(i - 7, q - 7) == 1 {{ println(q, i); }}
-fn both(x: int, y: int) -> int requires sum(y, x, 2) > 0 ensures get(result, 1) == x {{ return x; }}
+fn less(q: int, i: int) requires get(q, i - 5) == 11 {{ println(q, i); }}
+fn moved(q: int, i: int) requires get(i - 7, q - 7) == 10 {{ println(q, i); }}
+fn both(x: int, y: int) -> int requires sum(y, x, 2) > 0 ensures get(result, 1) == x * 10 + 1 {{ return x; }}
 fn count(n: int) -> int {{
     let i = 0;
-    while i < n invariant get(i, i - i) == i {{ i += 1; }}
+    while i < n invariant get(i, i - i) == i * 10 {{ i += 1; }}
     return i;
 }}
 fn main() {{
@@ -59,7 +60,7 @@ fn main() {{
     check_all(
         "nested_contracts",
         &source,
-        "get 1\n1 6\nget 0\n7 8\nget 0\nget 2\nget 1\n40\nget 0\nget 0\n1\n10 10\n",
+        "1 6\n7 8\n40\n1\n10 10\n",
     );
 }
 
@@ -70,21 +71,21 @@ fn a_broken_inner_contract_stops_the_program() {
         ("shifted", "fn f(q: int, i: int) requires get(q, i + 5) == q {} fn main() { f(none(), none()); println(\"no\"); }", get),
         ("swapped", "fn f(q: int, i: int) requires get(i, q) == i {} fn main() { f(none() + 3, none()); println(\"no\"); }", get),
         ("result", "fn f(q: int) -> int ensures get(1, result + 1) == 1 { return q; } fn main() { f(none() + 2); println(\"no\"); }", get),
-        ("invariant", "fn main() { let i = none(); while i < 5 invariant get(7, i) == 7 { i += 1; } println(\"no\"); }", get),
-        ("for", "fn main() { for i in none()..5 invariant get(7, i) == 7 { } println(\"no\"); }", get),
+        ("invariant", "fn main() { let i = none(); while i < 5 invariant get(7, i) == 70 + i { i += 1; } println(\"no\"); }", get),
+        ("for", "fn main() { for i in none()..5 invariant get(7, i) == 70 + i { } println(\"no\"); }", get),
         ("method", "fn main() { let s = new S { k: 1, list: [1] }; s.put(none() + 1, none()); println(\"no\"); }", "'i >= 0 && i < 2' of 'S.at'"),
     ]);
 }
 
 #[test]
 fn every_level_is_checked() {
-    let chain = "fn d(i: int) -> bool requires i < 3 { println(\"no\"); return true; }
+    let chain = "fn d(i: int) -> bool requires i < 3 { assert(i < 3, \"no\"); return true; }
 fn c(i: int) -> bool requires d(i + 1) { return true; }
 fn b(i: int) -> bool requires c(i + 1) { return true; }
 fn a(i: int) -> bool requires b(i + 1) { return true; }
 fn z(i: int) -> bool requires a(i + 1) { return true; }
 fn main() { println(\"no\", z(none())); }";
-    let own = "fn f(n: int) -> bool requires n != 7 && (n == 0 || f(n - 1)) { if n == 7 { println(\"no\"); } return true; }
+    let own = "fn f(n: int) -> bool requires n != 7 && (n == 0 || f(n - 1)) { assert(n != 7, \"no\"); return true; }
 fn main() { println(f(none() + 6)); println(\"no\", f(none() + 20)); }";
     stops(&[("chain", chain, "'i < 3' of 'd'"), ("own", own, "of 'f'")]);
 }
