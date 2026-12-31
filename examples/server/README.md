@@ -30,6 +30,7 @@ Options: `--host`, `--port` (0 lets the system choose), `--workers` (twice the p
 | `http/response.qed`, `http/date.qed` | Builds responses |
 | `http/router.qed` | Paths with parameters, closures as handlers |
 | `http/server.qed` | Accepts, workers, parked connections, keep-alive and shutdown |
+| `http/session.qed` | What is kept for a connection, and what outlives a failure |
 | `http/files.qed` | Static files with `ETag` |
 | `cli.qed` | The command line, for `main.qed` and `tls.qed` |
 | `app/store.qed` | The notes, without threads or HTTP |
