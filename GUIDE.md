@@ -1465,7 +1465,7 @@ Tests: 1 passed, 1 failed.
 - `--backend c|asm` — code generator. The default is `c`: `qedc` emits C and the system compiler optimizes it with `-O3`. `asm` is qedc's own assembly generator. It is always used for `--safe`, for another `--target` and for `qedc asm`. Both give the same results (see below).
 - `--no-opt` — no QED optimizer passes, and `-O0` with the C backend. The build is the fastest and the code maps directly to the source, which suits a debugger. Tail recursion is not turned into loops.
 - `--keep-checks` — also leaves the runtime checks of proven facts in the program. It costs speed and is only useful to test the prover: such a check must never fail.
-- `-g` — debug data with QED file names, lines and variable names for `lldb` or `gdb`. Best together with `--no-opt`. On macOS it also writes `<out>.dSYM`. Needs the C backend.
+- `-g` — debug data with QED file names, lines and variable names for `lldb` or `gdb`. Best together with `--no-opt`. On macOS it also writes `<out>.dSYM`. Needs the C backend. Every object is freed with `free` as soon as it dies, so memory tools see it. Other builds keep the memory of small objects for the next ones.
 - `--safe` — enable binary hardening: Control Flow Flattening + decoy blocks, 64-bit opaque predicates, MBA/XOR constant encoding, rolling-XOR runtime string encryption (strings inside constant arrays stay readable), internal symbol hiding + linker strip, stack frame zeroing on return, and heap zeroing before `free`.
 - `--safe-seed <u64>` — deterministic PRNG seed for `--safe` builds (implies `--safe`).
 - `--emit-asm <file.s>` — save the assembly of the program alongside `qedc build`. With the C backend this is what the C compiler generated.
