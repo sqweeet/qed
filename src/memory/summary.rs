@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::sema::border::foreign_values;
 use crate::sema::ir::{CheckedProgram, TFunction};
 use crate::syntax::ast::Type;
 
@@ -254,6 +255,8 @@ pub(super) fn param_of(loan: &Loan) -> Option<usize> {
 #[derive(Default)]
 pub(super) struct IndirectCalls {
     targets: HashMap<Type, Vec<String>>,
+    /// A value of these types may be a C function.
+    foreign: HashSet<Type>,
 }
 
 impl IndirectCalls {
@@ -266,7 +269,7 @@ impl IndirectCalls {
             };
             targets.entry(ty).or_default().push(func.key.clone());
         }
-        Self { targets }
+        Self { targets, foreign: foreign_values(program) }
     }
 
     /// Functions that return a borrowed string while another function of the
@@ -283,6 +286,10 @@ impl IndirectCalls {
             }
         }
         out
+    }
+
+    pub fn may_be_foreign(&self, ty: &Type) -> bool {
+        self.foreign.contains(ty)
     }
 
     pub fn targets(&self, ty: &Type) -> &[String] {

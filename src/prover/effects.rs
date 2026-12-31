@@ -3,6 +3,7 @@
 //! calls without a matching summary, unknown functions.
 use std::collections::HashMap as Table;
 
+use crate::sema::border::Border;
 use crate::sema::collect::is_memory;
 use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
@@ -100,18 +101,12 @@ pub(super) struct World<'a> {
     /// How many elements or variables each piece of static data has.
     pub statics: Table<&'a str, usize>,
     pub natural: Natural,
+    /// What C code may write and call.
+    pub border: Border,
 }
 
 pub(super) fn is_struct_ptr(ty: &Type) -> bool {
     matches!(ty, Type::Pointer(inner) if matches!(**inner, Type::Struct(_, _)))
-}
-
-fn reaches_fn(ty: &Type) -> bool {
-    match ty {
-        Type::Fn { .. } => true,
-        Type::Pointer(inner) | Type::Slice(inner) => reaches_fn(inner),
-        _ => false,
-    }
 }
 
 impl<'a> World<'a> {
@@ -147,6 +142,7 @@ impl<'a> World<'a> {
             memory: Vec::new(),
             statics: Table::new(),
             natural: Natural::default(),
+            border: Border::default(),
         };
         for (module, name) in layouts.keys().filter_map(|key| key.split_once("::")) {
             let ty = Type::Struct(Some(module.to_string()), name.to_string());
@@ -154,7 +150,9 @@ impl<'a> World<'a> {
                 world.memory.push(ty);
             }
         }
-        world.find_puns(functions, tests);
+        let border = Border::new(registry, layouts, functions.iter().chain(tests), None);
+        world.find_puns(functions, tests, &border);
+        world.border = border;
         for info in world.structs.iter().filter(|info| info.punned) {
             info.fields.iter().for_each(|(_, ty, _)| world.enums.open_storage(ty));
         }
@@ -308,11 +306,11 @@ impl<'a> World<'a> {
         own_exprs(stmt, &mut |e| self.expr_effects(e, eff));
     }
 
-    /// An extern function may write whatever its pointers lead to. One that
-    /// takes no pointer is assumed to leave the memory of the program alone.
-    fn extern_effects(&self, callee: &TFuncRef) -> Effects {
+    /// C code may write whatever the pointers it is given lead to. A call that
+    /// gives it none is assumed to leave the memory of the program alone.
+    fn foreign_effects<'t>(&self, given: impl Iterator<Item = &'t Type>) -> Effects {
         let mut eff = Effects::default();
-        for ty in &callee.param_types {
+        for ty in given {
             for id in self.reachable(ty) {
                 self.all_fields(id, &mut eff.fields);
             }
@@ -334,18 +332,12 @@ impl<'a> World<'a> {
 
     fn find_effects(&mut self, functions: &[TFunction], tests: &[TFunction]) {
         // A callback handed to C once may run during any later C call.
-        let externs = || self.registry.values().filter(|f| f.is_extern);
-        let callbacks = externs().any(|f| {
-            f.param_types.iter().chain([&f.return_type]).any(|ty| {
-                let inside = |id: StructId| self.structs[id].fields.iter().any(|f| reaches_fn(&f.1));
-                reaches_fn(ty) || self.reachable(ty).into_iter().any(inside)
-            })
-        });
+        let callbacks = self.border.calls_back();
         let foreign: Vec<(String, Effects)> = self
             .registry
             .iter()
             .filter(|(_, f)| f.is_extern)
-            .map(|(key, f)| (key.clone(), self.extern_effects(f)))
+            .map(|(key, f)| (key.clone(), self.foreign_effects(f.param_types.iter().chain(self.border.passed(key)))))
             .collect();
 
         self.effects = foreign.iter().cloned().collect();
@@ -353,6 +345,8 @@ impl<'a> World<'a> {
             self.effects.insert(func.key.clone(), Effects::default());
         }
         let mut taken: HashSet<&str> = HashSet::default();
+        // A value may also hold a function that C has made.
+        let mut made = Effects::default();
         let mut own: Vec<(&str, Effects, Vec<&str>, bool)> = Vec::new();
         for func in functions.iter().chain(tests) {
             // Calls of functions with a body add nothing yet.
@@ -363,7 +357,12 @@ impl<'a> World<'a> {
                 own_exprs(stmt, &mut |e| each_expr(e, &mut |e| match &e.kind {
                     TExprKind::FuncRef { target_sym } => drop(taken.insert(target_sym)),
                     TExprKind::Call { callee_key, .. } => calls.push(callee_key.as_str()),
-                    TExprKind::CallIndirect { .. } => indirect |= e.taken_place().is_none(),
+                    TExprKind::CallIndirect { callee, args } if e.taken_place().is_none() => {
+                        indirect = true;
+                        if self.border.may_make(&callee.ty) {
+                            made.extend(&self.foreign_effects(args.iter().map(|arg| &arg.ty)));
+                        }
+                    }
                     _ => {}
                 }));
             });
@@ -371,11 +370,15 @@ impl<'a> World<'a> {
             calls.dedup();
             own.push((&func.key, eff, calls, indirect));
         }
+        let externs = self.registry.iter().filter(|(_, f)| f.is_extern && taken.contains(f.target_sym.as_str()));
+        let externs: Vec<&str> = externs.map(|(key, _)| key.as_str()).collect();
         let taken: Vec<&str> = functions
             .iter()
             .filter(|f| taken.contains(f.sym_name.as_str()))
             .map(|f| f.key.as_str())
+            .chain(externs)
             .collect();
+        self.indirect = made;
 
         // Effects only grow, and there are finitely many of them.
         loop {

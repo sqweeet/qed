@@ -33,6 +33,18 @@ impl FnChecker<'_> {
             ty @ Type::Enum(_, _) => !ty.is_data_enum_with(self.struct_layouts),
             _ => false,
         };
+        if let Type::Fn { params, .. } = &arg.ty {
+            let is_c = |ty: &Type| ty.struct_layout(self.struct_layouts).is_some_and(|l| l.c_align.is_some());
+            let unknown = |ty: &&Type| match ty {
+                Type::Slice(_) | Type::Fn { .. } => true,
+                _ => ty.is_value_aggregate(self.struct_layouts) && !is_c(ty),
+            };
+            if let Some(ty) = params.iter().find(unknown) {
+                return Err(self.err("E0301", a.span, format!("C cannot pass a '{ty}' to this function")).with_hint(
+                    "a function behind `...` takes what a callback can: numbers, `str`, `ptr`, `*T` and `extern struct`s",
+                ));
+            }
+        }
         if passes {
             self.check_callback(&arg.ty, &arg)?;
             return Ok(arg);

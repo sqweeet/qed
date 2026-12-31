@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::prover::walk::{each_stmt, parts, run_exprs};
 use crate::syntax::ast::Type;
 
-use super::ir::{CheckedProgram, StructLayout, TExpr, TExprKind, TFunction, TStmt};
+use super::border::Border;
+use super::ir::{CheckedProgram, TExpr, TExprKind, TFunction, TStmt};
 
 /// A variable of a module: a field of the static object `sym`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -51,9 +52,7 @@ impl Uses {
         let threads = thread_module(program);
         let is_threads = |key: &str| key.split_once("::").is_some_and(|(module, _)| Some(module) == threads);
         let is_extern = |key: &&str| !is_threads(key) && program.func_registry.get(*key).is_some_and(|f| f.is_extern);
-        let has_callbacks = program.func_registry.iter().filter(|(key, _)| is_extern(&key.as_str())).any(|(_, f)| {
-            f.param_types.iter().chain([&f.return_type]).any(|ty| holds_function(ty, &program.struct_layouts))
-        });
+        let has_callbacks = Border::of_program(program, threads).calls_back();
         for (_, function) in direct.iter_mut().filter(|(key, _)| !is_threads(key)) {
             if function.calls_unknown || has_callbacks && function.calls.iter().any(is_extern) {
                 function.calls.extend(&taken);
@@ -97,28 +96,6 @@ fn add(used: &mut Used, place: Place, access: Access) {
     let entry = used.entry(place).or_default();
     entry.reads |= access.reads;
     entry.writes |= access.writes;
-}
-
-/// Can C reach a function through a value of this type?
-fn holds_function(ty: &Type, layouts: &HashMap<String, StructLayout>) -> bool {
-    let mut work = vec![ty];
-    let mut seen = HashSet::new();
-    while let Some(ty) = work.pop() {
-        let key = match ty {
-            Type::Fn { .. } => return true,
-            Type::Pointer(inner) | Type::Slice(inner) => {
-                work.push(inner);
-                continue;
-            }
-            Type::Struct(Some(module), name) => format!("{module}::{name}"),
-            Type::Enum(key, _) => key.clone(),
-            _ => continue,
-        };
-        let Some(layout) = layouts.get(&key).filter(|_| seen.insert(key)) else { continue };
-        work.extend(layout.fields.iter().map(|(_, ty, _)| ty));
-        work.extend(layout.enum_variants.iter().filter_map(|(_, payload)| payload.as_ref()));
-    }
-    false
 }
 
 /// What a function does itself.

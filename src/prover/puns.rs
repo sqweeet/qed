@@ -2,6 +2,7 @@
 //! change the fields a pointer of the other type leads to.
 use std::collections::HashMap;
 
+use crate::sema::border::Border;
 use crate::sema::ir::{TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
@@ -51,13 +52,13 @@ impl World<'_> {
         }
     }
 
-    pub(super) fn find_puns(&mut self, functions: &[TFunction], tests: &[TFunction]) {
+    pub(super) fn find_puns(&mut self, functions: &[TFunction], tests: &[TFunction], border: &Border) {
         let mut pairs: Vec<(Type, Type)> = Vec::new();
-        conversions(functions.iter().chain(tests), self.registry, &mut |from, to| {
+        conversions(functions.iter().chain(tests), self.registry, &mut |from, to, _| {
             pairs.push((from.clone(), to.clone()));
         });
         pairs.retain(|(from, to)| self.pun(from, to));
-        self.find_foreign(functions, tests, &pairs);
+        self.find_foreign(functions, tests, &pairs, border);
         self.spread_puns();
     }
 
@@ -72,37 +73,38 @@ impl World<'_> {
 }
 
 /// Calls `f` with the types before and after every explicit cast, and at every
-/// place where `*T` may silently become `ptr`.
+/// place where `*T` may silently become `ptr`. The expression is the cast, or the
+/// value there.
 pub(crate) fn conversions<'a>(
     functions: impl Iterator<Item = &'a TFunction>, registry: &HashMap<String, TFuncRef>,
-    f: &mut dyn FnMut(&Type, &Type),
+    f: &mut dyn FnMut(&Type, &Type, &TExpr),
 ) {
     for func in functions {
         each_stmt(&func.body, &mut |stmt| {
             match stmt {
-                TStmt::StoreLocal { slot, value, .. } => f(&value.ty, &func.slot_types[*slot]),
+                TStmt::StoreLocal { slot, value, .. } => f(&value.ty, &func.slot_types[*slot], value),
                 TStmt::StoreIndex { elem_ty: ty, value, .. } | TStmt::StoreField { field_ty: ty, value, .. } => {
-                    f(&value.ty, ty);
+                    f(&value.ty, ty, value);
                 }
-                TStmt::Return { value: Some(value), .. } => f(&value.ty, &func.return_type),
+                TStmt::Return { value: Some(value), .. } => f(&value.ty, &func.return_type, value),
                 _ => {}
             }
             let mut visit = |e: &TExpr| each_expr(e, &mut |e| match &e.kind {
-                TExprKind::Cast { from_ty, to_ty, .. } => f(from_ty, to_ty),
+                TExprKind::Cast { from_ty, to_ty, .. } => f(from_ty, to_ty, e),
                 TExprKind::Call { callee_key, args, .. } => {
                     if let Some(callee) = registry.get(callee_key) {
-                        args.iter().zip(&callee.param_types).for_each(|(a, ty)| f(&a.ty, ty));
+                        args.iter().zip(&callee.param_types).for_each(|(a, ty)| f(&a.ty, ty, a));
                     }
                 }
                 TExprKind::CallIndirect { callee, args } => {
                     if let Type::Fn { params, .. } = &callee.ty {
-                        args.iter().zip(params).for_each(|(a, ty)| f(&a.ty, ty));
+                        args.iter().zip(params).for_each(|(a, ty)| f(&a.ty, ty, a));
                     }
                 }
                 TExprKind::NewStruct { field_inits, .. } => {
-                    field_inits.iter().for_each(|(_, ty, e)| f(&e.ty, ty));
+                    field_inits.iter().for_each(|(_, ty, e)| f(&e.ty, ty, e));
                 }
-                TExprKind::ArrayLit { elem_ty, elems, .. } => elems.iter().for_each(|e| f(&e.ty, elem_ty)),
+                TExprKind::ArrayLit { elem_ty, elems, .. } => elems.iter().for_each(|e| f(&e.ty, elem_ty, e)),
                 _ => {}
             });
             contracts(stmt).iter().for_each(|c| visit(&c.expr));

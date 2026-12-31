@@ -9,13 +9,35 @@
 //! through a function value knows only the QED types, so an adapter calls the C
 //! function by its name. The other way round the C backend reads the parameters
 //! with the types of `CheckedProgram::callbacks`.
+//!
+//! A function that C itself puts into memory has no adapter. The call clears its
+//! narrow result; narrow parameters are refused there, see `sema/border.rs`.
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::Span;
+use crate::sema::border::Border;
 use crate::sema::externs::{as_c, as_value, is_narrow};
-use crate::sema::ir::{CheckedProgram, StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
+use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::sema::visit::exprs_mut;
 use crate::syntax::ast::{BinOp, Type};
+
+/// The value of type `ty` in 64 bits from C, which declares it as `declared`.
+fn clear(raw: TExpr, declared: &Type, ty: &Type) -> TExpr {
+    let span = raw.span;
+    let cast = |value: TExpr, to: &Type| {
+        let from_ty = value.ty.clone();
+        TExpr { kind: TExprKind::Cast { expr: Box::new(value), from_ty, to_ty: to.clone() }, ty: to.clone(), span }
+    };
+    if *declared != Type::Bool {
+        let value = cast(raw, &as_c(declared));
+        return if *ty == value.ty { value } else { cast(value, ty) };
+    }
+    let binary = |op, lhs, rhs, ty| {
+        let rhs = Box::new(TExpr { kind: TExprKind::IntLit(rhs), ty: Type::Int, span });
+        TExpr { kind: TExprKind::Binary { op, lhs: Box::new(lhs), rhs, check_div_zero: false }, ty, span }
+    };
+    binary(BinOp::Neq, binary(BinOp::BitAnd, raw, 255, Type::Int), 0, Type::Bool)
+}
 
 /// Function keys start with their module: `m3::name`.
 fn module(key: &str) -> &str {
@@ -23,9 +45,10 @@ fn module(key: &str) -> &str {
 }
 
 pub fn add_adapters(program: &mut CheckedProgram) {
+    let border = Border::of_program(program, None);
     let mut adapters = Adapters {
+        border: &border,
         registry: &program.func_registry,
-        layouts: &program.struct_layouts,
         for_c: HashSet::new(),
         module: String::new(),
         made: HashMap::new(),
@@ -41,8 +64,8 @@ pub fn add_adapters(program: &mut CheckedProgram) {
 }
 
 struct Adapters<'a> {
+    border: &'a Border,
     registry: &'a HashMap<String, TFuncRef>,
-    layouts: &'a HashMap<String, StructLayout>,
     /// C functions that go back to C as they are.
     for_c: HashSet<*const TExpr>,
     /// The module of the function at hand.
@@ -73,6 +96,16 @@ impl<'a> Adapters<'a> {
                     }
                 }
             }
+            TExprKind::CallIndirect { callee, .. } => {
+                let Type::Fn { ret, .. } = &mut callee.ty else { return };
+                if is_narrow(ret) && self.border.may_make(&callee.ty) {
+                    let Type::Fn { ret, .. } = &mut callee.ty else { return };
+                    let declared = std::mem::replace(&mut **ret, Type::Int);
+                    let ty = std::mem::replace(&mut e.ty, Type::Int);
+                    let raw = std::mem::replace(e, TExpr { kind: TExprKind::NullLit, ty: Type::Int, span: e.span });
+                    *e = clear(raw, &declared, &ty);
+                }
+            }
             TExprKind::FuncRef { target_sym } => {
                 let Some((_, f)) = self.target(target_sym).filter(|(_, f)| f.is_extern) else { return };
                 if f.ret_is_i32 || f.param_types.iter().chain([&f.return_type]).any(is_narrow) {
@@ -91,7 +124,7 @@ impl<'a> Adapters<'a> {
         let Some((_, f)) = self.target(target_sym) else { return };
         if f.is_extern {
             self.for_c.insert(place);
-        } else if f.param_types.iter().any(is_narrow) && !f.param_types.iter().any(|t| t.is_value_aggregate(self.layouts)) {
+        } else if f.param_types.iter().any(is_narrow) {
             *target_sym = self.adapter(target_sym, &f.param_types);
         }
     }
@@ -120,20 +153,8 @@ impl<'a> Adapters<'a> {
             let raw = if narrow.is_some() { Type::Int } else { ty.clone() };
             let load = expr(TExprKind::LoadLocal(slot), &raw);
             slot_types.push(raw);
-            let int = |v| expr(TExprKind::IntLit(v), &Type::Int);
-            let binary = |op, lhs, rhs, ty: &Type| {
-                expr(TExprKind::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs), check_div_zero: false }, ty)
-            };
-            let cast = |value: TExpr, to: &Type| {
-                let from_ty = value.ty.clone();
-                expr(TExprKind::Cast { expr: Box::new(value), from_ty, to_ty: to.clone() }, to)
-            };
             args.push(match narrow {
-                Some(c @ (Type::Narrow(_) | Type::U8 | Type::Enum(..))) => {
-                    let value = cast(load, &as_c(c));
-                    if ty == value.ty { value } else { cast(value, &ty) }
-                }
-                Some(_) => binary(BinOp::Neq, binary(BinOp::BitAnd, load, int(255), &Type::Int), int(0), &Type::Bool),
+                Some(declared) => clear(load, declared, &ty),
                 None => load,
             });
         }
