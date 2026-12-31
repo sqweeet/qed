@@ -162,17 +162,21 @@ fn line_safe(path: &Path) -> Option<&str> {
 }
 
 /// Stands for the content of an installed file.
+#[cfg(unix)]
 pub(super) fn stamp(path: &Path) -> Option<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(path).ok()?;
     let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    #[cfg(unix)]
-    let changed = {
-        use std::os::unix::fs::MetadataExt;
-        (meta.ctime(), meta.ctime_nsec())
-    };
-    #[cfg(not(unix))]
-    let changed = (0, 0);
-    Some(format!("{} {} {changed:?}", meta.len(), time.as_nanos()).into_bytes())
+    Some(format!("{} {} {:?}", meta.len(), time.as_nanos(), (meta.ctime(), meta.ctime_nsec())).into_bytes())
+}
+
+/// Windows tells only times that a change can leave as they were: a new file
+/// may even take over the time of creation from the one it replaces.
+#[cfg(not(unix))]
+pub(super) fn stamp(path: &Path) -> Option<Vec<u8>> {
+    let mut content = Hash::new();
+    content.add(&fs::read(path).ok()?);
+    Some(content.hex().into_bytes())
 }
 
 #[cfg(test)]

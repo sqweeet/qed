@@ -118,9 +118,10 @@ impl SlowCompiler {
              n=0; while [ ! -e '{name}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done;; esac",
         );
         let c = format!(
-            "int code = real(\"\");\nif (code || !has(\" -MD \") || !has(\" native.c \")) return code;\n\
+            "int code = real(\" -isystem \\\"{}\\\"\");\nif (code || !has(\" -MD \") || !has(\" native.c \")) return code;\n\
              FILE *read = fopen(\"{name}.read\", \"w\");\nif (!read) return 1;\nfclose(read);\n\
              for (int n = 0; n < 600 && GetFileAttributesA(\"{name}\") == INVALID_FILE_ATTRIBUTES; n++) Sleep(50);\nreturn 0;",
+            quotable(&p.0 .0.join("tools/include")),
         );
         // On Windows what lies next to `bin` counts as installed.
         Self { path: front(&p.0 .0.join("tools/bin"), &script, &c), gate }
@@ -145,6 +146,10 @@ impl SlowCompiler {
     }
 }
 
+/// A header that comes with the compiler. Those of MinGW belong to the real one
+/// and not to the front: as files of a project they are too much to follow.
+const INSTALLED: &str = if cfg!(windows) { "plain.h" } else { "stddef.h" };
+
 /// The object belongs to what the compiler has read, not to what lies there
 /// when it is done, whatever the dates of the files say.
 #[test]
@@ -163,13 +168,15 @@ fn a_file_replaced_during_the_compile_is_not_cached() {
             move_file(&d.join("inc_new"), &d.join("inc"));
         }),
         ("source replaced", |d| move_file(&d.join("new.c"), &d.join("native.c"))),
-        ("nearer header added", |d| move_file(&d.join("shadow.h"), &d.join("stddef.h"))),
+        ("nearer header added", |d| move_file(&d.join("shadow.h"), &d.join(INSTALLED))),
     ];
     for (name, change) in changes {
-        let p = with_native("#include \"inc/v.h\"\n#include \"stddef.h\"\n#ifdef SHADOW\n#undef V\n#define V 2\n#endif\nlong long f(void) { return V; }\n");
+        let p = with_native("#include \"inc/v.h\"\n#include INSTALLED\n#ifdef SHADOW\n#undef V\n#define V 2\n#endif\nlong long f(void) { return V; }\n".replace("INSTALLED", &format!("\"{INSTALLED}\"")).as_str());
         let dir = &p.0 .0;
         fs::create_dir(dir.join("inc")).unwrap();
         fs::create_dir(dir.join("inc_new")).unwrap();
+        fs::create_dir_all(dir.join("tools/include")).unwrap();
+        p.write("tools/include/plain.h", "");
         for (file, text) in [("inc/v.h", "#define V 1\n"), ("inc_new/v.h", "#define V 2\n"), ("new.h", "#define V 2\n"),
             ("new.c", "long long f(void) { return 2; }\n"), ("shadow.h", "#define SHADOW\n")] {
             p.write(file, text);

@@ -42,6 +42,7 @@ pub(super) enum Before {
     Seen(Inputs),
     /// Text of the compiler itself reads files of the system only. Their age
     /// tells afterwards that they were the same, without a call that lists them.
+    /// Not on Windows, where a new file can carry the times of the old one.
     Since(SystemTime),
 }
 
@@ -158,11 +159,12 @@ impl Entry<'_> {
     /// Before the compiler reads the files. None if the build cannot be
     /// described exactly.
     pub fn inputs(&self, cc: &Toolchain, source: &Path, rule: &Path) -> Option<Before> {
-        if self.own.is_some() {
+        if self.own.is_none() {
+            // Tells most of the files that cannot be cached, without a compiler.
+            deps::quoted_includes(source, &String::from_utf8_lossy(&std::fs::read(source).ok()?), false)?;
+        } else if cfg!(unix) {
             return Some(Before::Since(SystemTime::now()));
         }
-        // Tells most of the files that cannot be cached, without a compiler.
-        deps::quoted_includes(source, &String::from_utf8_lossy(&std::fs::read(source).ok()?), false)?;
         let mut cmd = std::process::Command::new(cc.program());
         cmd.args(cc.native_flags()).arg("-M").arg("-MF").arg(rule).arg(source);
         cc.run(cmd).ok()?;
