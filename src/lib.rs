@@ -164,9 +164,13 @@ fn check_program(
         file: test.file.clone(),
         line: test.span.line,
     }).collect();
-    backend::adapters::add_adapters(&mut checked);
-    backend::clayout::pack_fields(&mut checked);
     Ok((checked, report))
+}
+
+/// What every backend expects at the border to C.
+fn meet_c(checked: &mut CheckedProgram) {
+    backend::adapters::add_adapters(checked);
+    backend::clayout::pack_fields(checked);
 }
 
 fn emit_asm(
@@ -180,6 +184,7 @@ fn emit_asm(
 ) -> Result<(String, VerificationReport), CompileError> {
     let (mut checked, report) = check_program(program, mode, !test_mode, keep_checks, protect_cfg)?;
     backend::clayout::reject_by_value(&mut checked).map_err(|error| checked.names.fix(error))?;
+    meet_c(&mut checked);
     opt::optimize_program(&mut checked, opt_cfg);
     backend::widen::widen_numbers(&mut checked);
     protect::apply_protection(&mut checked, protect_cfg);
@@ -197,6 +202,7 @@ fn emit_c(
 ) -> Result<(String, VerificationReport), CompileError> {
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
     let (mut checked, report) = check_program(program, mode, !opts.test_mode, opts.keep_checks, &opts.protect)?;
+    meet_c(&mut checked);
     if opts.opt.enabled {
         opt::optimize_for_c(&mut checked);
     }

@@ -16,7 +16,7 @@ impl FnChecker<'_> {
             return Ok(());
         }
         Err(self
-            .err("E0301", arg.span, "a callback with i32, u8, bool or other narrow parameters must be a function name")
+            .err("E0301", arg.span, "a callback with enum, i32, u8, bool or other narrow parameters must be a function name")
             .with_hint("pass the function itself instead of a variable that holds it"))
     }
 
@@ -34,6 +34,7 @@ impl FnChecker<'_> {
             _ => false,
         };
         if passes {
+            self.check_callback(&arg.ty, &arg)?;
             return Ok(arg);
         }
         Err(self
