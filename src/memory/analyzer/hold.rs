@@ -127,8 +127,8 @@ impl Analyzer<'_> {
             self.state.replaced.retain(|f| f.param != index || f.part.is_none_or(|part| part.field() != Some(offset)));
             self.state.replaced.insert(Fresh { param: index, part: None, offset });
             self.state.kept.retain(|(param, field, _)| (*param, *field) != (index, offset));
-            let super::super::state::State { dropped, cut_via, .. } = &mut self.state;
-            let direct = dropped.iter_mut().filter(|((param, _), _)| *param == index).map(|(_, fresh)| fresh);
+            let super::super::state::State { dropped, cut, cut_via, .. } = &mut self.state;
+            let direct = dropped.iter_mut().chain(cut).filter(|((param, _), _)| *param == index).map(|(_, fresh)| fresh);
             let via = cut_via.iter_mut().filter(|((param, _), _)| *param == index).map(|(_, fresh)| fresh);
             direct.chain(via).for_each(|fresh| {
                 fresh.insert(offset);
@@ -232,6 +232,10 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn hold_at(&mut self, target: &Loan, object: u32, mut entry: Held) {
+        if !target.reach.is_tied() && self.ctx.types.is_link(target.ty) {
+            // The root does not know the node, but `prev` is `prev` in any of them.
+            entry.at = self.ctx.types.spot_in(&entry, target.ty);
+        }
         if let (Root::Param(_), Some(loan), false) = (target.root, entry.loan, target.reach.is_tied()) {
             let into = Loan { doubt: 0, ..*target };
             let loan = Loan { doubt: 0, ..loan };

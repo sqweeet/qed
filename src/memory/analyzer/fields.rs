@@ -20,10 +20,14 @@ use super::super::value::{Cause, Dead, Held, Loan, Reach, Root, Val, BEYOND};
 use super::super::walk::each_expr;
 use super::chains::Given;
 use super::mapping::Args;
-use super::Analyzer;
+use super::{Analyzer, Context};
 
 /// Stands for every field of the root.
 pub(super) const ANY_FIELD: usize = usize::MAX;
+
+/// Added to the offset of a plain field that is not in the object which owns the
+/// chain, but in its nodes.
+pub(super) const IN_NODE: usize = 1 << 40;
 
 /// `Val::taken` of an argument that the function owns. Only the caller knows
 /// which field held it.
@@ -31,7 +35,16 @@ pub(super) fn whole_param(index: usize) -> Field {
     (Root::Param(index), ANY_FIELD)
 }
 
-/// Every node that `field` of the root's object owned is freed.
+/// What is freed of a chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lost {
+    Whole,
+    /// The nodes behind one of them. Those in front stay, and so do their
+    /// plain pointers.
+    Rest,
+}
+
+/// Nodes that `field` of the root's object owned are freed.
 struct ChainGone<'f> {
     root: Root,
     field: usize,
@@ -39,6 +52,8 @@ struct ChainGone<'f> {
     /// Plain fields that got a new value since, or were reset on every path
     /// that freed the chain.
     fresh: &'f BTreeSet<usize>,
+    lost: Lost,
+    ctx: &'f Context<'f>,
 }
 
 impl Ending for ChainGone<'_> {
@@ -48,13 +63,18 @@ impl Ending for ChainGone<'_> {
     }
 
     fn entry(&self, place: Root, held: &Held) -> Fate {
-        let concerned = held.is_own() && held.within.is_none() && place == self.root;
+        let in_node = held.within.is_some() || held.offset.is_some_and(|at| at == self.field || at == BEYOND);
+        // What `prev` leads to is in front of its own node.
+        let is_back = held.at.is_some_and(|spot| {
+            self.fresh.contains(&(spot.offset | IN_NODE)) || self.ctx.back.contains(&spot, self.ctx.types)
+        });
+        let is_kept = in_node && self.lost == Lost::Whole || is_back && self.lost == Lost::Rest;
+        let concerned = held.is_own() && place == self.root && !is_kept;
         let Some(loan) = held.loan.filter(|_| concerned) else { return Fate::Keep };
         let inside = matches!(loan.reach, Reach::Inside | Reach::Cells) && loan.field == Some(self.field);
         // Pointers inside the chain are freed with it, and an object behind a
         // plain pointer is most likely one of its nodes.
-        let is_gone = |at: usize| at == self.field || at == BEYOND || self.fresh.contains(&at);
-        let stays = !held.offset.is_some_and(is_gone);
+        let stays = in_node || !held.offset.is_some_and(|at| self.fresh.contains(&at));
         if inside && stays && self.nodes.contains(&loan.ty) { Fate::End } else { Fate::Keep }
     }
 }
@@ -69,7 +89,7 @@ impl Analyzer<'_> {
                 && !self.from_link((source, offset), given)
                 && !self.comes_home(object, &source.ty, offset, given.val)
             {
-                self.some_chain_gone(object, (source, offset, given.value), &BTreeSet::new(), span);
+                self.some_chain_gone(object, (source, offset, given.value), (Lost::Whole, &BTreeSet::new()), span);
             }
             self.state.empty.clear();
             return true;
@@ -98,8 +118,15 @@ impl Analyzer<'_> {
         if self.is_split(root, field) {
             return;
         }
-        if self.nodes_gone((root, field), fresh, Except::default(), span) {
+        if self.nodes_gone((root, field), Lost::Whole, fresh, Except::default(), span) {
             self.lose_chain((root, field), fresh, cause, span);
+        }
+    }
+
+    /// The same if a callee freed the whole chain or the rest behind a node.
+    pub(super) fn chain_lost(&mut self, (root, field): Field, lost: Lost, fresh: &BTreeSet<usize>, span: Span) {
+        if !self.is_split(root, field) && self.nodes_gone((root, field), lost, fresh, Except::default(), span) {
+            self.lose_chain((root, field), fresh, Cause::Changed, span);
         }
     }
 
@@ -115,21 +142,22 @@ impl Analyzer<'_> {
     }
 
     /// Ends plain pointers to the nodes of this chain. False if it has none.
-    pub(super) fn nodes_gone(&mut self, (root, field): Field, fresh: &BTreeSet<usize>, spare: Except, span: Span) -> bool {
+    pub(super) fn nodes_gone(&mut self, (root, field): Field, lost: Lost, fresh: &BTreeSet<usize>, spare: Except, span: Span) -> bool {
         let nodes = self.trusted_nodes(&Loan::new(root, Reach::Inside, ANY, Some(field)));
         if nodes.is_empty() {
             return false;
         }
         if let Root::Param(param) = root {
             let known = self.replaced_in(param).chain(fresh.iter().copied()).collect();
-            add_drop(&mut self.state.dropped, (param, field), &known);
+            let gone = if lost == Lost::Whole { &mut self.state.dropped } else { &mut self.state.cut };
+            add_drop(gone, (param, field), &known);
             let release = Release { param, via: false, field: Some(field), chain: true };
             self.keep_fields(release, fresh);
             let doubt = self.doubt_of(release);
             self.doubt_nodes(root, &nodes, doubt, spare, span);
         }
         let dead = Rc::new(Dead { owner: self.root_name(root), cause: Cause::Changed, span });
-        self.end_loans(&ChainGone { root, field, nodes, fresh }, &dead, spare);
+        self.end_loans(&ChainGone { root, field, nodes, fresh, lost, ctx: self.ctx }, &dead, spare);
         true
     }
 
@@ -194,10 +222,11 @@ impl Analyzer<'_> {
             self.state.empty.clear();
         }
         for (param, (effect, val)) in summary.params.iter().zip(&args.vals).enumerate() {
-            for (field, fresh) in &effect.drops {
+            let drops = effect.drops.iter().map(|drop| (Lost::Whole, drop));
+            for (lost, (field, fresh)) in drops.chain(effect.cuts.iter().map(|cut| (Lost::Rest, cut))) {
                 match self.exact_root(val) {
-                    Some(root) => self.chain_gone((root, *field), fresh, Cause::Changed, span),
-                    None => self.some_chain_gone(val, (args.sources[param], *field, call), fresh, span),
+                    Some(root) => self.chain_lost((root, *field), lost, fresh, span),
+                    None => self.some_chain_gone(val, (args.sources[param], *field, call), (lost, fresh), span),
                 }
             }
             for object in val.tied() {

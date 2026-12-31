@@ -6,12 +6,14 @@
 //! - `part`: borrows that stay inside one part of an object
 //! - `summary`: what a call does to its arguments; `release`: memory it frees
 //! - `writes`: fields that a call may write
+//! - `back`: plain fields that only lead to the front of a chain, as `prev`
 //! - `literals`: arrays of literals that a call only reads
 //! - `callgraph`: the order of the analysis, callees first
 //! - `globals`: variables of modules, as parameters of the functions using them
 //! - `analyzer`: checks and lowers one function
 
 mod analyzer;
+mod back;
 mod build;
 mod callgraph;
 mod deep;
@@ -84,6 +86,7 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<V
     let bodies = callgraph::Bodies::new(program);
     let indirect = summary::IndirectCalls::new(program, &taken);
     let writes = writes::Writes::new(program, &order);
+    let back = back::BackFields::new(program, &types, &writes, &taken);
     let mut plans = vec![Plan::default(); program.functions.len()];
     loop {
         let ctx = Context {
@@ -96,6 +99,7 @@ fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<V
             literals: Default::default(),
             bodies: &bodies,
             writes: &writes,
+            back: &back,
         };
         let mut summaries: HashMap<String, Summary> = HashMap::new();
         let mut done: Vec<Option<Outcome>> = (0..program.functions.len()).map(|_| None).collect();

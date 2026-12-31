@@ -50,6 +50,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, RawArrays, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
+use super::back::BackFields;
 use super::build::{null, store, Slots};
 use super::drops::DropGlue;
 use super::callgraph::Bodies;
@@ -74,6 +75,7 @@ pub(super) struct Context<'a> {
     pub literals: RefCell<Literals>,
     pub bodies: &'a Bodies,
     pub writes: &'a Writes,
+    pub back: &'a BackFields,
 }
 
 /// Decisions that change how a whole function is analyzed. Each one is found

@@ -2,6 +2,9 @@
 
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 
+use super::state::Path;
+use super::writes::place;
+
 /// Calls `visit` on every direct operand.
 pub(super) fn operands_mut(expr: &mut TExpr, visit: &mut dyn FnMut(&mut TExpr)) {
     use TExprKind::*;
@@ -37,7 +40,7 @@ pub(super) fn operands_mut(expr: &mut TExpr, visit: &mut dyn FnMut(&mut TExpr)) 
 }
 
 /// Visits `expr` and everything inside it.
-pub(super) fn each_expr(expr: &TExpr, visit: &mut dyn FnMut(&TExpr)) {
+pub(super) fn each_expr<'e>(expr: &'e TExpr, visit: &mut dyn FnMut(&'e TExpr)) {
     use TExprKind::*;
     visit(expr);
     match &expr.kind {
@@ -172,6 +175,20 @@ pub(super) fn direct_field(expr: &TExpr) -> Option<(usize, usize)> {
             _ => None,
         },
         TExprKind::Cast { expr, .. } => direct_field(expr),
+        _ => None,
+    }
+}
+
+/// `a.b.c` without calls and indexes.
+pub(super) fn path_of(expr: &TExpr) -> Option<Path> {
+    match &expr.kind {
+        TExprKind::LoadLocal(slot) => Some((*slot, Vec::new())),
+        TExprKind::Cast { expr, .. } => path_of(expr),
+        TExprKind::FieldLoad { base, offset, .. } => {
+            let (slot, mut fields) = path_of(base)?;
+            fields.push(place(&base.ty, *offset));
+            Some((slot, fields))
+        }
         _ => None,
     }
 }

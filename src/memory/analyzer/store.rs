@@ -83,6 +83,7 @@ impl Analyzer<'_> {
                 let own = self.own_loans(&object, value);
                 self.reset_behind(source, &object.val, at);
                 self.store_behind(&object.val, &source.ty, at, &val.val);
+                self.refresh_alone(source, at);
                 self.hold_in(&self.known_part(source, &object.val), Some(at), ty, &val.val, &own, span)?;
             }
             let (base, value) = (with_object(base, source, object.expr), val.expr);

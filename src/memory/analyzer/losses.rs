@@ -199,7 +199,7 @@ impl Analyzer<'_> {
                         self.lose_at(loan.root, (Loss { out: false, ..loss }, fresh), (only, back), Cause::Changed, span);
                     }
                 }
-                for (field, fresh) in effect.drops.iter().filter(|_| !is_exact) {
+                for (field, fresh) in effect.drops.iter().chain(&effect.cuts).filter(|_| !is_exact) {
                     let outer = loan.reach == Reach::Whole;
                     if let Some(loss) = self.chain_loss(&args.sources[index].ty, *field, outer) {
                         self.lose_at(loan.root, (loss, fresh), (only, back), Cause::Changed, span);

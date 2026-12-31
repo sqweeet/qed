@@ -17,8 +17,9 @@ use super::super::state::{add_drop, Ending, Except, Fate, Field, Path};
 use super::super::summary::Summary;
 use super::super::types::{TyId, Types, ANY};
 use super::super::value::{Cause, Dead, Held, Loan, Reach, Root, Val};
-use super::super::walk::{direct_field, direct_local};
+use super::super::walk::{direct_field, direct_local, path_of};
 use super::super::writes::place;
+use super::fields::Lost;
 use super::mapping::Args;
 use super::pieces::is_changed;
 use super::Analyzer;
@@ -70,7 +71,7 @@ impl Analyzer<'_> {
 
     /// The same as `chain_gone` for one of the objects that `object` may point
     /// to. `by` ran after `object` was read.
-    pub(super) fn some_chain_gone(&mut self, object: &Val, (source, field, by): (&TExpr, usize, &TExpr), fresh: &BTreeSet<usize>, span: Span) {
+    pub(super) fn some_chain_gone(&mut self, object: &Val, (source, field, by): (&TExpr, usize, &TExpr), (lost, fresh): (Lost, &BTreeSet<usize>), span: Span) {
         let types = self.ctx.types;
         let nodes = types.trusted_nodes(&source.ty, Some(field));
         if nodes.is_empty() {
@@ -82,7 +83,7 @@ impl Analyzer<'_> {
         let only = self.same_object(source, object).is_some();
         for loan in &object.loans {
             if loan.reach == Reach::Whole {
-                self.chain_gone((loan.root, field), fresh, Cause::Changed, span);
+                self.chain_lost((loan.root, field), lost, fresh, span);
             } else if !loan.reach.is_tied() {
                 self.chain_gone_via(loan, (&nodes, only), fresh, span);
                 self.chain_gone_behind(loan, source, &nodes, fresh, span);
@@ -100,7 +101,7 @@ impl Analyzer<'_> {
                 (Reach::Inside | Reach::Cells, root) => {
                     let Some(field) = loan.field.filter(|at| !self.is_split(root, *at)) else { continue };
                     let fresh = kept.filter(|(place, _)| *place == root).map(|(_, at)| at).into_iter().collect();
-                    self.nodes_gone((root, field), &fresh, spare, span);
+                    self.nodes_gone((root, field), Lost::Rest, &fresh, spare, span);
                 }
                 (Reach::Via | Reach::Beyond, Root::Param(_)) if !self.is_split_via(loan, nodes) => {
                     let fresh = kept.filter(|(place, _)| *place == loan.root).map(|(_, at)| at).into_iter().collect();
@@ -254,7 +255,7 @@ impl Analyzer<'_> {
                 match at.field.filter(|_| at.reach.is_tied()) {
                     Some(field) if self.is_split(at.root, field) => {}
                     Some(field) => {
-                        self.nodes_gone((at.root, field), &fresh, Except::default(), span);
+                        self.nodes_gone((at.root, field), Lost::Rest, &fresh, Except::default(), span);
                     }
                     None => self.rest_gone_via(&at, &nodes, &fresh, Except::default(), span),
                 }
@@ -265,19 +266,5 @@ impl Analyzer<'_> {
                 _ => self.chain_gone_via(&at, (&nodes, false), &fresh, span),
             }
         }
-    }
-}
-
-/// `a.b.c` without calls and indexes.
-pub(super) fn path_of(expr: &TExpr) -> Option<Path> {
-    match &expr.kind {
-        TExprKind::LoadLocal(slot) => Some((*slot, Vec::new())),
-        TExprKind::Cast { expr, .. } => path_of(expr),
-        TExprKind::FieldLoad { base, offset, .. } => {
-            let (slot, mut fields) = path_of(base)?;
-            fields.push(place(&base.ty, *offset));
-            Some((slot, fields))
-        }
-        _ => None,
     }
 }

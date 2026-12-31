@@ -17,7 +17,7 @@ use super::super::state::{add_drop, Except};
 use super::super::summary::Summary;
 use super::super::types::{TyId, ANY};
 use super::super::value::{add_pieces, Loan, Piece, Pieces, Reach, Root, Val};
-use super::fields::ANY_FIELD;
+use super::fields::{Lost, ANY_FIELD};
 use super::mapping::Args;
 use super::Analyzer;
 
@@ -132,7 +132,7 @@ impl Analyzer<'_> {
                 continue;
             }
             for field in self.chain_fields(from.root, from.field) {
-                self.nodes_gone((from.root, field), &fresh, Except::default(), span);
+                self.nodes_gone((from.root, field), Lost::Rest, &fresh, Except::default(), span);
             }
         }
     }

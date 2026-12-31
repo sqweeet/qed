@@ -33,6 +33,8 @@ pub(super) struct ParamEffect {
     /// `own` fields whose whole chain of nodes may be freed, with the plain
     /// fields that surely have a new value then.
     pub drops: BTreeMap<usize, BTreeSet<usize>>,
+    /// The same for chains that may lose the rest behind some node.
+    pub cuts: BTreeMap<usize, BTreeSet<usize>>,
     /// Plain fields that lead to objects which lost the whole chain of an `own`
     /// field, None if the field is not known. With them come the plain fields
     /// of these objects that surely have a new value then.
@@ -165,6 +167,7 @@ impl Summary {
             theirs.losses_via.iter().for_each(|(loss, fresh)| add_drop(&mut mine.losses_via, *loss, fresh));
             mine.frees.extend(&theirs.frees);
             theirs.drops.iter().for_each(|(field, fresh)| add_drop(&mut mine.drops, *field, fresh));
+            theirs.cuts.iter().for_each(|(field, fresh)| add_drop(&mut mine.cuts, *field, fresh));
             theirs.drops_via.iter().for_each(|(field, fresh)| add_drop(&mut mine.drops_via, *field, fresh));
             theirs.cuts_via.iter().for_each(|(field, fresh)| add_drop(&mut mine.cuts_via, *field, fresh));
             mine.splits.extend(&theirs.splits);

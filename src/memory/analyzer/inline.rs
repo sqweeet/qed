@@ -89,7 +89,7 @@ impl Analyzer<'_> {
         callee: &str,
     ) -> Result<(), CompileError> {
         let effect = summary.and_then(|s| s.params.get(index));
-        if effect.is_some_and(|e| !e.releases.is_empty() || !e.drops.is_empty()) {
+        if effect.is_some_and(|e| !e.releases.is_empty() || !e.drops.is_empty() || !e.cuts.is_empty()) {
             self.check_place(object, &format!("'{callee}' changes what the struct owns"), object.span)?;
         }
         Ok(())

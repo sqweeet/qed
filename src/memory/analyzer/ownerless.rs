@@ -11,7 +11,7 @@ use super::super::ownerless::Place;
 use super::super::types::TyId;
 use super::super::value::{Cause, Dead, Loan, Reach, Root, Val};
 use super::super::writes::place;
-use super::chains::path_of;
+use super::super::walk::path_of;
 use super::Analyzer;
 
 impl Analyzer<'_> {

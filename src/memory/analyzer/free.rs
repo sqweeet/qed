@@ -9,6 +9,7 @@ use crate::syntax::ast::Type;
 use super::super::build::cast;
 use super::super::value::{Cause, Gone, Owns, Val};
 use super::super::walk::direct_local;
+use super::fields::Lost;
 use super::{Analyzer, Res};
 
 impl Analyzer<'_> {
@@ -144,7 +145,7 @@ impl Analyzer<'_> {
             self.chain_gone(field, &BTreeSet::new(), Cause::Freed, target.span);
         }
         if let Some((source, offset, object)) = holder {
-            self.some_chain_gone(&object, (source, offset, target), &BTreeSet::new(), target.span);
+            self.some_chain_gone(&object, (source, offset, target), (Lost::Whole, &BTreeSet::new()), target.span);
         }
         self.drop_loaded(&taken.expr, out);
         Ok(())

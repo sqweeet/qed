@@ -333,6 +333,9 @@ impl Analyzer<'_> {
         for ((param, field), fresh) in &self.state.dropped {
             add_drop(&mut self.summary.params[*param].drops, *field, fresh);
         }
+        for ((param, field), fresh) in &self.state.cut {
+            add_drop(&mut self.summary.params[*param].cuts, *field, fresh);
+        }
     }
 
     fn note_kept(&mut self, index: usize, entry: Held, exit: &mut Exit) {
