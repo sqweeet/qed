@@ -54,14 +54,18 @@ fn main() {
 
 - The C functions inside of `std/thread` can be called only by that module (`E0420`).
 - The message of a Mutex that is locked twice by one thread names the place: `this thread already holds the lock of the Mutex (main.qed:9)`.
-- A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
+- A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`. A result of written numbers that no `u64` can hold, such as `0 - 9223372036854775808`, is the error `E0301`.
 - `-9223372036854775808` is the smallest `int`. It was the error `E0301`.
 - `Writer.unsigned(n)` of `std/json` and `StrBuf.append_u64(n)` write a `u64`.
 
 ### Fixes
 
 - Apple ARM64: a callback with `extern struct`s by value got wrong numbers in the `i32`, `u8`, `bool` and other narrow parameters behind them once the arguments reached the stack.
-- A large literal of an `extern struct` with inline arrays no longer makes the C compiler run for minutes.
+- A large literal of an `extern struct` with inline arrays no longer makes the C compiler run for minutes, also when a few of its numbers are only known at run time.
+- Apple ARM64: `--safe` builds functions with more than a megabyte of code. The linker reported `fixup value out of range`.
+- `match` reports every range that no number can match, such as `-5..-7` and `HI..LO` (`E0319`). It saw only ranges of plain literals.
+- `let x: u64 = -(-9223372036854775808);` works. The error named a number that is not the result.
+- A message about two types of the same name from different modules names the modules: `expects 'one.Pair', found 'two.Pair'`.
 - An import of several names that do not exist always reports the first one.
 
 ## 0.3 (Unreleased)
