@@ -40,8 +40,13 @@ fn main() {
 - The C functions inside of `std/thread` can be called only by that module (`E0420`).
 - The message of a Mutex that is locked twice by one thread names the place: `this thread already holds the lock of the Mutex (main.qed:9)`.
 - Maps with text keys are faster. A lookup compares keys of up to 15 bytes without reading the copy the map owns. The map takes 16 more bytes per entry for that.
-- Trees, lists and other programs with many small objects are faster. A dropped struct of 16 to 64 bytes that other objects can hold gives its memory to the next `new` of that size, up to 1 MB for each size. Programs with threads, sockets or C functions of their own, and builds with `-g`, `--no-opt`, `--safe` or `--backend asm` use only `malloc` and `free`.
+- Trees, lists and other programs with many small objects are faster. A dropped struct of 16 to 64 bytes that other objects can hold gives its memory to the next `new` of that size, up to 1 MB for each size. The memory it keeps can hold back more than that: a page returns to the system only when every object in it is free. A program that made 6 million objects of 32 bytes and dropped them in scattered order kept 184 MB, and 120 MB before this change. Programs with threads, sockets or C functions of their own, and builds with `-g`, `--no-opt`, `--safe` or `--backend asm` use only `malloc` and `free`.
 - A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
+- A null text, such as an element of `make str[2]`, is the empty text as a key of a Map or Set. It ended the program with a read of address 0.
+
+### Known limits
+
+- The hash of Map and Set has no secret, as in 0.3. Somebody who chooses the keys can make a Map slow: 20,000 text keys made to collide took about 300 ms to insert on an Apple M5 Pro, and 20,000 other keys about 1 ms. The time grows with the square of the number of keys, and such keys are quick to make. Limit how many keys from outside go into one Map.
 
 ## 0.3 (Unreleased)
 
