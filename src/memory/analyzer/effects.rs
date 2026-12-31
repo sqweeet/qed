@@ -74,7 +74,12 @@ impl Analyzer<'_> {
         let replaced = || summary.exit.iter().flat_map(|e| e.replaced.iter().copied());
         for Fresh { param, offset, .. } in replaced().filter(|f| f.part.is_none()) {
             if let Some(root) = args.vals.get(param).and_then(|val| self.exact_root(val)) {
+                let old = match self.went_back(summary, param, offset) {
+                    true => self.state.root(root).held.clone(),
+                    false => Vec::new(),
+                };
                 self.replace_field(root, offset);
+                old.into_iter().filter(|h| h.is_own() && h.offset == Some(offset)).for_each(|h| self.state.root_mut(root).hold(h));
                 if self.type_of(root).is_some_and(|ty| self.ctx.types.owns_field(ty, offset)) {
                     self.refresh_pieces(root, offset);
                 }

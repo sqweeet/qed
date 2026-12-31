@@ -111,7 +111,7 @@ impl Analyzer<'_> {
             }
         }
         self.inherit(&base.val, types.id(base_ty), id, &mut out);
-        self.live_value(out, span)
+        self.live_value(out, span).map_err(|error| self.with_store(error, base_ty, offset))
     }
 
     /// A plain field, or all fields of a value struct that lies there.

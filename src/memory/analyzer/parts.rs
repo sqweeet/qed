@@ -118,6 +118,15 @@ impl Analyzer<'_> {
         out
     }
 
+    /// Did the callee put the nodes of this `own` field back after it had taken
+    /// them out? Then what they point at is still true.
+    pub(super) fn went_back(&self, summary: &Summary, param: usize, offset: usize) -> bool {
+        summary.moves.iter().any(|Move { from, into, offset: to }| {
+            let is_home = into.reach == Reach::Whole && param_of(into) == Some(param) && *from == param;
+            is_home && to.is_none_or(|at| at == offset)
+        })
+    }
+
     /// True if everything taken out of the object was in the field at `offset`.
     fn has_one_place(&self, object: TyId, offset: Option<usize>, effect: &ParamEffect) -> bool {
         let layout = self.ctx.types.pointee(&self.ctx.types.name(object));
@@ -263,10 +272,20 @@ impl Analyzer<'_> {
             for (source, object) in args.sources.iter().zip(&args.vals).filter(|(_, o)| !o.loans.is_empty()) {
                 let goal = Goal { ty: self.ctx.types.id(&source.ty), is_field: true };
                 let held = self.parts_of_arg(args, index, effect, goal, span);
-                self.hold_part(object, (None, self.ctx.types.id(&args.sources[index].ty)), &held, span)?;
+                let part = self.ctx.types.id(&args.sources[index].ty);
+                self.hold_part(object, (self.only_place(&source.ty, part), part), &held, span)?;
             }
         }
         Ok(())
+    }
+
+    /// The field of the object that a consumed node is in, if no other one can
+    /// own it.
+    fn only_place(&self, object: &Type, part: TyId) -> Option<usize> {
+        let types = self.ctx.types;
+        let mut fields = types.pointee(object)?.owned_fields.iter().filter(|(_, ty)| types.has_part(types.id(ty), part));
+        let (offset, ty) = fields.next()?;
+        (fields.next().is_none() && types.is_link(part) && types.id(ty) == part).then_some(*offset)
     }
 
     /// Where a borrow inside a part is, after the callee moved the part or a
@@ -334,9 +353,11 @@ struct Place {
 }
 
 impl Place {
-    /// `at`: where the entry was. A field of the value itself needs no spot.
+    /// `at`: where the entry was. A plain field of the value itself needs no
+    /// spot, but an `own` field leads to the object that has the borrow.
     fn entry(self, old: &Held, at: Option<Spot>) -> Held {
-        let at = at.filter(|_| self.offset.is_none()).map(|spot| Spot { object: 0, ..spot });
+        let at = if self.offset.is_none() { at } else { old.at };
+        let at = at.map(|spot| Spot { object: 0, ..spot });
         Held { offset: self.offset, ty: old.ty, loan: self.loan, dead: self.dead, at, within: self.within, only: 0, itself: old.itself }
     }
 }

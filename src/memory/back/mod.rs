@@ -23,6 +23,8 @@
 //! What is not proven counts as no back field. First all fields, new nodes and
 //! arguments are taken as good, then the pass repeats without those that fail.
 
+mod aims;
+mod calls;
 mod facts;
 mod pass;
 mod store;
@@ -72,14 +74,33 @@ fn running<'p>(program: &'p CheckedProgram, taken: &HashSet<String>) -> Vec<&'p 
 struct Failed {
     /// Plain fields that may lead to a node behind their own one.
     fields: HashSet<(Type, usize)>,
+    /// The store that did it: file and line. Not known for all of them.
+    stores: HashMap<(Type, usize), (String, usize)>,
     /// Nodes that a store may have put behind one that points at them.
     types: HashSet<Type>,
     /// `own` parameters that may get something else than a new node, or one with
     /// plain pointers.
     given: HashSet<Arg>,
-    aimed: HashSet<Arg>,
+    aimed: HashSet<(Arg, Lead)>,
     /// Functions that may return something else than a new node.
     results: HashSet<String>,
+    /// Where the nodes that a function returns lead: to which arguments.
+    leads: HashSet<(Arg, usize, bool)>,
+    /// Functions that let something outside point at the nodes which they only
+    /// look at.
+    kept: HashSet<String>,
+    /// `(f, i, j)`: argument `j` of a call may be no node in front of `i`.
+    apart: HashSet<(String, usize, usize)>,
+}
+
+/// A plain pointer in the nodes of an argument.
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
+struct Lead {
+    offset: usize,
+    /// It is in the first node.
+    top: bool,
+    /// The other argument that it leads to.
+    to: Option<usize>,
 }
 
 /// The fields that may lead behind their node.
@@ -96,19 +117,28 @@ impl BackFields {
             return Self(failed);
         }
         for func in program.functions.iter().filter(|f| taken.contains(&f.key) || program.callbacks.contains_key(&f.sym_name)) {
-            failed.given.extend((0..func.params.len()).map(|index| (func.key.clone(), index)));
+            let args = 0..func.params.len();
+            failed.given.extend(args.clone().map(|index| (func.key.clone(), index)));
+            failed.kept.insert(func.key.clone());
+            failed.apart.extend(args.clone().flat_map(|i| args.clone().map(move |j| (func.key.clone(), i, j))));
         }
         let running = running(program, taken);
+        let known: HashMap<&str, &TFunction> = program.functions.iter().map(|f| (f.key.as_str(), f)).collect();
         loop {
             let mut next = failed.clone();
             for func in running.iter().copied().chain(&program.tests) {
-                pass::check(func, (types, writes), &mut next);
+                pass::check(func, (types, writes, &known), &mut next);
             }
             if next == failed {
                 return Self(failed);
             }
             failed = next;
         }
+    }
+
+    /// The first store that may let this field lead behind its node.
+    pub fn store(&self, object: &Type, offset: usize) -> Option<&(String, usize)> {
+        self.0.stores.get(&place(object, offset))
     }
 
     /// Does the pointer at `spot` surely not lead behind its node?

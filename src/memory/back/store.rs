@@ -1,13 +1,17 @@
 //! The two rules for back fields, see `mod.rs`, and what a store tells later
 //! ones.
 
+use std::collections::HashSet;
+
+use crate::diagnostics::Span;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
 use super::super::state::Path;
-use super::super::walk::{direct_local, path_of};
+use super::super::walk::{direct_local, each_expr, path_of};
 use super::super::writes::place;
-use super::facts::{meet, Names, New, Value, Var, ANY};
+use super::aims::inner_aims;
+use super::facts::{is_inside, meet, Names, New, Value, Var, ANY};
 use super::pass::Pass;
 
 impl Pass<'_> {
@@ -37,11 +41,6 @@ impl Pass<'_> {
         matches!(ty, Type::Pointer(inner) if self.holds_nodes(inner))
     }
 
-    /// Any type that a pointer to a node can have.
-    pub(super) fn may_lead_to_nodes(&self, ty: &Type) -> bool {
-        self.holds_nodes(ty) || matches!(ty, Type::Pointer(_) | Type::Ptr)
-    }
-
     pub(super) fn fail_field(&mut self, object: &Type, offset: usize) {
         match offset {
             ANY => self.fail_type(object),
@@ -49,11 +48,19 @@ impl Pass<'_> {
         }
     }
 
+    /// The same for a store that is wrong by itself.
+    fn fail_store(&mut self, object: &Type, offset: usize, span: Span) {
+        let field = place(object, offset);
+        if self.failed.fields.insert(field.clone()) {
+            self.failed.stores.insert(field, (self.func.file.clone(), span.line));
+        }
+    }
+
     /// A node that just left its place. Its pointers are not known.
     pub(super) fn taken(&self, ty: &Type) -> New {
         let fields = self.types.pointee(ty).into_iter().flat_map(|layout| &layout.fields);
         let plain = fields.filter(|(_, field, at)| self.is_node(field) && !self.types.owns_field(ty, *at));
-        New { aims: plain.map(|(_, _, at)| (*at, Names::new())).collect(), pointed: true, ..New::default() }
+        New { aims: plain.map(|(_, _, at)| (*at, Names::new())).collect(), pointed: true, old: true, ..New::default() }
     }
 
     /// `object.offset = value` for a plain field of a node.
@@ -76,7 +83,7 @@ impl Pass<'_> {
             return;
         }
         // Nobody owns the target, so it is not behind any node.
-        let Some((slot, new)) = value.slot.zip(to.new.as_ref()) else { return self.fail_field(&object.ty, offset) };
+        let Some((slot, new)) = value.slot.zip(to.new.as_ref()) else { return self.fail_store(&object.ty, offset, object.span) };
         let is_fine = |aim: &Names| meet(aim, &of.same) || meet(aim, &of.front);
         let wrong: Vec<usize> = new.aims.iter().filter(|(_, aim)| !is_fine(aim)).map(|(at, _)| *at).collect();
         if let Some(new) = &mut self.facts.vars[slot].new {
@@ -85,7 +92,7 @@ impl Pass<'_> {
     }
 
     /// Is one of the names `a.f` with a back field `f` and `a` in `nodes`?
-    fn behind_back(&self, names: &Names, nodes: &[&Names]) -> bool {
+    pub(super) fn behind_back(&self, names: &Names, nodes: &[&Names]) -> bool {
         names.iter().any(|(slot, fields)| {
             let Some((last, front)) = fields.split_last() else { return false };
             let node = (*slot, front.to_vec());
@@ -99,7 +106,7 @@ impl Pass<'_> {
 
     /// For everything in the value that others may point at: the nodes that
     /// were in front of it.
-    fn rests_of(&self, value: &Var) -> Vec<Names> {
+    pub(super) fn rests_of(&self, value: &Var) -> Vec<Names> {
         let new = value.new.as_ref();
         let mut rests = new.map(|new| new.rests.clone()).unwrap_or_default();
         if new.is_none_or(|new| new.pointed) {
@@ -114,13 +121,14 @@ impl Pass<'_> {
     }
 
     /// `object.link = value`: the nodes of `value` are behind `object` now.
-    pub(super) fn check_link(&mut self, object: &TExpr, value: &Value) {
+    pub(super) fn check_link(&mut self, object: &TExpr, ty: &Type, value: &mut Value) {
         let at = self.facts.read(object, false, self.types);
         self.facts.too_late(at.slot);
         if value.var.null {
             return;
         }
         let is_right = self.is_right(&at.var.same, &value.var);
+        self.settle_aims(object, &at, ty, value);
         let Some((slot, new)) = at.slot.zip(at.var.new.as_ref()) else {
             if !is_right {
                 self.fail_type(&object.ty);
@@ -158,28 +166,45 @@ impl Pass<'_> {
         if !self.is_node(&whole.ty) {
             return;
         }
-        let new = New { aims: Vec::new(), ..self.literal(whole) };
+        let new = self.literal(whole);
+        // The nodes in it have no other name, unless they had one before.
+        let mut used = HashSet::new();
+        for (_, _, value) in field_inits.iter().filter(|(at, ..)| self.types.owns_field(&whole.ty, *at)) {
+            // In `move p.next` the node `p` stays where it is.
+            let mut bases: HashSet<*const TExpr> = HashSet::new();
+            each_expr(value, &mut |e| {
+                if let TExprKind::FieldLoad { base, .. } = &e.kind {
+                    bases.insert(&**base);
+                }
+                match e.kind {
+                    TExprKind::Move { slot } => _ = used.insert(slot),
+                    _ if bases.contains(&(e as *const TExpr)) => {}
+                    _ => used.extend(direct_local(e)),
+                }
+            });
+        }
         for (offset, ty, value) in field_inits {
             if !self.is_node(ty) || self.types.owns_field(&whole.ty, *offset) {
                 continue;
             }
             let value = self.value(value);
-            // The nodes in it have no other name, unless they had one before.
-            let used = field_inits.iter().filter_map(|(at, _, e)| direct_local(e).filter(|_| self.types.owns_field(&whole.ty, *at)));
-            let is_inside = value.var.same.iter().any(|(root, _)| used.clone().any(|slot| slot == *root));
             if value.var.null {
                 continue;
             }
-            if is_inside || !new.rests.iter().all(|rest| meet(rest, &value.var.same)) {
-                self.failed.fields.insert(place(&whole.ty, *offset));
+            let is_behind = value.var.same.iter().any(|path| used.contains(&path.0) && is_inside(path, self.types));
+            if is_behind || !new.rests.iter().all(|rest| meet(rest, &value.var.same)) {
+                self.fail_store(&whole.ty, *offset, whole.span);
             }
+        }
+        if !new.rests.is_empty() {
+            self.fail_open(&whole.ty, &new.inner);
         }
     }
 
     pub(super) fn literal(&self, whole: &TExpr) -> New {
         let mut new = New::default();
         let TExprKind::NewStruct { field_inits, .. } = &whole.kind else { return new };
-        for (offset, _, value) in field_inits.iter().filter(|(_, ty, _)| self.holds_nodes(ty) || self.holds_elements(ty)) {
+        for (offset, ty, value) in field_inits.iter().filter(|(_, ty, _)| self.holds_nodes(ty) || self.holds_elements(ty)) {
             let value = self.value(value);
             if value.var.null {
                 continue;
@@ -189,16 +214,44 @@ impl Pass<'_> {
                 continue;
             }
             new.rests.extend(self.rests_of(&value.var));
+            new.inner.extend(value.var.new.iter().flat_map(|part| inner_aims(part, *ty == whole.ty)));
         }
         new
     }
 
+    /// The parts of a new object are in it now.
+    pub(super) fn use_literal(&mut self, whole: &TExpr) {
+        let TExprKind::NewStruct { field_inits, .. } = &whole.kind else { return };
+        let is_node = self.is_node(&whole.ty);
+        let parts: Vec<_> = field_inits.iter().filter(|(_, ty, _)| self.may_lead_to_nodes(ty)).collect();
+        for (offset, _, value) in parts {
+            let value = self.value(value);
+            let is_owned = self.types.owns_field(&whole.ty, *offset);
+            if is_node && !is_owned {
+                self.leave(&value);
+            } else if is_owned && value.var.new.as_ref().is_some_and(|new| !new.old) {
+                self.hand_over(&value);
+            } else {
+                self.use_up(&value);
+            }
+        }
+    }
+
     /// The place has the value from now on.
-    pub(super) fn note_store(&mut self, object: &TExpr, offset: usize, slot: Option<usize>) {
-        let Some(slot) = slot else { return };
+    pub(super) fn note_store(&mut self, object: &TExpr, offset: usize, value: &Value) {
         let Some((root, mut fields)) = path_of(object) else { return };
-        fields.push(place(&object.ty, offset));
+        let changed = place(&object.ty, offset);
+        // `c.at.at = n` changes `c.at` if that is `c` itself.
+        let is_down = |(ty, at): &(Type, usize)| self.types.owns_field(&Type::Pointer(Box::new(ty.clone())), *at);
+        if fields.contains(&changed) && !(is_down(&changed) && fields.iter().all(is_down)) {
+            return;
+        }
+        fields.push(changed);
         let path: Path = (root, fields);
-        self.facts.vars[slot].same.insert(path);
+        match value.slot {
+            Some(slot) => _ = self.facts.vars[slot].same.insert(path),
+            None if self.is_node(&object.ty) => {}
+            None => self.facts.equal.extend(value.var.same.iter().map(|same| (path.clone(), same.clone()))),
+        }
     }
 }

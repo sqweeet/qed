@@ -1,6 +1,6 @@
 //! Goes through a function in the order in which it runs.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::sema::ir::{TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
@@ -9,32 +9,40 @@ use super::super::state::Path;
 use super::super::types::Types;
 use super::super::walk::{each_expr, each_expr_in, each_stmt_in, operands_mut, substitute};
 use super::super::writes::{place, Writes};
-use super::facts::{meet, Facts, Names, New, Value, Var, ANY};
+use super::facts::{Facts, New, Value, Var};
 use super::Failed;
 
+/// The functions of the program by key.
+type Known<'a> = HashMap<&'a str, &'a TFunction>;
+
 pub(super) struct Pass<'a> {
-    func: &'a TFunction,
+    pub(super) func: &'a TFunction,
     pub(super) types: &'a Types<'a>,
     writes: &'a Writes,
+    pub(super) known: &'a Known<'a>,
+    /// Parameters that keep their value.
+    pub(super) steady: Vec<usize>,
     pub(super) failed: &'a mut Failed,
-    pub(super) facts: Facts,
+    pub(super) facts: Facts<'a>,
 }
 
-pub(super) fn check(func: &TFunction, (types, writes): (&Types, &Writes), failed: &mut Failed) {
-    let facts = Facts { vars: vec![Var::default(); func.slot_types.len()], live: true, late: Vec::new() };
-    let mut pass = Pass { func, types, writes, failed, facts };
-    for (index, (_, slot, ty)) in func.params.iter().enumerate() {
-        let arg = (func.key.clone(), index);
-        let is_new = func.param_owned.get(index) == Some(&true) && pass.holds_nodes(ty) && !pass.failed.given.contains(&arg);
-        if is_new {
-            let aims = if pass.failed.aimed.contains(&arg) { vec![(ANY, Names::new())] } else { Vec::new() };
-            pass.facts.vars[*slot].new = Some(New { aims, ..New::default() });
+pub(super) fn check<'a>(func: &'a TFunction, (types, writes, known): (&'a Types<'a>, &'a Writes, &'a Known<'a>), failed: &'a mut Failed) {
+    let facts = Facts { types, vars: vec![Var::default(); func.slot_types.len()], live: true, late: Vec::new(), kept: false, equal: Vec::new() };
+    let mut steady: Vec<usize> = func.params.iter().map(|(_, slot, _)| *slot).collect();
+    each_stmt_in(&func.body, &mut |stmt| {
+        if let TStmt::StoreLocal { slot, .. } = stmt {
+            steady.retain(|param| param != slot);
         }
-    }
+    });
+    let mut pass = Pass { func, types, writes, known, steady, failed, facts };
+    pass.enter();
     pass.block(&func.body);
     pass.facts.too_late(None);
     for (slot, offset) in std::mem::take(&mut pass.facts.late) {
         pass.fail_field(&func.slot_types[slot], offset);
+    }
+    if pass.facts.kept {
+        pass.failed.kept.insert(func.key.clone());
     }
 }
 
@@ -120,7 +128,7 @@ impl Pass<'_> {
             let start = self.facts.clone();
             run(self);
             self.facts.join(start.clone());
-            if self.facts.vars == start.vars {
+            if self.facts.vars == start.vars && self.facts.equal == start.equal {
                 return;
             }
         }
@@ -151,11 +159,11 @@ impl Pass<'_> {
 
     fn store_field(&mut self, base: &TExpr, offset: usize, field_ty: &Type, value: &TExpr) {
         self.walk(base, false);
-        let given = self.eval(value);
+        let mut given = self.eval(value);
         let is_node = self.is_node(&base.ty);
         let owned = self.types.owns_field(&base.ty, offset);
         if is_node && owned && (self.holds_nodes(field_ty) || self.holds_elements(field_ty)) {
-            self.check_link(base, &given);
+            self.check_link(base, field_ty, &mut given);
         } else if is_node && self.is_node(field_ty) {
             self.check_plain(base, offset, &given);
         }
@@ -163,7 +171,10 @@ impl Pass<'_> {
         let object = self.facts.read(base, false, self.types);
         let from_behind = !owned && given.slot.is_some_and(|slot| object.var.front.iter().chain(&object.var.same).any(|p| *p == (slot, Vec::new())));
         if (self.holds_nodes(field_ty) || self.holds_elements(field_ty)) && !from_behind {
+            let is_new = object.slot.is_some_and(|slot| self.facts.vars[slot].new.as_ref().is_some_and(|new| !new.old));
             match is_node && !owned {
+                // The node remembers it, see `Facts::is_aimed`.
+                true if is_new => self.leave(&given),
                 true => self.point_at(&given),
                 false => self.use_up(&given),
             }
@@ -181,15 +192,17 @@ impl Pass<'_> {
         let whole = matches!(field_ty, Type::Struct(..));
         // The nodes in front of this one are others.
         let front = object.var.front;
-        self.facts.forget(&|(root, fields)| {
+        let is_changed = |(root, fields): &Path| {
             let mut places = fields.iter().enumerate().filter(|(_, field)| **field == changed);
             whole || places.any(|(at, _)| !front.contains(&(*root, fields[..at].to_vec())))
-        });
-        self.note_store(base, offset, given.slot);
+        };
+        self.facts.forget(&is_changed);
+        given.var.forget(&is_changed);
+        self.note_store(base, offset, &given);
     }
 
     /// The value, after everything in the expression has run.
-    fn eval(&mut self, expr: &TExpr) -> Value {
+    pub(super) fn eval(&mut self, expr: &TExpr) -> Value {
         let mut value = self.value(expr);
         let calls = self.uses(expr, false);
         let writes = self.writes;
@@ -218,11 +231,7 @@ impl Pass<'_> {
                 let place = TExpr { kind: TExprKind::LoadLocal(*slot), ..expr.clone() };
                 self.facts.read(&place, false, self.types)
             }
-            TExprKind::Call { callee_key, args, .. } if self.holds_nodes(&expr.ty) && !self.failed.results.contains(callee_key) => {
-                let nodes = args.iter().filter(|arg| self.is_node(&arg.ty)).map(|arg| self.value(arg)).filter(|arg| !arg.var.null);
-                let aims = nodes.map(|arg| (ANY, arg.var.same)).collect();
-                new(New { aims, ..New::default() })
-            }
+            TExprKind::Call { callee_key, args, .. } if self.holds_nodes(&expr.ty) && !self.failed.results.contains(callee_key) => new(self.result(callee_key, args)),
             TExprKind::NewArray { .. } if self.holds_nodes(&expr.ty) || self.holds_elements(&expr.ty) => new(New::default()),
             TExprKind::IndexLoad { base, .. } => {
                 let mut front = self.facts.read(base, false, self.types).var;
@@ -255,8 +264,16 @@ impl Pass<'_> {
                     look(&mut looked, rhs);
                 }
                 TExprKind::FieldLoad { base, .. } => look(&mut looked, base),
-                TExprKind::NewStruct { .. } => literals.push(e),
-                TExprKind::Call { .. } | TExprKind::CallIndirect { .. } if e.taken_place().is_none() => calls.push((*e).clone()),
+                TExprKind::NewStruct { field_inits, .. } => {
+                    literals.push(e);
+                    field_inits.iter().for_each(|(_, _, part)| look(&mut looked, part));
+                }
+                TExprKind::Call { .. } | TExprKind::CallIndirect { .. } if e.taken_place().is_none() => {
+                    if let TExprKind::Call { args, .. } = &e.kind {
+                        args.iter().for_each(|arg| look(&mut looked, arg));
+                    }
+                    calls.push((*e).clone());
+                }
                 // A node that moves out of another one may still point at it.
                 TExprKind::CallIndirect { args, .. } => {
                     args.iter().take(1).for_each(|from| look(&mut looked, from));
@@ -273,10 +290,10 @@ impl Pass<'_> {
                 used.push(value);
             }
         }
-        literals.into_iter().for_each(|e| self.check_literal(e));
+        literals.iter().for_each(|e| self.check_literal(e));
         for call in &calls {
             match &call.kind {
-                TExprKind::Call { callee_key, args, .. } => self.note_args(callee_key, args),
+                TExprKind::Call { callee_key, args, .. } => self.note_args(callee_key, args, !self.holds_nodes(&call.ty)),
                 TExprKind::CallIndirect { args, .. } => {
                     args.iter().map(|arg| self.value(arg)).collect::<Vec<_>>().iter().for_each(|arg| self.use_up(arg));
                 }
@@ -286,83 +303,12 @@ impl Pass<'_> {
         if !calls.is_empty() {
             self.facts.too_late(None);
         }
+        literals.iter().for_each(|e| self.use_literal(e));
         used.iter().for_each(|value| self.use_up(value));
         taken.iter().for_each(|value| self.point_at(value));
         let writes = self.writes;
         self.facts.forget(&|(_, fields)| calls.iter().any(|call| changes(writes, call, fields)));
         calls
-    }
-
-    fn note_args(&mut self, callee: &str, args: &[TExpr]) {
-        // An argument may lead into another one.
-        let names: Vec<Names> = args.iter().map(|arg| self.value(arg).var).map(|var| &var.same | &var.front).collect();
-        for (index, arg) in args.iter().enumerate().filter(|(_, arg)| self.holds_nodes(&arg.ty)).collect::<Vec<_>>() {
-            let value = self.value(arg);
-            let key = (callee.to_string(), index);
-            let is_shared = |value: &Value, index: usize| {
-                let others = names.iter().enumerate().filter(|(at, _)| *at != index);
-                others.flat_map(|(_, names)| names).any(|path| Some(path.0) == value.slot && self.is_inside(path))
-            };
-            match &value.var.new {
-                Some(new) if new.rests.is_empty() && !new.pointed && !is_shared(&value, index) => {
-                    if !new.aims.is_empty() {
-                        self.failed.aimed.insert(key);
-                    }
-                }
-                _ if value.var.null => {}
-                _ => _ = self.failed.given.insert(key),
-            }
-            self.use_up(&value);
-        }
-    }
-
-    /// The value goes where others may see it.
-    fn use_up(&mut self, value: &Value) {
-        for slot in self.nodes_around(value) {
-            self.facts.end(slot);
-        }
-    }
-
-    /// The variables with the value, or with a node that owns it.
-    fn nodes_around(&self, value: &Value) -> HashSet<usize> {
-        value.var.same.iter().filter(|path| self.is_inside(path)).map(|(root, _)| *root).chain(value.slot).collect()
-    }
-
-    /// Is the object at this path in the variable? What a plain field of a new
-    /// node leads to is not in that node.
-    fn is_inside(&self, (_, fields): &Path) -> bool {
-        fields.first().is_none_or(|(ty, at)| self.types.owns_field(&Type::Pointer(Box::new(ty.clone())), *at) || !self.is_node(&Type::Pointer(Box::new(ty.clone()))))
-    }
-
-    /// A plain field leads there now.
-    fn point_at(&mut self, value: &Value) {
-        for slot in self.nodes_around(value) {
-            if let Some(new) = &mut self.facts.vars[slot].new {
-                new.pointed = true;
-            }
-        }
-        if value.slot.is_some() {
-            // It must not go back to where it was: that may be behind the field.
-            for var in self.facts.vars.iter_mut().filter(|var| meet(&var.same, &value.var.same)) {
-                var.front.clear();
-            }
-        }
-        if let Some(slot) = value.slot {
-            self.facts.vars[slot].front.clear();
-        }
-    }
-
-    fn give_back(&mut self, value: &TExpr) {
-        let given = self.eval(value);
-        if !self.holds_nodes(&value.ty) || given.var.null {
-            return;
-        }
-        let params: Vec<_> = self.func.params.iter().map(|(_, slot, _)| (*slot, Vec::new())).collect();
-        let is_known = |new: &New| !new.pointed && new.wrong.is_empty() && new.rests.is_empty() && new.aims.iter().all(|(_, aim)| params.iter().any(|param| aim.contains(param)));
-        match &given.var.new {
-            Some(new) if is_known(new) => {}
-            _ => _ = self.failed.results.insert(self.func.key.clone()),
-        }
     }
 }
 

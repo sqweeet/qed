@@ -169,6 +169,21 @@ impl Analyzer<'_> {
         self.error(code, span, format!("{what} points to freed memory: {reason}"), hint)
     }
 
+    /// A `prev` would still be right if it always led to a node in front.
+    /// Names the store that may do something else.
+    pub(super) fn with_store(&self, mut error: CompileError, object: &Type, offset: usize) -> CompileError {
+        let layout = self.ctx.types.pointee(object);
+        let field = layout.and_then(|l| l.fields.iter().find(|(_, _, at)| *at == offset));
+        if let (Some((name, ..)), Some((file, line)), Some(hint)) = (field, self.ctx.back.store(object, offset), &mut error.hint) {
+            let place = if *file == self.func.file { String::new() } else { format!(" of {file}") };
+            hint.push_str(&format!(
+                "; '{name}' would stay valid if it always led to a node in front of its own, but the store in line \
+                 {line}{place} may do something else: link the nodes first, then set '{name}'"
+            ));
+        }
+        error
+    }
+
     pub(super) fn operand_released_error(&self, source: &TExpr, dead: &Dead) -> CompileError {
         let place = self.quoted_place(source);
         if matches!(source.ty, Type::Slice(_)) && dead.cause == Cause::Moved && place == dead.owner {
