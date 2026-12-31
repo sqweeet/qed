@@ -38,5 +38,5 @@ fn main() { let s = f\"a{1}\"; s = s; let v = [Row { name: f\"b{2}\" }]; v = v; 
     rejected("moved_to_itself", "
 struct Row { own name: str; }
 fn eat(own r: *Row) { }
-fn main() { let r = new Row { name: \"a\" }; eat(move r); r = r; }", "E0405", &["'r'"]);
+fn main() { let r = new Row { name: \"a\" }; eat(move r); r = r; }", "E0406", &["'r'"]);
 }
