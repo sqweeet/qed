@@ -12,7 +12,7 @@ use super::super::release::{Loss, Move};
 use super::super::spot::Spot;
 use super::super::summary::{param_of, ParamEffect, Part, Summary};
 use super::super::types::TyId;
-use super::super::value::{may_match, BEYOND, Cause, Dead, Held, Loan, Reach, Root, Val};
+use super::super::value::{may_match, Cause, Dead, Held, Loan, Reach, Root, Val};
 use super::hold::from_caller;
 use super::mapping::Args;
 use super::Analyzer;
@@ -79,26 +79,6 @@ impl Analyzer<'_> {
             self.map_loan(take, args, None, &mut found);
         }
         self.held_behind(&found)
-    }
-
-    /// An object that a plain pointer led to gets an owner. What it borrows was
-    /// noted at the holder of that pointer, and goes with the object now.
-    pub(super) fn held_behind(&self, val: &Val) -> Vec<Held> {
-        let mut out = Vec::new();
-        for loan in val.loans.iter().filter(|l| !l.reach.is_tied()) {
-            if let Root::Param(index) = loan.root {
-                out.push(from_caller(index));
-            }
-            let held = &self.state.root(loan.root).held;
-            for entry in held.iter().filter(|h| h.offset == Some(BEYOND) || may_match(h.offset, loan.field)) {
-                let mut entry = Held { offset: None, within: None, at: None, ..entry.clone().without_ids() };
-                if let Some(own) = entry.loan.as_mut().filter(|own| own.root == Root::Holder) {
-                    own.root = loan.root;
-                }
-                out.push(entry);
-            }
-        }
-        out
     }
 
     /// Fields that the callee took values from which may be in a `goal` now.

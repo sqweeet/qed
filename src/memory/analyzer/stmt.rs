@@ -205,6 +205,7 @@ impl<'a> Analyzer<'a> {
             if val.dead.is_some() || val.held.iter().any(|h| h.dead.is_some()) {
                 return Err(self.replaced_owner_error(slot, value, span));
             }
+            self.leave_behind(root);
             self.end_loans(&RootGone(root), &dead, Except::default());
             self.unroot(root);
             if !is_constant(&expr) {

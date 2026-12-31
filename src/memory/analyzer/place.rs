@@ -5,7 +5,7 @@ use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
 use super::super::spot::Fresh;
-use super::super::types::{TyId, ANY, UNKNOWN};
+use super::super::types::{TyId, ANY, HIDDEN, UNKNOWN};
 use super::super::value::{may_match, Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::{Analyzer, Res};
 
@@ -109,6 +109,7 @@ impl Analyzer<'_> {
                 self.load_inner(loan, offset, ty, &mut out);
             }
         }
+        self.inherit(&base.val, types.id(base_ty), id, &mut out);
         self.live_value(out, span)
     }
 
@@ -168,6 +169,7 @@ impl Analyzer<'_> {
                 }
             }
         }
+        self.inherit(&base.val, types.id(&base.expr.ty), types.id(ty), &mut out);
         self.live_value(out, span)
     }
 
@@ -245,6 +247,14 @@ impl Analyzer<'_> {
         let place = Place { offset: self.field_in(object, offset), at: self.plain_field(object.ty, offset) };
         let holder = self.state.root(object.root);
         let mut known = self.load_entries(&holder.held, object.root, place, id, trusted, out);
+        if let Some(part) = object.field.filter(|_| !object.reach.is_tied()) {
+            // The way began in a part with an owner. That object brought along
+            // what the ones behind its own plain fields borrow.
+            if self.type_of(object.root).is_some_and(|ty| self.ctx.types.owns_field(ty, part)) {
+                let place = Place { offset: Some(part), ..place };
+                known |= self.load_entries(&holder.held, object.root, place, id, trusted, out);
+            }
+        }
         let own = self.holder_root(object.root);
         if own != object.root {
             known |= self.load_entries(&self.state.root(own).held, own, place, id, trusted, out);
@@ -313,6 +323,10 @@ impl Analyzer<'_> {
                     if loan.ty == UNKNOWN {
                         loan.ty = id;
                     }
+                    if id == ANY && entry.ty != UNKNOWN && !self.related(loan.ty, entry.ty) {
+                        // What is stored there borrows this through others.
+                        loan = self.hidden(loan, ANY);
+                    }
                     out.add_loan(loan);
                 }
                 if out.dead.is_none() {
@@ -336,7 +350,7 @@ impl Analyzer<'_> {
     /// Can a value stored as one type be read as the other? Structs stored by
     /// value carry pointers of other types.
     pub(super) fn related(&self, stored: TyId, read: TyId) -> bool {
-        if stored == read || stored == ANY || read == ANY {
+        if stored == read || [stored, read].iter().any(|ty| [ANY, HIDDEN].contains(ty)) {
             return true;
         }
         let read = self.ctx.types.pointers_in(read);

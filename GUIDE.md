@@ -445,7 +445,7 @@ Valid signatures for the entry module's `main`:
 - `panic("message");` — prints `PANIC (file:line): message` to standard error, writes out everything printed so far and ends the program with code 1, from any thread. Nothing after it runs, also no `defer`, so no value is needed there: a function may end with it, and so may a branch of `if` or `match` that gives a value, and `let ... else`. Takes one `str`; use `f"..."` for other values. The prover treats the code after it as unreachable, so `if i >= xs.len { panic("index"); }` proves the bound for the rest. Anything of your own with this name takes precedence.
 - `assert(cond, "message");` — aborts with an error message if `cond` is false (used in runtime checks and `test` blocks).
 - `prove(cond);` / `prove(cond, "message");` — compile-time formal proof obligation.
-- `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free.
+- `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free. The verification does not cover a pointer from a plain field, such as `free(w.e)`: see "Not detected yet" under [Borrowed Values](#borrowed-values).
 
 ---
 
@@ -684,10 +684,13 @@ rename(x, y);
 rename(x, x); // E0406: 'rename' may release 'x' and use it after that
 ```
 
-**Known limits.** Two harmless forms are refused with `E0406`, because the compiler cannot tell them from a real use after free:
+**Known limits.** Three harmless forms are refused with `E0406`, because the compiler cannot tell them from a real use after free:
 
 - **A closure called while a string is replaced.** A call to a closure counts as a call to every closure of the same type. With `let r = fn() -> int { return s.len; };`, the statement `s = s + f"{r()}";` in another closure of type `closure() -> int` is refused, although `r` only reads `s`. Call it in a statement before: `let n = r(); s = s + f"{n}";`.
 - **A list whose nodes lead to other objects through plain fields.** `fn walk(w: *N) { if w == null { return; } update(w.peer); walk(w.next); }` is refused if `update` prints the plain field `n.text` and then replaces a string of another object, as in `n.c.s = n.c.s + "1";`: the `text` of a later node may be that string. Declare the field as `own text: str`, so that every node has its own copy.
+- **An object without an owner that gets a borrow while other pointers may lead to it.** `new W { e: new E { ... } }` with a plain field `e` creates an `E` that nobody owns. After `b.e = w.e;`, the statement `w.e.text = c.s;` is refused, also if `c` lives long enough: `b` would lead to the string of `c`, and the compiler does not follow the change to `b`. A module variable, or a closure that stores such a pointer (`fn() { b.e = w.e; }`), counts as such another way to the object if its type allows it. Give the object its text first and share it afterwards, or declare `own text: str`.
+
+**Not detected yet.** A plain field does not own what it points to, but its pointer can still be handed to an owner: `free(w.e)`, an `own` parameter, an `own` field, or a tuple or enum that takes it. The object is gone when that owner ends, and the compiler does not notice that other copies of the pointer still lead there. `b.e = w.e; free(w.e); println(b.e.n);` and, with `fn eat(own e: *E)`, `eat(w.e); println(w.e.n);` compile, are reported as `Q.E.D.` and read freed memory; `eat(w.e); eat(w.e);` frees twice. `free(w.e)` sets only this one field to `null`, so reading `w.e.n` after it crashes. Declare the field `own`, or set every copy to `null` in the next statement.
 
 ### Struct Field Ownership (`own` vs Raw `*T`)
 

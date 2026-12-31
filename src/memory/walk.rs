@@ -125,6 +125,12 @@ pub(super) fn substitute(expr: &mut TExpr, args: &[TExpr]) {
         }
         return;
     }
+    // The checks of an inner call are over the parameters of its own callee.
+    // They get their arguments when that call is analyzed.
+    if let TExprKind::Call { args: inner, .. } = &mut expr.kind {
+        inner.iter_mut().for_each(|e| substitute(e, args));
+        return;
+    }
     operands_mut(expr, &mut |e| substitute(e, args));
 }
 
