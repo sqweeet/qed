@@ -1084,7 +1084,7 @@ fn ascending(a: ptr, b: ptr) -> int {
 | **`std/utf8`** | internal shared validator: `is_valid(p: *u8, n: int) -> bool` (strict RFC 3629 UTF-8 validation) |
 | **`std/json`** | [Reading and writing JSON](#json): `parse(text: str) -> *Document`, getters by JSON Pointer path or by node, `quote(text: str) -> str`, and `new_writer() -> *Writer`. |
 | **`std/tcp`** | [Servers and clients over TCP](#tcp-connections): `listen(host, port)`, `connect(host, port, timeout_ms)`, `Listener`, `Conn`, `NetError`. No libcurl needed. |
-| **`std/tls`** | [TLS for connections of `std/tcp`](#tls): `tls_client()`, `tls_client_with(roots)`, `tls_server(chain, key)`. Needs OpenSSL 3. |
+| **`std/tls`** | [TLS for connections of `std/tcp`](#tls): `tls_client()`, `tls_client_with(roots)`, `tls_server(chain, key)`. Needs OpenSSL 3 or later. |
 | **`std/net`** | [Binary HTTP and file transfers](#binary-http) plus text requests with `Response { status: int; own body: str; error: str; own headers: str; }` with `ok() -> bool` and `header(name: str) -> str` (case-insensitive, last value trimmed, missing => empty owned string); `get(url: str) -> *Response`, `post_json(url: str, body: str) -> *Response` (10 s timeout, `Content-Type: application/json`), `request(method: str, url: str, headers: str[], body: str, timeout_ms: int) -> *Response`. Methods: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`; HTTP/HTTPS only; no redirect following; 4 MiB in-memory response and 64 KiB header limits; stable error strings `invalid_argument`, `invalid_url`, `invalid_header`, `timeout`, `tls`, `too_large`, `invalid_text`, `network`. `invalid_url` covers malformed schemes/hosts/brackets and invalid ports (including libcurl `CURLE_URL_MALFORMAT`); TLS error classification uses named libcurl `CURLE_SSL*`/`CURLE_PEER_FAILED_VERIFICATION` constants. Uses the system libcurl through a small built-in C adapter; programs resolving the canonical `std/net` are linked with `-lcurl` automatically (no manual C file/flag). `QED_NET_CA_FILE` optionally selects a local CA file for TLS; certificate and hostname verification stay enabled. |
 | **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>()`, `with_capacity<T>(n)`, `from_slice<T>(items: T[])` *(copies strings)*, `extend_slice<T>(v, items)`, `index_of<T>(v, x) -> int`, `contains<T>(v, x) -> bool`. Methods: `push(own x)`, `get(i)` or `v[i]`, `set(i, own x)` or `v[i] = x`, `check_index(i)` *(returns `i`, requires it in range)*, `first()`, `last()`, `pop()`, `insert(i, own x)`, `remove(i)` *(keeps the order)*, `swap_remove(i)` *(O(1))*, `swap(i, j)`, `reverse()`, `extend(own other: *Vec<T>)`, `reserve(extra)`, `truncate(n)`, `is_empty()`, `clear()` |
 
@@ -1218,14 +1218,15 @@ fn main() {
 }
 ```
 
-- **A client always checks** that a trusted authority signed the certificate and that it is for this host. There is no way to turn that off. `tls_client()` trusts what the system trusts. For a certificate of your own use `tls_client_with("ca.pem")`, which trusts only the certificates in that file.
+- **A client always checks** that a trusted authority signed the certificate and that it is for this host. There is no way to turn that off. `tls_client()` trusts what the system trusts. For a certificate of your own use `tls_client_with("ca.pem")`, which trusts only the certificates in that file. Without a file, so for `null`, it is an `Err`.
 - `connect` finishes the handshake within its timeout. `secure` does not wait: the handshake happens with the first reads and writes and falls under the deadline of the connection. If it goes wrong, that read or write gives an error.
+- A dot at the end of the host (`example.com.`) is for the search of the address only. The certificate is checked for the name without it.
 - TLS 1.2 is the oldest version. `tls_server` takes PEM files, the certificate of the server first. The key must not have a password.
 - `Ok(0)` from `read` means that the other side said it is done. If the connection just ends, the answer may have been cut, and `read` gives `Err(Closed)`. Some servers never say goodbye: then rely on the length that the protocol tells.
 - After `try_write_buf` gave `0`, go on with the same bytes. Also `try_read` may have to send, and a write may have to receive. `park_read` and `park_write` know what to wait for.
 - `clone()` of the settings gives another thread its own handle.
 - There are no client certificates, no ALPN (so no HTTP/2) and no choice of certificates by host name. A server sends no TLS 1.3 session tickets, so each new TLS 1.3 connection does the full handshake; in return, what a client wrote just before it closed is not lost.
-- **OpenSSL 3 is needed only by programs that import `std/tls`.** Linux: `libssl-dev` or `openssl-devel`. Windows: the OpenSSL package of MinGW-w64, for example `mingw-w64-ucrt-x86_64-openssl`; it trusts the certificates of Windows. macOS has no headers for its own TLS library, so there it is `brew install openssl@3`, which brings its own list of authorities. Without OpenSSL the build ends with `E0502` and says what to install. The programs load it when they start, so the computer that runs them needs it too.
+- **OpenSSL 3 or later is needed only by programs that import `std/tls`.** Linux: `libssl-dev` or `openssl-devel`. Windows: the OpenSSL package of MinGW-w64, for example `mingw-w64-ucrt-x86_64-openssl`; it trusts the certificates of Windows. macOS has no headers for its own TLS library, so there it is `brew install openssl`, which brings its own list of authorities. The compiler takes the first of `openssl@4`, `openssl@3` and `openssl` that Homebrew has. Without OpenSSL the build ends with `E0502` and says what to install. The programs load it when they start, so the computer that runs them needs it too.
 
 ### Stopping a program
 
@@ -1412,7 +1413,7 @@ fn main() {
 
 #### Deadlocks
 
-Threads that can never go on end the program with code 1 and a message that names the places:
+Threads that can never go on end the program with code 1 and a message that names the places. If work inside of [`attempt`](#work-that-may-fail) takes part, only that work fails:
 
 ```text
 RUNTIME CONTRACT VIOLATION: deadlock: these wait for each other
@@ -1420,7 +1421,7 @@ RUNTIME CONTRACT VIOLATION: deadlock: these wait for each other
   main.qed:16: lock() waits for the Mutex locked at main.qed:18
 ```
 
-- A circle of `lock()`, `join()` and parallel loops is found while other threads go on. A channel is never part of a circle, because anybody with a handle could use it.
+- A circle of `lock()`, `join()` and parallel loops is found while other threads go on, however long it is. The message names at most 16 places. A channel is never part of a circle, because anybody with a handle could use it.
 - `every thread waits` means that all threads of the program are in `lock()`, `send()`, `recv()`, `join()` or at the end of a parallel loop, and none of them can go on.
 - The compiler puts the places in. A call cannot give one: `m.lock("here")` has too many arguments (`E0318`).
 - There is no false alarm. A thread that sleeps, computes, reads a file, waits for a socket or runs C code counts as one that may still help. For the same reason only circles are found in a program that declares its own `extern` functions or links C files: C code may have threads that nobody counted.
@@ -1453,8 +1454,9 @@ fn main() {
 - The work gets only what nobody else can reach, like a thread: `E0420`, `E0421` and `E0422` apply to its captures, the variables of modules and its result. So nobody can meet a half changed value.
 - A Mutex that the failed work held is poisoned. Its lock opens, but `lock()` is a failed check from then on. `is_poisoned()` asks, and `reset(value)` puts a new value in. The old value is lost without being looked at.
 - A failure in the body of a parallel loop is a failure of the work that runs the loop, once all its threads are done.
-- An `attempt` inside of another one ends alone. A deadlock is a failed check of the work that would have waited last.
-- `os.exit`, a stack overflow, memory that runs out inside of the library and crashes in C code still end the program.
+- An `attempt` inside of another one ends alone.
+- A [deadlock](#deadlocks) fails contained work too, if any of the work that waits for each other is contained: the one that began to wait last. It makes no difference which thread notices it. The program ends only if none of that work is contained. Work that waits at the end of a parallel loop cannot give way itself, but the threads of its loop can. If a value or a lock arrives in the same moment, the work goes on.
+- `os.exit`, a stack overflow, memory that runs out inside of the library and crashes in C code still end the program. So does reading or writing through a `null` pointer that no check looked at: the system stops the program, without a message of QED. Test with `== null` where a pointer may be missing.
 - `E0423`: a program with `attempt` cannot give functions to its own C code, because a failure in a callback would skip the C code that called it.
 - A call costs about 50 ns.
 
