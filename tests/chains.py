@@ -6,7 +6,8 @@
     python3 tests/chains.py --cases 400 --against other/qedc
 
 Nodes own the next ones, a list owns the first, and plain pointers lead into the
-middle. Random functions, closures and loops link, cut, move and free parts of
+middle. A node has two of them: `up` starts with the node in front, and `o` often
+leads to one behind. Random functions, closures and loops link, cut, move and free parts of
 these chains while the plain pointers stay. As in tests/borrow_paths.py, a
 rejected line is removed, and what is accepted runs under
 tests/ownership_guard.c with and without overwriting freed memory.
@@ -28,11 +29,11 @@ import tempfile
 
 from ownership import END, MODES, PRELOAD, ROOT, build_guard, run
 
-PRELUDE = '''struct N { val: int; own name: str; own next: *N; own kid: *N; up: *N; }
+PRELUDE = '''struct N { val: int; own name: str; own next: *N; own kid: *N; up: *N; o: *N; }
 struct L { own head: *N; tail: *N; cur: *N; }
 struct Box { list: *L; at: *N; }
 struct Own { own list: *L; }
-fn node(v: int) -> *N { return new N { val: v, name: f"n{v}", next: null, kid: null, up: null }; }
+fn node(v: int) -> *N { return new N { val: v, name: f"n{v}", next: null, kid: null, up: null, o: null }; }
 fn row(v: int) -> *N { let n = node(v); n.next = node(v + 1); n.next.up = n; n.next.next = node(v + 2); n.kid = node(v + 3); n.kid.up = n; return n; }
 fn list(v: int) -> *L { let l = new L { head: row(v), tail: null, cur: null }; l.tail = l.head.next.next; return l; }
 fn show(n: *N) { if n == null { println("null"); } else { println(n.val, n.name); } }
@@ -67,6 +68,8 @@ class Program:
             self.lines.append(self.step(0))
         for _ in range(rng.randint(1, 3)):
             self.lines.append(f'show({rng.choice([f"{self.list()}.tail", f"{self.list()}.cur", *self.nodes])});')
+        for l in self.lists[:2]:
+            self.lines.append(f'if {l}.head != null {{ show({l}.head.o); }}')
 
     def name(self, prefix):
         self.count += 1
@@ -93,6 +96,10 @@ class Program:
 
     def link(self, at):
         return f'{at}.{self.rng.choice(("next", "next", "kid"))}'
+
+    def other(self, at):
+        """What `at.o` may lead to: often a node right behind."""
+        return self.rng.choice((f'{at}.next', f'{at}.kid', f'{at}.up', self.node()))
 
     def guarded(self, make):
         """A step with a node that is not null."""
@@ -125,6 +132,10 @@ class Program:
         options += [self.guarded(lambda at: f'{rng.choice(("cut", "prune", "show"))}({at});'), self.guarded(lambda at: f'after({at}, {rng.randint(50, 60)});')]
         options += [self.guarded(lambda at: f'if {at}.next == null {{ {at}.next = {self.fresh()}; {rng.choice((l + ".tail = " + at + ".next;", ""))} }}')]
         options += [self.guarded(lambda at: f'free({self.link(at)});'), self.guarded(self.moved), self.guarded(self.moved)]
+        # `up` leads to the front, `o` anywhere.
+        options += [self.guarded(lambda at: f'{at}.o = {self.other(at)};') for _ in range(4)]
+        options += [self.guarded(lambda at: f'show({at}.o);'), self.guarded(lambda at: f'{at}.o = null;')]
+        options += [self.guarded(self.led_behind) for _ in range(4)]
         for w in self.owned:
             options += [f'{w} = null;', f'eat({w});', f'{l}.head = move {w};', f'if {w} != null {{ {self.link(w)} = null; }}', f'if {w} != null {{ {plain()} = {self.link(w)}; }}']
             options += [self.guarded(lambda at: f'if {at}.next == null {{ {at}.next = move {w}; }}')]
@@ -134,6 +145,13 @@ class Program:
             options += [f'if {l}.cur == null {{ {self.step(2)} }} else {{ {self.step(2)} }}', f'for i in 0..2 {{ {self.step(2)} }}',
                         f'let {f} = fn() {{ {self.step(2)} }}; {f}();']
         return rng.choice(options)
+
+    def led_behind(self, at):
+        """A node points at one behind it, and then loses it or not."""
+        rng, link = self.rng, self.link(at)
+        to = rng.choice((link, f'last({self.list()})'))
+        ends = (f'{link} = null;', f'{link} = {self.fresh()};', f'cut({at});', f'{at}.o = null; {link} = null;', '')
+        return f'{at}.o = {to}; {rng.choice(ends)}'
 
     def moved(self, at):
         """Takes a part out of its chain, and then it goes somewhere."""
