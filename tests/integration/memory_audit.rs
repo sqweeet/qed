@@ -35,6 +35,8 @@ mod chains_holder;
 mod chains_within;
 #[path = "memory_audit/clashes.rs"]
 mod clashes;
+#[path = "memory_audit/closure_stores.rs"]
+mod closure_stores;
 #[path = "memory_audit/control_flow.rs"]
 mod control_flow;
 #[path = "memory_audit/elements.rs"]

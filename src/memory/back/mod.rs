@@ -20,6 +20,14 @@
 //! If `p.prev` is `a`, the nodes from `a` to the front do not point behind `p`
 //! either. So `p.prev.next = move p.next` is fine as well.
 //!
+//! In a tree a node may also point at a sibling or an uncle, which is not
+//! behind it and may still go first. So where nodes have several links, the
+//! pointers of new nodes must lead to a node in front of their place.
+//!
+//! Functions are followed through their arguments and results: which argument is
+//! in front of which, where the nodes of an `own` argument lead, and what the
+//! result points at.
+//!
 //! What is not proven counts as no back field. First all fields, new nodes and
 //! arguments are taken as good, then the pass repeats without those that fail.
 
