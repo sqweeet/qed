@@ -38,6 +38,7 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let mark = self.temps_mark();
+        self.check_wait(stmt);
         match stmt {
             TStmt::StoreLocal { slot, value, span } => self.store_local(*slot, value, *span, out)?,
             TStmt::StoreField { base, offset, field_ty, value, span } => {

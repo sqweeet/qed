@@ -11,7 +11,8 @@ parts, so they end with these. A pointer must stay usable only if what
 was freed lies below it (src/memory/above.rs). A rejected line is removed and
 the rest is tried again. What is accepted runs under tests/ownership_guard.c
 with and without overwriting freed memory, must print the same text both times,
-and must free everything exactly once.
+and must free everything exactly once. The second kind of program stores a
+pointer to an object before the object gets its owner.
 """
 import argparse
 import collections
@@ -156,6 +157,51 @@ class Program:
         return f'{PRELUDE}fn main() {{\n{body}\n    println("{END}");\n}}\n'
 
 
+class EarlyProgram(Program):
+    """A function stores a pointer to a new object in a plain field before the
+    object gets its owner (src/memory/analyzer/follow.rs). Its parameters are
+    the same objects in some calls."""
+
+    def __init__(self, rng):
+        self.rng, self.loops, self.free = rng, 0, 0
+        self.lines = [('let n = mk(9, 2); let m = mk(8, 2);', True), ('let t: *N = null; let o: *N = null;', True)]
+        self.block(rng.randint(4, 10), 0)
+        self.lines += [('show(t);', False), ('show(o);', False), ('show(l.at);', False), ('show(q.at);', False)]
+        self.calls = rng.choice(['early(l, l, null);', 'early(l, l, k.a);', 'early(l, k, null);', 'early(k, l, k.b);'])
+
+    def pick(self):
+        return self.rng.choice(['l.a', 'q.a', 'l.at', 'n', 'x', 'o'])
+
+    def statement(self):
+        rng, one, new = self.rng, self.rng.choice('lq'), self.rng.choice('nnnm')
+        steps = [
+            (8, f'{one}.at = {new};'),
+            (6, f'{one}.{self.field()} = move {new};'),
+            (3, f'{one}.at = {new}; {rng.choice("llq")}.{self.field()} = move {new};'),
+            (3, f'o = {one}.at; {one}.at = {new}; if o != null {{ o.a = move {new}; }} else {{ {one}.a = move {new}; }}'),
+            (3, f'{new}.a = move {one}.a; if {new}.a != null {{ {new}.a.up = {new}; }} else {{ {one}.at = {new}; }} {one}.a = move {new};'),
+            (2, f'if x != null {{ x.a = move {new}; }}'),
+            (2, f'{one}.at = null;'),
+            (1, f'{one}.a = null;'),
+            (3, f't = {one}.at;'),
+            (2, f'if {one}.at != null {{ t = {one}.at.{rng.choice(["up", "a"])}; }}'),
+            (1, f'o = {rng.choice(["n", "m", "x", "t"])};'),
+            (2, f'if {new} != null {{ {new}.{rng.choice("ab")} = null; }}'),
+            (3, f'if {new} != null {{ {new}.up = {rng.choice(["n", "m", "x", "l.a", "l.at", "null"])}; }}'),
+            (2, f'{new} = {rng.choice(["null", "mk(7, 2)"])};'),
+            (1, f'cut({one}.a);'),
+            (1, f'if {self.pick()} == null {{ return; }}'),
+            (3, f'show({rng.choice(["t", "o", "l.at", "q.at"])});'),
+        ]
+        return rng.choices([text for _, text in steps], [weight for weight, _ in steps])[0]
+
+    def render(self):
+        body = '\n'.join(f'    {line}' for line, _ in self.lines)
+        main = 'let l = new L { a: mk(3, 3), b: null, at: null }; let k = new L { a: mk(4, 2), b: null, at: null };'
+        ends = f'show(l.at); show(k.at); println("{END}");'
+        return f'{PRELUDE}fn early(l: *L, q: *L, x: *N) {{\n{body}\n}}\nfn main() {{ {main} {self.calls} {ends} }}\n'
+
+
 def accepted(qedc, program, entry, binary, flags, codes):
     """Removes rejected lines until the program compiles."""
     rng = random.Random(1)
@@ -179,8 +225,8 @@ def accepted(qedc, program, entry, binary, flags, codes):
     return None
 
 
-def check(qedc, guard, folder, seed, codes):
-    program = Program(random.Random(seed))
+def check(qedc, guard, folder, seed, codes, kind=Program):
+    program = kind(random.Random(seed))
     entry, binary = folder / f'c{seed}.qed', folder / f'c{seed}'
     source = accepted(qedc, program, entry, binary, MODES[seed % len(MODES)], codes)
     if source is None:
@@ -192,7 +238,8 @@ def check(qedc, guard, folder, seed, codes):
     ended = END.encode() in wipe.stdout
     same = (keep.stdout, keep.returncode) == (wipe.stdout, wipe.returncode)
     bad_frees = counts and counts.group(2, 3) != (b'0', b'0')
-    leaked = counts and ended and counts.group(1) != b'0'
+    # A local that moved into a plain field has no owner, so nobody frees it.
+    leaked = kind is Program and counts and ended and counts.group(1) != b'0'
     crashed = int(fault.group(1)) >= 4096 if fault else not counts
     if not same or bad_frees or leaked or crashed:
         raise AssertionError(f'seed {seed}: same output {same}, {wipe.stderr[-200:]!r}, status {wipe.returncode}\n{source}')
@@ -205,7 +252,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--qedc', type=Path, default=ROOT / 'target/release/qedc')
     parser.add_argument('--seed', type=int, default=1)
-    parser.add_argument('--cases', type=int, default=200)
+    parser.add_argument('--cases', type=int, default=200, help='programs of each kind')
     parser.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args()
     codes, results, failed = collections.Counter(), collections.Counter(), []
@@ -213,15 +260,17 @@ def main():
         folder = Path(temp)
         guard = build_guard(folder)
 
-        def one(seed):
+        def one(job):
+            kind, seed = job
             try:
-                return check(args.qedc.resolve(), guard, folder, seed, codes)
+                return check(args.qedc.resolve(), guard, folder, seed, codes, kind)
             except (AssertionError, subprocess.TimeoutExpired) as error:
                 failed.append(seed)
                 print(f'{error}\n', flush=True)
                 return 'FAILED'
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as workers:
-            results.update(workers.map(one, range(args.seed, args.seed + args.cases)))
+            for kind in (Program, EarlyProgram):
+                results.update(workers.map(one, [(kind, seed) for seed in range(args.seed, args.seed + args.cases)]))
     print('Programs:', dict(results))
     print('Rejected lines:', dict(codes.most_common()))
     print('Failed seeds:', sorted(failed)) if failed else None

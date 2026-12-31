@@ -110,6 +110,7 @@ impl<'a> Analyzer<'a> {
             if borrowed.contains(&slot) {
                 self.end_root(slot, cause, Span::dummy());
             }
+            self.end_early(slot);
             self.state.set(slot, Val::none());
         }
     }
@@ -137,6 +138,9 @@ impl<'a> Analyzer<'a> {
     }
 
     pub(super) fn unroot(&mut self, root: Root) {
+        if let Root::Slot(slot) = root {
+            self.end_early(slot);
+        }
         self.state.unroot(root);
         self.pending.iter_mut().for_each(|operand| super::super::state::unroot(&mut operand.val, root));
     }

@@ -271,6 +271,7 @@ impl Analyzer<'_> {
         if self.state.vague {
             return;
         }
+        self.refuse_early(|_| true);
         let mut exit = Exit { replaced: self.state.replaced.clone(), kept: Vec::new() };
         for index in 0..self.func.params.len() {
             self.summary.params[index].hides |= !self.state.root(Root::Param(index)).known;

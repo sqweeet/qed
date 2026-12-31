@@ -19,6 +19,7 @@ mod effects;
 mod elements;
 mod expr;
 mod fields;
+mod follow;
 mod free;
 mod hold;
 mod inline;
@@ -154,6 +155,11 @@ struct Analyzer<'a> {
     returns: Vec<ret::Returned>,
     /// Where locals were moved into plain fields.
     plain_moves: Vec<Span>,
+    /// The store that is checked right now, see `follow.rs`.
+    storing: Option<follow::Early>,
+    early_spans: HashMap<follow::Early, Span>,
+    /// An early store whose object did not get the expected owner.
+    unowned: Option<CompileError>,
     /// A part of a copied struct was replaced through a pointer to the copy.
     broken_copy: Option<CompileError>,
     /// Such a copy got an owner in this attempt.
@@ -227,6 +233,9 @@ impl<'a> Analyzer<'a> {
             releasers: BTreeMap::new(),
             returns: Vec::new(),
             plain_moves: Vec::new(),
+            storing: None,
+            early_spans: HashMap::new(),
+            unowned: None,
             broken_copy: None,
             owned_copies: false,
             last_id: 0,
@@ -258,6 +267,9 @@ impl<'a> Analyzer<'a> {
             self.note_exit();
         }
         self.finish_returns()?;
+        if let Some(error) = self.unowned.take() {
+            return Err(error);
+        }
         Ok(out)
     }
 

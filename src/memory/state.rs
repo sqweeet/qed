@@ -37,6 +37,8 @@ pub(super) struct State {
     /// Variables that are null on this path: freeing them at the end of their
     /// scope frees no node of the chain they were taken from.
     pub absent: BTreeSet<usize>,
+    /// Plain fields that point to a local without an owner, see `follow.rs`.
+    pub early: BTreeSet<(usize, Root, usize)>,
 }
 
 /// An `own` field of the object that a root surely points to.
@@ -74,6 +76,7 @@ impl State {
             dropped: BTreeMap::new(),
             above: Above::default(),
             absent: BTreeSet::new(),
+            early: BTreeSet::new(),
         }
     }
 
@@ -234,6 +237,7 @@ impl State {
         self.split.extend(&other.split);
         self.above.join(&other.above);
         self.absent.retain(|slot| other.absent.contains(slot));
+        self.early.extend(&other.early);
         other.dropped.iter().for_each(|(field, fresh)| add_drop(&mut self.dropped, *field, fresh));
     }
 }

@@ -9,6 +9,7 @@ use super::super::state::Except;
 use super::super::value::{Cause, Loan, Owns, Reach, Root, Val};
 use super::super::walk::direct_local;
 use super::below::pointer_slot;
+use super::follow::Followers;
 use super::place::{same_place, with_object};
 use super::take::Taker;
 use super::{Analyzer, Operand, Res};
@@ -45,6 +46,7 @@ impl Analyzer<'_> {
             };
         }
         let (source, at) = self.inner_field(base, offset).unwrap_or((base, offset));
+        let followers = if owned { self.followers(source, value)? } else { Followers::default() };
         // A struct stored by value is changed where it is.
         let inline = types.is_owner(&source.ty);
         let in_place = source.ty.is_value_aggregate(types.layouts);
@@ -81,7 +83,13 @@ impl Analyzer<'_> {
                 self.store_into_value(&object, &val, span)?;
             } else if types.tracks(ty) {
                 let own = self.own_loans(&object, value);
-                self.hold_in(&self.known_part(source, &object.val), Some(at), ty, &val.val, &own, span)?;
+                self.storing = self.early_store(&object.val, at, value);
+                let held = self.hold_in(&self.known_part(source, &object.val), Some(at), ty, &val.val, &own, span);
+                if let Some(early) = self.storing.take() {
+                    self.early_spans.insert(early, span);
+                    self.state.early.insert(early);
+                }
+                held?;
             }
             let (base, value) = (with_object(base, source, object.expr), val.expr);
             out.push(TStmt::StoreField { base, offset, field_ty: ty.clone(), value, span });
@@ -109,6 +117,7 @@ impl Analyzer<'_> {
             // Raw pointers may be stored back where they came from.
             out.push(when(compare(BinOp::Neq, address(old), address(new.clone())), drop, None));
         }
+        let load = field(source.clone(), offset, ty.clone());
         out.push(store_field(target.clone(), offset, new));
 
         let released = types.released_from(&target.ty, offset, ty);
@@ -123,7 +132,8 @@ impl Analyzer<'_> {
             self.replace_field(root, offset);
         }
         self.note_origin(&object, &given.val, ty);
-        self.hold_part(&object, (Some(offset), self.ctx.types.id(ty)), &given.val.held, span)
+        self.hold_part(&object, (Some(offset), self.ctx.types.id(ty)), &given.val.held, span)?;
+        self.follow(followers, load, span)
     }
 
     /// The object is a value struct. In a local, its pointers become part of

@@ -682,11 +682,13 @@ rename(x, y);
 rename(x, x); // E0406: 'rename' may release 'x' and use it after that
 ```
 
-**Known limits.** Three harmless forms are refused with `E0406`, because the compiler cannot tell them from a real use after free:
+**Known limits.** Some harmless forms are refused with `E0406`, because the compiler cannot tell them from a real use after free:
 
 - **A changeable closure called while a string is replaced.** If the variable `r` gets a closure in its `let` and never another one, a call `r()` counts as a call to this closure, also inside of other closures. A closure from a parameter, a field, a container, a function result or a variable that is assigned again may be any closure of its type. `s = s + f"{r()}";` is refused then if one of them replaces `s`, or if the statement is in a closure of this type itself. Call it in a statement before: `let n = r(); s = s + f"{n}";`.
 - **A list whose nodes lead to other objects through plain fields.** `fn walk(w: *N) { if w == null { return; } update(w.peer); walk(w.next); }` is refused if `update` prints the plain field `n.text` and then replaces a string of another object, as in `n.c.s = n.c.s + "1";`: the `text` of a later node may be that string. Declare the field as `own text: str`, so that every node has its own copy.
 - **An object without an owner that gets a borrow while other pointers may lead to it.** `new W { e: new E { ... } }` with a plain field `e` creates an `E` that nobody owns. After `b.e = w.e;`, the statement `w.e.text = c.s;` is refused, also if `c` lives long enough: `b` would lead to the string of `c`, and the compiler does not follow the change to `b`. A module variable, or a closure that stores such a pointer (`fn() { b.e = w.e; }`), counts as such another way to the object if its type allows it. Give the object its text first and share it afterwards, or declare `own text: str`.
+- **An empty plain field next to one that is used.** The compiler merges what the plain fields of all objects of one type lead to. A read through `n.peer` may be refused because `n.other` leads to memory that was released, even if `peer` is always `null` there.
+- **An argument inside of what the call takes.** `t.right = del(move t.right, m.key);` is refused if `m` points into `t.right`. Copy the value first: `let k = m.key; t.right = del(move t.right, k);`.
 
 **Not detected yet.** A plain field does not own what it points to, but its pointer can still be handed to an owner: `free(w.e)`, an `own` parameter, an `own` field, or a tuple or enum that takes it. The object is gone when that owner ends, and the compiler does not notice that other copies of the pointer still lead there. `b.e = w.e; free(w.e); println(b.e.n);` and, with `fn eat(own e: *E)`, `eat(w.e); println(w.e.n);` compile, are reported as `Q.E.D.` and read freed memory; `eat(w.e); eat(w.e);` frees twice. `free(w.e)` sets only this one field to `null`, so reading `w.e.n` after it crashes. Declare the field `own`, or set every copy to `null` in the next statement.
 
@@ -788,6 +790,29 @@ impl Stack {
 A variable that walks through a structure (`at = at.next`) stays valid when the statement frees or replaces something below it, as `at.next = null;` does, and so does a `prev` that follows behind it. A variable that points to the freed part itself, or somewhere below it, does not: after `let n = at.next; at.next = null;`, reading `n` is `E0406`.
 
 Nodes may also point at each other through plain fields (`tail`, `prev`, `parent`). Set these pointers to `null` or to another node when you free the chain they lead into: after `list.head = null;`, reading `list.tail` is `E0406`. The compiler does not tell the nodes of one chain apart. To replace a borrow in the plain field of a node, set and reset it through one variable: `let n = list.head; n.tag = name; n.tag = "";`.
+
+A plain field may point to a node shortly before the node gets its owner:
+
+```qed
+struct Node { val: int; own next: *Node; prev: *Node; }
+struct List { own head: *Node; tail: *Node; }
+
+fn push_front(l: *List, v: int) {
+    let n = new Node { val: v, next: move l.head, prev: null };
+    if n.next != null { n.next.prev = n; } else { l.tail = n; }
+    l.head = move n;
+}
+
+fn push_back(l: *List, v: int) {
+    let n = new Node { val: v, next: null, prev: l.tail };
+    if l.tail == null { l.tail = n; l.head = move n; }
+    else { let old = l.tail; l.tail = n; old.next = move n; }
+}
+```
+
+If `l` is a parameter, `n` has to move into the same structure on every path, and only `if` and stores of simple values may stand in between. A call, a `let`, a loop or a `return` there is `E0406`: move the node first and set `l.tail = l.head;` after that.
+
+Some structures cannot keep such pointers yet. A cache with a doubly linked list whose nodes are owned by a `Map` and moved to the front on each use is refused; store indexes into a `Vec` instead of `prev` and `next`. A variable that points to the first node ends when a node is inserted before it (`n.next = move l.head; l.head = move n;`): read it from the list again.
 
 The elements of a `Vec` are not told apart either. Before you remove elements that others point at, reset the field in all of them with a loop that has no `break` and skips nothing: `for a in actors { a.target = null; }`.
 
