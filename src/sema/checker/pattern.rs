@@ -8,7 +8,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::*;
 use crate::syntax::ast::*;
 
-use super::matching::{compare, either};
+use super::matching::{compare, either, new_name};
 use super::FnChecker;
 
 /// A checked pattern.
@@ -17,7 +17,7 @@ pub(super) enum Pat {
     /// `_`, or a name for the value.
     Any(Option<(String, Span)>),
     Tuple(Vec<Pat>),
-    Variant { tag: i64, payload: Option<Box<Pat>> },
+    Variant { of: Type, tag: i64, payload: Option<Box<Pat>> },
     Value(TExpr),
     Range { first: TExpr, last: BinOp, end: TExpr },
     Or(Vec<Pat>),
@@ -209,6 +209,11 @@ impl FnChecker<'_> {
             if !self.is_constant_name(name) {
                 return Ok(Pat::Any((name != "_").then(|| (name.clone(), span))));
             }
+            if self.lookup_var(name).is_some() {
+                return Err(self
+                    .err("E0319", span, format!("'{name}' is a constant and also a variable here"))
+                    .with_hint("a pattern compares with the constant: rename the variable, or use another name for the value"));
+            }
         }
         let Shape::Of(ty) = shape else {
             return Err(self
@@ -220,16 +225,18 @@ impl FnChecker<'_> {
             _ => None,
         };
         match def {
-            Some(def) if def.is_data => return self.check_variant(part, &def),
+            Some(def) if def.is_data => return self.check_variant(part, ty, &def),
             _ if part.inner.is_some() => {
                 return Err(self.err("E0319", span, format!("the pattern of a variant cannot match '{ty}'")));
             }
             Some(_) => {}
             None if ty.is_integer() || matches!(ty, Type::Bool | Type::Str) => {}
             None => {
-                return Err(self
-                    .err("E0319", span, format!("a value of type '{ty}' has no pattern"))
-                    .with_hint("give it a name, or write `_`"));
+                let hint = match &part.value.kind {
+                    ExprKind::Var(name) => new_name(name),
+                    _ => "give it a name, or write `_`".to_string(),
+                };
+                return Err(self.err("E0319", span, format!("a value of type '{ty}' has no pattern")).with_hint(hint));
             }
         }
         let value = self.check_pattern_value(&part.value, ty)?;
@@ -246,7 +253,7 @@ impl FnChecker<'_> {
         Ok(Pat::Range { first: value, last: if part.inclusive { BinOp::Lte } else { BinOp::Lt }, end })
     }
 
-    fn check_variant(&mut self, part: &PatternPart, def: &EnumDef) -> Result<Pat, CompileError> {
+    fn check_variant(&mut self, part: &PatternPart, ty: &Type, def: &EnumDef) -> Result<Pat, CompileError> {
         let span = part.value.span;
         if part.end.is_some() {
             return Err(self.err("E0319", span, format!("a range cannot match '{}'", def.display_name)));
@@ -254,12 +261,16 @@ impl FnChecker<'_> {
         let (name, bound) = self.parse_data_enum_pattern(&part.value, def)?;
         let (tag, payload) = self.find_variant(def, &name, span)?;
         let full = format!("{}.{name}", def.display_name);
-        let inner = match (&part.inner, bound) {
-            (Some(Inner::Payload(inner)), _) => Some(match &payload {
-                Some(ty) => self.check_pattern(inner, &Shape::Of(ty.clone()), span)?,
-                None => NONE,
+        let inner = match (&part.inner, bound, &payload) {
+            (Some(Inner::Payload(inner)), _, Some(ty)) => Some(self.check_pattern(inner, &Shape::Of(ty.clone()), span)?),
+            (Some(Inner::Payload(_)), _, None) => Some(NONE),
+            (_, Some(name), payload) => Some(match (self.constant_payload(&part.value), payload) {
+                (Some(constant), Some(ty)) => {
+                    let part = PatternPart { value: constant.clone(), end: None, inclusive: false, inner: None };
+                    self.check_part(&part, &Shape::Of(ty.clone()))?
+                }
+                _ => Pat::Any((name != "_").then_some((name, span))),
             }),
-            (_, Some(name)) => Some(Pat::Any((name != "_").then_some((name, span)))),
             _ => None,
         };
         match (&payload, &inner) {
@@ -267,8 +278,8 @@ impl FnChecker<'_> {
             (None, Some(inner)) if part.inner.is_some() || inner.has_names() => {
                 Err(self.err("E0318", span, format!("variant '{full}' has no payload to bind")))
             }
-            (None, _) => Ok(Pat::Variant { tag, payload: None }),
-            (Some(_), _) => Ok(Pat::Variant { tag, payload: inner.map(Box::new) }),
+            (None, _) => Ok(Pat::Variant { of: ty.clone(), tag, payload: None }),
+            (Some(_), _) => Ok(Pat::Variant { of: ty.clone(), tag, payload: inner.map(Box::new) }),
         }
     }
 
@@ -304,7 +315,7 @@ impl FnChecker<'_> {
                 conds.fold(None, both)
             }
             (_, Place::Parts(_)) => unreachable!("only the pattern of a tuple fits"),
-            (Pat::Variant { tag, payload }, Place::At(at)) => {
+            (Pat::Variant { tag, payload, .. }, Place::At(at)) => {
                 let test = compare(BinOp::Eq, load(at, 0, &Type::Int), number(*tag, at.span));
                 let inner = payload.as_ref().and_then(|p| self.condition(&Place::At(self.payload_of(at, *tag)), p));
                 both(Some(test), inner)
@@ -366,7 +377,7 @@ impl FnChecker<'_> {
                     self.bind(&Place::At(at), part, out)?;
                 }
             }
-            (Pat::Variant { tag, payload: Some(payload) }, Place::At(at)) => {
+            (Pat::Variant { tag, payload: Some(payload), .. }, Place::At(at)) => {
                 let inner = self.payload_of(at, *tag);
                 self.bind(&Place::At(inner), payload, out)?;
             }
@@ -393,8 +404,4 @@ impl std::fmt::Display for Shape {
             }
         }
     }
-}
-
-pub(super) fn is_tuple_literal(expr: &Expr) -> bool {
-    matches!(&expr.kind, ExprKind::NewStruct { name, is_heap: false, .. } if name.starts_with(TUPLE))
 }

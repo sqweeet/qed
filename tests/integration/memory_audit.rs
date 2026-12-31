@@ -22,6 +22,14 @@ mod behind;
 mod borrows;
 #[path = "memory_audit/calls.rs"]
 mod calls;
+#[path = "memory_audit/chains_cut.rs"]
+mod chains_cut;
+#[path = "memory_audit/chains_front.rs"]
+mod chains_front;
+#[path = "memory_audit/chains_gone.rs"]
+mod chains_gone;
+#[path = "memory_audit/chains_holder.rs"]
+mod chains_holder;
 #[path = "memory_audit/clashes.rs"]
 mod clashes;
 #[path = "memory_audit/control_flow.rs"]
@@ -32,6 +40,8 @@ mod elements;
 mod evaluation;
 #[path = "memory_audit/inline.rs"]
 mod inline;
+#[path = "memory_audit/moved_borrows.rs"]
+mod moved_borrows;
 #[path = "memory_audit/moves.rs"]
 mod moves;
 #[path = "memory_audit/objects.rs"]
@@ -60,6 +70,8 @@ mod structures;
 mod taken_parts;
 #[path = "memory_audit/travels.rs"]
 mod travels;
+#[path = "memory_audit/unchecked_frees.rs"]
+mod unchecked_frees;
 #[path = "memory_audit/value_exprs.rs"]
 mod value_exprs;
 #[path = "memory_audit/values.rs"]

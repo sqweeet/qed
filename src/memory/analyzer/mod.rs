@@ -9,6 +9,7 @@ mod address;
 mod behind;
 mod borrow;
 mod call;
+mod chains;
 mod clash;
 mod constant;
 mod create;
@@ -19,6 +20,7 @@ mod elements;
 mod expr;
 mod fields;
 mod free;
+mod front;
 mod hold;
 mod inline;
 mod known;
@@ -27,7 +29,9 @@ mod losses;
 mod mapping;
 mod order;
 mod owned;
+mod ownerless;
 mod parts;
+mod pieces;
 mod place;
 mod ret;
 mod scope;
@@ -35,6 +39,7 @@ mod spots;
 mod stmt;
 mod store;
 mod take;
+mod unchecked;
 mod within;
 
 use std::cell::RefCell;
@@ -50,11 +55,13 @@ use super::drops::DropGlue;
 use super::callgraph::Bodies;
 use super::literals::Literals;
 use super::state::State;
+use super::UncheckedFree;
 use super::release::Release;
 use super::summary::{IndirectCalls, Part, Summary};
 use super::types::Types;
 use super::value::{may_match, Cause, Dead, Loan, Reach, Root, Val};
-use super::walk::each_expr;
+use super::walk::{direct_field, each_expr, each_stmt_in};
+use super::writes::Writes;
 
 /// Facts shared by all functions of the program.
 pub(super) struct Context<'a> {
@@ -66,6 +73,7 @@ pub(super) struct Context<'a> {
     pub zeroize: bool,
     pub literals: RefCell<Literals>,
     pub bodies: &'a Bodies,
+    pub writes: &'a Writes,
 }
 
 /// Decisions that change how a whole function is analyzed. Each one is found
@@ -96,6 +104,7 @@ pub(super) struct Outcome {
     pub body: Vec<TStmt>,
     pub slots: Slots,
     pub summary: Summary,
+    pub unchecked: BTreeSet<UncheckedFree>,
 }
 
 /// The value of an expression after its setup code has run.
@@ -113,6 +122,9 @@ struct Analyzer<'a> {
     /// The plan for the next attempt.
     wanted: Plan,
     slots: Slots,
+    /// Variables with one value only, read from a field of another variable:
+    /// `let l = env.l`.
+    field_names: HashMap<usize, (usize, usize)>,
     hidden: HashMap<usize, usize>,
     state: State,
     scopes: Vec<scope::Scope<'a>>,
@@ -130,6 +142,7 @@ struct Analyzer<'a> {
     /// `x.f = g(x.f)`: the field is replaced anyway, so passing it moves it.
     replaced_field: Option<(usize, usize)>,
     summary: Summary,
+    unchecked: BTreeSet<UncheckedFree>,
     /// Releases of memory that belongs to parameters. `Loan::doubt` counts
     /// from one.
     doubts: Vec<Release>,
@@ -138,6 +151,8 @@ struct Analyzer<'a> {
     returns: Vec<ret::Returned>,
     /// Where locals were moved into plain fields.
     plain_moves: Vec<Span>,
+    /// The statement being analyzed. What a scope frees at its end is reported there.
+    now: Span,
     /// A part of a copied struct was replaced through a pointer to the copy.
     broken_copy: Option<CompileError>,
     /// Such a copy got an owner in this attempt.
@@ -173,7 +188,7 @@ pub(super) fn analyze_function(
         }
         return match result {
             Ok(body) => {
-                Ok(Outcome { body, slots: analyzer.slots, summary: analyzer.summary })
+                Ok(Outcome { body, slots: analyzer.slots, summary: analyzer.summary, unchecked: analyzer.unchecked })
             }
             Err(error) => Err((error, analyzer.summary)),
         };
@@ -197,6 +212,7 @@ impl<'a> Analyzer<'a> {
             plan,
             state: State::new(slots.types.len(), func.params.len()),
             slots,
+            field_names: field_names(func),
             hidden: HashMap::new(),
             scopes: Vec::new(),
             declared: HashMap::new(),
@@ -207,10 +223,12 @@ impl<'a> Analyzer<'a> {
             pending: Vec::new(),
             replaced_field: None,
             summary: Summary::bottom(func),
+            unchecked: BTreeSet::new(),
             doubts: Vec::new(),
             releasers: BTreeMap::new(),
             returns: Vec::new(),
             plain_moves: Vec::new(),
+            now: Span::dummy(),
             broken_copy: None,
             owned_copies: false,
             last_id: 0,
@@ -360,4 +378,15 @@ impl<'a> Analyzer<'a> {
     fn is_temp(&self, slot: usize) -> bool {
         slot >= self.func.slot_types.len()
     }
+}
+
+fn field_names(func: &TFunction) -> HashMap<usize, (usize, usize)> {
+    let mut out: HashMap<usize, Option<(usize, usize)>> = func.params.iter().map(|p| (p.1, None)).collect();
+    each_stmt_in(&func.body, &mut |stmt| {
+        if let TStmt::StoreLocal { slot, value, .. } = stmt {
+            let place = if out.contains_key(slot) { None } else { direct_field(value) };
+            out.insert(*slot, place);
+        }
+    });
+    out.into_iter().filter_map(|(slot, place)| Some((slot, place?))).collect()
 }

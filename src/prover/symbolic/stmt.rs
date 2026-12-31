@@ -4,7 +4,7 @@ use crate::prover::checks::Check;
 use crate::prover::solver::Origin;
 use crate::sema::ir::{TExpr, TStmt};
 
-use super::obligation::Claim;
+use super::claim::Claim;
 use super::{FnVerifier, SymState, SymVal};
 
 impl<'a> FnVerifier<'a> {
@@ -86,9 +86,10 @@ impl<'a> FnVerifier<'a> {
             }
             TStmt::Prove { cond, relies_on, span, .. } if !relies_on.is_empty() => {
                 let site = (*span, Check::Prove);
-                let open = relies_on.iter().find(|group| group.iter().all(|ty| self.world.enums.is_open(ty)));
+                let open = relies_on.iter().find(|group| group.iter().all(|ty| self.world.enums.is_open(ty) || self.world.empty.can_be(ty)));
                 if let Some(ty) = open.and_then(|group| group.first()) {
-                    self.oblige_apart(state, cond, Claim::Match { ty }, site)?;
+                    let claim = self.empty_match(ty, *span).unwrap_or(Claim::Match { ty });
+                    self.oblige_apart(state, cond, claim, site)?;
                 } else {
                     // The arms above take all other values.
                     let goal = self.eval(cond, state)?.form();

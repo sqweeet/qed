@@ -5,7 +5,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::{ExternFnDecl, Narrow, Type};
 use crate::syntax::loader::LoadedModule;
 
-use super::ir::EnumDef;
+use super::ir::{EnumDef, StructLayout};
 use super::types::{check_param_count, resolve_type, validate_value_type};
 use super::FuncSig;
 
@@ -124,7 +124,7 @@ impl FuncSig {
 }
 
 /// C leaves the upper bits of these parameters undefined, so a QED function
-/// that receives them needs an adapter.
-pub(crate) fn is_narrow(ty: &Type) -> bool {
-    matches!(ty, Type::Narrow(_) | Type::U8 | Type::Bool | Type::Enum(..))
+/// that receives them needs an adapter. An enum with payloads is no number.
+pub(crate) fn is_narrow(ty: &Type, layouts: &HashMap<String, StructLayout>) -> bool {
+    matches!(ty, Type::Narrow(_) | Type::U8 | Type::Bool | Type::Enum(..)) && !ty.is_data_enum_with(layouts)
 }

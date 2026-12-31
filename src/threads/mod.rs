@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::prover::walk::{each_expr, each_stmt, own_exprs};
+use crate::sema::border::foreign_values;
 use crate::sema::global_use::thread_module;
 use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFunction};
 use crate::syntax::ast::Type;
@@ -48,6 +49,8 @@ struct Threads<'a> {
     functions: HashMap<&'a str, &'a TFunction>,
     /// Functions used as values, by type.
     taken: HashMap<Type, Vec<&'a TFunction>>,
+    /// A value of these types may be a C function.
+    foreign: HashSet<Type>,
     by_symbol: HashMap<&'a str, &'a TFunction>,
     entries: Vec<Entry<'a>>,
 }
@@ -74,6 +77,7 @@ impl<'a> Threads<'a> {
             home,
             functions: program.functions.iter().map(|f| (f.key.as_str(), f)).collect(),
             taken: HashMap::new(),
+            foreign: foreign_values(program),
             by_symbol: program.functions.iter().map(|f| (f.sym_name.as_str(), f)).collect(),
             entries: Vec::new(),
         };

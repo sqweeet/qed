@@ -1,4 +1,5 @@
 mod bodies;
+pub(crate) mod border;
 mod buffers;
 pub(crate) mod checker;
 pub(crate) mod closures;

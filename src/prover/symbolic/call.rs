@@ -11,7 +11,7 @@ use crate::sema::closures::is_closure_call;
 use crate::sema::ir::{TContract, TExpr};
 use crate::syntax::ast::Type;
 
-use super::obligation::Claim;
+use super::claim::Claim;
 use super::{FnVerifier, SymState, SymVal};
 
 impl<'a> FnVerifier<'a> {

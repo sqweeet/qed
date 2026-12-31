@@ -5,8 +5,12 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::*;
 use crate::syntax::ast::*;
 
-use super::pattern::is_tuple_literal;
 use super::FnChecker;
+
+/// For a constant that was meant as a name.
+pub(super) fn new_name(constant: &str) -> String {
+    format!("'{constant}' is a constant, so the pattern compares with it; use another name to name the value")
+}
 
 /// A checked arm. No condition means that it takes everything.
 struct Arm {
@@ -22,7 +26,7 @@ impl FnChecker<'_> {
         arms: &[MatchArm],
         span: Span,
     ) -> Result<TStmt, CompileError> {
-        if is_tuple_literal(scrutinee) {
+        if scrutinee.is_tuple_literal() && !arms.iter().any(|arm| self.names_whole(&arm.pattern)) {
             return self.match_parts(scrutinee, arms, span);
         }
         let value = self.check_expr(scrutinee)?;
@@ -33,7 +37,7 @@ impl FnChecker<'_> {
                 self.reject_variant_of_other(part, &ty, Some(scrutinee))?;
             }
         }
-        if self.is_tuple(&ty) || arms.iter().any(|arm| arm.pattern.is_deep()) {
+        if self.is_tuple(&ty) || arms.iter().any(|arm| arm.pattern.is_deep() || self.asks_for_constant(&arm.pattern)) {
             return self.match_deep(value, arms, span);
         }
         if !matches!(ty, Type::Int | Type::U8 | Type::Narrow(_) | Type::Bool | Type::Str | Type::Enum(..)) {
@@ -68,11 +72,11 @@ impl FnChecker<'_> {
             self.check_all_variants(def, &covered, span)?;
         }
         let takes_rest = match &def {
-            Some(def) => def.is_data,
+            Some(def) => def.is_data && !def.can_be_empty(),
             None => matched.ty == Type::Bool && covered.len() == 2,
         };
         let mut stmts = vec![TStmt::StoreLocal { slot, value, span }];
-        stmts.extend(chain(checked, &matched.ty, takes_rest, def.is_some()));
+        stmts.extend(chain(checked, &matched.ty, takes_rest, def.as_ref()));
         Ok(TStmt::Block(stmts))
     }
 
@@ -139,9 +143,35 @@ impl FnChecker<'_> {
         let value = self.check_expr_expected(pattern, Some(ty))?;
         if value.ty != *ty {
             let message = format!("match pattern expects '{ty}', found '{}'", value.ty);
-            return Err(self.err("E0301", pattern.span, message));
+            let error = self.err("E0301", pattern.span, message);
+            return Err(match &pattern.kind {
+                ExprKind::Var(name) if self.is_constant_name(name) => error.with_hint(new_name(name)),
+                _ => error,
+            });
         }
         Ok(value)
+    }
+
+    /// `Some(K)` with a constant `K` compares the payload, as `(K, _)` does.
+    fn asks_for_constant(&self, pattern: &MatchPattern) -> bool {
+        let MatchPattern::Any(parts) = pattern else { return false };
+        parts.iter().any(|part| self.constant_payload(&part.value).is_some())
+    }
+
+    /// `whole => ...` needs the matched value in one piece.
+    fn names_whole(&self, pattern: &MatchPattern) -> bool {
+        let MatchPattern::Any(parts) = pattern else { return false };
+        let [PatternPart { value: Expr { kind: ExprKind::Var(name), .. }, end: None, inner: None, .. }] = parts.as_slice() else {
+            return false;
+        };
+        name != "_" && !self.is_constant_name(name)
+    }
+
+    /// The constant in the place of a payload that would otherwise get a name.
+    pub(super) fn constant_payload<'e>(&self, pattern: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::MethodCall { args, .. } = &pattern.kind else { return None };
+        let [payload @ Expr { kind: ExprKind::Var(name), .. }] = args.as_slice() else { return None };
+        self.is_constant_name(name).then_some(payload)
     }
 
     /// `Shape.Circle(r) => ...` or `Shape.Dot | Shape.Empty => ...`.
@@ -345,16 +375,19 @@ pub(super) fn either(first: Option<TExpr>, second: TExpr) -> TExpr {
 
 /// The arms as `if`s, from the last to the first. `takes_rest` says that the
 /// last arm needs no check, because the others handle everything else.
-fn chain(arms: Vec<Arm>, ty: &Type, takes_rest: bool, is_enum: bool) -> Vec<TStmt> {
+fn chain(arms: Vec<Arm>, ty: &Type, takes_rest: bool, def: Option<&EnumDef>) -> Vec<TStmt> {
     let mut chain: Option<Vec<TStmt>> = None;
     for Arm { cond, body, span } in arms.into_iter().rev() {
         chain = Some(match cond {
             None => body,
             Some(_) if takes_rest && chain.is_none() => body,
-            Some(cond) if is_enum && chain.is_none() => {
+            Some(cond) if def.is_some() && chain.is_none() => {
                 // The arms above handle all other variants. The prover drops the
                 // check unless the value may be none of them.
-                let message = format!("match on '{ty}' got a value that is not one of its variants");
+                let message = match def.is_some_and(|def| def.is_interface) {
+                    true => format!("this value of '{ty}' is empty: nothing was stored in it yet"),
+                    false => format!("match on '{ty}' got a value that is not one of its variants"),
+                };
                 let guard = TStmt::Prove {
                     cond,
                     raw_text: String::new(),

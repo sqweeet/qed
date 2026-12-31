@@ -1,4 +1,5 @@
 //! What an object file depends on besides its own source.
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use super::scan;
@@ -40,39 +41,71 @@ pub(super) fn parse_rule(rule: &str) -> Option<Vec<PathBuf>> {
 const UNTRACKED: &[&str] =
     &["__has_include", "__has_embed", ".incbin", ".include", "__DATE__", "__TIME__", "__TIMESTAMP__"];
 
-/// Files that must stay absent: a new header next to `file` would be found
-/// before the one the compiler used. None if the text depends on something
-/// that cannot be followed. An installed header may ask for the next one of its
-/// name: that one is installed as well.
-pub(super) fn quoted_includes(file: &Path, text: &str, is_installed: bool) -> Option<Vec<PathBuf>> {
+/// What the directives of a text ask for.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Includes {
+    /// Files that must stay absent: a new header next to the text would be
+    /// found before the one the compiler used.
+    pub missing: Vec<PathBuf>,
+    /// Those that are there, next to the text.
+    pub near: Vec<PathBuf>,
+    /// Names for the search path.
+    pub names: Vec<String>,
+    /// `#pragma once` or `#import`: is a file one that was read before?
+    pub asks_once: bool,
+}
+
+/// None if the text depends on something that cannot be followed. An installed
+/// header may ask for the next one of its name: that one is installed as well.
+pub(super) fn includes(file: &Path, text: &str, is_installed: bool) -> Option<Includes> {
     let dir = file.parent().unwrap_or(Path::new("."));
     let text = scan::plain(text);
     if UNTRACKED.iter().any(|word| text.contains(word)) {
         return None;
     }
-    let mut missing = Vec::new();
+    let mut found = Includes { asks_once: text.contains("once"), ..Includes::default() };
     for directive in text.lines().filter_map(|line| line.trim_start().strip_prefix('#')).map(str::trim_start) {
         if directive.starts_with("embed") {
             return None;
         }
         if let Some(name) = directive.strip_prefix("include_next").map(str::trim_start) {
-            if is_installed && name.starts_with(['<', '"']) {
-                continue;
-            }
-            return None;
+            let name = name.strip_prefix(['<', '"']).filter(|_| is_installed)?;
+            found.names.push(name.split(['>', '"']).next()?.to_string());
+            continue;
         }
+        found.asks_once |= directive.starts_with("import");
         let name = directive.strip_prefix("include").or(directive.strip_prefix("import"));
         let Some(name) = name.map(str::trim_start) else { continue };
         if let Some(name) = name.strip_prefix('"') {
-            let candidate = dir.join(name.split('"').next()?);
-            if !candidate.exists() {
-                missing.push(candidate);
+            let name = name.split('"').next()?;
+            let candidate = dir.join(name);
+            if candidate.exists() {
+                found.near.push(candidate);
+            } else {
+                found.missing.push(candidate);
+                found.names.push(name.to_string());
             }
-        } else if !name.starts_with('<') {
-            return None;
+        } else {
+            found.names.push(name.strip_prefix('<')?.split('>').next()?.to_string());
         }
     }
-    Some(missing)
+    Some(found)
+}
+
+/// The folders where the compiler looks for headers, as `-v` lists them. None
+/// if it prints no such list.
+pub(super) fn search_path(report: &str) -> Option<Vec<PathBuf>> {
+    let (_, list) = report.split_once("#include <...> search starts here:")?;
+    let (list, _) = list.split_once("End of search list.")?;
+    let quoted = report.split_once("#include \"...\" search starts here:").map_or("", |(_, rest)| rest);
+    let quoted = quoted.lines().skip(1).take_while(|line| line.starts_with(' '));
+    let dirs = quoted.chain(list.lines()).map(str::trim).filter(|dir| !dir.is_empty());
+    Some(dirs.filter(|dir| !dir.ends_with("(framework directory)")).map(PathBuf::from).collect())
+}
+
+/// Every file that one of the names can mean.
+pub(super) fn candidates(names: &BTreeSet<String>, search: &[PathBuf]) -> Vec<PathBuf> {
+    search.iter().flat_map(|dir| names.iter().map(move |name| dir.join(name))).filter(|path| path.is_file()).collect()
 }
 
 /// Where compilers, systems and package managers keep headers. They replace
@@ -104,7 +137,7 @@ fn plain_path(path: &Path) -> String {
 }
 
 /// Where the file is, whatever links and `..` lead there.
-fn real(path: &Path) -> PathBuf {
+pub(super) fn real(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| {
         let mut plain = PathBuf::new();
         for part in path.components() {
@@ -182,8 +215,17 @@ mod tests {
     }
 
     #[test]
+    fn the_search_path_is_read_from_the_report_of_the_compiler() {
+        let report = "ignoring nonexistent directory \"/x\"\n#include \"...\" search starts here:\n q\n#include <...> search starts here:\n \
+                      /usr/lib/gcc/include\n /my dir\n /F (framework directory)\nEnd of search list.\nrest\n";
+        assert_eq!(search_path(report), Some(["q", "/usr/lib/gcc/include", "/my dir"].map(PathBuf::from).to_vec()));
+        assert_eq!(search_path(&report.replace('\n', "\r\n")), search_path(report));
+        assert_eq!(search_path("gcc version 13"), None);
+    }
+
+    #[test]
     fn text_that_cannot_be_followed_is_refused() {
-        let includes = |text| quoted_includes(Path::new("none/a.c"), text, false);
+        let includes = |text| includes(Path::new("none/a.c"), text, false).map(|found| found.missing);
         assert_eq!(includes("#include <stdio.h>\n# include \"b.h\"\nint x;"), Some(vec![PathBuf::from("none/b.h")]));
         for text in ["/* c */ #include \"b.h\"", "%:include \"b.h\"", "#/**/include \"b.h\"", "#inc\\\nlude \"b.h\""] {
             assert_eq!(includes(text), Some(vec![PathBuf::from("none/b.h")]), "{text}");
@@ -194,6 +236,6 @@ mod tests {
         }
         let next = "#include_next <limits.h>";
         assert_eq!(includes(next), None);
-        assert_eq!(quoted_includes(Path::new("/usr/include/limits.h"), next, true), Some(Vec::new()));
+        assert_eq!(super::includes(Path::new("/usr/include/limits.h"), next, true), Some(Includes { names: vec!["limits.h".to_string()], ..Includes::default() }));
     }
 }
