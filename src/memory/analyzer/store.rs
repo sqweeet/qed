@@ -86,6 +86,7 @@ impl Analyzer<'_> {
                 self.refresh_alone(source, at);
                 self.hold_in(&self.known_part(source, &object.val), Some(at), ty, &val.val, &own, span)?;
             }
+            self.forget_alone(Some(source));
             let (base, value) = (with_object(base, source, object.expr), val.expr);
             out.push(TStmt::StoreField { base, offset, field_ty: ty.clone(), value, span });
             self.forget_null(&source.ty, at, ty);
@@ -115,6 +116,7 @@ impl Analyzer<'_> {
         }
         out.push(store_field(target.clone(), offset, new));
 
+        let alone = self.will_be_alone(source, offset, &Given { value, val: &given.val });
         let released = types.released_from(&target.ty, offset, ty);
         if self.overwrite(&object, (source, offset), &Given { value, val: &given.val }, span) {
             let except = Except { slot: direct_local(&target), id: object.id };
@@ -132,8 +134,12 @@ impl Analyzer<'_> {
         }
         self.put_pieces(&object, &source.ty, Some(offset), &given.val);
         self.forget_null(&source.ty, offset, ty);
+        self.forget_alone(None);
         if given_null {
             self.learn_null(source, offset);
+        }
+        if alone {
+            self.learn_alone(source);
         }
         self.note_origin(&object, &given.val, ty);
         self.hold_part(&object, (Some(offset), self.ctx.types.id(ty)), &given.val.held, span)

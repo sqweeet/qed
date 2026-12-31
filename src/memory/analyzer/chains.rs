@@ -195,6 +195,7 @@ impl Analyzer<'_> {
     /// The same for everything that the call may write.
     pub(super) fn forget_nulls(&mut self, call: &TExpr) {
         self.forget_stores(call);
+        self.forget_alone(None);
         let writes = self.ctx.writes;
         let is_written = |fields: &[(Type, usize)]| fields.iter().any(|(ty, at)| writes.in_itself(call, ty, *at));
         self.state.nulls.retain(|(_, fields)| !is_written(fields));

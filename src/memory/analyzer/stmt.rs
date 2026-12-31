@@ -249,6 +249,7 @@ impl<'a> Analyzer<'a> {
         self.forget_fields(Root::Slot(slot));
         self.state.set(slot, val);
         self.note_name(slot, value);
+        self.note_new(slot, value);
         Ok(())
     }
 

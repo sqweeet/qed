@@ -147,6 +147,7 @@ impl Analyzer<'_> {
         if nodes.is_empty() {
             return false;
         }
+        self.forget_alone(None);
         if let Root::Param(param) = root {
             let known = self.replaced_in(param).chain(fresh.iter().copied()).collect();
             let gone = if lost == Lost::Whole { &mut self.state.dropped } else { &mut self.state.cut };
