@@ -695,6 +695,12 @@ rename(x, x); // E0406: 'rename' may release 'x' and use it after that
 
 - **A pointer into a list that a closure or another function stores, if it gets the list through a field.** After `let f = fn() { l.tail = l.head.next; }; f();`, the statement `l.head.next = null;` frees the node and `println(l.tail.v);` is accepted. The same holds for a function that writes `e.list.tail = e.list.head.next;` for its parameter `e`: the caller learns that a pointer was stored, but not in which field. Store such pointers outside of closures, where the list is a variable or the parameter itself, as in a method of the list, or reset them when you cut the list.
 
+- **A pointer in a node that stays, to a node behind it.** `list.head.near = list.head.next; list.head.next = null; println(list.head.near.val);`. Set `near` again when you cut the list.
+- **A node that a `Vec` in another node owns.** `tree.last = tree.kids.get(0); tree.kids.clear(); println(tree.last.val);`, also after `pop` and `remove`. Reset the pointer, or read it from the `Vec` again.
+- **An object taken from a slice of pointers.** `let v = [new_box(), new_box()]; let b = v[0]; b.p = b.a; b.a = null; println(b.p.v);`, also in `for b in v`. With a `Vec` it is `E0406`.
+
+They can be `Q.E.D.` under `--strict`.
+
 **Counted, not checked.** A plain field does not own what it points to, but its pointer can still be handed to an owner: `free(w.e)`, an `own` parameter, an `own` field, a tuple, or an enum that itself goes to an owner. The object is gone when that owner ends, and the compiler does not notice that other copies of the pointer still lead there. `b.e = w.e; free(w.e); println(b.e.n);` and, with `fn eat(own e: *E)`, `eat(w.e); println(w.e.n);` compile and read freed memory; `eat(w.e); eat(w.e);` frees twice. `free(w.e)` sets only this one field to `null`, so reading `w.e.n` after it crashes. Declare the field `own`, or set every copy to `null` in the next statement.
 
 The report counts every such place in the program, also the correct ones, and `Q.E.D.` never covers them. `qedc verify` lists them:
@@ -804,7 +810,7 @@ impl Stack {
 
 Nodes may also point at each other through plain fields (`tail`, `prev`, `parent`). Set these pointers to `null` or to another node when you free the chain they lead into: after `list.head = null;`, reading `list.tail` is `E0406`. The same holds when a node loses the ones behind it, as in `list.head.next = null;`, also if another function does it or if a variable took the nodes with `move` and freed them.
 
-Three cases are not detected yet, not even under `--strict`: a plain pointer that lies in a node and leads to one behind it (`list.head.near = list.head.next; list.head.next = null;`), a pointer that a closure stores while another function runs it (`xs.each(fn(i: int) { b.p = b.a; });`), and a node owned by a `Vec` in another node (`tree.kids.clear();`). Set these pointers again yourself.
+A plain pointer that lies in a node which stays, and nodes that a `Vec` in another node owns, are [not checked yet](#borrowed-values). Set these pointers again yourself.
 
 The compiler does not tell the nodes of one chain apart, so it asks what happened to the `own` link:
 
