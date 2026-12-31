@@ -62,8 +62,10 @@ fn with_http(name: &str, program: &str) -> TestDir {
     dir
 }
 
+type Log = std::io::Lines<BufReader<std::process::ChildStdout>>;
+
 /// Starts it. The first line of its output is the port, the rest is for later.
-fn started(bin: &Path, workers: &str) -> (Stopped, String, std::io::Lines<BufReader<std::process::ChildStdout>>) {
+fn started(bin: &Path, workers: &str) -> (Stopped, String, Log) {
     let mut server = Stopped(Command::new(bin).arg(workers).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
     let mut lines = BufReader::new(server.0.stdout.take().unwrap()).lines();
     let port = lines.next().unwrap().unwrap();
@@ -78,6 +80,38 @@ fn end_of(server: &mut Stopped) -> Option<i32> {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("the server goes on");
+}
+
+/// Asks the server to stop and gives the rest of its output. Windows has no
+/// signal for one program without a console of its own, so there it is killed.
+fn stop(server: &mut Stopped, lines: Log, limit: Duration) -> Vec<String> {
+    let asked = Instant::now();
+    if cfg!(unix) {
+        assert!(Command::new("kill").arg(server.0.id().to_string()).status().unwrap().success());
+        assert_eq!(end_of(server), Some(0));
+        assert!(asked.elapsed() < limit, "{:?}", asked.elapsed());
+    } else {
+        assert_eq!(server.0.try_wait().unwrap(), None, "the server is gone");
+        server.0.kill().unwrap();
+    }
+    let log: Vec<String> = lines.map(|line| line.unwrap()).collect();
+    // The messages of the failures came before.
+    if cfg!(unix) { assert_eq!(log.last().unwrap(), "stopped"); }
+    log
+}
+
+/// The memory that the server uses.
+fn kilobytes(server: &Stopped) -> usize {
+    let id = server.0.id().to_string();
+    let out = if cfg!(windows) {
+        Command::new("tasklist").args(["/FI", &format!("PID eq {id}"), "/FO", "CSV", "/NH"]).output().unwrap()
+    } else {
+        Command::new("ps").args(["-o", "rss=", "-p", &id]).output().unwrap()
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    // The last column of `tasklist` is like "12,345 K".
+    let digits: String = text.rsplit("\",\"").next().unwrap().chars().filter(|c| c.is_ascii_digit()).collect();
+    digits.parse().unwrap_or_else(|_| panic!("no memory in {text:?}"))
 }
 
 fn reply(port: &str, request: &str) -> String {
@@ -147,14 +181,7 @@ fn server_contains_a_handler_that_fails() {
         for path in ["/poison", "/count", "/count"] { assert!(get(&port, path).starts_with("HTTP/1.1 500 "), "{path}"); }
         assert!(get(&port, "/health").ends_with("ok\n"));
 
-        #[cfg(unix)]
-        {
-            let asked = Instant::now();
-            assert!(Command::new("kill").arg(server.0.id().to_string()).status().unwrap().success());
-            // The messages of the failures came before.
-            assert_eq!(lines.last().unwrap().unwrap(), "stopped");
-            assert!(server.0.wait().unwrap().success() && asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
-        }
+        stop(&mut server, lines, Duration::from_secs(5));
     }
 }
 
@@ -177,15 +204,8 @@ fn server_ends_if_no_worker_can_build_its_router() {
                 assert!(get(&port, "/health").ends_with("ok\n"));
                 std::thread::sleep(Duration::from_millis(100));
             }
-            #[cfg(unix)]
-            {
-                let asked = Instant::now();
-                assert!(Command::new("kill").arg(server.0.id().to_string()).status().unwrap().success());
-                assert_eq!(end_of(&mut server), Some(0));
-                assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
-                let log: Vec<String> = lines.map(|line| line.unwrap()).collect();
-                assert!(log.last().unwrap() == "stopped" && log.len() < 12, "{log:?}");
-            }
+            let log = stop(&mut server, lines, Duration::from_secs(2));
+            assert!(log.len() < 12, "{log:?}");
             continue;
         }
         assert_eq!(end_of(&mut server), Some(0), "{backend}, {workers}");
@@ -241,7 +261,6 @@ fn server_contains_a_failure_of_its_own() {
 }
 
 /// The body of a request does not stay behind when its handler fails.
-#[cfg(unix)]
 #[test]
 fn server_keeps_no_bodies_of_failed_requests() {
     let program = SERVER.replace("100 / q.body.len", "100 / (q.body.len % 1000000)");
@@ -250,16 +269,12 @@ fn server_keeps_no_bodies_of_failed_requests() {
     build(dir.0.join("main.qed").to_str().unwrap(), &bin, "c");
     let (server, port, lines) = started(&bin, "2");
     let reader = std::thread::spawn(move || lines.count());
-    let kilobytes = || -> usize {
-        let out = Command::new("ps").args(["-o", "rss=", "-p", &server.0.id().to_string()]).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
-    };
     let request = format!("POST /divide HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 1000000\r\n\r\n{}", "x".repeat(1_000_000));
     let fail = |times: usize| for _ in 0..times { assert!(reply(&port, &request).starts_with("HTTP/1.1 500 ")); };
     fail(30);
-    let before = kilobytes();
+    let before = kilobytes(&server);
     fail(100);
-    let after = kilobytes();
+    let after = kilobytes(&server);
     assert!(after < before + 20_000, "100 failures took {} KB", after - before);
     drop(server);
     reader.join().unwrap();
