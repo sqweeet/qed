@@ -166,6 +166,10 @@ impl<'a> Analyzer<'a> {
             }
             return Ok(());
         }
+        if !first && matches!(value.kind, TExprKind::LoadLocal(from) if from == slot) {
+            // `a = a` keeps the value, which still has to be there.
+            return self.operand(value, out).map(|_| ());
+        }
         let ty = self.slots.types[slot].clone();
         let Res { expr, val } = match self.moved_payload(value, out)? {
             Some(res) => res,
