@@ -28,7 +28,6 @@ true false true false true false false\n1 1 2 1 -1 3\n180 true\n");
         let bin = build_std(&dir.0, "over", VerifyMode::Strict, true);
         let output = feed(&mut Command::new(bin), "");
         assert!(!output.status.success(), "{call}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("integer overflow")
-            || String::from_utf8_lossy(&output.stdout).contains("integer overflow"), "{call}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("integer overflow"), "{call}: {output:?}");
     }
 }

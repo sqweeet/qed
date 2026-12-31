@@ -127,7 +127,7 @@ static __attribute__((noreturn, cold)) void give_up(const char *why) {
 }
 /* A check failed. `why` is NULL if the text is already out. */
 __attribute__((noreturn, cold)) void qed_thread_fail(const char *why) {
-    if (why) printf("%s", why);
+    if (why) qed_say(why);
     give_up(why ? why : "panic");
 }
 static __attribute__((noreturn, cold)) void violation(const char *what, const char *at) {

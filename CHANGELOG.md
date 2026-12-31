@@ -2,6 +2,15 @@
 
 ## 0.4 (Unreleased)
 
+### Breaking changes
+
+**The messages of failed checks go to standard error**, no longer to standard output: contract violations, `ASSERTION FAILED`, division by zero, index and allocation errors, and the deadlock report. The texts and the exit code 1 stay the same. [Guide](GUIDE.md#built-in-functions)
+
+- A script that reads these messages from the output of a program has to read stderr, for example with `app 2>&1`.
+- What the program printed before the failure is written out first, also inside `attempt` and in threads. A terminal or a file that takes both streams has them in order. As before, a `Writer` of `std/io` loses what it did not `flush()`. This order now holds for the message of `panic` too, which could come before text that was printed earlier.
+- `qedc test` still shows everything on standard output, in order. What a test itself writes to stderr now comes there as well.
+- Assembly from `qedc asm` that checks something at run time needs the C file from `qedc runtime`.
+
 ### New features
 
 **Many TCP connections with few threads.** `Waiter<T>` of `std/tcp` keeps connections that wait, each with a value, and gives them back when they can go on, their deadline is over, or the waiter is closed. It uses `epoll`, `kqueue` or `WSAPoll`. `Conn` has `try_read` and `try_write_buf`, which never wait. [Guide](GUIDE.md#many-connections)

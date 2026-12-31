@@ -143,7 +143,7 @@ fn main(argc: int, argv: *str) -> int {
         for args in [&["read"][..], &["write", "past"][..]] {
             let out = Command::new(&exe).args(args).output().unwrap();
             assert_eq!(out.status.code(), Some(1), "{out:?}");
-            assert!(String::from_utf8_lossy(&out.stdout).contains("array index out of bounds"), "{out:?}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("array index out of bounds"), "{out:?}");
         }
     }
     let text = asm(&entry, Target::Arm64Macos, true);

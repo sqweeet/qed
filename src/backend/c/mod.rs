@@ -31,7 +31,7 @@ use crate::syntax::ast::{Narrow, Type};
 use names::{c_string, func_name};
 use units::{Function, Item, Parts};
 
-const PRELUDE: &str = concat!(include_str!("libc.h"), include_str!("../runtime/memory.h"), include_str!("prelude.h"));
+const PRELUDE: &str = concat!(include_str!("../runtime/whole.h"), include_str!("libc.h"), include_str!("../runtime/memory.h"), include_str!("prelude.h"));
 
 struct CGen<'a> {
     layouts: &'a HashMap<String, StructLayout>,

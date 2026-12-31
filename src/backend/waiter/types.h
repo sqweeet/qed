@@ -49,7 +49,9 @@ typedef struct {
 } Slot;
 
 static __attribute__((noreturn, cold)) void waiter_fails(const char *why) {
-    printf("RUNTIME CONTRACT VIOLATION: %s\n", why);
+    char text[200];
+    snprintf(text, sizeof text, "RUNTIME CONTRACT VIOLATION: %s\n", why);
+    qed_say(text);
     exit(1);
 }
 

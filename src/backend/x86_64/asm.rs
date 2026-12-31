@@ -560,7 +560,10 @@ impl Codegen {
             return;
         }
         if let Some(text) = text {
-            self.emit_print_cstr_literal(text);
+            let label = self.intern_string(text);
+            self.ins(&format!("lea rdi, [rip + {label}]"));
+            self.ins("call qed_rt_fail@PLT");
+            return;
         }
         self.ins("mov edi, 1");
         self.ins("call exit@PLT");

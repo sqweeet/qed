@@ -490,8 +490,8 @@ impl Codegen {
                     self.ins("call free@PLT");
                 }
             }
-            TExprKind::BuiltinPrint { newline, stderr, args } => {
-                self.emit_print(*newline, *stderr, args, slot_types);
+            TExprKind::BuiltinPrint { newline, to, args } => {
+                self.emit_print(*newline, *to, args, slot_types);
             }
         }
     }

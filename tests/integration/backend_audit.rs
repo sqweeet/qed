@@ -95,8 +95,8 @@ fn main(argc: int, argv: *str) {
 }
 "#).unwrap();
     for (mode, opts) in modes() {
-        let (code, out) = compile_and_run(&dir.0, "main.qed", opts);
+        let (code, out, err) = compile_and_watch(&dir.0, "main.qed", opts);
         assert_ne!(code, 0, "{mode}: {out}");
-        assert!(!out.contains("unreachable"), "{mode}: {out}");
+        assert!(err.contains("array index out of bounds") && !out.contains("unreachable"), "{mode}: {out}{err}");
     }
 }

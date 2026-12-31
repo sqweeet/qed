@@ -213,9 +213,9 @@ fn main() -> int {
         report(run([qedc, 'build', entry, *flags, '--json', '-o', binary]))
         for i, (bad, reason, good, answer) in enumerate(cases):
             failure = run([binary], f'{i}\n{bad}\n'.encode(), codes=(1,))
-            output = failure.stdout.decode()
-            if 'RUNTIME CONTRACT VIOLATION' not in output or reason not in output or 'done' in output:
-                raise AssertionError(f'{flags} case {i}: {output!r}')
+            output, message = failure.stdout.decode(), failure.stderr.decode()
+            if 'RUNTIME CONTRACT VIOLATION' not in message or reason not in message or 'RUNTIME' in output or 'done' in output:
+                raise AssertionError(f'{flags} case {i}: {output!r} {message!r}')
             output = run([binary], f'{i}\n{good}\n'.encode()).stdout.decode()
             if output.splitlines() != [answer, 'done']:
                 raise AssertionError(f'{flags} case {i}: {output!r}')

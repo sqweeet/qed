@@ -7,7 +7,7 @@
 use std::io::{self, Read};
 use std::ops::Range;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus};
 
 use crate::diagnostics::escape_json;
 use crate::prover::TestCase;
@@ -65,12 +65,15 @@ fn run_range(
     tests: &[TestCase],
     range: &Range<usize>,
 ) -> io::Result<(usize, ExitStatus)> {
+    // One pipe for both streams keeps the message of a failure in its place. The
+    // command is gone after this statement, so only the child can write.
+    let (mut output, both) = io::pipe()?;
     let mut child = Command::new(binary)
         .args(args)
         .env("QED_TESTS", format!("{}:{}", range.start, range.end))
-        .stdout(Stdio::piped())
+        .stdout(both.try_clone()?)
+        .stderr(both)
         .spawn()?;
-    let mut output = child.stdout.take().expect("the output is piped");
     let (mut passed, mut unread, mut chunk) = (0, Vec::new(), [0; 8192]);
     loop {
         let n = match output.read(&mut chunk) {

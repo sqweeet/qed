@@ -19,7 +19,8 @@ fn stuck(name: &str, body: &str, title: &str, waits: &[&str]) {
         let bin = bin_path(&dir.0, "app_bin");
         qed::compile_to_binary(&entry, &bin, &opts).unwrap_or_else(|e| panic!("{name}, {mode}: {e}"));
         let run = Command::new(&bin).output().unwrap();
-        let text = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+        let text = String::from_utf8_lossy(&run.stderr).replace("\r\n", "\n");
+        assert!(!String::from_utf8_lossy(&run.stdout).contains("deadlock"), "{name}, {mode}");
         assert_eq!(run.status.code(), Some(1), "{name}, {mode}: {text}");
         let mut lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.remove(0), format!("RUNTIME CONTRACT VIOLATION: {title}"), "{name}, {mode}: {text}");

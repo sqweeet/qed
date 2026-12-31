@@ -309,7 +309,6 @@ void qed_fs_dir_free(void *p) {
 
 void *qed_io_stdin(void) { return stdin; }
 void *qed_io_stdout(void) { return stdout; }
-void *qed_io_stderr(void) { return stderr; }
 
 /* A prompt printed without a line break must show up before the program waits
  * for the answer. Flushing for a pipe would cost a system call per line. */

@@ -513,12 +513,13 @@ def check(qedc, guard, folder, seed, codes):
     counts = re.search(rb'guard leaked=(-?\d+) double=(\d+) foreign=(\d+)', wipe.stderr)
     fault = re.search(rb'guard fault=(\d+)', wipe.stderr)
     ended = END.encode() in wipe.stdout
-    same = (keep.stdout, keep.returncode) == (wipe.stdout, wipe.returncode)
+    said = [re.findall(rb'^(?:RUNTIME|ASSERTION|PANIC).*', run.stderr, re.M) for run in (keep, wipe)]
+    same = (keep.stdout, keep.returncode, said[0]) == (wipe.stdout, wipe.returncode, said[1])
     bad_frees = counts and counts.group(2, 3) != (b'0', b'0')
     leaked = counts and ended and int(counts.group(1)) != program.kept()
     # Without counts and without a fault nobody knows how the program ended.
     crashed = int(fault.group(1)) >= 4096 if fault else not counts
-    silent = not fault and not ended and b'CONTRACT VIOLATION' not in wipe.stdout + wipe.stderr
+    silent = not fault and not ended and b'CONTRACT VIOLATION' not in wipe.stderr
     if not same or bad_frees or leaked or crashed or silent:
         raise AssertionError(f'seed {seed}: same output {same}, {wipe.stderr[-200:]!r}, status {wipe.returncode}\n{source}')
     entry.unlink()

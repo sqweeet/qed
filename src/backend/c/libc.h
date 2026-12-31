@@ -29,3 +29,29 @@ void *memcpy(void *, const void *, qsize);
 qsize strlen(const char *);
 int strcmp(const char *, const char *);
 __attribute__((noreturn)) void exit(int);
+
+/* The same as `runtime/say.h`, with names that no program has. */
+int qed_fflush(void *) QSYM("fflush");
+int qed_fputs(const char *, void *) QSYM("fputs");
+#if defined(_WIN32)
+void *qed_stream(unsigned) QSYM("__acrt_iob_func");
+#define QED_STDOUT qed_stream(1)
+#elif defined(__APPLE__)
+extern void *qed_stdout QSYM("__stdoutp");
+extern void *qed_stderr QSYM("__stderrp");
+#define QED_STDOUT qed_stdout
+#define QED_STDERR qed_stderr
+#else
+extern void *qed_stdout QSYM("stdout");
+extern void *qed_stderr QSYM("stderr");
+#define QED_STDOUT qed_stdout
+#define QED_STDERR qed_stderr
+#endif
+static inline void qed_say(const char *m) {
+    qed_fflush(QED_STDOUT);
+#if defined(_WIN32)
+    qed_whole(m, strlen(m));
+#else
+    qed_fputs(m, QED_STDERR);
+#endif
+}

@@ -442,8 +442,9 @@ Valid signatures for the entry module's `main`:
 
 - `print(a, b, ...)` / `println(a, b, ...)` — prints any number of values (space-separated; `println` appends `\n`). Every value can be printed, see [Printing values](#printing-values). All arguments are evaluated first, then the text goes to C `stdout` in one write, so it keeps its order with C `printf`.
 - `eprint(a, b, ...)` / `eprintln(a, b, ...)` — the same for standard error. A function of your own with one of these names takes precedence.
-- `panic("message");` — prints `PANIC (file:line): message` to standard error, writes out everything printed so far and ends the program with code 1, from any thread. Nothing after it runs, also no `defer`, so no value is needed there: a function may end with it, and so may a branch of `if` or `match` that gives a value, and `let ... else`. Takes one `str`; use `f"..."` for other values. The prover treats the code after it as unreachable, so `if i >= xs.len { panic("index"); }` proves the bound for the rest. Anything of your own with this name takes precedence.
-- `assert(cond, "message");` — aborts with an error message if `cond` is false (used in runtime checks and `test` blocks).
+- `panic("message");` — writes out everything printed so far, prints `PANIC (file:line): message` to standard error and ends the program with code 1, from any thread. Nothing after it runs, also no `defer`, so no value is needed there: a function may end with it, and so may a branch of `if` or `match` that gives a value, and `let ... else`. Takes one `str`; use `f"..."` for other values. The prover treats the code after it as unreachable, so `if i >= xs.len { panic("index"); }` proves the bound for the rest. Anything of your own with this name takes precedence.
+- `assert(cond, "message");` — ends the program with code 1 and `ASSERTION FAILED (file:line): message` if `cond` is false (used in runtime checks and `test` blocks).
+- Every failed check does the same: a contract, an index, a division by zero, an allocation, a [deadlock](#deadlocks) and `assert` print their message to standard error, `RUNTIME CONTRACT VIOLATION: ...` for all but `assert`, and end the program with code 1. What was printed before is written out first, so standard output holds only what the program printed, all of it, and a terminal shows both in order. Only text that waits in a `Writer` of `std/io` is not printed yet, so call `flush()` on it.
 - `prove(cond);` / `prove(cond, "message");` — compile-time formal proof obligation.
 - `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free. The verification does not cover a pointer from a plain field, such as `free(w.e)`: see "Not detected yet" under [Borrowed Values](#borrowed-values).
 
@@ -1428,7 +1429,7 @@ fn main() {
 - `spawn(move fn() -> R { ... })` runs a [closure](#closures) in a new thread and returns a `*Thread<R>`. `join()` waits, returns the result and ends the handle. `start` does the same for a closure without a result and returns a `*Task`. The thread takes what the closure uses: using it afterwards is `E0406`, so `clone()` a handle first.
 - `spawn_with(f, value)` and `start_with(f, value)` run `f(value)` instead. The value is given to the thread.
 - A handle that ends without `join()` lets its thread go on alone. The program ends when `main` returns, whatever its threads are doing, so join those whose work matters.
-- A failed check in any thread (`assert`, division by zero, a bound) prints its message and ends the whole program with code 1. There is no result to hand to `join`. [`attempt`](#work-that-may-fail) contains a failure instead.
+- A failed check in any thread (`assert`, division by zero, a bound) prints its message to standard error and ends the whole program with code 1. There is no result to hand to `join`. [`attempt`](#work-that-may-fail) contains a failure instead.
 - `new_mutex(value)` takes a value. `lock()` waits and returns a guard; read and change `guard.value`. The lock opens at `guard.unlock()` or when the guard goes out of scope, also on an early `return`. A guard without a name (`m.lock().value += 1`) lives until the end of its statement, or as long as a variable points into the value: after `let s = m.lock().value;` with a text the lock stays closed, so write `m.lock().value.clone()`. Two such guards in one statement lock twice. Locking twice in one thread is a failed check instead of waiting forever.
 - `move guard.value` takes the value out and leaves `null` for the next holder of the lock, so store a new value before the lock opens.
 - `new_atomic(n)` is an `*AtomicInt` with `load()`, `store(n)`, `add(n)` *(returns the new value)*, `swap(n)` *(returns the old value)* and `compare_swap(old, n) -> bool`.
@@ -1439,7 +1440,7 @@ fn main() {
 
 #### Deadlocks
 
-Threads that can never go on end the program with code 1 and a message that names the places:
+Threads that can never go on end the program with code 1 and a message on standard error that names the places:
 
 ```text
 RUNTIME CONTRACT VIOLATION: deadlock: these wait for each other
@@ -1454,7 +1455,7 @@ RUNTIME CONTRACT VIOLATION: deadlock: these wait for each other
 
 #### Work that may fail
 
-`attempt(work)` runs a closure on the same thread and returns a `Result<R, str>`. A failed check or a `panic` in it prints its message as always, but ends only the work:
+`attempt(work)` runs a closure on the same thread and returns a `Result<R, str>`. A failed check or a `panic` in it prints its message to standard error as always, but ends only the work:
 
 ```qed
 import std.thread { attempt, new_mutex };
@@ -1549,7 +1550,7 @@ test "clamp bounds" {
 
 Run with `qedc test [file.qed] [--strict] [--safe] [--filter <text>]`. Test files do not require a `main` function. `qedc test` builds one native binary with the `test` blocks of all loaded modules and runs them in order. `--filter` picks the tests with that text in their names.
 
-A test fails when an assertion or a contract stops it, when it crashes, or when it ends the program. The other tests still run, and the exit code is 1:
+A test fails when an assertion or a contract stops it, when it crashes, or when it ends the program. The other tests still run, and the exit code is 1. `qedc test` writes what the tests print and their messages to standard output, in order:
 
 ```
 [PASS] clamp bounds
@@ -1574,7 +1575,7 @@ Tests: 1 passed, 1 failed.
 | `qedc test [file.qed] ...` | Verify and run all `test "..."` blocks |
 | `qedc verify [file.qed] [--strict] [--json] [--facts [file:]line]` | Run type checker, formal prover, and memory analyzer without linking. `--facts` shows what the prover knows in front of a line |
 | `qedc asm [file.qed] [--target <t>]` | Print generated native assembly to stdout |
-| `qedc runtime` | Print the C file that assembly from `qedc asm` links with when it prints values or formats strings |
+| `qedc runtime` | Print the C file that assembly from `qedc asm` links with when it prints values, formats strings or checks something at run time |
 | `qedc spec` | Print compact LLM reference specification |
 
 ### Flags

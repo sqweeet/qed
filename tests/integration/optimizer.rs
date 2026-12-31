@@ -263,9 +263,9 @@ fn main() -> int {
         fs::write(&entry, &src).unwrap();
         let err = qed::verify_file(&entry, VerifyMode::Strict, true).unwrap_err();
         assert_eq!(err.code, "E0405", "{src}");
-        let (code, output) = compile_and_run(&dir.0, "main.qed", BuildOptions::default());
+        let (code, output, err) = compile_and_watch(&dir.0, "main.qed", BuildOptions::default());
         assert_eq!(code, 1, "{src}");
-        assert!(output.contains("array index out of bounds"), "{src}\n{output}");
+        assert!(output.is_empty() && err.contains("array index out of bounds"), "{src}\n{output}{err}");
     }
 }
 
