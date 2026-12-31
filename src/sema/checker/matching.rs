@@ -5,7 +5,6 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::*;
 use crate::syntax::ast::*;
 
-use super::pattern::is_tuple_literal;
 use super::FnChecker;
 
 /// A checked arm. No condition means that it takes everything.
@@ -22,7 +21,7 @@ impl FnChecker<'_> {
         arms: &[MatchArm],
         span: Span,
     ) -> Result<TStmt, CompileError> {
-        if is_tuple_literal(scrutinee) {
+        if scrutinee.is_tuple_literal() && !arms.iter().any(|arm| self.names_whole(&arm.pattern)) {
             return self.match_parts(scrutinee, arms, span);
         }
         let value = self.check_expr(scrutinee)?;
@@ -142,6 +141,15 @@ impl FnChecker<'_> {
             return Err(self.err("E0301", pattern.span, message));
         }
         Ok(value)
+    }
+
+    /// `whole => ...` needs the matched value in one piece.
+    fn names_whole(&self, pattern: &MatchPattern) -> bool {
+        let MatchPattern::Any(parts) = pattern else { return false };
+        let [PatternPart { value: Expr { kind: ExprKind::Var(name), .. }, end: None, inner: None, .. }] = parts.as_slice() else {
+            return false;
+        };
+        name != "_" && !self.is_constant_name(name)
     }
 
     /// `Shape.Circle(r) => ...` or `Shape.Dot | Shape.Empty => ...`.

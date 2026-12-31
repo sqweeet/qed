@@ -394,7 +394,3 @@ impl std::fmt::Display for Shape {
         }
     }
 }
-
-pub(super) fn is_tuple_literal(expr: &Expr) -> bool {
-    matches!(&expr.kind, ExprKind::NewStruct { name, is_heap: false, .. } if name.starts_with(TUPLE))
-}

@@ -391,6 +391,12 @@ impl MatchPattern {
         }
     }
 
+    /// Is it about a tuple or about a variant with a payload?
+    pub fn takes_apart(&self) -> bool {
+        let of_payload = |p: &PatternPart| matches!(p.value.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
+        matches!(self, Self::Any(parts) if parts.iter().any(|p| p.inner.is_some() || of_payload(p)))
+    }
+
     /// Does it look into tuples or payloads?
     pub fn is_deep(&self) -> bool {
         matches!(self, Self::Any(parts) if parts.iter().any(|p| p.inner.is_some()))
@@ -527,6 +533,10 @@ pub struct Expr {
 }
 
 impl Expr {
+    pub fn is_tuple_literal(&self) -> bool {
+        matches!(&self.kind, ExprKind::NewStruct { name, is_heap: false, .. } if name.starts_with(TUPLE))
+    }
+
     /// `end + 1` for the end of `..=`.
     pub fn plus_one(self) -> Self {
         let span = self.span;
