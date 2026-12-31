@@ -395,7 +395,7 @@ python3 tests/ownership.py --cases 200
 python3 tests/views.py --cases 200
 python3 tests/targets.py --cases 40    # `цель = значение;` против того же через переменную: случайный путь и случайное значение
 python3 tests/borrow_paths.py --cases 600   # куда может уйти указатель на объект с займом (--owners: известная дыра, free(w.e))
-python3 tests/prover_fuzz.py --seed 1 --cases 2000 --native 0.05   # вердикты прувера против настоящих запусков (генераторы: fuzzgen.py, fuzzshapes.py, язык: fuzzlang.py)
+python3 tests/prover_fuzz.py --seed 1 --cases 2000 --native 0.05   # вердикты прувера против настоящих запусков (генераторы: fuzzgen.py, fuzzshapes.py, язык: fuzzlang.py; контракты с побочным эффектом: fuzzeffects.py)
 ```
 
 *и коммить плиз каждую фичу адекватно там чтобы воркало и типо fix(): .... ну ты понял
