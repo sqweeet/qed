@@ -5468,6 +5468,8 @@ mod cstruct;
 mod nested_contracts;
 #[path = "integration/pure_contracts.rs"]
 mod pure_contracts;
+#[path = "integration/value_receivers.rs"]
+mod value_receivers;
 #[path = "integration/contract_operations.rs"]
 mod contract_operations;
 #[path = "integration/nested_targets.rs"]

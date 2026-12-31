@@ -59,6 +59,11 @@ impl<'a> Index<'a> {
         self.taken.iter().filter(move |(_, of)| of == ty).map(|(sym, _)| *sym)
     }
 
+    /// Without the types of an unknown function every struct is a place.
+    pub fn param_types(&self, key: &str) -> &'a [Type] {
+        self.checked.func_registry.get(key).map_or(&[], |f| &f.param_types)
+    }
+
     pub fn is_quiet(&self, expr: &TExpr) -> bool {
         is_quiet_expr(expr, &self.functions, &|key| self.quiet.contains(key))
     }

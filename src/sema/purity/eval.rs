@@ -227,25 +227,46 @@ impl<'a> Eval<'a> {
                 Val::default()
             }
             TExprKind::Call { target_sym, callee_key, args, .. } => {
-                let values = self.args(args, frame)?;
+                let values = self.args(args, self.program.param_types(callee_key), frame)?;
                 self.call(callee_key, target_sym, args, values, e.span.line)?
             }
             TExprKind::CallIndirect { callee, args } => {
                 let to = self.expr(callee, frame)?;
-                let values = self.args(args, frame)?;
+                let params = if let Type::Fn { params, .. } = &callee.ty { params.as_slice() } else { &[] };
+                let values = self.args(args, params, frame)?;
                 self.call_value(&callee.ty, &to, args, values, e.span.line)?
             }
             _ => {
                 let mut inner = Vec::new();
                 parts(e, &mut |part| inner.push(part));
-                self.args(inner, frame)?;
+                for part in inner {
+                    self.expr(part, frame)?;
+                }
                 Val::default()
             }
         })
     }
 
-    fn args(&mut self, args: impl IntoIterator<Item = &'a TExpr>, frame: &mut Frame) -> Checked<Vec<Val>> {
-        args.into_iter().map(|arg| self.expr(arg, frame)).collect()
+    /// The arguments of a call. A method that takes `*T` gets the address of a
+    /// struct that is stored by value, and no cast says so.
+    fn args(&mut self, args: &'a [TExpr], params: &[Type], frame: &mut Frame) -> Checked<Vec<Val>> {
+        let mut values = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate() {
+            let is_place = is_aggregate(&arg.ty, self.layouts())
+                && !params.get(i).is_some_and(|param| is_aggregate(param, self.layouts()));
+            values.push(if is_place { self.address(arg, frame)? } else { self.expr(arg, frame)? });
+        }
+        Ok(values)
+    }
+
+    /// The address of a struct or an enum that is stored by value.
+    fn address(&mut self, place: &'a TExpr, frame: &mut Frame) -> Checked<Val> {
+        let value = self.expr(place, frame)?;
+        let outer = self.is_outer_place(place, frame)?;
+        if !outer {
+            self.copy_in(&place.ty, &value);
+        }
+        Ok(Val { outer, origin: Origin::Of(place.ty.clone()), ..Val::default() })
     }
 
     fn new_struct(
@@ -274,20 +295,12 @@ impl<'a> Eval<'a> {
 
     fn cast(&mut self, expr: &'a TExpr, from: &Type, to: &Type, frame: &mut Frame) -> Checked<Val> {
         let layouts = self.layouts();
+        if is_aggregate(from, layouts) {
+            return if is_aggregate(to, layouts) { self.expr(expr, frame) } else { self.address(expr, frame) };
+        }
         let value = self.expr(expr, frame)?;
         if !leads_somewhere(to, layouts) {
             return Ok(value);
-        }
-        // The address of a struct that is stored by value.
-        if is_aggregate(from, layouts) {
-            if !matches!(to, Type::Pointer(_) | Type::Ptr) {
-                return Ok(value);
-            }
-            let outer = self.is_outer_place(expr, frame)?;
-            if !outer {
-                self.copy_in(from, &value);
-            }
-            return Ok(Val { outer, origin: Origin::Of(from.clone()), ..Val::default() });
         }
         if !leads_somewhere(from, layouts) && !matches!(from, Type::Null) {
             return match moved_address(expr) {
