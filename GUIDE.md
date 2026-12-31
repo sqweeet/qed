@@ -1435,7 +1435,11 @@ The C backend works with clang and gcc. It uses `clang` on macOS, `cc` on Linux 
 
 `.c`, `.m`, `.mm`, `.cc`, `.cpp` and `.cxx` files, and the C parts of the standard library, are compiled with `-O2` in parallel. Other files (`.o`, `.a`, `.s`) go to the linker. Objects are cached in the user's cache directory: `~/Library/Caches/qed` on macOS, `$XDG_CACHE_HOME/qed` or `~/.cache/qed` on Linux, `%LOCALAPPDATA%\qed\cache` on Windows. `QED_CACHE_DIR` selects another place.
 
-An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time. A file whose result depends on more than that (headers named by macros or tested with `__has_include`, `.incbin` data, `__DATE__` and `__TIME__`) is compiled every time, and so is everything while a variable like `CPATH` changes the search path. Objects unused for 30 days are removed. The directory can be deleted at any time.
+An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time. A file whose result depends on more than that (headers named by macros or tested with `__has_include`, `.incbin` data, `__DATE__` and `__TIME__`) is compiled every time, and so is everything while a variable like `CPATH` changes the search path. If a file changes while the compiler reads it, the object is used for this build but not kept. Objects unused for 30 days are removed. The directory can be deleted between builds.
+
+- **Damage:** every object in the cache ends with its length and a checksum. One that does not match is compiled again. The checksum finds accidents, not a forgery.
+- **Other users:** whoever can write to the cache decides what your programs do. On macOS and Linux the directory is made for you alone, and a build does not use one that belongs to another user or that others can write to. It says so once (`warning: this build does not use the object cache: ...`) and compiles everything. On Windows `%LOCALAPPDATA%` is closed to other users by its access rights and `qedc` checks nothing more: if you set `QED_CACHE_DIR`, choose a directory that only you can write to.
+- **Compiler scripts:** the compiler is known by its path, size, time and version text. If `clang`, `cc` or `gcc` is a script of yours that adds options from a variable or from another file, a change of these is not noticed. Delete the directory after it.
 
 ---
 
