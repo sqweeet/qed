@@ -220,10 +220,19 @@ impl Analyzer<'_> {
                 _ => vec![entry],
             };
             let Mapped { known, copied } = self.map_held(entry, args);
-            let known = known.into_iter().flat_map(inside).collect();
-            out.push((object, Mapped { known, copied: copied.into_iter().flat_map(inside).collect() }));
+            let all = |entries: Vec<Held>| entries.into_iter().flat_map(inside).map(|e| self.leave_captures(e)).collect();
+            out.push((object, Mapped { known: all(known), copied: all(copied) }));
         }
         out
+    }
+
+    /// Inside a closure, what it captured looks like a part of the closure. A
+    /// function that knows the captured object can change it on its own, so the
+    /// borrow ends like any other borrow of that object.
+    fn leave_captures(&self, entry: Held) -> Held {
+        let is_known = entry.loan.is_some_and(|l| l.reach.is_tied());
+        let within = entry.within.filter(|w| !is_known || !is_closure(&self.ctx.types.name(w.ty)));
+        Held { within, ..entry }
     }
 
     /// The result with the borrows of the objects that it brings along, as the
