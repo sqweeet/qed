@@ -694,8 +694,8 @@ rename(x, x); // E0406: 'rename' may release 'x' and use it after that
 **Not found.** The compiler accepts these programs, although they read freed memory:
 
 - **A pointer into a list that a closure or another function stores, if it gets the list through a field.** After `let f = fn() { l.tail = l.head.next; }; f();`, the statement `l.head.next = null;` frees the node and `println(l.tail.v);` is accepted. The same holds for a function that writes `e.list.tail = e.list.head.next;` for its parameter `e`: the caller learns that a pointer was stored, but not in which field. Store such pointers outside of closures, where the list is a variable or the parameter itself, as in a method of the list, or reset them when you cut the list.
-
 - **A pointer in a node that you took out, to a node behind it.** `list.head.near = list.head.next; let n = move list.head; n.next = null; println(n.near.val);`. The same if a function returns the node and another one puts it into a list. While the node stays in its list, this is `E0406`.
+- **Nodes that a function takes out of a list in a field.** With `fn rest(n: *N) -> *N { return move n.next; }`, after `let r = rest(e.list.head); r = null;` reading `e.list.tail` is accepted. It is `E0406` if the list is a variable, or with `let r = move e.list.head.next;`.
 - **The `parent` of a branch that moves.** After `tree.root.right = move tree.root.left.left;` the `parent` of the branch still leads to its old place, and `tree.root.left = null;` frees that. Set `parent` again when you move a branch.
 - **A node that a `Vec` in another node owns.** `tree.last = tree.kids.get(0); tree.kids.clear(); println(tree.last.val);`, also after `pop` and `remove`. Reset the pointer, or read it from the `Vec` again.
 - **An object taken from a slice of pointers.** `let v = [new_box(), new_box()]; let b = v[0]; b.p = b.a; b.a = null; println(b.p.v);`, also in `for b in v`. With a `Vec` it is `E0406`.
