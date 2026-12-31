@@ -24,6 +24,7 @@ mod foreign;
 mod owner;
 mod program;
 mod stmt;
+mod unknown;
 mod value;
 
 pub(super) fn check(program: &Program, checked: &CheckedProgram) -> Result<(), CompileError> {

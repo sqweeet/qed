@@ -54,3 +54,126 @@ fn f(x: float, s: str) -> float
 fn main() {{ println(f(4.0 * one() as float, f\"a-no-such-file{{one()}}\")); }}\n");
     check_c("pure_foreign", &source, "", "4\n");
 }
+
+const VALUES: &str = "struct R { x: int; }
+struct T { y: int; }
+struct F { f: fn(*R) -> int; }
+struct G { f: fn(*T) -> int; }
+struct Deep { a: int; s: *F; }
+struct Raw { p: ptr; }
+fn see(r: *R) -> int { return r.x; }
+fn set(t: *T) -> int { t.y = 7; return 1; }
+fn direct(s: *F, r: *R) -> bool { return s.f(r) > 0; }
+fn local(s: *F, r: *R) -> bool { let t = s.f; return t(r) > 0; }
+fn element(s: *F, r: *R) -> bool { let t = [s.f]; return t[0](r) > 0; }
+fn inner(s: *F, r: *R) -> bool { let c = fn(z: *F, q: *R) -> int { let t = z.f; return t(q); }; return c(s, r) > 0; }
+";
+
+/// C can put a function of its own wherever it gets a pointer to.
+#[test]
+fn a_function_value_that_c_may_have_written_is_not_called() {
+    let cases = [
+        ("extern fn put(n: i32, ...) -> int;", "put(1, s);"),
+        ("extern fn put(n: i32, ...) -> int;", "put(1, new Deep { a: 1, s: s });"),
+        ("extern fn put(p: ptr);", "put(s as ptr);"),
+        ("extern fn put(p: ptr);", "put(s);"),
+        ("extern fn put(p: ptr);", "put(new Deep { a: 1, s: s });"),
+        ("extern fn put(p: ptr);\nfn pass(p: ptr) { put(p); }", "pass(s);"),
+        ("extern fn put(p: *Raw);", "put(new Raw { p: s });"),
+        ("extern fn put(p: *Raw);", "let k = new Raw { p: null }; k.p = s; put(k);"),
+        ("extern fn put(p: *u8);", "put(s as *u8);"),
+        ("extern fn put(p: *F);", "put(s);"),
+        ("extern fn put(p: *fn(*R) -> int);", "let l = [see]; put(l.ptr); s.f = l[0];"),
+        ("extern fn get() -> ptr;", "s = get() as *F;"),
+        ("extern fn get() -> *int;", "s = get() as *F;"),
+        ("extern fn each(f: fn(*F) -> int);\nfn one(s: *F) -> int { return 1; }", "each(one);"),
+        ("extern fn each(f: fn() -> *F);\nfn one() -> *F { return new F { f: see }; }", "each(one);"),
+        // The type of a handle does not name what it leads to.
+        ("import std.thread;\nextern fn put(n: i32, ...) -> int;", "put(1, thread.new_mutex(s));"),
+        ("import std.thread;\nextern fn put(p: ptr);", "let c = thread.new_channel<*F>(1); put(c);"),
+        // No C at all: `set` changes a `T`, and nobody looks for it here.
+        ("", "let g = new G { f: set }; s = g as *F;"),
+    ];
+    for (declared, body) in cases {
+        for cond in ["direct(s, r)", "local(s, r)", "element(s, r)", "inner(s, r)", "s.f(r) > 0"] {
+            for (contract, checks) in [("requires", ""), ("ensures", ""), ("requires", " || true")] {
+                let source = format!(
+                    "{VALUES}{declared}\nfn f(s: *F, r: *R) -> int {contract} {cond}{checks} {{ return 1; }}\n\
+                     fn main() {{ let s = new F {{ f: see }}; let r = new R {{ x: 1 }}; {body} println(f(s, r)); }}\n"
+                );
+                let error = verify(&source, VerifyMode::Hybrid).expect_err(&source);
+                assert_eq!(error.code, "E0411", "{source}{error}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cast_inside_a_contract_counts_too() {
+    let source = format!(
+        "{VALUES}extern fn get() -> ptr;\nfn f(k: *Raw, r: *R) -> int requires (k.p as *F).f(r) > 0 {{ return 1; }}\n\
+         fn main() {{ println(f(new Raw {{ p: get() }}, new R {{ x: 1 }})); }}\n"
+    );
+    assert_eq!(verify(&source, VerifyMode::Hybrid).expect_err(&source).code, "E0411");
+}
+
+/// C that never gets near a function value of this type changes nothing.
+#[test]
+fn other_uses_of_c_leave_function_values_alone() {
+    let cases = [
+        ("", ""),
+        ("extern fn printf(f: str, ...) -> i32;", "if r.x == 5 { printf(\"%p\", new T { y: 1 }); }"),
+        ("extern fn malloc(n: int) -> ptr;", "let t = malloc(8) as *T; t.y = 1;"),
+        (
+            "extern fn qsort(p: ptr, n: int, w: int, f: fn(ptr, ptr) -> int);\nfn order(a: ptr, b: ptr) -> int { return (a as *T).y - (b as *T).y; }",
+            "let l = [2, 1]; qsort(l.ptr, 2, 8, order);",
+        ),
+        ("", "let l = [see, see]; let part = l[0..1]; s.f = part[0];"),
+        ("import std.vec;\nimport std.map;", "let v = new_vec<*F>(); v.push(new F { f: see }); let m = new_map<int, fn(*R) -> int>(); m[1] = v[0].f; s.f = m[1];"),
+        ("import std.thread;", "let m = thread.new_mutex(new F { f: see }); let g = m.lock(); s.f = g.value.f;"),
+        ("fn run(c: closure(*R) -> int, r: *R) -> int requires c(r) > 0 { return c(r); }", "s.f = see; run(see, r); run(s.f, r);"),
+        (
+            "interface Look { fn look(self, r: *R) -> int; }\nimpl Look for F { fn look(self, r: *R) -> int { return self.f(r); } }\n\
+             fn show(l: Look, r: *R) -> int requires l.look(r) > 0 { return l.look(r); }",
+            "show(s, r); let l: Look = new F { f: see }; show(l, r);",
+        ),
+    ];
+    for (declared, body) in cases {
+        let (imports, declared) = if declared.starts_with("import") { (declared, "") } else { ("", declared) };
+        let source = format!(
+            "{imports}\n{VALUES}{declared}\nfn f(s: *F, r: *R) -> int requires s.f(r) > 0 requires inner(s, r) {{ return 1; }}\n\
+             fn main() {{ let s = new F {{ f: see }}; let r = new R {{ x: [1][0] }}; {body} println(f(s, r)); }}\n"
+        );
+        check_c("pure_values", &source, "", "1\n");
+    }
+}
+
+/// One declaration says that `remainder` works on numbers, the other that it
+/// gets a pointer. Neither the names nor their order decide which one counts.
+#[test]
+fn a_symbol_with_two_declarations_has_the_rights_of_the_worse_one() {
+    let numbers = |name: &str| format!("extern \"remainder\" fn {name}(x: float, y: float) -> float;\n");
+    let pointer = |name: &str| format!("extern \"remainder\" fn {name}(p: *P) -> float;\n");
+    let cases = [("aa", "zz"), ("zz", "aa")];
+    for (good, bad) in cases {
+        for declared in [numbers(good) + &pointer(bad), pointer(bad) + &numbers(good)] {
+            for cond in [
+                format!("{bad}(p) > 0.0"),
+                format!("{good}(1.0, 2.0) > 0.0"),
+                "by_value(p)".to_string(),
+                "by_number()".to_string(),
+            ] {
+                let source = format!(
+                    "{WORLD}{declared}fn by_value(p: *P) -> bool {{ let t = {bad}; return t(p) > 0.0; }}\n\
+                     fn by_number() -> bool {{ let t = {good}; return t(1.0, 2.0) > 0.0; }}\n\
+                     fn f(p: *P) requires {cond} {{ }}\nfn main() {{ f(new P {{ x: 1 }}); }}\n"
+                );
+                let error = verify(&source, VerifyMode::Hybrid).expect_err(&source);
+                assert_eq!(error.code, "E0411", "{source}{error}");
+            }
+        }
+    }
+    let twice = numbers("aa") + &numbers("zz");
+    let source = format!("{WORLD}{twice}fn f() requires aa(3.0, 2.0) + zz(3.0, 2.0) < 0.0 {{ println(1); }}\nfn main() {{ f(); }}\n");
+    check_c("pure_twice", &source, "", "1\n");
+}

@@ -80,8 +80,8 @@ impl<'a> Eval<'a> {
         let program = self.program;
         let targets: BTreeSet<String> = match &to.functions {
             Some(known) => known.clone(),
-            None if program.foreign_callbacks => {
-                return self.refuse("calls a function that may come from C".to_string(), line);
+            None if program.unknown.contains(ty) => {
+                return self.refuse("calls a function that C or a cast may have put there".to_string(), line);
             }
             None => program.taken_functions(ty).map(str::to_string).collect(),
         };

@@ -1,8 +1,10 @@
 //! The C functions a contract may call. Any other may do everything.
 //!
-//! A name says what a function does only if `std` declares it. A program can
-//! link its own `access` that writes, so its own declarations count for
-//! nothing but the functions of `libm` that take and return only numbers.
+//! A name says what a function does only if `std` declares it. What a program
+//! declares itself may be anything, so its own declarations count for nothing
+//! but the functions of `libm` that take and return only numbers. A program
+//! that links its own C code under the name of a function of `libm` or one that
+//! `std` declares is trusted not to change what QED sees.
 use crate::sema::ir::TFuncRef;
 use crate::syntax::ast::Type;
 
@@ -21,8 +23,7 @@ pub(super) enum Foreign {
     Unknown,
 }
 
-pub(super) fn known(function: Option<&TFuncRef>, in_library: bool) -> Foreign {
-    let Some(function) = function else { return Foreign::Unknown };
+pub(super) fn known(function: &TFuncRef, in_library: bool) -> Foreign {
     // Every symbol begins with `_`, before the name in C.
     let symbol = function.target_sym.strip_prefix('_').unwrap_or(&function.target_sym);
     let on_numbers = || function.param_types.iter().chain([&function.return_type]).all(Type::is_numeric);

@@ -2,13 +2,13 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::prover::walk::{each_expr, each_stmt, nested, own_exprs, run_exprs};
-use crate::sema::global_use::{holds_function, thread_module};
 use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::Type;
 use crate::syntax::loader::Program;
 
-use super::stmt::is_panic;
 use super::foreign::{known, Foreign};
+use super::stmt::is_panic;
+use super::unknown::unknown_functions;
 
 pub(super) struct Index<'a> {
     pub checked: &'a CheckedProgram,
@@ -16,12 +16,15 @@ pub(super) struct Index<'a> {
     pub by_symbol: HashMap<&'a str, &'a str>,
     /// Functions that a value may hold, and their types.
     taken: Vec<(&'a str, Type)>,
-    /// A value of a function type may come from C.
-    pub foreign_callbacks: bool,
+    /// Values of these types may be functions that no part of the program names.
+    pub unknown: HashSet<Type>,
     /// The functions that can do nothing a contract may not.
     quiet: HashSet<&'a str>,
     /// The modules of `std`, as keys begin.
     library: HashSet<String>,
+    /// The symbols in C that the program itself declares as something that may
+    /// do everything. Another declaration of its own does not change that.
+    untrusted: HashSet<&'a str>,
 }
 
 impl<'a> Index<'a> {
@@ -30,10 +33,14 @@ impl<'a> Index<'a> {
         let all = || checked.functions.iter().chain(&checked.tests);
         let functions: HashMap<&str, &TFunction> = all().map(|f| (f.key.as_str(), f)).collect();
         let mut by_symbol: HashMap<&str, &str> = all().map(|f| (f.sym_name.as_str(), f.key.as_str())).collect();
-        // A C function has the rights of its worst declaration.
-        let mut foreign: Vec<_> = checked.func_registry.iter().filter(|(_, f)| f.is_extern).collect();
-        foreign.sort_by_key(|(key, _)| (in_library(&library, key), key.as_str()));
-        for (key, f) in &foreign {
+        let foreign = || checked.func_registry.iter().filter(|(_, f)| f.is_extern);
+        let own = foreign().filter(|(key, _)| !in_library(&library, key));
+        let untrusted: HashSet<&str> =
+            own.filter(|(_, f)| matches!(known(f, false), Foreign::Unknown)).map(|(_, f)| f.target_sym.as_str()).collect();
+        // A value knows only the symbol: the worst declaration counts.
+        let mut keys: Vec<_> = foreign().map(|(key, f)| (in_library(&library, key), key.as_str(), f)).collect();
+        keys.sort_by_key(|(in_std, key, f)| (*in_std, !matches!(known(f, *in_std), Foreign::Unknown), *key));
+        for (_, key, f) in keys {
             by_symbol.entry(&f.target_sym).or_insert(key);
         }
         let mut taken: HashMap<&str, Type> = HashMap::new();
@@ -50,18 +57,13 @@ impl<'a> Index<'a> {
                 each_expr(&contract.expr, &mut note);
             }
         }
-        let threads = thread_module(checked);
-        let is_threads = |key: &str| key.split_once("::").is_some_and(|(module, _)| Some(module) == threads);
-        // C that only receives a function cannot put another one in its place.
-        let gives = |ty: &Type| !matches!(ty, Type::Fn { .. }) && holds_function(ty, &checked.struct_layouts);
-        let foreign_callbacks = checked.func_registry.iter().filter(|(key, f)| f.is_extern && !is_threads(key)).any(
-            |(_, f)| holds_function(&f.return_type, &checked.struct_layouts) || f.param_types.iter().any(gives),
-        );
-        let quiet = foreign.iter().filter(|(key, f)| {
-            matches!(known(Some(f), in_library(&library, key)), Foreign::Reads | Foreign::Finds)
-        });
-        let quiet = quiet_functions(&functions, quiet.map(|(key, _)| key.as_str()));
-        Self { checked, functions, by_symbol, taken: taken.into_iter().collect(), foreign_callbacks, quiet, library }
+        let unknown = unknown_functions(checked, &library);
+        let mut index =
+            Self { checked, functions, by_symbol, taken: taken.into_iter().collect(), unknown, quiet: HashSet::new(), library, untrusted };
+        let quiet = foreign().map(|(key, _)| key.as_str());
+        let quiet = quiet.filter(|key| matches!(index.foreign(key), Foreign::Reads | Foreign::Finds));
+        index.quiet = quiet_functions(&index.functions, quiet);
+        index
     }
 
     /// The functions a value of this type may be.
@@ -83,7 +85,12 @@ impl<'a> Index<'a> {
     }
 
     pub fn foreign(&self, key: &str) -> Foreign {
-        known(self.checked.func_registry.get(key), in_library(&self.library, key))
+        let Some(function) = self.checked.func_registry.get(key) else { return Foreign::Unknown };
+        let in_std = in_library(&self.library, key);
+        if !in_std && self.untrusted.contains(function.target_sym.as_str()) {
+            return Foreign::Unknown;
+        }
+        known(function, in_std)
     }
 
     pub fn foreign_name<'b>(&'b self, key: &str, sym: &'b str) -> &'b str {
@@ -91,7 +98,7 @@ impl<'a> Index<'a> {
     }
 }
 
-fn in_library(library: &HashSet<String>, key: &str) -> bool {
+pub(super) fn in_library(library: &HashSet<String>, key: &str) -> bool {
     key.split_once("::").is_some_and(|(module, _)| library.contains(module))
 }
 
