@@ -9,8 +9,9 @@ use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use super::super::build::int;
 use super::super::value::Val;
 use super::super::walk::each_expr;
+use super::below::pointer_slot;
 use super::stmt::is_constant;
-use super::{Analyzer, Res};
+use super::{Analyzer, Operand, Res};
 
 impl Analyzer<'_> {
     /// Evaluates operands in source order. If the setup code of an operand has
@@ -48,6 +49,7 @@ impl Analyzer<'_> {
         let done = result?;
         let mut results = Vec::with_capacity(done.len());
         for ((expr, val), source) in done.into_iter().zip(vals).zip(exprs) {
+            let val = val.val;
             if let Some(dead) = &val.dead {
                 self.lend_at(dead.span);
                 return Err(self.operand_released_error(source, dead));
@@ -75,7 +77,7 @@ impl Analyzer<'_> {
             out.append(&mut setup);
             // The callee changes the struct where it is, not a saved copy.
             done.push(if by_address(index) { self.settled(res.expr, out) } else { res.expr });
-            self.pending.push(res.val.into());
+            self.pending.push(Operand::new(res.val, pointer_slot(expr)));
         }
         Ok(done)
     }
@@ -142,12 +144,13 @@ impl Analyzer<'_> {
             let empty = Res { expr: int(0, whole_span(sources)), val: Val::none() };
             let item = std::mem::replace(&mut items[index], empty);
             let first = self.pending.len();
-            self.pending.extend(items.iter().map(|r| Rc::new(r.val.clone())));
+            let waiting = items.iter().zip(sources).map(|(r, source)| Operand::new(r.val.clone(), pointer_slot(source)));
+            self.pending.extend(waiting);
             let mut setup = Vec::new();
             let given = give(self, index, item, &mut setup);
             let seen = self.pending.split_off(first);
             let given = given?;
-            for (at, (item, val)) in items.iter_mut().zip(seen).enumerate() {
+            for (at, (item, Operand { val, .. })) in items.iter_mut().zip(seen).enumerate() {
                 if let Some(dead) = &val.dead {
                     self.lend_at(dead.span);
                     return Err(self.operand_released_error(sources[at], dead));

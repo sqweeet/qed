@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Random programs that walk owned lists and trees. Requires macOS or Linux, cc and a built qedc.
+
+    cargo build --release
+    python3 tests/cursors.py --cases 600 --seed 1
+
+Borrowed pointers walk through chains of `own` fields while the program cuts,
+moves and replaces parts of them: before the pointer, at it and below it, also
+in loops, on branches and in functions. Copies of a struct by value share its
+parts, so they end with these. A pointer must stay usable only if what
+was freed lies below it (src/memory/above.rs). A rejected line is removed and
+the rest is tried again. What is accepted runs under tests/ownership_guard.c
+with and without overwriting freed memory, must print the same text both times,
+and must free everything exactly once.
+"""
+import argparse
+import collections
+import concurrent.futures
+from pathlib import Path
+import random
+import re
+import subprocess
+import tempfile
+
+from ownership import MODES, PRELOAD, ROOT, build_guard, run
+
+PRELUDE = '''import std.vec { Vec, new_vec };
+struct N { v: int; own s: str; own a: *N; own b: *N; up: *N; own kids: *Vec<*N>; }
+struct L { own a: *N; own b: *N; at: *N; }
+struct V { v: int; own s: str; own a: *N; }
+fn mk(v: int, deep: int) -> *N {
+    if deep == 0 { return null; }
+    let n = new N { v: v, s: f"s{v}", a: mk(v * 2, deep - 1), b: mk(v * 2 + 1, deep - 1), up: null, kids: new_vec<*N>() };
+    if deep > 1 { n.kids.push(mk(v + 50, 1)); if deep > 2 { n.kids.push(mk(v + 60, deep - 2)); } }
+    return n;
+}
+fn show(n: *N) { if n == null { println("null"); return; } println(n.v, n.s); }
+fn show_copy(c: V) { println(c.v, c.s); show(c.a); }
+fn cut(n: *N) { if n != null { n.a = null; } }
+fn trim(n: *N) { if n != null { n.kids.clear(); } }
+fn skip(n: *N) { if n != null && n.a != null { n.a = move n.a.b; } }
+fn hang(n: *N, own m: *N) { if n != null { n.b = m; } }
+fn last(n: *N) -> *N { let c = n; while c != null && c.a != null { c = c.a; } return c; }
+fn left(n: *N) -> *N { if n == null { return null; } return n.a; }
+fn either(n: *N, m: *N) -> *N { if n == null { return m; } return n; }
+fn drop_first(l: *L) { if l.a != null { l.a = move l.a.a; } }
+fn walk(h: *N, k: int) {
+    let prev: *N = null; let cur = h;
+    while cur != null { if cur.v % k == 0 && prev != null { prev.a = move cur.a; cur = prev.a; } else { prev = cur; cur = cur.a; } }
+    show(prev);
+}
+'''
+FIRST = PRELUDE.count('\n') + 1
+END = 'reached the end'
+NAMES = ['p', 'q', 'r', 's']
+COPIES = ['c', 'd']
+
+
+class Program:
+    def __init__(self, rng):
+        self.rng, self.loops, self.free = rng, 0, 0
+        self.lines = [('let h = mk(1, 5);', True), ('let l = new L { a: mk(3, 4), b: mk(4, 4), at: null };', True)]
+        self.lines += [(f'let {name}: *N = {rng.choice(["null", "h", "l.a"])};', True) for name in NAMES]
+        self.lines.append(('let w = V { v: 5, s: f"w{h.v}", a: mk(5, 4) };', True))
+        self.lines += [(f'let {name} = w;', True) for name in COPIES]
+        self.block(rng.randint(5, 12), 0)
+        self.lines += [(f'show_copy({name});', False) for name in COPIES]
+        self.lines += [(f'show({name});', False) for name in NAMES]
+
+    def add(self, text, fixed=False):
+        self.lines.append((text, fixed))
+
+    def block(self, count, depth):
+        for _ in range(count):
+            if depth < 2 and self.rng.random() < 0.2:
+                self.nested(depth)
+            else:
+                self.add(self.statement())
+
+    def nested(self, depth):
+        if self.rng.random() < 0.6:
+            name = f'i{self.loops}'
+            self.loops += 1
+            self.add(f'let {name} = 0;', True)
+            self.add(f'while {name} < {self.rng.randint(2, 4)} {{', True)
+            self.add(f'{name} += 1;', True)
+            self.block(self.rng.randint(2, 6), depth + 1)
+        else:
+            self.add(f'if {self.pick()} != null {{', True)
+            self.block(self.rng.randint(1, 4), depth + 1)
+            if self.rng.random() < 0.5:
+                self.add('} else {', True)
+                self.block(self.rng.randint(1, 4), depth + 1)
+        self.add('}', True)
+
+    def pick(self):
+        return self.rng.choice(NAMES)
+
+    def field(self):
+        return self.rng.choice('aab')
+
+    def top(self):
+        return self.rng.choice(['h', 'l.a', 'l.b'])
+
+    def guarded(self, name, text, *fields):
+        """The statement if the pointers on the way are not null."""
+        tests, place = [f'{name} != null'], name
+        for field in fields:
+            place += f'.{field}'
+            tests.append(f'{place} != null')
+        return f'if {" && ".join(tests)} {{ {text} }}'
+
+    def statement(self):
+        rng, x, y, f, g = self.rng, self.pick(), self.pick(), self.field(), self.field()
+        self.free += 1
+        t = f't{self.free}'
+        steps = [
+            (5, lambda: f'{x} = {y};'),
+            (7, lambda: self.guarded(y, f'{x} = {y}.{f};')),
+            (3, lambda: self.guarded(y, f'{x} = {y}.{f}.{g};', f)),
+            (2, lambda: f'{x} = {self.top()};'),
+            (1, lambda: f'{x} = null;'),
+            (2, lambda: self.guarded(y, f'if {y}.kids.len > 0 {{ {x} = {y}.kids.get(0); }}')),
+            (2, lambda: f'{x} = {rng.choice(["last", "left"])}({y});'),
+            (1, lambda: f'{x} = either({y}, {self.pick()});'),
+            (4, lambda: self.guarded(x, f'{x}.{f} = move {x}.{f}.{g};', f)),
+            (4, lambda: self.guarded(x, f'if {y} != null {{ {x}.{f} = move {y}.{g}; }}')),
+            (3, lambda: self.guarded(x, f'{x}.{f} = null;')),
+            (2, lambda: self.guarded(x, f'{x}.{f} = new N {{ v: 9, s: "new", a: move {x}.{f}, b: null, up: null, kids: new_vec<*N>() }};')),
+            (2, lambda: self.guarded(x, f'let {t} = move {x}.{f}; {x}.{g} = move {t};')),
+            (2, lambda: self.guarded(x, f'let {t} = move {x}.{f}; if {y} != null {{ {y}.{g} = move {t}; }}')),
+            (1, lambda: self.guarded(x, f'if {x}.{f} != null {{ {x}.{f}.{g} = move {x}; }}')),
+            (1, lambda: f'if {self.top()} != null {{ let {t} = move {self.top()}; if {y} != null {{ {y}.{f} = move {t}; }} }}'),
+            (1, lambda: f'{self.top()} = mk({self.free}, 3);'),
+            (1, lambda: self.guarded(x, f'hang({y}, move {x}.{f});')),
+            (3, lambda: f'{rng.choice(["cut", "trim", "skip"])}({x});'),
+            (1, lambda: self.guarded(x, f'{rng.choice(["cut", "trim", "skip"])}({x}.{f});')),
+            (1, lambda: self.guarded(x, f'{x}.kids.push(mk(7, 2));')),
+            (1, lambda: f'walk({x}, {rng.randint(2, 4)});'),
+            (1, lambda: 'drop_first(l);'),
+            (1, lambda: f'l.at = {x};'),
+            (1, lambda: f'{x} = l.at;'),
+            (1, lambda: self.guarded(x, f'{x}.s = {x}.s + "+";')),
+            (1, lambda: self.guarded(x, f'if {x}.{f} != null {{ {x}.{f}.up = {x}; }}')),
+            (1, lambda: self.guarded(x, f'{y} = {x}.up;')),
+            (6, lambda: f'show({x});'),
+            (1, lambda: f'{rng.choice(COPIES)} = w;'),
+            (1, lambda: f'show_copy({rng.choice(COPIES)});'),
+            (1, lambda: f'{x} = {rng.choice(["w", *COPIES])}.a;'),
+            (1, lambda: rng.choice(['w.s = w.s + "-";', 'w.a = null;', 'if w.a != null { w.a = move w.a.a; }', 'cut(w.a);'])),
+        ]
+        return rng.choices([make for _, make in steps], [weight for weight, _ in steps])[0]()
+
+    def render(self):
+        body = '\n'.join(f'    {line}' for line, _ in self.lines)
+        return f'{PRELUDE}fn main() {{\n{body}\n    println("{END}");\n}}\n'
+
+
+def accepted(qedc, program, entry, binary, flags, codes):
+    """Removes rejected lines until the program compiles."""
+    rng = random.Random(1)
+    while program.lines:
+        source = program.render()
+        entry.write_text(source)
+        built = run([qedc, 'build', entry, *flags, '-o', binary])
+        if built.returncode == 0:
+            return source
+        text = (built.stdout + built.stderr).decode()
+        code, line = re.search(r'error\[(E\d+)\]', text), re.search(r'\.qed:(\d+):', text)
+        if 'panicked at' in text or not code or not line:
+            raise AssertionError(f'compiler failure\n{text}\n{source}')
+        codes[code.group(1)] += 1
+        named = [int(line.group(1))] + [int(n) for n in re.findall(r'line (\d+)', text)]
+        guilty = [n - FIRST - 1 for n in named]
+        guilty = [n for n in guilty if 0 <= n < len(program.lines) and not program.lines[n][1]]
+        if not guilty:
+            return None
+        program.lines.pop(guilty[0] if rng.random() < 0.7 else guilty[-1])
+    return None
+
+
+def check(qedc, guard, folder, seed, codes):
+    program = Program(random.Random(seed))
+    entry, binary = folder / f'c{seed}.qed', folder / f'c{seed}'
+    source = accepted(qedc, program, entry, binary, MODES[seed % len(MODES)], codes)
+    if source is None:
+        return 'dropped'
+    keep = run([binary], **{PRELOAD: str(guard)}, GUARD_KEEP='1')
+    wipe = run([binary], **{PRELOAD: str(guard)})
+    counts = re.search(rb'guard leaked=(-?\d+) double=(\d+) foreign=(\d+)', wipe.stderr)
+    fault = re.search(rb'guard fault=(\d+)', wipe.stderr)
+    ended = END.encode() in wipe.stdout
+    same = (keep.stdout, keep.returncode) == (wipe.stdout, wipe.returncode)
+    bad_frees = counts and counts.group(2, 3) != (b'0', b'0')
+    leaked = counts and ended and counts.group(1) != b'0'
+    crashed = int(fault.group(1)) >= 4096 if fault else not counts
+    if not same or bad_frees or leaked or crashed:
+        raise AssertionError(f'seed {seed}: same output {same}, {wipe.stderr[-200:]!r}, status {wipe.returncode}\n{source}')
+    entry.unlink()
+    binary.unlink()
+    return 'null pointer' if fault else 'clean' if ended else 'stopped by a check'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--qedc', type=Path, default=ROOT / 'target/release/qedc')
+    parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--cases', type=int, default=200)
+    parser.add_argument('--jobs', type=int, default=4)
+    args = parser.parse_args()
+    codes, results, failed = collections.Counter(), collections.Counter(), []
+    with tempfile.TemporaryDirectory(dir=ROOT / 'target') as temp:
+        folder = Path(temp)
+        guard = build_guard(folder)
+
+        def one(seed):
+            try:
+                return check(args.qedc.resolve(), guard, folder, seed, codes)
+            except (AssertionError, subprocess.TimeoutExpired) as error:
+                failed.append(seed)
+                print(f'{error}\n', flush=True)
+                return 'FAILED'
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as workers:
+            results.update(workers.map(one, range(args.seed, args.seed + args.cases)))
+    print('Programs:', dict(results))
+    print('Rejected lines:', dict(codes.most_common()))
+    print('Failed seeds:', sorted(failed)) if failed else None
+    raise SystemExit(bool(failed))
+
+
+if __name__ == '__main__':
+    main()

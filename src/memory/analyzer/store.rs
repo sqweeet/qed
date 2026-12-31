@@ -8,9 +8,10 @@ use super::super::build::{address, compare, field, store_field, when};
 use super::super::state::Except;
 use super::super::value::{Cause, Loan, Owns, Reach, Root, Val};
 use super::super::walk::direct_local;
+use super::below::pointer_slot;
 use super::place::{same_place, with_object};
 use super::take::Taker;
-use super::{Analyzer, Res};
+use super::{Analyzer, Operand, Res};
 
 /// A place that does not own what is stored in it.
 #[derive(Clone, Copy, Default)]
@@ -89,9 +90,10 @@ impl Analyzer<'_> {
 
         // Evaluate first, then free the old value, then store.
         let target = if inline { object.expr } else { self.reusable(object.expr, out) };
-        self.pending.push(object.val.into());
+        let above = self.owner_slot(source);
+        self.pending.push(Operand::new(object.val, pointer_slot(source)));
         let given = self.take(value, val, Taker::Field, out);
-        let object = self.pending.pop().expect("the object");
+        let object = self.pending.pop().expect("the object").val;
         let given = given?;
         self.check_alive(&object, span)?;
         let new = if super::stmt::is_constant(&given.expr) { given.expr } else { self.spill(given.expr, out) };
@@ -111,7 +113,7 @@ impl Analyzer<'_> {
 
         let released = types.released_from(&target.ty, offset, ty);
         if self.overwrite(&object, offset, given.val.is_nothing(), span) {
-            let except = Except { slot: direct_local(&target), id: object.id };
+            let except = Except { slot: above.or(direct_local(&target)), id: object.id };
             self.release(&object, Some(offset), &released, Cause::Changed, span, except);
             self.lose(&object, (&target.ty, Some(offset)), ty, Cause::Changed, span);
         } else {
@@ -225,9 +227,9 @@ impl Analyzer<'_> {
         let val = if !self.ctx.types.tracks(elem_ty) {
             self.keep_temp(val, &mut setup)
         } else {
-            self.pending.push(object.clone().into());
+            self.pending.push(Operand::new(object.clone(), pointer_slot(base)));
             let stored = self.store_element(&object, elem_ty, is_slice, value, val, span, &mut setup);
-            let object = self.pending.pop().expect("the buffer");
+            let object = self.pending.pop().expect("the buffer").val;
             let stored = stored?;
             self.check_alive(&object, span)?;
             stored

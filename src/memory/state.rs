@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
+use super::above::Above;
 use super::spot::{Fresh, Spot};
 use super::types::TyId;
 use super::value::{Dead, Held, Loan, Owns, Root, Val};
@@ -32,6 +33,7 @@ pub(super) struct State {
     /// Chains of a parameter that some path freed: (parameter, field), with
     /// the plain fields that got a new value on each of these paths.
     pub dropped: BTreeMap<(usize, usize), BTreeSet<usize>>,
+    pub above: Above,
 }
 
 /// An `own` field of the object that a root surely points to.
@@ -40,8 +42,17 @@ pub(super) type Field = (Root, usize);
 /// Which borrowers survive when contents of an object are released.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Except {
+    /// Everything that is released lies below the object of this slot.
     pub slot: Option<usize>,
     pub id: u32,
+}
+
+impl Except {
+    /// Does the slot, or an operand that was read from it, stay valid?
+    pub fn spares(&self, slot: Option<usize>, val: &Val, above: &Above) -> bool {
+        let is_above = |slot: usize| self.slot.is_some_and(|base| above.survives(slot, base));
+        slot.is_some_and(is_above) || self.id != 0 && self.id == val.id
+    }
 }
 
 impl State {
@@ -58,6 +69,7 @@ impl State {
             empty: BTreeSet::new(),
             split: BTreeSet::new(),
             dropped: BTreeMap::new(),
+            above: Above::default(),
         }
     }
 
@@ -70,6 +82,7 @@ impl State {
 
     pub fn set(&mut self, slot: usize, val: Val) {
         *self.slot_mut(slot) = val;
+        self.above.forget(slot);
     }
 
     pub fn slot_mut(&mut self, slot: usize) -> &mut Val {
@@ -98,6 +111,7 @@ impl State {
     /// Forgets slots created after `len`.
     pub fn truncate(&mut self, len: usize) {
         self.slots.truncate(len);
+        self.above.truncate(len);
     }
 
     /// Every run of a loop body gives objects new ids. Those that are not in
@@ -166,7 +180,7 @@ impl State {
     /// Applies the end of some memory to everything that points into it.
     pub fn end_loans(&mut self, ending: &dyn Ending, dead: &Rc<Dead>, except: Except) {
         for (slot, val) in self.slots.iter_mut().enumerate() {
-            let spare = except.slot == Some(slot) || (except.id != 0 && except.id == val.id);
+            let spare = except.spares(Some(slot), val, &self.above);
             end_loans_of(val, Root::Slot(slot), ending, dead, spare);
         }
         for (index, val) in self.params.iter_mut().enumerate() {
@@ -213,6 +227,7 @@ impl State {
         self.released.extend(&other.released);
         self.empty.retain(|field| other.empty.contains(field));
         self.split.extend(&other.split);
+        self.above.join(&other.above);
         other.dropped.iter().for_each(|(field, fresh)| add_drop(&mut self.dropped, *field, fresh));
     }
 }

@@ -11,6 +11,7 @@
 //! - `analyzer`: checks and lowers one function
 
 mod analyzer;
+mod above;
 mod build;
 mod callgraph;
 mod deep;

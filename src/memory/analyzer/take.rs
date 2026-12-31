@@ -243,7 +243,7 @@ impl Analyzer<'_> {
         }
         let TExprKind::FieldLoad { base, offset, field_ty } = &place.kind else { return Ok(res) };
         self.check_place(base, "`move` takes a part of it", span)?;
-        let holder = direct_local(base);
+        let holder = self.owner_slot(base);
         let source_object = (**base).clone();
         let shared = self.object_of(base, &res.val).and_then(|object| self.only_in_arena(&object, base))?;
         let object = match base.ty.is_value_struct() {
@@ -267,7 +267,10 @@ impl Analyzer<'_> {
         let held = self.held_by_place(&object, (&source_object.ty, Some(offset)), &res.val, &field_ty, span);
         // The object itself stays: it cannot be a part of its own field.
         let except = match holder {
-            Some(slot) => Except { slot: Some(slot), id: self.state.slot(slot).id },
+            Some(slot) if direct_local(&source_object) == Some(slot) => {
+                Except { slot: Some(slot), id: self.state.slot(slot).id }
+            }
+            Some(slot) => Except { slot: Some(slot), id: 0 },
             None => Except::default(),
         };
         let whole = self.note_taken(&object, offset);

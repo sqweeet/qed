@@ -776,8 +776,7 @@ impl Stack {
         let at = self.head;
         while at != null && at.next != null {
             if at.next.val == val {
-                let gone = move at.next;
-                at.next = move gone.next;
+                at.next = move at.next.next; // frees the node in between
             } else {
                 at = at.next;
             }
@@ -785,6 +784,8 @@ impl Stack {
     }
 }
 ```
+
+A variable that walks through a structure (`at = at.next`) stays valid when the statement frees or replaces something below it, as `at.next = null;` does, and so does a `prev` that follows behind it. A variable that points to the freed part itself, or somewhere below it, does not: after `let n = at.next; at.next = null;`, reading `n` is `E0406`.
 
 Nodes may also point at each other through plain fields (`tail`, `prev`, `parent`). Set these pointers to `null` or to another node when you free the chain they lead into: after `list.head = null;`, reading `list.tail` is `E0406`. The compiler does not tell the nodes of one chain apart. To replace a borrow in the plain field of a node, set and reset it through one variable: `let n = list.head; n.tag = name; n.tag = "";`.
 

@@ -109,6 +109,6 @@ impl Analyzer<'_> {
             let from = |l: Loan| if l.root == Root::Holder { root } else { l.root };
             val.held.iter().filter_map(|h| h.loan).any(|l| l.ty == UNKNOWN && from(l) == Root::Param(param))
         };
-        self.state.roots().any(|(root, val)| came(root, val)) || self.pending.iter().any(|val| came(Root::Holder, val))
+        self.state.roots().any(|(root, val)| came(root, val)) || self.pending.iter().any(|p| came(Root::Holder, &p.val))
     }
 }

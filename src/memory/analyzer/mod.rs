@@ -7,6 +7,7 @@
 
 mod address;
 mod behind;
+mod below;
 mod borrow;
 mod call;
 mod clash;
@@ -105,6 +106,21 @@ struct Res {
     val: Val,
 }
 
+/// An operand that waits for the others of its statement.
+#[derive(Debug, Clone)]
+struct Operand {
+    val: Rc<Val>,
+    /// The variable it was read from. No expression assigns to a variable, so
+    /// that one still holds the same pointer.
+    slot: Option<usize>,
+}
+
+impl Operand {
+    fn new(val: impl Into<Rc<Val>>, slot: Option<usize>) -> Self {
+        Self { val: val.into(), slot }
+    }
+}
+
 struct Analyzer<'a> {
     ctx: &'a Context<'a>,
     func: &'a TFunction,
@@ -126,7 +142,7 @@ struct Analyzer<'a> {
     /// What the last loop over a container did to all of its elements.
     cleared: Vec<elements::Cleared>,
     /// Operands that are evaluated but not used yet.
-    pending: Vec<Rc<Val>>,
+    pending: Vec<Operand>,
     /// `x.f = g(x.f)`: the field is replaced anyway, so passing it moves it.
     replaced_field: Option<(usize, usize)>,
     summary: Summary,

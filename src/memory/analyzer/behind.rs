@@ -96,10 +96,10 @@ impl Analyzer<'_> {
             }
         }
         for index in 0..self.pending.len() {
-            if leads(&self.pending[index]) {
-                let mut val = Val::clone(&self.pending[index]);
+            if leads(&self.pending[index].val) {
+                let mut val = Val::clone(&self.pending[index].val);
                 self.borrow_behind(&mut val, ANY);
-                self.pending[index] = Rc::new(val);
+                self.pending[index].val = Rc::new(val);
             }
         }
     }

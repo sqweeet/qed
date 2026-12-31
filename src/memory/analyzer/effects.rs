@@ -14,7 +14,6 @@ use super::super::state::{add_drop, Except};
 use super::super::summary::{param_of, Exit, Summary};
 use super::super::types::{ANY, UNKNOWN};
 use super::super::value::{Cause, Held, Loan, Owns, Reach, Root, Val, BEYOND};
-use super::super::walk::direct_local;
 use super::mapping::Args;
 use super::Analyzer;
 
@@ -53,7 +52,7 @@ impl Analyzer<'_> {
                 // The way back may lead to the argument itself: it is not spared.
                 let except = match release.via {
                     true => Except::default(),
-                    false => Except { slot: direct_local(source), id: args.vals[index].id },
+                    false => Except { slot: self.owner_slot(source), id: args.vals[index].id },
                 };
                 let released = summary.released_types(&release);
                 for (at, types) in self.released_places(&release, &released, &args) {

@@ -1,7 +1,5 @@
 //! `return`: the value leaves, everything else is cleaned up.
 
-use std::rc::Rc;
-
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TContract, TExpr, TStmt};
 use crate::syntax::ast::Type;
@@ -12,7 +10,7 @@ use super::super::types::UNKNOWN;
 use super::super::value::{Cause, Gone, Held, Loan, Owns, Reach, Root, Val};
 use super::super::walk::direct_local;
 use super::scope::Exit;
-use super::{Analyzer, Res};
+use super::{Analyzer, Operand, Res};
 
 pub(super) struct Returned {
     val: Val,
@@ -38,11 +36,11 @@ impl<'a> Analyzer<'a> {
         let params = self.func.params.len();
         let mut cleanup = Vec::new();
         // Deferred code runs after the value is known and must leave it alone.
-        let returned = self.returns.last().filter(|r| r.span == span).map(|r| Rc::new(r.val.clone()));
+        let returned = self.returns.last().filter(|r| r.span == span).map(|r| Operand::new(r.val.clone(), None));
         self.pending.extend(returned.clone());
         self.run_exits(0, params, &mut cleanup)?;
         if returned.is_some() {
-            let val = self.pending.pop().expect("the returned value");
+            let val = self.pending.pop().expect("the returned value").val;
             if let Some(dead) = &val.dead {
                 return Err(self.dead_error("the returned value", dead, span));
             }

@@ -26,6 +26,8 @@ mod calls;
 mod clashes;
 #[path = "memory_audit/control_flow.rs"]
 mod control_flow;
+#[path = "memory_audit/cursors.rs"]
+mod cursors;
 #[path = "memory_audit/elements.rs"]
 mod elements;
 #[path = "memory_audit/evaluation.rs"]

@@ -230,7 +230,9 @@ impl<'a> Analyzer<'a> {
         }
         val.gone = None;
         self.forget_fields(Root::Slot(slot));
+        let above = self.state.above.assigned(slot, self.given(value));
         self.state.set(slot, val);
+        self.state.above = above;
         Ok(())
     }
 
