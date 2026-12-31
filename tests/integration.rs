@@ -5475,3 +5475,5 @@ mod nested_targets;
 mod given_operands;
 #[path = "integration/panic.rs"]
 mod panic;
+#[path = "integration/empty_values.rs"]
+mod empty_values;

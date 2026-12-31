@@ -88,7 +88,7 @@ let i = indices[1] as int;                       // an index is an int
 ### Compound Types
 
 - **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` steps by the size of the element: 1 byte for `*u8` and `*i8`, 2 for `*i16` and `*u16`, 4 for `*i32`, `*u32` and `*f32`, the size of the struct for `*MyStruct`, and 8 for everything else. There are no runtime bounds checks on raw pointers. Where the allocation is visible in the same function (`let p = new T[n]`), the prover checks accesses like those of a slice and rejects a definite violation (`E0405`); all others are counted as `unchecked raw accesses` in reports.
-- **Safe slices (`T[]`):** e.g. `int[]`, `float[]`, `u8[]`. Length-tracked heap buffers created with `[a, b, c]` or `make T[n]`. `make T[h][w]` makes `h` rows of `w` elements each, `make T[h][w][d]` one level more, and `make T[][n]` makes `n` empty rows. The elements of `make T[n]` and `new T[n]` are zero. For an enum such as `enum C { R = 1, G }` that is none of the variants: it prints as `C(?)`, and a `match` without `_` stops there. Fill the elements before you use them.
+- **Safe slices (`T[]`):** e.g. `int[]`, `float[]`, `u8[]`. Length-tracked heap buffers created with `[a, b, c]` or `make T[n]`. `make T[h][w]` makes `h` rows of `w` elements each, `make T[h][w][d]` one level more, and `make T[][n]` makes `n` empty rows. The elements of `make T[n]` and `new T[n]` are zero. For an enum such as `enum C { R = 1, G }` that is none of the variants: it prints as `C(?)`, and a `match` without `_` stops there. Elements that are functions or values of an interface are [empty](#empty-values). Fill the elements before you use them.
   - `arr.len` → `int` (always `>= 0`)
   - `arr.ptr` → `*T` (direct pointer for C FFI)
   - `arr[i]` is bounds-checked (`0 <= i < arr.len`), proven statically when possible.
@@ -567,7 +567,7 @@ shapes.push(new Circle { tag: "c", r: 1 });
 - **Bounds:** `fn f<T: Shape + Named>(x: T)`, also on structs and enums. They are checked where the type arguments are known (`E0326`). As with every generic function, the body is checked for each type it is used with, so a method outside of the bound is found only then. In a bound a generic type works too: `impl<T> Shape for Box<T> { ... }`.
 - **`Self`** is the type that has the interface: `fn before(self, other: *Self) -> bool;`. Such an interface can only be a bound (`E0327`).
 - **Values:** `Shape` is a type for variables, parameters, fields, `Vec<Shape>`, `Shape[]`, `Map<str, Shape>`, `Option<Shape>` and tuples. `let s: Shape = circle;`, a field, an element and an `own` parameter take the object; dropping the value drops the object. An ordinary parameter borrows it: after `show(circle)` you still have `circle`. If the function keeps the value, declare the parameter `own`. A field of this type is always `own`.
-- A value is never `null` or empty, use `Option<Shape>`. It is written without `*`. Printing shows the object, `clone()` copies it, `==` tells if both are the same object (enums compare their content). There is no way back to the concrete type: declare a method for what you need.
+- A value is never `null`, and there is no way to write an empty one: use `Option<Shape>`. Only memory that nobody has filled, such as `make Shape[n]`, holds [empty values](#empty-values). It is written without `*`. Printing shows the object, `clone()` copies it, `==` tells if both are the same object (enums compare their content). There is no way back to the concrete type: declare a method for what you need.
 - **How it works:** a value of an interface is not a pointer with a table of methods, as in Go. The compiler makes an enum of all types in the program that have the interface (16 bytes: a number and the object), and a call selects the method by the number. So the prover and the memory checks see every call. The costs: all types have to be known at compile time, and **a generic type works only through a bound**: `let s: Shape = new Box<int> { ... };` is `E0301`. Put it into a plain struct that has the interface. An enum that has an interface cannot hold a value of the same interface directly, only in a struct behind a pointer.
 - **Contracts:** each implementation is checked against `requires` and `ensures` of the interface, and gets them as its own. It may add an `ensures`, but not a `requires` (`E0326`). Whoever calls through `Shape` knows only the contract of the interface. It can use the parameters, `result`, literals and operators, but not `self`, constants or calls (`E0327`).
 
@@ -735,7 +735,7 @@ let first = rows.remove(0);        // `first` owns the row now
 
 - **Every other value is a copy that shares the memory.** After `let r = rows[0];`, in `for r in rows` and in a parameter `r: Row`, plain fields are copied, and strings, slices and pointers still belong to the original. A copy is a borrow: when the original frees or gives away one of these parts, using the copy is `E0406`.
 - **A copy must not replace or give away what it shares** (`E0406`). Write to the original (`rows[i].city = ...`), or take the parameter as `own r: Row` or `r: *Row`. Changing a plain field of a copy only changes the copy.
-- **`move` takes a struct out of its place**: `move r`, `move pair.a`, `move rows[i]` for a slice. An emptied field or element holds `null`, empty slices and zeros. Elements of a `Vec` leave with `remove`, `swap_remove` or `pop`, those of a `Map` with `take(key)`.
+- **`move` takes a struct out of its place**: `move r`, `move pair.a`, `move rows[i]` for a slice. An emptied field or element holds `null`, empty slices and zeros, and a function in it is [empty](#empty-values). Elements of a `Vec` leave with `remove`, `swap_remove` or `pop`, those of a `Map` with `take(key)`.
 - A field of such a type is always owned, with or without `own`.
 - A variable has to own its struct on every path or on none. `let b = a; if c { b = load(2); }` is an error: use `move a`.
 - A `Vec` or a `Map` itself is not stored by value. Keep it behind a pointer: `own items: *Vec<T>`.
@@ -874,6 +874,25 @@ Even without writing contracts, the prover automatically checks:
 - **Raw pointer bounds (`E0405`):** `0 <= i && i < n` on `p[i]` after `let p = new T[n]` in the same function (also through a cast, `arr.ptr` or `s as *u8`). The rest is not an obligation: a raw pointer carries no length, so there is nothing to prove or to check at run time. Reports count these places (`22 proven, 0 runtime-checked, 0 disproven, 3 unchecked raw accesses — Q.E.D.`, JSON `unchecked_raw_accesses`), once per instantiation of a generic function. `Q.E.D.` never covers them; use slices where you can.
 - **Enum values (`E0314`, `E0319`):** `n as Mode` has to be a variant of `Mode`, so that a `match` without `_` can rely on it. In hybrid mode an unproven cast is checked by the `match`es on that enum. The same check stays, and is an error under `--strict`, for an enum whose storage can be filled without a cast: by `make Mode[n]` if no variant is `0`, by an `extern fn`, or through a pointer cast. The same goes for a place that `move` emptied if no variant is `0`, the parameters of a function that C calls, an unproven cast in a contract, and elements read through `v.data` of a `Vec`. A `_` arm needs no proof. All of this holds for enums inside of tuples and payloads too (`Some(Mode.Fast)`): such a value never gets into the arm of another variant. For every other enum the prover knows that a value is one of the variants: with `enum E { A = 5, B = 9 }`, `e as int` is 5 or 9, and `table[color as int]` needs no check if the table has an element for each color.
 - **Null pointer dereference (`E0409`):** indexing or accessing fields on a statically known `null` pointer.
+- **Empty values (`E0409`):** a call of a function value, or a use of an interface value, where nothing may have been stored. See [below](#empty-values).
+
+### Empty Values
+
+A function value and a value of an interface are never `null`, and you cannot write an empty one. Memory that nobody has filled holds zeros all the same:
+
+```qed
+let fs = make fn(int) -> int[2];
+fs[0] = double;
+println(fs[0](4));    // 8
+println(fs[1](4));    // RUNTIME CONTRACT VIOLATION: this function value is empty at main.qed:4: nothing was stored there yet
+```
+
+- **Where they come from:** `make T[n]` and `new T[n]`, also inside of structs and tuples and in generic functions; a struct that `move` emptied; `v.data` of a `Vec` and `m.keys` or `m.vals` of a `Map`; memory that C code fills or returns; pointer casts. `[a, b]`, `Vec`, `Map`, sorting, `map`, `filter` and threads never hand one out, and a module variable cannot be read before it has its first value (`E0320`).
+- **What happens:** a call of the function, a method of the interface, `==` and `clone()` stop the program with a message. Reading, copying and dropping an empty value does nothing wrong. `println` shows `Shape(?)`, and `0x0` for a function.
+- **Under `--strict`** each such use needs a proof (`E0409`), and the hint names the place that makes the empty value. The prover follows function values in variables but does not remember which elements of a slice you have filled, so strict programs use a list `[f, g]`, a `Vec`, or `make Option<Shape>[n]`, whose elements start as `None`. For an interface, one source in the program is enough: its methods are checked as a whole, even where you call none of them.
+- **Costs:** a program that has no such place for a type gets no checks for it.
+- An enum with payloads and no variant `0`, such as `enum E { N = 1, A(int) }`, behaves like any enum that may hold a number of no variant: a `match` without `_` stops there and is `E0319` under `--strict`.
+- An empty function that you pass to C is a null pointer there, as `null` is.
 
 ### What the Prover Knows About Memory
 

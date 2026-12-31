@@ -1,6 +1,7 @@
 mod checks;
 mod contracts;
 mod effects;
+mod empty;
 mod enums;
 mod fields;
 mod foreign;
@@ -21,6 +22,7 @@ use crate::sema::ir::{CheckedProgram, TFunction, TStmt};
 use checks::Checks;
 use contracts::Contracts;
 use effects::World;
+use empty::{Empty, Guards};
 use solver::Solver;
 use walk::each_stmt;
 
@@ -74,6 +76,7 @@ fn verify(
     let mut world = World::new(func_registry, struct_layouts, enum_tags, functions, tests);
     world.statics = statics.iter().map(|data| (data.sym.as_str(), data.values.len())).collect();
     world.enums.find_sources(func_registry, functions, tests, mode == VerifyMode::Hybrid);
+    world.empty = Empty::find(&world, functions, tests);
     for func in functions.iter_mut().chain(tests.iter_mut()) {
         prepare::order_stores(func, &world);
     }
@@ -138,12 +141,17 @@ fn verify(
         report.raw_accesses.extend(best.1.raw_accesses);
     }
 
+    let empty = std::mem::take(&mut world.empty);
     let mut contracts = Contracts::new(func_registry);
+    let mut guards = Guards::default();
     for (func, checks) in functions.iter_mut().chain(tests).zip(checks) {
         let checks = if keep_checks { Checks::default() } else { checks };
         contracts.file.clone_from(&func.file);
         checks.apply(&mut func.body, &func.ensures, &mut contracts);
+        empty.apply(func, &checks, &mut guards);
     }
+    contracts.made.iter_mut().for_each(|func| empty.apply(func, &Checks::default(), &mut guards));
     functions.append(&mut contracts.made);
+    guards.add_to(func_registry, functions);
     (facts, Ok(report))
 }
