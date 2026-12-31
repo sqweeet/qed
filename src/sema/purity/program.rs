@@ -2,13 +2,13 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::prover::walk::{each_expr, each_stmt, nested, own_exprs, run_exprs};
+use crate::sema::border::Border;
 use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::Type;
 use crate::syntax::loader::Program;
 
 use super::foreign::{known, Foreign};
 use super::stmt::is_panic;
-use super::unknown::unknown_functions;
 
 pub(super) struct Index<'a> {
     pub checked: &'a CheckedProgram,
@@ -57,7 +57,8 @@ impl<'a> Index<'a> {
                 each_expr(&contract.expr, &mut note);
             }
         }
-        let unknown = unknown_functions(checked, &library);
+        let border = Border::of_program(checked, None);
+        let unknown = border.functions().filter(|(_, made)| *made).map(|(ty, _)| ty.clone()).collect();
         let mut index =
             Self { checked, functions, by_symbol, taken: taken.into_iter().collect(), unknown, quiet: HashSet::new(), library, untrusted };
         let quiet = foreign().map(|(key, _)| key.as_str());

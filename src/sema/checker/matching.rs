@@ -72,11 +72,11 @@ impl FnChecker<'_> {
             self.check_all_variants(def, &covered, span)?;
         }
         let takes_rest = match &def {
-            Some(def) => def.is_data,
+            Some(def) => def.is_data && !def.can_be_empty(),
             None => matched.ty == Type::Bool && covered.len() == 2,
         };
         let mut stmts = vec![TStmt::StoreLocal { slot, value, span }];
-        stmts.extend(chain(checked, &matched.ty, takes_rest, def.is_some()));
+        stmts.extend(chain(checked, &matched.ty, takes_rest, def.as_ref()));
         Ok(TStmt::Block(stmts))
     }
 
@@ -375,16 +375,19 @@ pub(super) fn either(first: Option<TExpr>, second: TExpr) -> TExpr {
 
 /// The arms as `if`s, from the last to the first. `takes_rest` says that the
 /// last arm needs no check, because the others handle everything else.
-fn chain(arms: Vec<Arm>, ty: &Type, takes_rest: bool, is_enum: bool) -> Vec<TStmt> {
+fn chain(arms: Vec<Arm>, ty: &Type, takes_rest: bool, def: Option<&EnumDef>) -> Vec<TStmt> {
     let mut chain: Option<Vec<TStmt>> = None;
     for Arm { cond, body, span } in arms.into_iter().rev() {
         chain = Some(match cond {
             None => body,
             Some(_) if takes_rest && chain.is_none() => body,
-            Some(cond) if is_enum && chain.is_none() => {
+            Some(cond) if def.is_some() && chain.is_none() => {
                 // The arms above handle all other variants. The prover drops the
                 // check unless the value may be none of them.
-                let message = format!("match on '{ty}' got a value that is not one of its variants");
+                let message = match def.is_some_and(|def| def.is_interface) {
+                    true => format!("this value of '{ty}' is empty: nothing was stored in it yet"),
+                    false => format!("match on '{ty}' got a value that is not one of its variants"),
+                };
                 let guard = TStmt::Prove {
                     cond,
                     raw_text: String::new(),

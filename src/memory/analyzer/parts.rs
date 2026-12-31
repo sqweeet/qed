@@ -337,7 +337,7 @@ impl Place {
     /// `at`: where the entry was. A field of the value itself needs no spot.
     fn entry(self, old: &Held, at: Option<Spot>) -> Held {
         let at = at.filter(|_| self.offset.is_none()).map(|spot| Spot { object: 0, ..spot });
-        Held { offset: self.offset, ty: old.ty, loan: self.loan, dead: self.dead, at, within: self.within, only: 0 }
+        Held { offset: self.offset, ty: old.ty, loan: self.loan, dead: self.dead, at, within: self.within, only: 0, itself: old.itself }
     }
 }
 

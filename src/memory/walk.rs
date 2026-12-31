@@ -117,6 +117,27 @@ pub(super) fn each_expr_in(stmts: &[TStmt], visit: &mut dyn FnMut(&TExpr)) {
     }
 }
 
+/// Visits every statement, nested bodies included.
+pub(super) fn each_stmt_in(stmts: &[TStmt], visit: &mut dyn FnMut(&TStmt)) {
+    for stmt in stmts {
+        visit(stmt);
+        match stmt {
+            TStmt::If { then_body, else_body, .. } => {
+                each_stmt_in(then_body, visit);
+                each_stmt_in(else_body.as_deref().unwrap_or_default(), visit);
+            }
+            TStmt::For { init, step, body, .. } => {
+                init.iter().chain(step).for_each(|part| each_stmt_in(std::slice::from_ref(part), visit));
+                each_stmt_in(body, visit);
+            }
+            TStmt::Defer { stmt, .. } => each_stmt_in(std::slice::from_ref(stmt), visit),
+            TStmt::While { body, .. } | TStmt::Arena { body, .. } | TStmt::Block(body) => each_stmt_in(body, visit),
+            TStmt::StateMachine { blocks, .. } => blocks.iter().for_each(|b| each_stmt_in(&b.stmts, visit)),
+            _ => {}
+        }
+    }
+}
+
 /// Replaces parameter loads in a contract with the actual arguments.
 pub(super) fn substitute(expr: &mut TExpr, args: &[TExpr]) {
     if let TExprKind::LoadLocal(slot) = expr.kind {

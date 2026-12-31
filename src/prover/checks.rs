@@ -16,6 +16,8 @@ pub(super) enum Check {
     Load,
     Store,
     Prove,
+    /// The function value of a call is not empty.
+    Filled,
     /// Never needed: the checks of a cast to an enum are in every `match`.
     Variant,
     /// Index in the list of contracts of the loop, callee or function.
@@ -35,7 +37,7 @@ impl Checks {
         *self.0.entry((span.start, span.end, check)).or_insert(false) |= !proven;
     }
 
-    fn needed(&self, span: Span, check: Check) -> bool {
+    pub(super) fn needed(&self, span: Span, check: Check) -> bool {
         self.0.get(&(span.start, span.end, check)).copied().unwrap_or(true)
     }
 

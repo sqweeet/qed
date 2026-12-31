@@ -50,6 +50,7 @@ impl Analyzer<'_> {
             // A direct store replaces what the field held before.
             for (rel, _) in self.ctx.types.leaves(ty) {
                 self.replace_field(root, at + rel);
+                self.refresh_pieces(root, at + rel);
             }
         }
         if let Some(at) = offset {
@@ -101,6 +102,10 @@ impl Analyzer<'_> {
         // from now on. A copied pointer may lead to such an object as well.
         let copied = self.copied_behind(value);
         for entry in value.held.iter().filter(|h| !h.is_own()).chain(&copied) {
+            if entry.itself && entry.ty == self.ctx.types.id(ty) {
+                self.hold_entry(object, Held { offset, itself: false, ..entry.clone() }, span)?;
+                continue;
+            }
             self.check_hold(object, entry, span)?;
             for target in &object.loans {
                 let target = if target.reach.is_tied() { *target } else { Loan { reach: Reach::Beyond, ..*target } };
@@ -121,11 +126,13 @@ impl Analyzer<'_> {
         if let Root::Param(index) = root {
             self.state.replaced.retain(|f| f.param != index || f.part.is_none_or(|part| part.field() != Some(offset)));
             self.state.replaced.insert(Fresh { param: index, part: None, offset });
-            for ((param, _), fresh) in &mut self.state.dropped {
-                if *param == index {
-                    fresh.insert(offset);
-                }
-            }
+            self.state.kept.retain(|(param, field, _)| (*param, *field) != (index, offset));
+            let super::super::state::State { dropped, cut_via, .. } = &mut self.state;
+            let direct = dropped.iter_mut().filter(|((param, _), _)| *param == index).map(|(_, fresh)| fresh);
+            let via = cut_via.iter_mut().filter(|((param, _), _)| *param == index).map(|(_, fresh)| fresh);
+            direct.chain(via).for_each(|fresh| {
+                fresh.insert(offset);
+            });
         }
     }
 
@@ -224,7 +231,7 @@ impl Analyzer<'_> {
         Ok(())
     }
 
-    fn hold_at(&mut self, target: &Loan, object: u32, mut entry: Held) {
+    pub(super) fn hold_at(&mut self, target: &Loan, object: u32, mut entry: Held) {
         if let (Root::Param(_), Some(loan), false) = (target.root, entry.loan, target.reach.is_tied()) {
             let into = Loan { doubt: 0, ..*target };
             let loan = Loan { doubt: 0, ..loan };

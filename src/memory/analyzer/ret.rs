@@ -9,7 +9,7 @@ use crate::syntax::ast::Type;
 use super::super::build::{not_null, store, when};
 use super::super::summary::join_results;
 use super::super::types::UNKNOWN;
-use super::super::value::{Cause, Gone, Held, Loan, Owns, Reach, Root, Val};
+use super::super::value::{Cause, Gone, Held, Loan, Owns, Pieces, Reach, Root, Val};
 use super::super::walk::direct_local;
 use super::scope::Exit;
 use super::{Analyzer, Res};
@@ -177,7 +177,8 @@ impl<'a> Analyzer<'a> {
         if let Some(loan) = held.chain(res.val.tied()).find(|l| matches!(l.root, Root::Slot(_))) {
             return Err(self.return_local_error(loan, span));
         }
-        let val = Val { gone: None, dead: None, ..res.val };
+        self.return_pieces(&res.val);
+        let val = Val { gone: None, dead: None, pieces: Pieces::new(), ..res.val };
         self.returns.push(Returned { val, param: None, error: None, span });
         Ok(res.expr)
     }

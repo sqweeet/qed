@@ -5470,6 +5470,8 @@ mod names;
 mod narrow;
 #[path = "integration/cstruct.rs"]
 mod cstruct;
+#[path = "integration/border.rs"]
+mod border;
 #[path = "integration/nested_contracts.rs"]
 mod nested_contracts;
 #[path = "integration/pure_contracts.rs"]
@@ -5486,3 +5488,5 @@ mod nested_targets;
 mod given_operands;
 #[path = "integration/panic.rs"]
 mod panic;
+#[path = "integration/empty_values.rs"]
+mod empty_values;

@@ -6,7 +6,7 @@ use crate::syntax::ast::Type;
 
 use super::super::build::{field, not_null, store, store_field, when};
 use super::super::state::Except;
-use super::super::value::{Cause, Gone, Loan, Owns, Reach, Root, Val};
+use super::super::value::{Cause, Gone, Held, Loan, Owns, Reach, Root, Val};
 use super::super::walk::{direct_field, direct_local};
 use super::hold::from_caller;
 use super::{Analyzer, Res};
@@ -115,6 +115,7 @@ impl Analyzer<'_> {
         }
         // Null, or a pointer the programmer vouches for.
         self.note_raw_take(&res.val);
+        self.note_unchecked(&res.val, source, false);
         if let Some(slot) = direct_local(source) {
             let gone = Gone { freed: false, span, always: true };
             self.state.slot_mut(slot).gone = Some(gone);
@@ -122,6 +123,10 @@ impl Analyzer<'_> {
         let known = self.is_known(&res.val, &ty);
         let mut val = Val { known, buffer: res.val.buffer, ..Val::owned() };
         self.held_behind(&res.val).into_iter().for_each(|entry| val.hold(entry));
+        // The caller knows what the object borrows: whatever it read there.
+        for loan in res.val.loans.iter().filter(|l| !l.reach.is_tied() && matches!(l.root, Root::Param(_))) {
+            val.hold(Held { itself: true, ..Held::new(None, loan.ty, *loan) });
+        }
         Ok(Res { expr: res.expr, val })
     }
 
@@ -271,10 +276,13 @@ impl Analyzer<'_> {
             None => Except::default(),
         };
         let whole = self.note_taken(&object, offset);
+        let pieces = self.pieces_of(&object, (&source_object, offset));
+        self.learn_null(&source_object, offset);
+        self.settle_pieces();
         self.release(&res.val, None, &types, Cause::Taken, span, except);
         self.lose(&object, (&source_object.ty, Some(offset)), &field_ty, Cause::Taken, span);
         let known = self.is_known(&object, &source_object.ty);
-        let mut val = Val { id: self.fresh_id(), taken: whole, known, buffer: res.val.buffer, ..Val::owned() };
+        let mut val = Val { id: self.fresh_id(), taken: whole, known, pieces, buffer: res.val.buffer, ..Val::owned() };
         held.into_iter().for_each(|entry| val.hold(entry));
         Ok(Res { expr, val })
     }
@@ -311,7 +319,7 @@ impl Analyzer<'_> {
         Ok(val)
     }
 
-    fn peek(&mut self, object: &TExpr) -> Result<Val, CompileError> {
+    pub(super) fn peek(&mut self, object: &TExpr) -> Result<Val, CompileError> {
         match &object.kind {
             TExprKind::LoadLocal(slot) => Ok(self.load_local(*slot, object)?.val),
             TExprKind::FieldLoad { base, offset, field_ty } => {

@@ -1,8 +1,8 @@
 //! What C code can do with addresses. A typed pointer that C returns, passes to
 //! a callback or writes into memory may lead into any object it has seen, so it
 //! counts like a cast. C code is trusted in one thing: a `*T` leads to a whole
-//! `T`, or to an array of them. What it gets as `ptr` it knows as bytes, so it
-//! does not follow the pointers that lie there.
+//! `T`, or to an array of them.
+use crate::sema::border::Border;
 use crate::sema::ir::{TExprKind, TFunction};
 use crate::syntax::ast::Type;
 
@@ -19,7 +19,7 @@ struct Foreign {
 }
 
 impl World<'_> {
-    pub(super) fn find_foreign(&mut self, functions: &[TFunction], tests: &[TFunction], casts: &[(Type, Type)]) {
+    pub(super) fn find_foreign(&mut self, functions: &[TFunction], tests: &[TFunction], casts: &[(Type, Type)], border: &Border) {
         let mut found = Foreign::default();
         for callee in self.registry.values().filter(|callee| callee.is_extern) {
             callee.param_types.iter().for_each(|ty| self.given(ty, &mut found));
@@ -31,15 +31,24 @@ impl World<'_> {
                 found.seen.insert((**inner).clone());
             }
         }
+        // C follows the pointers in an object that it gets as `ptr`.
+        for ty in border.hidden() {
+            self.mark_punned(ty);
+            found.seen.insert(ty.clone());
+        }
+        // Also functions in an object that C knows only as bytes.
+        for (ty, made) in border.functions() {
+            self.given(ty, &mut found);
+            if made {
+                self.taken(ty, &mut found);
+            }
+        }
         for func in functions.iter().chain(tests) {
             each_stmt(&func.body, &mut |stmt| own_exprs(stmt, &mut |e| each_expr(e, &mut |e| match &e.kind {
                 // Also the arguments that `...` stands for.
                 TExprKind::Call { callee_key, args, .. } if self.registry.get(callee_key).is_none_or(|f| f.is_extern) => {
                     args.iter().for_each(|arg| self.given(&arg.ty, &mut found));
                 }
-                // C may get this address, and call the function.
-                TExprKind::Cast { from_ty: ty @ Type::Fn { .. }, .. } => self.given(ty, &mut found),
-                TExprKind::Cast { to_ty: ty @ Type::Fn { .. }, .. } => self.taken(ty, &mut found),
                 _ => {}
             })));
         }

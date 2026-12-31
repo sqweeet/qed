@@ -9,137 +9,14 @@ use crate::prover::walk::each_expr;
 use crate::prover::VerifyMode;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::sema::names::is_written;
-use crate::syntax::ast::{BinOp, Type};
+use crate::syntax::ast::BinOp;
 use crate::syntax::reserved::is_made_up;
 
+use super::claim::Claim;
 use super::{FnVerifier, SymState, SymVal};
 
 /// The kind of the claim that an iteration keeps an invariant.
 pub(super) const PRESERVED: &str = "invariant (preserved)";
-
-pub(super) enum Claim<'t> {
-    Prove { text: &'t str, message: Option<&'t str> },
-    Contract { code: &'static str, kind: &'t str, text: &'t str },
-    /// The contract behind `v[i]` of a `Vec` or a text, which follows the rule of slices.
-    Element { kind: &'t str, text: &'t str },
-    Bounds,
-    /// The ends or the step of a range: the condition and what a program says
-    /// when it does not hold.
-    Range { text: &'t str, failure: &'t str },
-    Length,
-    Divisor,
-    /// A cast to an enum, or a match that relies on its variants.
-    Cast { ty: &'t Type },
-    Match { ty: &'t Type },
-}
-
-impl Claim<'_> {
-    pub(super) fn code(&self) -> &'static str {
-        match self {
-            Claim::Prove { .. } => "E0400",
-            Claim::Contract { code, .. } => code,
-            Claim::Element { .. } => "E0402",
-            Claim::Bounds | Claim::Range { .. } | Claim::Length => "E0405",
-            Claim::Divisor => "E0404",
-            Claim::Cast { .. } => "E0314",
-            Claim::Match { .. } => "E0319",
-        }
-    }
-
-    /// The kind and description shown in the report.
-    pub(super) fn title(&self) -> (&str, &str) {
-        match self {
-            Claim::Prove { text, .. } => ("prove", text),
-            Claim::Contract { kind, text, .. } | Claim::Element { kind, text } => (kind, text),
-            Claim::Bounds => ("array bounds", "0 <= idx && idx < len"),
-            Claim::Range { text, .. } => ("range bounds", text),
-            Claim::Length => ("allocation size", "len >= 0"),
-            Claim::Divisor => ("division safety", "divisor != 0"),
-            Claim::Cast { .. } => ("enum cast", "value is a variant"),
-            Claim::Match { .. } => ("exhaustive match", "value is a variant"),
-        }
-    }
-
-    /// The message and hint for a goal with a counterexample.
-    fn refuted(&self, function: &str) -> (String, &'static str) {
-        match self {
-            Claim::Prove { text, message } => {
-                let extra = message.map(|m| format!(" ({m})")).unwrap_or_default();
-                (
-                    format!("proof failed: '{text}' is disproven{extra}"),
-                    "strengthen preconditions ('requires'), add a branch check, or fix the logic",
-                )
-            }
-            Claim::Contract { kind, text, .. } | Claim::Element { kind, text } => (
-                format!("{kind} '{text}' disproven in '{function}'"),
-                "fix the logic or strengthen preconditions to eliminate the counterexample",
-            ),
-            Claim::Bounds => (
-                "array index out of bounds (0 <= idx && idx < len)".into(),
-                "guard with `if i >= 0 && i < arr.len` or add a loop `invariant`",
-            ),
-            Claim::Range { failure, .. } => (
-                failure.to_string(),
-                "check the range with `if` before, or add `requires` for it",
-            ),
-            Claim::Length => (
-                "allocation length must be non-negative (len >= 0)".into(),
-                "add `requires len >= 0` or guard with `if len >= 0`",
-            ),
-            Claim::Divisor => (
-                "possible division by zero".into(),
-                "add `requires divisor != 0` or guard with `if divisor != 0`",
-            ),
-            Claim::Cast { .. } | Claim::Match { .. } => self.unproven(),
-        }
-    }
-
-    /// The claim as the program states it.
-    fn text(&self) -> Option<&str> {
-        match self {
-            Claim::Prove { text, .. } | Claim::Contract { text, .. } | Claim::Element { text, .. } => Some(text),
-            _ => None,
-        }
-    }
-
-    /// The message and hint for a goal that strict mode cannot leave to a check.
-    pub(super) fn unproven(&self) -> (String, &'static str) {
-        match self {
-            Claim::Prove { text, .. } => (
-                format!("proof obligation '{text}' could not be proven statically"),
-                "add linear 'requires'/'invariant' facts or use runtime 'assert(...)'",
-            ),
-            Claim::Contract { kind, text, .. } | Claim::Element { kind, text } => (
-                format!("{kind} '{text}' could not be statically proven in strict mode"),
-                "simplify to linear integer arithmetic or run without --strict",
-            ),
-            Claim::Bounds => (
-                "cannot statically prove array bounds in strict mode".into(),
-                "add a loop `invariant i >= 0 && i <= arr.len` or `requires` clause",
-            ),
-            Claim::Range { text, .. } => (
-                format!("cannot statically prove in strict mode that the range fits: {text}"),
-                "check the range with `if` before, or add `requires` for it",
-            ),
-            Claim::Length => (
-                "cannot statically prove allocation length >= 0 in strict mode".into(),
-                "add `requires len >= 0` or guard with `if len >= 0`",
-            ),
-            Claim::Divisor => (
-                "cannot statically prove divisor != 0 in strict mode".into(),
-                "guard with `if divisor != 0` or add a `requires` clause",
-            ),
-            Claim::Cast { ty } => (
-                format!("the number may not be a variant of '{ty}'"),
-                "compare it with the numbers of the variants first, or use `match` on the `int`",
-            ),
-            Claim::Match { ty } => (
-                format!("match on '{ty}' may get a value that is not one of its variants"),
-                "add a `_ => { ... }` arm: zeroed storage, C code and pointer casts can hold any number",
-            ),
-        }
-    }
-}
 
 /// Could the evaluation end the program or never end?
 fn may_stop(cond: &TExpr) -> bool {
@@ -182,7 +59,9 @@ impl<'a> FnVerifier<'a> {
         site: Site,
     ) -> Result<bool, CompileError> {
         // Nothing stops the program right after a cast that is wrong.
-        let holds_after = !matches!(claim, Claim::Cast { .. });
+        // For an unknown function value there is nothing to assume.
+        let says_nothing = matches!(claim, Claim::Filled { .. }) && matches!(goal, Form::Opaque);
+        let holds_after = !matches!(claim, Claim::Cast { .. }) && !says_nothing;
         if !self.is_recording() {
             if holds_after {
                 state.assume(goal);
@@ -210,12 +89,16 @@ impl<'a> FnVerifier<'a> {
                 };
                 // Only a number that is no variant gets to the last arm of a
                 // match in vain. Nothing here says that there is one.
-                let is_doubt = matches!(claim, Claim::Match { .. });
+                let is_doubt = matches!(claim, Claim::Match { .. } | Claim::Filled { .. });
                 if let Some(values) = self.replay(model, state, &goal, failing, is_doubt) {
                     return Err(self.refuted(&claim, values, span));
                 }
             }
             allowed = self.format_model(model, state);
+        }
+        if matches!(claim, Claim::Filled { source, .. } if source.is_lent) {
+            self.record(&claim, span, ObligationStatus::Asserted, None);
+            return Ok(true);
         }
         let missing = self.missing(state, &goal).filter(|part| Some(part.as_str()) != claim.text());
         if self.mode == VerifyMode::Strict {
@@ -223,9 +106,10 @@ impl<'a> FnVerifier<'a> {
             let mut hints: Vec<String> = Vec::new();
             hints.extend(missing.map(|part| format!("not known here: {part}")));
             hints.extend(describe(&allowed).map(|values| format!("what is known here still allows {values}")));
+            hints.extend(claim.origin());
             hints.push(hint.to_string());
             let hint = hints.join("; ");
-            return Err(self.error(claim.code(), span, message).with_hint(hint));
+            return Err(self.error_of(&claim, span, message).with_hint(hint));
         }
         self.record(&claim, span, ObligationStatus::RuntimeChecked, None);
         if let Some(last) = self.report.obligations.last_mut() {
@@ -264,7 +148,7 @@ impl<'a> FnVerifier<'a> {
     fn refuted(&mut self, claim: &Claim, values: Vec<(String, i64)>, span: Span) -> CompileError {
         self.record(claim, span, ObligationStatus::Disproven, Some(values.clone()));
         let (message, hint) = claim.refuted(&self.func.name);
-        self.error(claim.code(), span, message).with_counterexample(values).with_hint(hint)
+        self.error_of(claim, span, message).with_counterexample(values).with_hint(hint)
     }
 
     /// The values with which the check really fails. Where the function cannot

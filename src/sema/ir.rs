@@ -68,6 +68,14 @@ pub struct EnumDef {
     pub is_interface: bool,
 }
 
+impl EnumDef {
+    /// Zeroed memory holds none of its variants, although one of them would
+    /// say what the payload is.
+    pub fn can_be_empty(&self) -> bool {
+        self.is_data && self.variants.iter().all(|(_, tag)| *tag != 0)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ConstVal {
     Int(i64),

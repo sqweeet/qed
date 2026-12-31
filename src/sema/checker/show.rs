@@ -100,6 +100,10 @@ impl FnChecker<'_> {
             };
             body.push_str(&arm);
         }
+        if def.can_be_empty() {
+            // The prover takes this arm away where no value is empty.
+            write!(body, "_ => {{ return \"{name}(?)\"; }} ").unwrap();
+        }
         format!("{deep} match value {{ {body}}}")
     }
 
