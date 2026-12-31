@@ -22,8 +22,9 @@ mod behind;
 mod borrows;
 #[path = "memory_audit/calls.rs"]
 mod calls;
-#[path = "memory_audit/chains_cut.rs"]
+#[path = "memory_audit/chains_built.rs"]
 mod chains_built;
+#[path = "memory_audit/chains_cut.rs"]
 mod chains_cut;
 #[path = "memory_audit/chains_front.rs"]
 mod chains_front;
