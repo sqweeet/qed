@@ -1,7 +1,7 @@
 //! A parameter in `ensures` is the value that the caller passed, also if the
 //! postcondition uses a struct, an enum or a tuple as a whole.
 use super::memory_audit::runs_everywhere;
-use super::prover_audit::{runs, traps, verify};
+use super::prover_audit::{refuses, runs, traps, verify};
 use super::*;
 
 const TYPES: &str = "struct P { x: int; y: int; }
@@ -133,4 +133,36 @@ fn compile_error(source: &str) -> qed::diagnostics::CompileError {
     let entry = dir.0.join("main.qed");
     fs::write(&entry, source).unwrap();
     qed::compile_to_binary(&entry, &bin_path(&dir.0, "app"), &BuildOptions::default()).expect_err(source)
+}
+
+const TEXT: &str = "struct P { own s: str; n: int; }\n";
+
+/// The length of a text is a number: it can be named after the text is gone.
+#[test]
+fn a_length_outlives_its_text() {
+    let source = format!(
+        "{TEXT}struct S {{ p: P; t: (int, str); }}
+fn eat(own s: str) {{ }}
+fn a(own p: P) -> int ensures result == p.s.len {{ let r = 0; for c in p.s {{ r += 1; }} p.s = \"xyz\" + \"q\"; return r; }}
+fn b(own s: str) -> int ensures result == s.len {{ let r = 0; for c in s {{ r += 1; }} s = \"xyz\" + \"q\"; return r; }}
+fn c(own s: str) -> int ensures result == s.len {{ let r = 0; for c in s {{ r += 1; }} eat(s); return r; }}
+fn d(own p: P) -> str ensures result.len == p.s.len {{ return move p.s; }}
+fn e(own q: S) -> int ensures result == q.p.s.len + q.t.1.len {{ let r = 0; for c in q.p.s {{ r += 1; }} for c in q.t.1 {{ r += 1; }} q.p.s = \"wxyz\" + \"1\"; q.t = (1, \"u\" + \"vw\"); return r; }}
+fn f(s: str) -> int ensures s == null || result == s.len {{ let r = 0; if s != null {{ r = s.len; }} s = \"abcd\"; return r; }}
+fn mk() -> P {{ return P {{ s: \"a\" + \"b\", n: 1 }}; }}
+fn main() {{ println(a(mk()), b(\"c\" + \"de\"), c(\"c\" + \"de\"), d(mk()), e(S {{ p: mk(), t: (1, \"c\" + \"\") }}), f(null), f(\"abc\")); }}\n"
+    );
+    runs_everywhere("entry_text", &source, "2 3 3 ab 3 0 3\n");
+}
+
+/// Strict mode took the length of the new text for the one of the caller.
+#[test]
+fn a_new_text_does_not_prove_a_claim_about_the_old_one() {
+    for (params, body, args) in [
+        ("own p: P", "ensures result == p.s.len { p.s = \"xyz\" + \"q\"; return p.s.len; }", "P { s: \"a\" + \"b\", n: 1 }"),
+        ("own s: str", "ensures result == s.len { s = \"xyz\" + \"q\"; return s.len; }", "\"a\" + \"b\""),
+    ] {
+        let source = format!("{TEXT}fn f({params}) -> int {body}\nfn main() {{ println(f({args})); }}\n");
+        refuses("entry_new_text", "E0401", &source);
+    }
 }

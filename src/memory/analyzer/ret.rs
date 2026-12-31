@@ -102,12 +102,12 @@ impl<'a> Analyzer<'a> {
     }
 
     /// A postcondition means the values that the caller passed, and the body may
-    /// have released a part of one.
+    /// have released or moved a part of one.
     fn explain_entry(&self, mut error: CompileError) -> CompileError {
         for (name, ..) in &self.func.params {
             if error.message.starts_with(&format!("'{name}' points to freed memory")) {
                 error.hint = Some(format!(
-                    "in `ensures`, '{name}' is the value that the caller passed, and the body has released a part of it; \
+                    "in `ensures`, '{name}' is the value that the caller passed, and the body has released or moved a part of it; \
                      name only the numbers in it that you need, or keep '{name}' whole"
                 ));
             }
