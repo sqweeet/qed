@@ -4,15 +4,22 @@
 // table of `slots` places finds them by hash. Each place holds 32 bits of the
 // hash and the entry number, so a probe rarely reads a wrong key, and growing
 // the table reads no keys at all.
+//
+// A map with text keys also keeps two numbers per entry in `heads`. They hold
+// a text of up to 15 bytes completely, with its length, so a lookup of a short
+// key never reads the copy that the map owns. Of a longer text they hold the
+// first 15 bytes, and strcmp decides.
 
 import std.option { Option };
 import std.vec { Vec, with_capacity };
+import std.map_text { LONG_TEXT, BYTE_56, text_head, text_tail, mix, hash_short, hash_text };
 
 struct Map<K, V> {
     own keys: *K;
     own vals: *V;
     own states: *u8;    // 1 marks a live entry, the drop code relies on it
     own table: *int;    // hash << 32 | entry + 1, or 0 for a free place
+    own heads: *int;    // text_head and text_tail of every key, null without text keys
     cap: int;           // room for entries, three quarters of the slots
     slots: int;         // power of two
     len: int;           // live entries
@@ -28,33 +35,13 @@ extern fn strcmp(a: str, b: str) -> i32;
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 extern fn memset(p: ptr, byte: i32, n: int) -> ptr;
 
-// Two rounds, so that every bit of the key reaches the low 32 bits of the
-// result. One round leaves keys like i << 48 or (y << 32) | x in a few places.
 fn hash_int_key(x: int) -> int {
-    let h = x * (-7046029254386353131);
-    h = (h ^ (h >> 32)) * (-7046029254386353131);
-    return h ^ (h >> 32);
+    return mix(x);
 }
 
-// Eight bytes per step. The last step overlaps the previous one.
 fn hash_str_key(s: str) -> int {
     let n = strlen(s);
-    let h = n;
-    if n < 8 {
-        let p = s as *u8;
-        let word = 0;
-        for i in 0..n {
-            word = (word << 8) | (p[i] as int);
-        }
-        return hash_int_key(h ^ (word << 3));
-    }
-    let words = s as ptr as *int;
-    for i in 0..n / 8 {
-        h = (h ^ words[i]) * (-7046029254386353131);
-        h = h ^ (h >> 32);
-    }
-    let tail = __qed_offset(s, n - 8) as *int;
-    return hash_int_key(h ^ tail[0]);
+    return hash_text(s, n, text_head(s, n), text_tail(s, n));
 }
 
 fn keys_equal_str(a: str, b: str) -> bool {
@@ -94,9 +81,20 @@ fn map_with_slots<K, V>(slots: int) -> *Map<K, V> {
     let vals = new V[cap];
     let states = new u8[cap];
     let table = new int[slots];
+    let heads = new_heads<K>(keys, cap);
     return new Map<K, V> {
-        keys: keys, vals: vals, states: states, table: table, cap: cap, slots: slots, len: 0, used: 0, head: 0,
+        keys: keys, vals: vals, states: states, table: table, heads: heads, cap: cap, slots: slots, len: 0, used: 0, head: 0,
     };
+}
+
+// Room for the heads of `cap` keys. `keys` only tells their type.
+fn new_heads<K>(keys: *K, cap: int) -> *int
+    requires cap >= 0 && cap <= MAX_SLOTS
+{
+    if __qed_is_text(keys[0]) {
+        return new int[cap * 2];
+    }
+    return null;
 }
 
 // Entries for a table of this many slots. A quarter stays free, so a search
@@ -132,12 +130,21 @@ impl<K, V> Map<K, V> {
     // an insert, so they serve value_at, set_at and the loop below:
     //     for (let i = m.first(); i >= 0; i = m.next(i)) { ... }
     fn find(self, key: K) -> int {
-        return self.find_hashed(key, __qed_hash(key));
+        if __qed_is_text(key) {
+            let text = __qed_text(key);
+            let n = strlen(text);
+            let head = text_head(text, n);
+            let tail = text_tail(text, n);
+            return self.search(key, hash_text(text, n, head, tail), head, tail);
+        }
+        return self.search(key, __qed_hash(key), 0, 0);
     }
 
-    fn find_hashed(self, key: K, hash: int) -> int {
+    // Only text keys need `head` and `tail`.
+    fn search(self, key: K, hash: int, head: int, tail: int) -> int {
         let table = self.table;
         let keys = self.keys;
+        let heads = self.heads;
         let mask = self.slots - 1;
         let want = hash << 32;
         let at = hash & mask;
@@ -145,8 +152,15 @@ impl<K, V> Map<K, V> {
         while place != 0 {
             // Equal hash bits cancel out and leave the entry number.
             let entry = place ^ want;
-            if entry > 0 && entry <= MAX_SLOTS && __qed_eq(keys[entry - 1], key) {
-                return entry - 1;
+            if entry > 0 && entry <= MAX_SLOTS {
+                if __qed_is_text(key) {
+                    let differ = (heads[entry * 2 - 2] ^ head) | (heads[entry * 2 - 1] ^ tail);
+                    if differ == 0 && (tail < LONG_TEXT * BYTE_56 || __qed_eq(keys[entry - 1], key)) {
+                        return entry - 1;
+                    }
+                } else if __qed_eq(keys[entry - 1], key) {
+                    return entry - 1;
+                }
             }
             at = (at + 1) & mask;
             place = table[at];
@@ -156,39 +170,67 @@ impl<K, V> Map<K, V> {
 
     // Stores v under k and reports whether the key is new.
     fn insert(self, own k: K, own v: V) -> bool {
-        let hash = __qed_hash(k);
-        let i = self.find_hashed(k, hash);
+        let head = 0;
+        let tail = 0;
+        let hash = 0;
+        if __qed_is_text(k) {
+            let text = __qed_text(k);
+            let n = strlen(text);
+            head = text_head(text, n);
+            tail = text_tail(text, n);
+            hash = hash_text(text, n, head, tail);
+        } else {
+            hash = __qed_hash(k);
+        }
+        let i = self.search(k, hash, head, tail);
         if i >= 0 {
             release_value<V>(self.vals[i]);
             self.vals[i] = v;
             release_value<K>(k);
             return false;
         }
-        self.append(k, v, hash);
+        self.append(k, v, hash, head, tail);
         return true;
     }
 
     // Position of k. A missing key is added with the value v first, so a
     // counter is `let i = m.entry(word, 0); m.set_at(i, m.value_at(i) + 1);`.
     fn entry(self, k: K, own v: V) -> int {
-        let hash = __qed_hash(k);
-        let i = self.find_hashed(k, hash);
+        let head = 0;
+        let tail = 0;
+        let hash = 0;
+        if __qed_is_text(k) {
+            let text = __qed_text(k);
+            let n = strlen(text);
+            head = text_head(text, n);
+            tail = text_tail(text, n);
+            hash = hash_text(text, n, head, tail);
+        } else {
+            hash = __qed_hash(k);
+        }
+        let i = self.search(k, hash, head, tail);
         if i >= 0 {
             release_value<V>(v);
             return i;
         }
-        self.append(k.clone(), v, hash);
+        self.append(k.clone(), v, hash, head, tail);
         return self.used - 1;
     }
 
-    fn append(self, own k: K, own v: V, hash: int) {
+    fn append(self, own k: K, own v: V, hash: int, head: int, tail: int) {
         if self.used >= self.cap {
             self.rebuild();
         }
         let i = self.used;
-        self.keys[i] = k;
+        let keys = self.keys;
+        keys[i] = k;
         self.vals[i] = v;
         self.states[i] = 1 as u8;
+        if __qed_is_text(keys[i]) {
+            let heads = self.heads;
+            heads[i * 2] = head;
+            heads[i * 2 + 1] = tail;
+        }
         let table = self.table;
         table[free_place(table, self.slots - 1, hash)] = (hash << 32) | (i + 1);
         self.used = i + 1;
@@ -203,36 +245,95 @@ impl<K, V> Map<K, V> {
         if self.len > self.cap / 4 * 3 {
             slots = slots * 2;
         }
+        if self.len == self.used {
+            self.grow(slots);
+        } else {
+            self.close_gaps(slots);
+        }
+    }
+
+    // Entries keep their numbers when none was removed. One array moves after
+    // the other, so there is never a second copy of all of them. In between,
+    // every array has room for the old `cap`: the map stays valid even if an
+    // allocation fails. No memcpy here: the ownership analysis has to expect
+    // that a C function stores its pointers somewhere.
+    fn grow(self, slots: int) {
+        let cap = room_for(slots);
+        let used = self.used;
+        let keys = new K[cap];
+        for i in 0..used {
+            keys[i] = self.keys[i];
+        }
+        self.keys = keys;
+        let vals = new V[cap];
+        for i in 0..used {
+            vals[i] = self.vals[i];
+        }
+        self.vals = vals;
+        let states = new u8[cap];
+        for i in 0..used {
+            states[i] = 1 as u8;
+        }
+        self.states = states;
+        let heads = new_heads<K>(self.keys, cap);
+        if heads != null {
+            let old = self.heads;
+            for i in 0..used * 2 {
+                heads[i] = old[i];
+            }
+        }
+        self.heads = heads;
+        let table = new int[slots];
+        move_places(self.table, self.slots, table, slots - 1);
+        self.table = table;
+        self.cap = cap;
+        self.slots = slots;
+    }
+
+    fn close_gaps(self, slots: int) {
         let cap = room_for(slots);
         let keys = new K[cap];
         let vals = new V[cap];
         let states = new u8[cap];
+        let heads = new_heads<K>(keys, cap);
+        let old_heads = self.heads;
+        let table = new int[slots];
         let to = 0;
         for i in 0..self.used {
             if self.states[i] == (1 as u8) {
                 keys[to] = self.keys[i];
                 vals[to] = self.vals[i];
                 states[to] = 1 as u8;
+                if __qed_is_text(keys[to]) {
+                    heads[to * 2] = old_heads[i * 2];
+                    heads[to * 2 + 1] = old_heads[i * 2 + 1];
+                }
+                let hash = self.hash_at(i);
+                table[free_place(table, slots - 1, hash)] = (hash << 32) | (to + 1);
                 to += 1;
-            }
-        }
-        let table = new int[slots];
-        if to == self.used {
-            move_places(self.table, self.slots, table, slots - 1);
-        } else {
-            for i in 0..to {
-                let hash = __qed_hash(keys[i]);
-                table[free_place(table, slots - 1, hash)] = (hash << 32) | (i + 1);
             }
         }
         self.keys = keys;
         self.vals = vals;
         self.states = states;
+        self.heads = heads;
         self.table = table;
         self.cap = cap;
         self.slots = slots;
         self.used = to;
         self.head = 0;
+    }
+
+    // The hash of the key of an entry. A short text is not read again.
+    fn hash_at(self, i: int) -> int {
+        let key = self.keys[i];
+        if __qed_is_text(key) {
+            let tail = self.heads[i * 2 + 1];
+            if tail < LONG_TEXT * BYTE_56 {
+                return hash_short(self.heads[i * 2], tail);
+            }
+        }
+        return __qed_hash(key);
     }
 
     // The value under a key that must be there. It stays in the map: borrowed.
@@ -349,7 +450,7 @@ impl<K, V> Map<K, V> {
 
     // Removes an entry whose value is gone.
     fn forget_entry(self, i: int) {
-        self.forget_place(__qed_hash(self.keys[i]), i + 1);
+        self.forget_place(self.hash_at(i), i + 1);
         release_value<K>(self.keys[i]);
         self.states[i] = 0 as u8;
         assert(self.len > 0, "Map has no such entry");

@@ -26,7 +26,9 @@ import tempfile
 MAC = sys.platform == 'darwin'
 PRELOAD = 'DYLD_INSERT_LIBRARIES' if MAC else 'LD_PRELOAD'
 ROOT = Path(__file__).resolve().parents[1]
-MODES = ((), ('--no-opt',), ('--safe', '--safe-seed', '5'))
+# Default builds keep the memory of freed objects for the next ones. With -g every
+# object goes through malloc and free, so the guard can overwrite it.
+MODES = ((), ('--no-opt',), ('-g',), ('--safe', '--safe-seed', '5'))
 
 END = 'reached the end'
 
@@ -502,7 +504,7 @@ def accepted(qedc, program, entry, binary, flags, codes):
 def check(qedc, guard, folder, seed, codes):
     program = Program(random.Random(seed), seed % 2 == 0)
     entry, binary = folder / f'p{seed}.qed', folder / f'p{seed}'
-    source = accepted(qedc, program, entry, binary, MODES[seed % len(MODES)], codes)
+    source = accepted(qedc, program, entry, binary, MODES[seed // 2 % len(MODES)], codes)
     if source is None:
         return 'dropped'
     try:

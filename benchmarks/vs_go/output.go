@@ -16,6 +16,6 @@ func main() {
 		out.WriteString(" ")
 		out.WriteString(strconv.FormatFloat(x, 'f', -1, 64))
 		out.WriteString("\n")
-		x = x*1.0000123 + 0.1
+		x = float64(x*1.0000123) + 0.1 // no fused multiply-add, which would round once
 	}
 }
