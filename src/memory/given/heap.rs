@@ -80,6 +80,12 @@ impl Heap {
         out
     }
 
+    /// May two elements of this array hold the same pointer?
+    pub fn repeats(&self, array: Key, offset: usize) -> bool {
+        let is_here = |place: &Place| place.key == array && place.offset == offset;
+        self.pairs.values().flatten().any(|(a, b)| is_here(a) && is_here(b))
+    }
+
     /// The field gets a new value, or its object is gone: it holds nothing of
     /// what it held before.
     pub fn leave(&mut self, gone: &dyn Fn(&Place) -> bool) {

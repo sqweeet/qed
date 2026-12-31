@@ -7,6 +7,7 @@ use std::rc::Rc;
 use super::heap::{Cell, Heap};
 use super::super::types::TyId;
 use super::names::Renames;
+use super::spot::Index;
 use super::steps::Steps;
 use super::value::{Dead, Key, Place, Ptr, Tag, Val};
 
@@ -96,6 +97,18 @@ impl State {
         self.heap.retag(map);
     }
 
+    /// No object has this name here. So nothing leads to it, whatever other ways
+    /// to the next point of the program say about it.
+    pub fn nobody(&mut self, key: Key) {
+        for ptr in self.ptrs_mut().filter(|ptr| !ptr.is_null()) {
+            ptr.above.insert(key);
+            ptr.apart.insert(key);
+        }
+        for cell in self.heap.cells.values_mut().filter(|cell| !cell.tags.is_empty() && !cell.first) {
+            cell.above.insert(key);
+        }
+    }
+
     /// These fields hold nothing of what they held before.
     pub fn leave(&mut self, gone: &dyn Fn(&Place) -> bool) {
         self.ptrs_mut().for_each(|ptr| ptr.places.retain(|place| !gone(place)));
@@ -110,6 +123,41 @@ impl State {
         self.leave(&|place| place.key == key);
         for cell in self.heap.cells.values_mut() {
             cell.stale.remove(&key);
+        }
+    }
+
+    /// This field of the object holds nothing that was given away.
+    pub fn freshen(&mut self, base: &Ptr, offset: usize) {
+        for tag in &base.tags {
+            if let Some(cell) = self.heap.cells.get_mut(&(*tag, offset)) {
+                cell.stale.remove(&base.key);
+            }
+        }
+    }
+
+    /// `ptr` was just read from a field. Who does not lead to any object that
+    /// holds it, and is not the same object, does not lead to it either.
+    pub fn note_holders(&mut self, ptr: &Ptr) {
+        let holders: BTreeSet<Key> = ptr.places.iter().map(|place| place.key).collect();
+        if ptr.key == 0 || holders.is_empty() || holders.contains(&0) {
+            return;
+        }
+        let is_other = |p: &Ptr| ptr.is_apart(p) || p.places.iter().all(|place| place.key != 0 && !holders.contains(&place.key));
+        for other in self.ptrs_mut().filter(|p| p.above.is_superset(&holders) && is_other(p)) {
+            other.above.insert(ptr.key);
+            other.apart.insert(ptr.key);
+        }
+    }
+
+    /// `base` got its only pointer, so it leads to nothing but what is behind
+    /// that.
+    pub fn note_whole(&mut self, base: &Ptr, ptr: &Ptr) {
+        let mut above = self.apart_from(base);
+        if !ptr.is_null() {
+            above.retain(|key| ptr.above.contains(key));
+        }
+        for other in self.ptrs_mut().filter(|p| base.key != 0 && p.key == base.key) {
+            other.above.extend(&above);
         }
     }
 
@@ -182,9 +230,8 @@ impl State {
         out
     }
 
-    /// The pointer in a field, or in the element with the number in the variable
-    /// `index`.
-    pub fn load(&self, base: &Ptr, offset: usize, ty: TyId, index: Option<usize>) -> Ptr {
+    /// The pointer in a field, or in the element with this number.
+    pub fn load(&self, base: &Ptr, offset: usize, ty: TyId, index: Index) -> Ptr {
         let mut out = Ptr::default();
         let (others, none) = (self.apart_from(base), BTreeSet::new());
         let mut above: Option<BTreeSet<Key>> = None;
@@ -194,7 +241,7 @@ impl State {
             for (key, dead) in cell.iter().flat_map(|cell| &cell.stale) {
                 let other = *key != 0
                     && (others.contains(key)
-                        || *key == base.key && index.is_some_and(|slot| self.steps.is_past(*key, offset, slot)));
+                        || *key == base.key && index.is_some_and(|number| self.steps.is_good(*key, offset, number)));
                 if !other {
                     out.dead.get_or_insert_with(|| dead.clone());
                 }

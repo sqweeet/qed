@@ -7,11 +7,11 @@ use super::address;
 use super::fault::Fault;
 use super::names::Name;
 use super::parts::pointers;
+use super::steps::Number;
 use super::value::{Ptr, Val};
 use super::walk::Frame;
 
-/// The variable with the number of an element, if it is one.
-pub(super) type Index = Option<usize>;
+pub(super) type Index = Option<Number>;
 
 pub(super) enum Spot {
     /// A part of a struct in a variable.
@@ -54,7 +54,11 @@ impl<'a> Frame<'a, '_> {
         let from = self.expr(base)?;
         self.state.pending.push(from);
         self.expr(index)?;
-        let number = if let TExprKind::LoadLocal(slot) = index.kind { Some(slot) } else { None };
+        let number = match index.kind {
+            TExprKind::LoadLocal(slot) => Some(Number::Variable(slot)),
+            TExprKind::IntLit(at) => Some(Number::Literal(at)),
+            _ => None,
+        };
         let from = self.state.pending.pop().unwrap_or_default().ptr();
         self.check_live(&from, base)?;
         Ok(Spot::Behind { base: from, offset: 0, element: Some(number) })
@@ -76,9 +80,10 @@ impl<'a> Frame<'a, '_> {
                     out.add(at, &self.state.load(&base, offset + at, self.pass.types.id(&ty), index));
                 }
                 self.name(&mut out, address(expr));
-                if let Some(slot) = index {
+                out.ptrs().for_each(|ptr| self.state.note_holders(ptr));
+                if let Some(number) = index {
                     let ptrs = out.0.iter();
-                    ptrs.for_each(|(at, ptr)| self.state.steps.note_load(ptr.key, base.key, offset + at, slot));
+                    ptrs.for_each(|(at, ptr)| self.state.steps.note_load(ptr.key, base.key, offset + at, number));
                 }
                 self.last_base = Some(base);
                 out
@@ -86,8 +91,8 @@ impl<'a> Frame<'a, '_> {
         }
     }
 
-    /// `spot = value`.
-    pub(super) fn write(&mut self, spot: Spot, ty: &Type, value: &'a TExpr) -> Result<(), Fault> {
+    /// `spot = value`. Returns the object if it is one, and the value.
+    pub(super) fn write(&mut self, spot: Spot, ty: &Type, value: &'a TExpr) -> Result<Option<(Ptr, Val)>, Fault> {
         match spot {
             Spot::Local(slot, offset) => {
                 let val = self.expr(value)?;
@@ -97,13 +102,14 @@ impl<'a> Frame<'a, '_> {
                 self.state.pending.push(Val::of(base));
                 let val = self.expr(value)?;
                 let base = self.state.pending.pop().unwrap_or_default().ptr();
-                self.put(Spot::Behind { base, offset, element }, ty, val);
+                self.put(Spot::Behind { base: base.clone(), offset, element }, ty, val.clone());
+                return Ok(Some((base, val)));
             }
             Spot::Value(..) => {
                 self.expr(value)?;
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(super) fn put(&mut self, spot: Spot, ty: &Type, val: Val) {
@@ -117,6 +123,10 @@ impl<'a> Frame<'a, '_> {
                 for (at, _) in pointers(self.pass.types, ty) {
                     let val = self.state.pending.last().expect("just pushed");
                     let part = val.0.iter().find(|(o, _)| *o == at).map(|(_, ptr)| ptr.clone()).unwrap_or_default();
+                    let hole = element.flatten().is_some_and(|number| self.state.steps.fill(base.key, offset + at, number));
+                    if hole {
+                        self.state.freshen(&base, offset + at);
+                    }
                     self.store(&base, offset + at, &part, element.is_some());
                 }
                 self.state.pending.pop();

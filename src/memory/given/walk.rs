@@ -106,7 +106,13 @@ impl<'a> Frame<'a, '_> {
             }
             TStmt::StoreField { base, offset, field_ty, value, .. } => {
                 let spot = self.field_spot(base, *offset)?;
-                self.write(spot, field_ty, value)?;
+                let stored = self.write(spot, field_ty, value)?;
+                let is_only = self.pass.types.pointee(&base.ty).is_some_and(|layout| {
+                    layout.fields.iter().filter(|(_, ty, _)| self.pass.types.tracks(ty)).count() == 1
+                });
+                if let (Some((object, val)), true, false) = (stored, is_only, self.is_inline(field_ty)) {
+                    self.state.note_whole(&object, &val.ptr());
+                }
             }
             TStmt::StoreIndex { base, index, elem_ty, value, .. } => {
                 let spot = self.element_spot(base, index)?;
@@ -196,6 +202,11 @@ impl<'a> Frame<'a, '_> {
             }
         }
         let val = self.state.pending.pop().expect("just pushed");
+        if val.ptrs().all(Ptr::is_null) {
+            let name = self.pass.names.get(self.func, Name::Slot(slot, 0));
+            self.state.forget(name);
+            self.state.nobody(name);
+        }
         self.state.slots.insert(slot, val);
     }
 
@@ -256,7 +267,13 @@ impl<'a> Frame<'a, '_> {
                     (TExprKind::LoadLocal(slot), TExprKind::NullLit) | (TExprKind::NullLit, TExprKind::LoadLocal(slot)) => slot,
                     _ => return,
                 };
-                self.state.slots.remove(slot);
+                let key = self.state.slots.remove(slot).map_or(0, |val| val.ptr().key);
+                if key != 0 {
+                    self.state.nobody(key);
+                    if self.outer(key) != 0 {
+                        self.state.gone.insert(key);
+                    }
+                }
             }
             _ => {}
         }
