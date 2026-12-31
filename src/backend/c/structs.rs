@@ -8,13 +8,14 @@ use crate::sema::ir::StructLayout;
 use crate::syntax::array::array_len;
 use crate::syntax::ast::Type;
 
+use super::units::Item;
 use super::CGen;
 
 #[derive(Default)]
 pub(super) struct CStructs {
     names: HashMap<String, String>,
     /// The declarations. A struct follows the structs inside of it.
-    pub text: String,
+    pub items: Vec<Item>,
 }
 
 impl CGen<'_> {
@@ -42,12 +43,12 @@ impl CGen<'_> {
             write!(checks, " && __builtin_offsetof(CS, f{i}) == {offset}").unwrap();
         }
         let name = format!("cs{}", self.c_structs.names.len());
-        writeln!(
-            self.c_structs.text,
-            "typedef struct QANY {{{fields} }} {name};\n_Static_assert(sizeof({name}) == {}{}, \"C layout\");",
+        let text = format!(
+            "typedef struct QANY {{{fields} }} {name};\n_Static_assert(sizeof({name}) == {}{}, \"C layout\");\n",
             layout.size_bytes,
             checks.replace("CS", &name),
-        ).unwrap();
+        );
+        self.c_structs.items.push(Item::new(&[&name], text));
         self.c_structs.names.insert(key, name.clone());
         Some(name)
     }

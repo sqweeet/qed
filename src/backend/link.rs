@@ -14,12 +14,17 @@ use super::{embedded, Target};
 pub enum Generated {
     Assembly(String),
     C(String),
+    /// C texts that become one program.
+    Units(Vec<String>),
 }
 
 impl Generated {
     pub fn uses_runtime(&self) -> bool {
-        let (Generated::Assembly(text) | Generated::C(text)) = self;
-        text.contains("qed_rt_")
+        let is_used = |text: &String| text.contains("qed_rt_");
+        match self {
+            Generated::Assembly(text) | Generated::C(text) => is_used(text),
+            Generated::Units(texts) => texts.iter().any(is_used),
+        }
     }
 }
 
@@ -50,6 +55,7 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
     // reads its own copy.
     let work = Workdir::new()?;
     let main = match job.code {
+        Generated::Units(texts) => return build_units(job, cc, texts, &work),
         Generated::Assembly(text) => work.write("main.s", text)?,
         Generated::C(text) => {
             let source = work.write("main.c", text)?;
@@ -63,12 +69,8 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
         Staged::new(dir, "s", &text)?.publish(path)?;
     }
 
-    let dir = job.output.parent().unwrap_or(Path::new("."));
-    let ext = if job.target == Target::X86_64Windows { "exe" } else { "bin" };
-    let binary = Staged::new(dir, ext, &[])?;
-    let mut modules = job.modules;
-    modules.foreign |= !job.extra_files.is_empty() || !job.link_flags.is_empty();
-    let units = embedded::units(modules, job.code.uses_runtime());
+    let binary = staged_binary(job)?;
+    let units = adapters(job);
     let (sources, inputs) = native::split(job.extra_files);
 
     if units.is_empty() && sources.is_empty() && !cc.debug {
@@ -76,21 +78,18 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
         let mut cmd = cc.command();
         add_main(&mut cmd, cc, &main);
         cmd.args(inputs);
-        finish(cmd, job, cc, binary)?;
-        return Ok(());
+        finish(cmd, job, cc, &binary)?;
+        return binary.publish(job.output);
     }
 
     let (object, natives) = std::thread::scope(|scope| {
-        let natives = scope.spawn(|| Natives::build(cc, &units, &sources));
+        let natives = scope.spawn(|| Natives::build(cc, &[], &units, &sources, &work));
         let object = compile(cc, &main, "-c", work.file("main.o"));
         (object, natives.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     });
-    let (object, natives) = (object?, natives?);
-    let mut cmd = cc.command();
-    cmd.arg(object);
-    cmd.args(natives.paths());
-    cmd.args(inputs);
-    finish(cmd, job, cc, binary)?;
+    let (object, mut natives) = (object?, natives?);
+    link(job, cc, Some(&object), &mut natives, &inputs, &binary)?;
+    binary.publish(job.output)?;
     if cc.debug && job.target == Target::Arm64Macos {
         // The debug data stays in the object files, which go away with us.
         let mut cmd = Command::new("dsymutil");
@@ -98,6 +97,44 @@ fn build(job: &LinkJob, cc: &Toolchain) -> Result<(), CompileError> {
         cc.run(cmd)?;
     }
     Ok(())
+}
+
+/// Every unit has an object of its own, compiled now or in an earlier build.
+fn build_units(job: &LinkJob, cc: &Toolchain, texts: &[String], work: &Workdir) -> Result<(), CompileError> {
+    let binary = staged_binary(job)?;
+    let adapters = adapters(job);
+    let (files, inputs) = native::split(job.extra_files);
+    let mut objects = Natives::build(cc, texts, &adapters, &files, work)?;
+    link(job, cc, None, &mut objects, &inputs, &binary)?;
+    binary.publish(job.output)
+}
+
+fn adapters(job: &LinkJob) -> Vec<embedded::Unit> {
+    let mut modules = job.modules;
+    modules.foreign |= !job.extra_files.is_empty() || !job.link_flags.is_empty();
+    embedded::units(modules, job.code.uses_runtime())
+}
+
+/// A crash may have damaged an object in the cache. So if the linker fails,
+/// objects of earlier builds are compiled again, and only a difference is a
+/// reason to link once more.
+fn link(
+    job: &LinkJob, cc: &Toolchain, main: Option<&Path>, natives: &mut Natives, inputs: &[&Path], binary: &Staged,
+) -> Result<(), CompileError> {
+    let run = |natives: &Natives| {
+        let mut cmd = cc.command();
+        cmd.args(main).args(natives.paths()).args(inputs);
+        finish(cmd, job, cc, binary)
+    };
+    match run(natives) {
+        Err(_) if natives.repair(cc) => run(natives),
+        result => result,
+    }
+}
+
+fn staged_binary(job: &LinkJob) -> Result<Staged, CompileError> {
+    let dir = job.output.parent().unwrap_or(Path::new("."));
+    Staged::new(dir, if job.target == Target::X86_64Windows { "exe" } else { "bin" }, &[])
 }
 
 /// Where macOS keeps the debug data of a program.
@@ -122,7 +159,7 @@ fn compile(cc: &Toolchain, main: &Path, mode: &str, out: PathBuf) -> Result<Path
     Ok(out)
 }
 
-fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: Staged) -> Result<(), CompileError> {
+fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: &Staged) -> Result<(), CompileError> {
     cmd.args(cc.strip_flags()).arg("-o").arg(binary.path());
     // On Linux, library flags must follow the objects that need them.
     cmd.args(job.link_flags);
@@ -135,8 +172,7 @@ fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: Staged) -> Re
     if job.modules.thread && job.target != Target::X86_64Windows {
         cmd.arg("-pthread");
     }
-    cc.run(cmd)?;
-    binary.publish(job.output)
+    cc.run(cmd).map(drop)
 }
 
 fn curl_hint(target: Target) -> &'static str {

@@ -1475,7 +1475,7 @@ Tests: 1 passed, 1 failed.
 | :--- | :--- |
 | `qedc new <name> [--lib]` | Create a new project directory with `qed.toml` and starter code |
 | `qedc init [--lib]` | Initialize `qed.toml` in the current directory |
-| `qedc run [file.qed] ... [-- <args...>]` | Verify, compile to a temp binary, execute with optional program args. The exit code is that of the program, or 128 plus the signal number when a signal stopped it |
+| `qedc run [file.qed] ... [-- <args...>]` | Verify, compile to a temp binary, execute with optional program args. The exit code is that of the program, or 128 plus the signal number when a signal stopped it. The program may be up to about 7% slower than one from `qedc build`, see [`--quick`](#flags): measure with `qedc build` |
 | `qedc build [file.qed] ... [-o <out>]` | Verify, compile, and link a native binary (`build/<name>` in projects) |
 | `qedc test [file.qed] ...` | Verify and run all `test "..."` blocks |
 | `qedc verify [file.qed] [--strict] [--json] [--facts [file:]line]` | Run type checker, formal prover, and memory analyzer without linking. `--facts` shows what the prover knows in front of a line |
@@ -1490,6 +1490,7 @@ Tests: 1 passed, 1 failed.
 - `--json` — output structured JSON diagnostics / verification report. When tests fail, the last line is `{"ok":false,"tests":{"passed":1,"failed":[{"name":"...","file":"...","line":7}]}}`. The type checker reports the first error of every function, so `errors` may hold several.
 - `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).
 - `--backend c|asm` — code generator. The default is `c`: `qedc` emits C and the system compiler optimizes it with `-O3`. `asm` is qedc's own assembly generator. It is always used for `--safe`, for another `--target` and for `qedc asm`. Both give the same results (see below).
+- `--quick` — with `qedc build`: compile the C of every module on its own at `-O3`, as `qedc run` and `qedc test` always do. After an edit only the changed parts are compiled again, which is much faster in a large program. The result behaves the same. It was up to 7% slower in our measurements, so measure the speed of a program with plain `qedc build`. It has no effect with `-g`, `--emit-asm` and the `asm` backend.
 - `--no-opt` — no QED optimizer passes, and `-O0` with the C backend. The build is the fastest and the code maps directly to the source, which suits a debugger. Tail recursion is not turned into loops.
 - `--keep-checks` — also leaves the runtime checks of proven facts in the program. It costs speed and is only useful to test the prover: such a check must never fail.
 - `-g` — debug data with QED file names, lines and variable names for `lldb` or `gdb`. Best together with `--no-opt`. On macOS it also writes `<out>.dSYM`. Needs the C backend.
@@ -1509,9 +1510,9 @@ The C backend works with clang and gcc. It uses `clang` on macOS, `cc` on Linux 
 
 ### Native Files and the Object Cache
 
-`.c`, `.m`, `.mm`, `.cc`, `.cpp` and `.cxx` files, and the C parts of the standard library, are compiled with `-O2` in parallel. Other files (`.o`, `.a`, `.s`) go to the linker. Objects are cached in the user's cache directory: `~/Library/Caches/qed` on macOS, `$XDG_CACHE_HOME/qed` or `~/.cache/qed` on Linux, `%LOCALAPPDATA%\qed\cache` on Windows. `QED_CACHE_DIR` selects another place.
+`.c`, `.m`, `.mm`, `.cc`, `.cpp` and `.cxx` files, and the C parts of the standard library, are compiled with `-O2` in parallel. Other files (`.o`, `.a`, `.s`) go to the linker. The C of the program itself is one text for `qedc build`. `qedc run`, `qedc test` and `qedc build --quick` cut it into parts, by module, and compile them in parallel. Objects, also those of the program, are cached in the user's cache directory: `~/Library/Caches/qed` on macOS, `$XDG_CACHE_HOME/qed` or `~/.cache/qed` on Linux, `%LOCALAPPDATA%\qed\cache` on Windows. `QED_CACHE_DIR` selects another place.
 
-An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time. A file whose result depends on more than that (headers named by macros or tested with `__has_include`, `.incbin` data, `__DATE__` and `__TIME__`) is compiled every time, and so is everything while a variable like `CPATH` changes the search path. Objects unused for 30 days are removed. The directory can be deleted at any time.
+An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time. A file whose result depends on more than that (headers named by macros or tested with `__has_include`, `.incbin` data, `__DATE__` and `__TIME__`) is compiled every time, and so is everything while a variable like `CPATH` changes the search path. Objects unused for 30 days are removed, and the oldest ones beyond 4000 files. If the linker fails, objects of earlier builds are compiled again, and if one of them was damaged, the program is linked once more. The directory can be deleted at any time.
 
 ---
 

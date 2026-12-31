@@ -52,7 +52,7 @@ impl Toolchain {
     }
 
     /// Flags for every invocation.
-    fn common_flags(&self) -> Vec<&'static str> {
+    pub fn common_flags(&self) -> Vec<&'static str> {
         let mut flags = Vec::new();
         if self.target == Target::Arm64Macos {
             flags.extend(["-arch", "arm64"]);

@@ -38,6 +38,15 @@ pub(super) fn parse_rule(rule: &str) -> Option<Vec<PathBuf>> {
 const UNTRACKED: &[&str] =
     &["__has_include", "__has_embed", ".incbin", ".include", "__DATE__", "__TIME__", "__TIMESTAMP__"];
 
+/// Does the C text read no other file? A name from the program cannot start a
+/// line with `#`.
+pub(super) fn stands_alone(text: &str) -> bool {
+    text.lines().filter_map(|line| line.trim_start().strip_prefix('#')).all(|directive| {
+        let name = directive.trim_start();
+        !["include", "embed", "import"].iter().any(|word| name.starts_with(word)) && !name.contains("__has_")
+    })
+}
+
 /// Files that must stay absent: a new header next to `file` would be found
 /// before the one the compiler used. None if the text depends on something
 /// that cannot be followed.
@@ -117,6 +126,14 @@ pub(super) fn local_override(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_that_reads_a_file_does_not_stand_alone() {
+        assert!(stands_alone("#define A 1\n#ifdef A\nchar *s = \"#include\";\n#line 3 \"a.qed\"\n"));
+        for text in ["#include <setjmp.h>", "int x;\n  # include \"a.h\"", "#include_next <a.h>", "#if __has_include(<a.h>)"] {
+            assert!(!stands_alone(text), "{text}");
+        }
+    }
 
     #[test]
     fn only_installed_headers_count_as_system() {

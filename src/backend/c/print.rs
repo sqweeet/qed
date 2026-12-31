@@ -7,6 +7,9 @@ use super::names::c_string;
 use super::value::Val;
 use super::CGen;
 
+pub(super) const RUNTIME_NAMES: &[&str] =
+    &["QVal", "qed_rt_print", "qed_rt_format", "qed_rt_first_test", "qed_rt_test_passed"];
+
 /// Follows the prelude in programs that need the runtime.
 pub(super) const RUNTIME_DECLS: &str = "\
 typedef union { i64 i; double f; const void *p; } QVal;
