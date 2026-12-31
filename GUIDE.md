@@ -902,7 +902,7 @@ fn clamp(x: int, lo: int, hi: int) -> int
 ```
 
 - `requires <bool>` — preconditions verified at every call site (`E0402`).
-- `ensures <bool>` — postconditions verified on every exit, after the deferred statements (`result` binds the return value, `E0401`). Functions without a result are checked at their end too. A parameter in `ensures` means the value the caller passed, even if the body assigns the parameter or changes a struct, enum or tuple in place. That value is a copy of the fields: memory behind a pointer or a slice is read at the exit. If the body has released a part of such a parameter, `ensures` cannot use the whole of it (`E0406`); a number in it, like `p.x`, always works.
+- `ensures <bool>` — postconditions verified on every exit, after the deferred statements (`result` binds the return value, `E0401`). Functions without a result are checked at their end too. A parameter in `ensures` means the value the caller passed, even if the body assigns the parameter or changes a struct, enum or tuple in place. That value is a copy of the fields: memory behind a pointer or a slice is read at the exit. If the body has released or moved a part of such a parameter, `ensures` cannot use the whole of it (`E0406`), even if the part got a new value; a number in it, like `p.x` or `p.name.len`, always works.
 - `invariant <bool>` — loop invariants checked on entry (base case) and preserved across loop body (inductive step, `E0403`).
 - `prove(<bool>);` — inline compile-time assertion (`E0400`).
 
