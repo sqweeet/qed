@@ -19,32 +19,104 @@ fn cached_and_clean(p: &Program) -> (String, String) {
     (p.qedc(NATIVE, &[]), p.qedc(NATIVE, &[("QED_CACHE_DIR", none.to_str().unwrap())]))
 }
 
+/// Windows: a virus scanner may still hold a file that was just written or run.
+fn patient<T>(action: impl Fn() -> std::io::Result<T>) -> T {
+    let start = std::time::Instant::now();
+    loop {
+        match action() {
+            Ok(value) => return value,
+            Err(e) if start.elapsed().as_secs() >= 20 => panic!("{e}"),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+}
+
+fn move_file(from: &Path, to: &Path) {
+    patient(|| fs::rename(from, to));
+}
+
+const COMPILER: &str = if cfg!(target_os = "macos") { "clang" } else if cfg!(windows) { "gcc" } else { "cc" };
+
+/// Around the body of a front in C.
+const FRONT: &str = r#"
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+static int has(const char *word) { return strstr(GetCommandLineA(), word) != NULL; }
+/* Runs the compiler with our arguments and some more. */
+static int real(const char *more) {
+    static char line[32768];
+    const char *rest = GetCommandLineA();
+    int quoted = 0;
+    for (; *rest && (quoted || *rest != ' '); rest++) if (*rest == '"') quoted = !quoted;
+    snprintf(line, sizeof line, "\"%s\"%s%s", REAL, rest, more);
+    STARTUPINFOA start;
+    PROCESS_INFORMATION child;
+    DWORD code = 1;
+    memset(&start, 0, sizeof start);
+    start.cb = sizeof start;
+    if (!CreateProcessA(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &start, &child)) {
+        fprintf(stderr, "cannot start %s: %lu\n", REAL, GetLastError());
+        return 1;
+    }
+    WaitForSingleObject(child.hProcess, INFINITE);
+    GetExitCodeProcess(child.hProcess, &code);
+    return (int)code;
+}
+"#;
+
+/// Puts a program in front of the C compiler and returns the PATH that finds
+/// it. On Unix it is a script, where `$REAL` is the compiler. Windows starts
+/// only an `.exe` under the name `gcc`, never a `.bat`, so there it is the body
+/// of a `main` in C.
+fn front(dir: &Path, script: &str, c: &str) -> String {
+    let path = std::env::var("PATH").unwrap();
+    let file = format!("{COMPILER}{}", std::env::consts::EXE_SUFFIX);
+    let real = std::env::split_paths(&path).map(|dir| dir.join(&file)).find(|file| file.is_file()).unwrap();
+    fs::create_dir_all(dir).unwrap();
+    let new = dir.join("new.exe");
+    if cfg!(windows) {
+        let source = dir.join("front.c");
+        fs::write(&source, format!("#define REAL {real:?}\n{FRONT}\nint main(void) {{\n{c}\n}}\n")).unwrap();
+        let out = Command::new(&real).arg("-s").arg(&source).arg("-o").arg(&new).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    } else {
+        fs::write(&new, format!("#!/bin/sh\nREAL='{}'\n{script}\n", real.display())).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    move_file(&new, &dir.join(file));
+    let dirs = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path));
+    std::env::join_paths(dirs).unwrap().into_string().unwrap()
+}
+
+/// A path as C and the shell read it between quotes.
+fn quotable(path: &Path) -> String {
+    path.to_str().unwrap().replace('\\', "/")
+}
+
 /// A compiler that waits after it has read the C file, until the test has
 /// changed the files around it.
-#[cfg(unix)]
 struct SlowCompiler {
     path: String,
     gate: PathBuf,
 }
 
-#[cfg(unix)]
 impl SlowCompiler {
     fn new(p: &Program) -> Self {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = p.0 .0.join("bin");
-        fs::create_dir(&bin).unwrap();
-        let name = if cfg!(target_os = "macos") { "clang" } else { "cc" };
-        let real = String::from_utf8(Command::new("sh").args(["-c", &format!("command -v {name}")]).output().unwrap().stdout).unwrap();
         let gate = p.0 .0.join("gate");
+        let name = quotable(&gate);
         let script = format!(
-            "#!/bin/sh\n{real} \"$@\" || exit $?\ncase \" $* \" in *\" -MD \"*\" native.c \"*) : > '{gate}.read'; \
-             n=0; while [ ! -e '{gate}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done;; esac\n",
-            real = real.trim(), gate = gate.display(),
+            "\"$REAL\" \"$@\" || exit $?\ncase \" $* \" in *\" -MD \"*\" native.c \"*) : > '{name}.read'; \
+             n=0; while [ ! -e '{name}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done;; esac",
         );
-        fs::write(bin.join(name), script).unwrap();
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-        Self { path, gate }
+        let c = format!(
+            "int code = real(\"\");\nif (code || !has(\" -MD \") || !has(\" native.c \")) return code;\n\
+             FILE *read = fopen(\"{name}.read\", \"w\");\nif (!read) return 1;\nfclose(read);\n\
+             for (int n = 0; n < 600 && GetFileAttributesA(\"{name}\") == INVALID_FILE_ATTRIBUTES; n++) Sleep(50);\nreturn 0;",
+        );
+        // On Windows what lies next to `bin` counts as installed.
+        Self { path: front(&p.0 .0.join("tools/bin"), &script, &c), gate }
     }
 
     /// Builds, and calls `change` once the compiler has read its input.
@@ -68,12 +140,11 @@ impl SlowCompiler {
 
 /// The object belongs to what the compiler has read, not to what lies there
 /// when it is done, whatever the dates of the files say.
-#[cfg(unix)]
 #[test]
 fn a_file_replaced_during_the_compile_is_not_cached() {
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(1_000_000);
     let changes: [(&str, fn(&Path)); 5] = [
-        ("header moved in", |d| fs::rename(d.join("new.h"), d.join("inc/v.h")).unwrap()),
+        ("header moved in", |d| move_file(&d.join("new.h"), &d.join("inc/v.h"))),
         ("header copied with its date", |d| {
             fs::write(d.join("inc/v.h"), "#define V 2\n").unwrap();
             let time = fs::metadata(d.join("new.h")).unwrap().modified().unwrap();
@@ -81,11 +152,11 @@ fn a_file_replaced_during_the_compile_is_not_cached() {
         }),
         // The dates of the file inside do not change, not even `ctime`.
         ("folder moved in", |d| {
-            fs::rename(d.join("inc"), d.join("inc_old")).unwrap();
-            fs::rename(d.join("inc_new"), d.join("inc")).unwrap();
+            move_file(&d.join("inc"), &d.join("inc_old"));
+            move_file(&d.join("inc_new"), &d.join("inc"));
         }),
-        ("source replaced", |d| fs::rename(d.join("new.c"), d.join("native.c")).unwrap()),
-        ("nearer header added", |d| fs::rename(d.join("shadow.h"), d.join("stddef.h")).unwrap()),
+        ("source replaced", |d| move_file(&d.join("new.c"), &d.join("native.c"))),
+        ("nearer header added", |d| move_file(&d.join("shadow.h"), &d.join("stddef.h"))),
     ];
     for (name, change) in changes {
         let p = with_native("#include \"inc/v.h\"\n#include \"stddef.h\"\n#ifdef SHADOW\n#undef V\n#define V 2\n#endif\nlong long f(void) { return V; }\n");
@@ -109,7 +180,6 @@ fn a_file_replaced_during_the_compile_is_not_cached() {
 }
 
 /// Without a change the slow compiler leaves an object that later builds use.
-#[cfg(unix)]
 #[test]
 fn a_header_saved_just_before_the_build_is_cached() {
     let p = with_native("#include \"v.h\"\nlong long f(void) { return V; }\n");
@@ -121,29 +191,29 @@ fn a_header_saved_just_before_the_build_is_cached() {
     assert_eq!(p.qedc(NATIVE, &vars), "1\n");
     assert!(!compiler.gate.with_extension("read").exists(), "compiled again");
     // A script may pass on any variable.
-    assert_eq!(p.qedc(NATIVE, &[vars[0], ("SOME_FLAGS", "-DA")]), "1\n");
-    assert!(compiler.gate.with_extension("read").exists(), "found an object of another environment");
+    if cfg!(unix) {
+        assert_eq!(p.qedc(NATIVE, &[vars[0], ("SOME_FLAGS", "-DA")]), "1\n");
+        assert!(compiler.gate.with_extension("read").exists(), "found an object of another environment");
+    }
 }
 
 /// `xcode-select` may put another compiler behind the same front while a build
 /// runs. Its objects must not be found once the first compiler is back.
-#[cfg(unix)]
 #[test]
 fn a_compiler_switched_during_the_build_leaves_no_object() {
-    use std::os::unix::fs::PermissionsExt;
     let p = with_native("long long f(void) { return V; }\n");
-    let bin = p.0 .0.join("bin");
-    fs::create_dir(&bin).unwrap();
-    let name = if cfg!(target_os = "macos") { "clang" } else { "cc" };
-    let real = String::from_utf8(Command::new("sh").args(["-c", &format!("command -v {name}")]).output().unwrap().stdout).unwrap();
-    let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then cat which; exit; fi\n\
+    let script = "if [ \"$1\" = --version ]; then cat which; exit; fi\n\
          case \" $* \" in *\" -M \"*) if [ -e switch ]; then rm switch; echo 2 > which; fi;; esac\n\
-         exec {} -DV=$(cat which) \"$@\"\n", real.trim(),
-    );
-    fs::write(bin.join(name), script).unwrap();
-    fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+         exec \"$REAL\" -DV=$(cat which) \"$@\"";
+    let c = r#"
+        char value[16] = "", more[32];
+        FILE *which;
+        if (has(" -M ") && remove("switch") == 0 && (which = fopen("which", "w"))) { fputs("2\n", which); fclose(which); }
+        if ((which = fopen("which", "r"))) { fscanf(which, "%15s", value); fclose(which); }
+        if (has(" --version")) { puts(value); return 0; }
+        snprintf(more, sizeof more, " -DV=%s", value);
+        return real(more);"#;
+    let path = front(&p.0 .0.join("tools/bin"), script, c);
     p.write("which", "1\n");
     p.write("switch", "");
     assert_eq!(p.qedc(NATIVE, &[("PATH", &path)]), "2\n");
@@ -221,8 +291,7 @@ fn old_files_leave_the_cache_and_new_ones_stay() {
     }
 }
 
-/// Two files that take up no space but say that they are 1.5 GB long.
-#[cfg(unix)]
+/// Two files that say they are 1.5 GB long. Nothing is written to them.
 #[test]
 fn the_cache_has_a_limit_in_bytes() {
     let p = Program::new();
@@ -316,24 +385,72 @@ fn a_nearer_header_is_noticed_behind_every_spelling() {
 }
 
 /// A script or a small front in the place of the compiler is known by its text.
-#[cfg(unix)]
 #[test]
 fn a_changed_compiler_script_compiles_again() {
-    use std::os::unix::fs::PermissionsExt;
     let p = with_native("long long f(void) { return VALUE; }\n");
-    let bin = p.0 .0.join("bin");
-    fs::create_dir(&bin).unwrap();
-    let name = if cfg!(target_os = "macos") { "clang" } else { "cc" };
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let real = if cfg!(target_os = "macos") { "/usr/bin/clang" } else { "/usr/bin/cc" };
+    let mut path = String::new();
     for value in ["1", "2"] {
-        let script = bin.join(name);
-        fs::write(&script, format!("#!/bin/sh\nexec {real} \"$@\" -DVALUE={value} $MORE\n")).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::File::options().append(true).open(&script).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
+        path = front_with_value(&p, value);
         assert_eq!(p.qedc(NATIVE, &[("PATH", &path)]), format!("{value}\n"));
     }
-    assert_eq!(p.qedc(NATIVE, &[("PATH", &path), ("MORE", "-UVALUE -DVALUE=3")]), "3\n");
+    // Only a script counts with its environment.
+    if cfg!(unix) {
+        assert_eq!(p.qedc(NATIVE, &[("PATH", &path), ("MORE", "-UVALUE -DVALUE=3")]), "3\n");
+    }
+}
+
+/// All of these fronts have the same length, date and version.
+fn front_with_value(p: &Program, value: &str) -> String {
+    let dir = p.0 .0.join("tools/bin");
+    let path = front(&dir, &format!("exec \"$REAL\" \"$@\" -DVALUE={value} $MORE"), &format!("return real(\" -DVALUE={value}\");"));
+    let file = dir.join(format!("{COMPILER}{}", std::env::consts::EXE_SUFFIX));
+    let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    patient(|| fs::File::options().append(true).open(&file)?.set_modified(date));
+    path
+}
+
+/// The system passes over a file that has the name of the compiler and cannot
+/// run. On Windows that is one without `.exe`, such as a script for MSYS.
+#[test]
+fn a_file_that_cannot_run_is_not_the_compiler() {
+    let p = with_native("long long f(void) { return VALUE; }\n");
+    fs::create_dir(p.0 .0.join("scripts")).unwrap();
+    p.write(&format!("scripts/{COMPILER}"), "#!/bin/sh\nexit 1\n");
+    for value in ["1", "2"] {
+        let path = front_with_value(&p, value);
+        let dirs = std::iter::once(p.0 .0.join("scripts")).chain(std::env::split_paths(&path));
+        let path = std::env::join_paths(dirs).unwrap().into_string().unwrap();
+        assert_eq!(p.qedc(NATIVE, &[("PATH", &path)]), format!("{value}\n"));
+    }
+}
+
+/// A header that came with the compiler may be written again with its old size
+/// and date. On Windows even the time of creation stays.
+#[test]
+fn an_installed_header_is_not_known_by_its_date_alone() {
+    let p = with_native("#include <installed.h>\nlong long f(void) { return V; }\n");
+    let tools = p.0 .0.join("tools");
+    fs::create_dir_all(tools.join("include")).unwrap();
+    let header = tools.join("include/installed.h");
+    let flag = format!("-isystem '{}'", quotable(&tools.join("include")));
+    let path = front(&tools.join("bin"), &format!("exec \"$REAL\" \"$@\" {flag}"), &format!("return real(\" {}\");", flag.replace('\'', "\\\"")));
+    let mut objects = 0;
+    for value in [1, 2, 3] {
+        let text = format!("#define V {value}\n");
+        if value == 3 {
+            fs::write(tools.join("new.h"), text).unwrap();
+            move_file(&tools.join("new.h"), &header);
+        } else {
+            fs::write(&header, text).unwrap();
+        }
+        let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::options().append(true).open(&header).unwrap().set_modified(date).unwrap();
+        for _ in 0..2 {
+            assert_eq!(p.qedc(NATIVE, &[("PATH", &path)]), format!("{value}\n"));
+        }
+        assert!(p.objects().len() > objects, "{value}: the object was not kept");
+        objects = p.objects().len();
+    }
 }
 
 /// A function that other units use has a symbol, but one that no C code has.
@@ -358,7 +475,6 @@ fn c_code_does_not_clash_with_a_unit() {
 
 /// A build that is killed cannot clean up. A later one does it, and leaves
 /// alone what a program or a build still uses.
-#[cfg(unix)]
 #[test]
 fn files_of_killed_builds_go_away_and_those_in_use_stay() {
     use std::io::Read;
@@ -366,7 +482,7 @@ fn files_of_killed_builds_go_away_and_those_in_use_stay() {
     p.write("wait.qed", "import std.io as io;\nfn main() { println(\"up\"); io.flush(); println(io.read_all().len); }\n");
     let temp = p.0 .0.join("temp");
     fs::create_dir(&temp).unwrap();
-    let vars = [("TMPDIR", temp.to_str().unwrap())];
+    let vars = ["TMPDIR", "TMP", "TEMP"].map(|name| (name, temp.to_str().unwrap()));
     let left = || fs::read_dir(&temp).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).collect::<std::collections::BTreeSet<_>>();
     let start = || {
         let before = left();
@@ -385,6 +501,12 @@ fn files_of_killed_builds_go_away_and_those_in_use_stay() {
     let (mut running, in_use) = start();
     killed.kill().unwrap();
     killed.wait().unwrap();
+    // The program goes on without its qedc, and Windows removes none that runs.
+    if cfg!(windows) {
+        drop(killed.stdin.take());
+        killed.stdout.take().unwrap().read_to_string(&mut String::new()).unwrap();
+        patient(|| fs::File::options().append(true).open(temp.join(&abandoned).join("program.exe")));
+    }
     // From an older qedc, and names that only look alike.
     for (name, age) in [(".qed_1_2.o", 100_000), ("qed_exec_1_2", 100_000), (".qed_1_3.o", 60), (".qed_notes", 100_000)] {
         fs::write(temp.join(name), "").unwrap();
@@ -399,5 +521,5 @@ fn files_of_killed_builds_go_away_and_those_in_use_stay() {
     let mut rest = String::new();
     running.stdout.take().unwrap().read_to_string(&mut rest).unwrap();
     assert!(running.wait().unwrap().success());
-    assert_eq!((rest.as_str(), left().contains(&in_use)), ("0\n", false));
+    assert_eq!((rest.trim(), left().contains(&in_use)), ("0", false));
 }
