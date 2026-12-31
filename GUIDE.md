@@ -864,6 +864,22 @@ fn clamp(x: int, lo: int, hi: int) -> int
 - `invariant <bool>` — loop invariants checked on entry (base case) and preserved across loop body (inductive step, `E0403`).
 - `prove(<bool>);` — inline compile-time assertion (`E0400`).
 
+### Contracts Have No Side Effects
+
+A proven contract does not run, one that is left runs once, and an `invariant` runs again and again. All of them have to leave the same program behind, so `requires`, `ensures`, `invariant` and `prove` may only read what was there before (`E0411`):
+
+```qed
+struct Box { own xs: int[]; }
+fn cut(b: *Box) -> bool { b.xs = [1]; return true; }
+fn first(b: *Box) -> int requires cut(b) { return 1; }
+// error[E0411]: the 'requires' in 'first' has a side effect: 'cut' changes the field 'Box.xs' at main.qed:2
+```
+
+- Refused are writes to fields, elements and variables of modules, `free`, `move` out of a field, giving a value to an `own` parameter, printing, files, locks, random numbers, and C functions that are not known to only read. It does not matter how many calls lead there, or whether the call goes through a method, an interface, a function value or a closure. The contracts of the called functions follow the same rule.
+- A contract may change what it creates itself: strings, a local `Vec` or `Map`, a sorted copy. Recursion and the reading functions of `std` work too.
+- `assert(cond, "msg")` always runs, so it may have effects. Inside a function that a contract calls it may not.
+- To check the result of a call with an effect, make the call first: `let ok = cut(b); prove(ok);`.
+
 ### Automatic Safety Obligations
 
 Even without writing contracts, the prover automatically checks:
@@ -874,6 +890,8 @@ Even without writing contracts, the prover automatically checks:
 - **Raw pointer bounds (`E0405`):** `0 <= i && i < n` on `p[i]` after `let p = new T[n]` in the same function (also through a cast, `arr.ptr` or `s as *u8`). The rest is not an obligation: a raw pointer carries no length, so there is nothing to prove or to check at run time. Reports count these places (`22 proven, 0 runtime-checked, 0 disproven, 3 unchecked raw accesses — Q.E.D.`, JSON `unchecked_raw_accesses`), once per instantiation of a generic function. `Q.E.D.` never covers them; use slices where you can.
 - **Enum values (`E0314`, `E0319`):** `n as Mode` has to be a variant of `Mode`, so that a `match` without `_` can rely on it. In hybrid mode an unproven cast is checked by the `match`es on that enum. The same check stays, and is an error under `--strict`, for an enum whose storage can be filled without a cast: by `make Mode[n]` if no variant is `0`, by an `extern fn`, or through a pointer cast. The same goes for a place that `move` emptied if no variant is `0`, the parameters of a function that C calls, an unproven cast in a contract, and elements read through `v.data` of a `Vec`. A `_` arm needs no proof. For every other enum the prover knows that a value is one of the variants: with `enum E { A = 5, B = 9 }`, `e as int` is 5 or 9, and `table[color as int]` needs no check if the table has an element for each color.
 - **Null pointer dereference (`E0409`):** indexing or accessing fields on a statically known `null` pointer.
+
+All of this holds inside `requires`, `ensures`, `invariant` and `prove` too: `ensures 64 / x == 64 / x` needs `x != 0` (`E0404`), and a call in a contract needs the `requires` of its function (`E0402`). `&&` and `||` skip their right side, so `x != 0 && 64 / x > 1` is fine. If something in a contract is not proven, the whole contract stays as a runtime check.
 
 ### What the Prover Knows About Memory
 
@@ -1446,5 +1464,5 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
 | `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0233` wrong declaration of an interface; `E0234` a name that belongs to the compiler; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
 | `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0313` unknown field, or a write to a field that belongs to the standard library; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at; `E0326` a type does not have an interface, or a method does not fit it; `E0327` an interface used as something it is not, or a contract in it that names more than the parameters; `E0328` an `extern struct` passed by value in an assembly backend |
-| `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it; `E0420` value that cannot cross to another thread; `E0421` module variable used in a thread; `E0422` parallel loop that changes what it shares, or a thread that returns a part of its argument |
+| `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it; `E0411` contract with a side effect; `E0420` value that cannot cross to another thread; `E0421` module variable used in a thread; `E0422` parallel loop that changes what it shares, or a thread that returns a part of its argument |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |
