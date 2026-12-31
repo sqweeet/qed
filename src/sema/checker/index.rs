@@ -211,7 +211,7 @@ fn is_own_call(index: &TExpr, method: &str) -> bool {
     matches!(&index.kind, TExprKind::Call { callee_key, by_index: true, .. } if callee_key.ends_with(method))
 }
 
-fn load(base: TExpr, index: TExpr, elem_ty: Type, is_slice: bool, span: Span) -> TExpr {
+pub(super) fn load(base: TExpr, index: TExpr, elem_ty: Type, is_slice: bool, span: Span) -> TExpr {
     TExpr {
         kind: TExprKind::IndexLoad {
             base: Box::new(base),

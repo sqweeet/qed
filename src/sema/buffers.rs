@@ -125,6 +125,9 @@ impl Arrays<'_> {
             TExprKind::Cast { to_ty: Type::Pointer(elem), .. } => self.add(elem),
             TExprKind::SlicePtr { .. } => self.pointee(&expr.ty),
             TExprKind::FieldLoad { .. } if self.is_library_array(expr) => self.pointee(&expr.ty),
+            // The copy for a method with `self: P`. Nobody wrote an index, so
+            // the index has the place of the whole call.
+            TExprKind::IndexLoad { index, is_slice: false, .. } if index.span == expr.span => {}
             TExprKind::IndexLoad { base, index, elem_ty, is_slice: false, .. } => {
                 self.element(base, elem_ty);
                 // `v[i]` of a `Vec` does not give its array to anybody.
