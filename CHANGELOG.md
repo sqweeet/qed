@@ -20,7 +20,7 @@ All changes since 0.3.
 
 `examples/server` uses it: idle and slow clients hold no worker, `--workers` is now twice the number of processors, and `--connections` limits the open connections. A handler that fails ends only its request, with the answer 500.
 
-**TLS** for servers and clients: `std/tls` encrypts connections of `std/tcp` with OpenSSL 3 or later. Clients always check certificates and host names. Only programs that import the module need OpenSSL. `examples/server/tls.qed` is the example server with TLS. [Guide](GUIDE.md#tls)
+**TLS** for servers and clients: `std/tls` encrypts connections of `std/tcp` with OpenSSL 3. Clients always check certificates and host names. Only programs that import the module need OpenSSL. `examples/server/tls.qed` is the example server with TLS. [Guide](GUIDE.md#tls)
 
 **Deadlocks end the program with a message** that names the places, instead of waiting forever: threads that wait for each other's Mutex or `join`, and programs in which every thread waits. There is no false alarm for threads that sleep, compute, read or run C code. [Guide](GUIDE.md#deadlocks)
 

@@ -34,26 +34,7 @@ const CLANG_ONLY: &[&str] = &["-fno-strict-float-cast-overflow", "-DQED_SAT_F2I"
 
 /// macOS has no headers for its own TLS library, so std/tls takes OpenSSL from
 /// Homebrew. The compiler looks there last and ignores a missing directory.
-struct Openssl {
-    include: &'static str,
-    lib: &'static str,
-}
-
-const HOMEBREW_OPENSSL: [Openssl; 2] = [
-    Openssl { include: "/opt/homebrew/opt/openssl@3/include", lib: "/opt/homebrew/opt/openssl@3/lib" },
-    Openssl { include: "/opt/homebrew/opt/openssl/include", lib: "/opt/homebrew/opt/openssl/lib" },
-];
-
-/// One version for the headers and the library. The choice is a part of the
-/// flags, and so of the names of cached objects.
-fn homebrew_openssl() -> &'static Openssl {
-    let [first, ..] = &HOMEBREW_OPENSSL;
-    HOMEBREW_OPENSSL.iter().find(|version| std::path::Path::new(version.include).exists()).unwrap_or(first)
-}
-
-pub(super) fn homebrew_openssl_lib() -> &'static str {
-    homebrew_openssl().lib
-}
+pub(super) const HOMEBREW_OPENSSL: &str = "/opt/homebrew/opt/openssl@3";
 
 #[derive(Clone, Copy)]
 pub(super) struct Toolchain {
@@ -112,7 +93,7 @@ impl Toolchain {
         let mut flags = self.common_flags();
         flags.extend(["-O2", "-c"]);
         if self.target == Target::Arm64Macos {
-            flags.extend(["-idirafter", homebrew_openssl().include]);
+            flags.extend(["-idirafter", "/opt/homebrew/opt/openssl@3/include"]);
         } else {
             flags.push(GCC);
         }

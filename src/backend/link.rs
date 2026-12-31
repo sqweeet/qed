@@ -7,7 +7,7 @@ use crate::syntax::loader::NativeModules;
 
 use super::native::{self, Natives};
 use super::output::{self, Staged, Workdir};
-use super::toolchain::{homebrew_openssl_lib, Toolchain};
+use super::toolchain::{Toolchain, HOMEBREW_OPENSSL};
 use super::{embedded, Target};
 
 /// Text for the C compiler driver.
@@ -172,7 +172,7 @@ fn finish(mut cmd: Command, job: &LinkJob, cc: &Toolchain, binary: &Staged) -> R
     }
     if job.modules.tls {
         if job.target == Target::Arm64Macos {
-            cmd.arg(format!("-L{}", homebrew_openssl_lib()));
+            cmd.arg(format!("-L{HOMEBREW_OPENSSL}/lib"));
         }
         cmd.args(["-lssl", "-lcrypto"]);
     }
@@ -199,8 +199,8 @@ fn is_about_openssl(err: &CompileError) -> bool {
 
 fn openssl_hint(target: Target) -> &'static str {
     match target {
-        Target::Arm64Macos => "std/tls needs OpenSSL 3 or later from Homebrew, because macOS has no headers for its own TLS library: run `brew install openssl@3` and retry",
-        Target::X86_64Linux => "std/tls needs the headers and library of OpenSSL 3 or later; install libssl-dev (Debian/Ubuntu) or openssl-devel (Fedora) and retry",
-        Target::X86_64Windows => "std/tls needs MinGW-w64 OpenSSL 3 or later (openssl/ssl.h + libssl) available to gcc; install the matching MinGW openssl package and retry",
+        Target::Arm64Macos => "std/tls needs OpenSSL 3 from Homebrew, because macOS has no headers for its own TLS library: run `brew install openssl@3` and retry",
+        Target::X86_64Linux => "std/tls needs the headers and library of OpenSSL 3; install libssl-dev (Debian/Ubuntu) or openssl-devel (Fedora) and retry",
+        Target::X86_64Windows => "std/tls needs MinGW-w64 OpenSSL 3 (openssl/ssl.h + libssl) available to gcc; install the matching MinGW openssl package and retry",
     }
 }
