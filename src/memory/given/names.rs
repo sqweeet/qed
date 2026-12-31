@@ -17,6 +17,9 @@ pub(super) enum Name {
     /// All objects that existed when the function started. This is no name for a
     /// single one either.
     Before,
+    /// All that an argument is known not to lead to, or (true) not to be, and that
+    /// a callee does not need by name.
+    Rest(usize, usize, bool),
     /// What an expression, given by its address, leads to.
     Expr(usize, usize),
     /// Objects that a call created: the call, and their name in the callee.
@@ -40,7 +43,7 @@ impl Names {
 
     /// Did the caller bring this object?
     pub fn is_param(&self, key: Key, func: usize) -> bool {
-        key != 0 && matches!(self.all[key as usize - 1], (of, Name::Param(..) | Name::Outside | Name::Before) if of == func)
+        key != 0 && matches!(self.all[key as usize - 1], (of, Name::Param(..) | Name::Outside | Name::Before | Name::Rest(..)) if of == func)
     }
 
     /// The function that the name belongs to.

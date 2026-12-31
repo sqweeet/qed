@@ -12,6 +12,9 @@ use super::names::Renames;
 /// Zero is no name.
 pub(super) type Key = u32;
 
+/// In a pair of fields: both belong to one object, whose name is not known.
+pub(super) const ONE: Key = Key::MAX;
+
 /// Objects that the analysis does not tell apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Tag {

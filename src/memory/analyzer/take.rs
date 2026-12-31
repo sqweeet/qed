@@ -134,7 +134,7 @@ impl Analyzer<'_> {
     pub(super) fn note_given(&mut self, val: &Val, expr: &TExpr, freed: bool) {
         self.note_raw_take(val);
         if !val.is_nothing() && !self.func.is_library {
-            self.takes.push(super::super::given::Take { span: expr.span, shape: format!("{expr:?}"), freed });
+            self.given.takes.push(super::super::given::Take { span: expr.span, shape: format!("{expr:?}"), freed });
         }
     }
 

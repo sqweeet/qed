@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use super::facts::Facts;
+use super::guards::Guards;
 use super::heap::{Cell, Heap};
 use super::super::types::TyId;
 use super::names::Renames;
@@ -23,6 +25,8 @@ pub(super) struct State {
     /// Fields of such objects that got a new value on every path.
     pub left: BTreeSet<(Key, usize)>,
     pub steps: Steps,
+    pub facts: Facts,
+    pub guards: Guards,
 }
 
 /// An object that was given away, and what its new owner frees with it.
@@ -34,6 +38,8 @@ pub(super) struct Given {
     pub above: BTreeSet<Key>,
     pub apart: BTreeSet<Key>,
     pub dead: Rc<Dead>,
+    /// Only what surely leads to the object counts.
+    pub sure: bool,
 }
 
 impl Given {
@@ -42,7 +48,7 @@ impl Given {
         if ptr.key != 0 && ptr.key == self.key {
             return true;
         }
-        if ptr.key != 0 && self.above.contains(&ptr.key) {
+        if self.sure || ptr.key != 0 && self.above.contains(&ptr.key) {
             return false;
         }
         let is_apart = ptr.key != 0 && self.apart.contains(&ptr.key) || self.key != 0 && ptr.apart.contains(&self.key);
@@ -59,6 +65,7 @@ impl State {
             *self = other;
             return;
         }
+        self.guards = Guards::join(self, &other);
         for (slot, val) in &other.slots {
             let joined = self.slots.get(slot).map_or_else(|| val.clone(), |mine| mine.join(val));
             self.slots.insert(*slot, joined);
@@ -67,6 +74,7 @@ impl State {
             *mine = mine.join(theirs);
         }
         self.steps.join(&other.steps, &self.heap, &other.heap);
+        self.facts.join(&other.facts);
         self.heap.join(&other.heap);
         self.gone = &self.gone & &other.gone;
         self.left = &self.left & &other.left;
@@ -90,11 +98,14 @@ impl State {
         self.ptrs_mut().for_each(|ptr| ptr.rename(&names));
         self.heap.rename(&names);
         self.steps.rename(map);
+        self.facts.rename(map);
+        self.guards.rename(map);
     }
 
     pub fn retag(&mut self, map: &dyn Fn(Tag) -> Tag) {
         self.ptrs_mut().for_each(|ptr| ptr.retag(map));
         self.heap.retag(map);
+        self.guards.retag(map);
     }
 
     /// No object has this name here. So nothing leads to it, whatever other ways
@@ -204,15 +215,20 @@ impl State {
                 ptr.dead = Some(given.dead.clone());
             }
         }
+        let good: BTreeSet<Key> = self.ptrs().filter(|ptr| ptr.dead.is_none()).map(|ptr| ptr.key).collect();
+        self.facts.end(&|key| good.contains(&key) || key != given.key && given.above.contains(&key));
     }
 
     /// The same for fields. `own` are the fields through which the object owns
     /// its content.
     pub fn end_fields(&mut self, given: &Given, places: &BTreeSet<Place>, own: &BTreeSet<(Tag, usize)>) {
-        for place in places {
+        for place in places.iter().filter(|place| !given.sure || place.key != 0) {
             let new = || Cell { first: true, ..Cell::default() };
             let cell = self.heap.cells.entry((place.tag, place.offset)).or_insert_with(new);
             cell.stale.entry(place.key).or_insert_with(|| given.dead.clone());
+        }
+        if given.sure {
+            return;
         }
         for (place, cell) in &mut self.heap.cells {
             if !own.contains(place) && !cell.tags.is_disjoint(&given.content) {
@@ -277,6 +293,13 @@ impl State {
     pub fn store(&mut self, base: &Ptr, offset: usize, ptr: &Ptr, weak: bool) {
         let single = !weak && base.tags.len() == 1 && base.tags.iter().all(|tag| self.heap.is_single(*tag));
         let named = !weak && base.key != 0 && base.tags.iter().all(|tag| !self.heap.is_group(*tag));
+        let others = self.apart_from(base);
+        self.facts.change(base.key, offset, &others);
+        if !weak && ptr.is_null() {
+            self.facts.note_empty(base.key, offset);
+        } else if !weak && ptr.dead.is_none() {
+            self.facts.note_target(base.key, offset, ptr.key);
+        }
         let mut ptr = ptr.clone();
         if named || single {
             let gone = |place: &Place| {
@@ -300,6 +323,8 @@ impl State {
         let places: BTreeSet<Place> = base.tags.iter().map(|tag| Place { key: base.key, tag: *tag, offset }).collect();
         for target in &ptr.tags {
             let both = ptr.places.iter().flat_map(|old| places.iter().map(move |new| (*old, *new)));
+            // One object does not have two tags.
+            let both = both.filter(|(old, new)| old.key != new.key || new.key == 0 || old.tag == new.tag);
             let both: Vec<_> = both.filter(|(old, new)| old != new || new.key == 0 || weak).collect();
             if !both.is_empty() {
                 self.heap.pairs.entry(*target).or_default().extend(both);
@@ -320,6 +345,7 @@ impl State {
 
     /// All that may be this pointer may be in these fields too.
     pub fn held_in(&mut self, ptr: &Ptr, places: &BTreeSet<Place>) {
+        self.guards.fill(places);
         for other in self.ptrs_mut().filter(|other| other.may_be(ptr)) {
             other.places.extend(places);
         }

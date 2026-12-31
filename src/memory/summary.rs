@@ -257,6 +257,11 @@ pub(super) struct IndirectCalls {
 }
 
 impl IndirectCalls {
+    /// Is the address of this function taken?
+    pub fn is_target(&self, key: &str) -> bool {
+        self.targets.values().flatten().any(|target| target == key)
+    }
+
     pub fn new(program: &CheckedProgram, taken: &HashSet<String>) -> Self {
         let mut targets: HashMap<Type, Vec<String>> = HashMap::new();
         for func in program.functions.iter().filter(|f| taken.contains(&f.key)) {

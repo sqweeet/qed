@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use crate::diagnostics::Span;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
@@ -47,16 +48,23 @@ impl Frame<'_, '_> {
         if ptr.tags.is_empty() {
             return Ok(ptr);
         }
-        let (inside, fields) = content(self.pass.types, &self.state, &ptr.tags, ty);
+        Ok(self.end(ptr, ty, expr.span, freed))
+    }
+
+    /// The object is freed or belongs to somebody else from now on.
+    fn end(&mut self, ptr: Ptr, ty: &Type, span: Span, freed: bool) -> Ptr {
+        let (inside, fields) = content(self.pass.types, &self.state, &ptr, ty);
         let given = Given {
             key: ptr.key,
             tags: ptr.tags.clone(),
             content: inside,
             above: ptr.above.clone(),
             apart: ptr.apart.clone(),
-            dead: Rc::new(Dead { span: expr.span, func: self.func, freed, null: false }),
+            dead: Rc::new(Dead { span, func: self.func, freed, null: false }),
+            sure: self.pass.lenient,
         };
         self.state.end_pointers(&given);
+        if std::env::var("QDBG").is_ok() { eprintln!("QDBG end {:?} key {} places {:?}\n  guards {:?}\n  slots {:?}\n  pairs {:?}", span, ptr.key, ptr.places, self.state.guards, self.state.slots.iter().map(|(s, v)| (*s, v.ptrs().map(|p| (p.key, p.places.clone(), p.above.clone())).collect::<Vec<_>>())).collect::<Vec<_>>(), self.state.heap.pairs); }
         // What the object itself keeps stays good as long as the object does.
         let itself = |place: &&Place| !(!freed && ptr.key != 0 && place.key == ptr.key);
         let places: BTreeSet<Place> = ptr.places.iter().filter(itself).copied().collect();
@@ -70,7 +78,7 @@ impl Frame<'_, '_> {
         given.above = self.outer_set(&given.above);
         given.apart = self.outer_set(&given.apart);
         self.effects.gives.insert(given);
-        Ok(Ptr { places: BTreeSet::new(), ..ptr })
+        Ptr { places: BTreeSet::new(), ..ptr }
     }
 
     pub(super) fn end_object(&mut self, key: Key) {
@@ -118,6 +126,11 @@ impl Frame<'_, '_> {
             _ => ptr,
         };
         self.state.store(base, offset, ptr, weak);
+        // Nobody else knows an object that is new here.
+        let is_new = |tag: &Tag| matches!(tag, Tag::New { site, old: false } if self.effects.made.contains(site));
+        if !base.tags.iter().all(is_new) {
+            self.effects.changed.insert(offset);
+        }
         if !ptr.tags.is_empty() {
             self.effects.stores.insert(Stored {
                 base: base.tags.clone(),

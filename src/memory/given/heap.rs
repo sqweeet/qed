@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::super::types::TyId;
 use super::names::Renames;
-use super::value::{Dead, Key, Place, Ptr, Tag};
+use super::value::{Dead, Key, Place, Ptr, Tag, ONE};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(super) struct Cell {
@@ -70,11 +70,11 @@ impl Heap {
         let may_be = |other: &Place| (other.tag, other.offset) == (place.tag, place.offset) && !others.contains(&other.key);
         let mut out = BTreeSet::new();
         for (a, b) in tags.iter().filter_map(|tag| self.pairs.get(tag)).flatten() {
-            if may_be(a) {
-                out.insert(*b);
-            }
-            if may_be(b) {
-                out.insert(*a);
+            for (here, there) in [(a, b), (b, a)] {
+                if may_be(here) {
+                    let key = if there.key == ONE { place.key } else { there.key };
+                    out.insert(Place { key, ..*there });
+                }
             }
         }
         out
@@ -82,7 +82,9 @@ impl Heap {
 
     /// May two elements of this array hold the same pointer?
     pub fn repeats(&self, array: Key, offset: usize) -> bool {
-        let is_here = |place: &Place| place.key == array && place.offset == offset;
+        let is_here = |place: &Place| {
+            place.offset == offset && (place.key == array || [0, ONE].contains(&place.key) && self.is_group(place.tag))
+        };
         self.pairs.values().flatten().any(|(a, b)| is_here(a) && is_here(b))
     }
 
@@ -121,7 +123,8 @@ impl Heap {
             return Vec::new();
         }
         let met = self.cells.iter().flat_map(|((tag, _), cell)| cell.tags.iter().chain([tag]));
-        met.filter(|t| matches!(t, Tag::Deep { site: of, .. } if *of == site)).copied().collect()
+        let is_top = matches!(tag, Tag::New { .. });
+        met.filter(|t| t.site() == site && (is_top && **t != tag || matches!(t, Tag::Deep { .. }))).copied().collect()
     }
 
     /// Something may hold the objects of this place that nobody can see.
@@ -144,6 +147,13 @@ impl Heap {
         }
         for pairs in self.pairs.values_mut() {
             let both = |(a, b): &(Place, Place)| {
+                if a.key == ONE {
+                    return vec![(*a, *b)];
+                }
+                if a.key == b.key && a.tag == b.tag && (names.one)(a.key) == 0 {
+                    let one = |place: &Place| Place { key: ONE, ..*place };
+                    return vec![(one(a), one(b))];
+                }
                 let others: Vec<Place> = b.renamed(names).collect();
                 a.renamed(names).flat_map(move |a| others.clone().into_iter().map(move |b| (a, b))).collect::<Vec<_>>()
             };
@@ -155,7 +165,7 @@ impl Heap {
     pub fn holders(&self) -> BTreeSet<(Key, usize)> {
         let stale = self.cells.iter().flat_map(|((_, offset), cell)| cell.stale.keys().map(|key| (*key, *offset)));
         let pairs = self.pairs.values().flatten().flat_map(|(a, b)| [a, b]);
-        stale.chain(pairs.map(|place| (place.key, place.offset))).collect()
+        stale.chain(pairs.filter(|place| place.key != ONE).map(|place| (place.key, place.offset))).collect()
     }
 
     pub fn retag(&mut self, map: &dyn Fn(Tag) -> Tag) {
@@ -201,7 +211,7 @@ impl Heap {
     }
 }
 
-fn join_cell(cells: &mut BTreeMap<(Tag, usize), Cell>, place: (Tag, usize), cell: &Cell) {
+pub(super) fn join_cell(cells: &mut BTreeMap<(Tag, usize), Cell>, place: (Tag, usize), cell: &Cell) {
     let Some(mine) = cells.get_mut(&place) else {
         cells.insert(place, cell.clone());
         return;

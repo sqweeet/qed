@@ -6,7 +6,7 @@ use crate::syntax::ast::Type;
 
 use super::super::types::{struct_key, Types};
 use super::frame::State;
-use super::value::Tag;
+use super::value::{Ptr, Tag};
 
 /// The payload of an enum comes after its tag.
 const PAYLOAD: usize = 8;
@@ -77,21 +77,28 @@ fn own_fields(types: &Types, ty: &Type, elements: bool) -> Vec<(usize, Type, boo
     }
 }
 
-/// All objects that die with these, and the fields that lead to them.
+/// All objects that die with this one, and the fields that lead to them.
 pub(super) fn content(
     types: &Types,
     state: &State,
-    tags: &BTreeSet<Tag>,
+    ptr: &Ptr,
     ty: &Type,
 ) -> (BTreeSet<Tag>, BTreeSet<(Tag, usize)>) {
     let (mut out, mut fields) = (BTreeSet::new(), BTreeSet::new());
     let mut seen: BTreeSet<(Tag, u32, bool)> = BTreeSet::new();
-    let mut work: Vec<(Tag, Type, bool)> = tags.iter().map(|tag| (*tag, ty.clone(), false)).collect();
+    let mut work: Vec<(Tag, Type, bool)> = ptr.tags.iter().map(|tag| (*tag, ty.clone(), false)).collect();
+    // The first ones are the object itself, whose name says more.
+    let mut first = work.len();
     while let Some((tag, ty, elements)) = work.pop() {
-        if !seen.insert((tag, types.id(&ty), elements)) {
+        let is_top = work.len() < first;
+        first = first.min(work.len());
+        if !is_top && !seen.insert((tag, types.id(&ty), elements)) {
             continue;
         }
         for (offset, field, buffer) in own_fields(types, &ty, elements) {
+            if is_top && state.facts.is_empty(ptr.key, offset) {
+                continue;
+            }
             fields.insert((tag, offset));
             for target in state.heap.targets(tag, offset, types.id(&field)) {
                 out.insert(target);

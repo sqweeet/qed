@@ -1,7 +1,7 @@
 //! Statements.
 
 use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt, TFunction};
-use crate::syntax::ast::{BinOp, UnaryOp};
+use crate::syntax::ast::{BinOp, Type, UnaryOp};
 
 use super::effects::{Effects, Out};
 use super::fault::Fault;
@@ -42,6 +42,7 @@ impl<'a> Frame<'a, '_> {
     /// Runs the function. None: it does not return.
     pub(super) fn run(pass: &mut Pass<'a>, func: usize, args: Vec<Val>, heap: Heap) -> Result<Option<Out>, Fault> {
         let code = pass.funcs[func];
+        let qcnt = std::env::var("QCNT").is_ok().then(|| (std::time::Instant::now(), heap.cells.len(), heap.pairs.values().map(|p| p.len()).sum::<usize>()));
         let slots = code.params.iter().zip(args).map(|((_, slot, _), val)| (*slot, val)).collect();
         let state = State { live: true, slots, heap, ..State::default() };
         let mut frame = Frame {
@@ -60,6 +61,16 @@ impl<'a> Frame<'a, '_> {
         frame.block(&code.body)?;
         let end = std::mem::take(&mut frame.state);
         frame.exit.join(end);
+        if let Some((t, c, p)) = qcnt { eprintln!("QCNT {} cells {} pairs {} us {}", code.key, c, p, t.elapsed().as_micros()); }
+        for (index, (_, slot, _)) in code.params.iter().enumerate() {
+            // Unless the variable has another value by now.
+            let key = frame.pass.names.get(func, Name::Param(index, 0));
+            let is_same = frame.exit.slots.get(slot).is_some_and(|val| val.ptr().key == key);
+            if is_same && frame.pass.freed.contains(&(func, *slot)) {
+                frame.exit.end_object(key);
+                frame.exit.gone.insert(key);
+            }
+        }
         let Frame { exit, result, effects, .. } = frame;
         let State { live, heap, gone, left, .. } = exit;
         let left = left.into_iter().filter(|(key, _)| *key != 0).collect();
@@ -191,6 +202,7 @@ impl<'a> Frame<'a, '_> {
     /// `slot = val`: the variable gives its name to what it leads to.
     fn assign(&mut self, slot: usize, val: Val) {
         self.state.slots.remove(&slot);
+        self.state.guards.assign(slot);
         self.state.pending.push(val);
         let parts = self.state.pending.last().map_or(0, |val| val.0.len());
         for index in 0..parts {
@@ -262,20 +274,64 @@ impl<'a> Frame<'a, '_> {
                 self.refine(lhs, false);
                 self.refine(rhs, false);
             }
-            TExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Neq), lhs, rhs, .. } if (*op == BinOp::Eq) == holds => {
-                let slot = match (&lhs.kind, &rhs.kind) {
-                    (TExprKind::LoadLocal(slot), TExprKind::NullLit) | (TExprKind::NullLit, TExprKind::LoadLocal(slot)) => slot,
+            TExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Neq), lhs, rhs, .. } => {
+                if let (TExprKind::LoadLocal(a), TExprKind::LoadLocal(b), Type::Pointer(_)) = (&lhs.kind, &rhs.kind, &lhs.ty) {
+                    if (*op == BinOp::Eq) == holds {
+                        self.is_same(*a, *b);
+                    }
+                    return;
+                }
+                let place = match (&lhs.kind, &rhs.kind) {
+                    (place, TExprKind::NullLit) | (TExprKind::NullLit, place) => place,
                     _ => return,
                 };
-                let key = self.state.slots.remove(slot).map_or(0, |val| val.ptr().key);
-                if key != 0 {
-                    self.state.nobody(key);
-                    if self.outer(key) != 0 {
-                        self.state.gone.insert(key);
+                match (place, (*op == BinOp::Eq) == holds) {
+                    (TExprKind::LoadLocal(slot), true) => self.is_null(*slot),
+                    // Not so for a string, where a literal is like null here.
+                    (TExprKind::LoadLocal(slot), false) if matches!(self.code.slot_types[*slot], Type::Pointer(_)) => {
+                        self.state.not_null(*slot);
                     }
+                    (TExprKind::FieldLoad { base, offset, .. }, true) => {
+                        if let TExprKind::LoadLocal(slot) = base.kind {
+                            let object = self.state.slots.get(&slot).map_or(0, |val| val.ptr().key);
+                            self.state.facts.note_empty(object, *offset);
+                        }
+                    }
+                    _ => {}
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Both variables lead to one object, or both are null.
+    fn is_same(&mut self, a: usize, b: usize) {
+        let [mine, theirs] = [a, b].map(|slot| self.state.slots.get(&slot).map(Val::ptr).unwrap_or_default());
+        if mine.key == 0 || theirs.key == 0 || mine.key == theirs.key {
+            return;
+        }
+        // The caller knows the name of a parameter.
+        let (key, other) = if self.outer(mine.key) != 0 { (mine.key, theirs.key) } else { (theirs.key, mine.key) };
+        if self.outer(other) != 0 {
+            return;
+        }
+        self.state.rename(&|k| if k == other { key } else { k });
+        for ptr in self.state.ptrs_mut().filter(|ptr| ptr.key == key) {
+            ptr.above.extend(mine.above.iter().chain(&theirs.above).filter(|k| **k != other && **k != key));
+            ptr.apart.extend(mine.apart.iter().chain(&theirs.apart).filter(|k| **k != other && **k != key));
+            ptr.dead = ptr.dead.take().or_else(|| mine.dead.clone()).or_else(|| theirs.dead.clone());
+        }
+    }
+
+    /// The variable is null here, so no object has its name.
+    fn is_null(&mut self, slot: usize) {
+        let key = self.state.slots.insert(slot, Val::default()).map_or(0, |val| val.ptr().key);
+        if key != 0 {
+            self.state.leave(&|place| place.key == key);
+            self.state.nobody(key);
+            if self.outer(key) != 0 {
+                self.state.gone.insert(key);
+            }
         }
     }
 }

@@ -83,6 +83,8 @@ impl<'a> Analyzer<'a> {
         for exit in exits.iter().rev() {
             match *exit {
                 Exit::Leave(slot) => {
+                    let owns = self.state.slot(slot).owns;
+                    self.given.freed.entry(slot).and_modify(|always| *always &= owns == Owns::Yes).or_insert(owns == Owns::Yes);
                     if self.state.slot(slot).is_owned() {
                         self.drop_owner(slot, out);
                     }

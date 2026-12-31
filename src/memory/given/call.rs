@@ -13,6 +13,7 @@ use super::give::demote;
 use super::heap::Heap;
 use super::names::{Name, Renames};
 use super::parts::pointers;
+use super::quiet::Noise;
 use super::spot::Spot;
 use super::value::{Key, Ptr, Tag, Val};
 use super::walk::Frame;
@@ -28,6 +29,8 @@ struct Back {
     /// Everything that was there before the call, and the names of that.
     before: Key,
     known: BTreeSet<Key>,
+    /// What a `Name::Rest` stands for.
+    rest: BTreeMap<Key, BTreeSet<Key>>,
 }
 
 impl Pass<'_> {
@@ -136,7 +139,10 @@ impl<'a> Frame<'a, '_> {
         let mut after = super::frame::State::default();
         for &target in targets {
             self.state = before.clone();
-            let val = self.call_one(target, args, vals.clone(), expr)?;
+            let val = match self.pass.quiet[target] == Noise::None && self.state.is_clean(&vals) {
+                true => Val::default(),
+                false => self.call_one(target, args, vals.clone(), expr)?,
+            };
             if self.state.live {
                 result = if after.live { result.join(&val) } else { val };
             }
@@ -217,14 +223,31 @@ impl<'a> Frame<'a, '_> {
             out
         };
         let names_in = Renames { one: &inward, each: &|key, _| vec![inward(key)], all: &all };
-        let mut heap = self.state.heap.clone();
+        let is_calm = pass.quiet[callee] != Noise::Gives && !pass.recursive[callee];
+        let mut heap = match is_calm {
+            true => self.state.heap.take_part(&vals),
+            false => std::mem::take(&mut self.state.heap),
+        };
         heap.rename(&names_in);
         let mut vals = vals;
         vals.iter_mut().flat_map(Val::ptrs_mut).for_each(|ptr| ptr.rename(&names_in));
+        let mut rest = BTreeMap::new();
+        if is_calm {
+            let params: BTreeSet<Key> = given.values().copied().collect();
+            for (index, (at, ptr)) in vals.iter_mut().enumerate().flat_map(|(i, val)| val.0.iter_mut().map(move |part| (i, part))) {
+                for (keys, is_apart) in [(&mut ptr.above, false), (&mut ptr.apart, true)] {
+                    let (known, more): (BTreeSet<Key>, _) = std::mem::take(keys).into_iter().partition(|key| params.contains(key));
+                    *keys = known;
+                    let name = pass.names.get(callee, Name::Rest(index, *at, is_apart));
+                    keys.insert(name);
+                    rest.insert(name, more);
+                }
+            }
+        }
         let before = pass.names.get(callee, Name::Before);
         let mut known: BTreeSet<Key> = self.known();
         known.extend([Name::Before, Name::Outside].map(|name| self.pass.names.get(self.func, name)));
-        let back = Back { args: back, outside, others, before, known };
+        let back = Back { args: back, outside, others, before, known, rest };
 
         let out = self.pass.invoke(callee, vals, heap).map_err(|fault| self.blame(fault, expr))?;
         let Some(out) = out else {
@@ -284,7 +307,9 @@ impl<'a> Frame<'a, '_> {
             let more = keys.iter().filter_map(|key| back.args.get(key)).flat_map(|(_, above)| above.iter().copied());
             let more = more.chain(back.others.iter().map(|(key, _)| *key).filter(|_| keys.contains(&back.outside)));
             let more = more.chain(back.known.iter().copied().filter(|_| keys.contains(&back.before)));
-            keys.iter().map(|key| outward(*key)).chain(more).filter(|key| *key != 0).collect::<BTreeSet<Key>>()
+            let more = more.chain(keys.iter().filter_map(|key| back.rest.get(key)).flatten().copied());
+            let named = keys.iter().filter(|key| !back.rest.contains_key(key));
+            named.map(|key| outward(*key)).chain(more).filter(|key| *key != 0).collect::<BTreeSet<Key>>()
         };
         let each = |key: Key, offset: usize| match key == back.outside {
             true => back.others.iter().filter(|(_, at)| *at == offset).map(|(key, _)| *key).collect(),
@@ -297,10 +322,10 @@ impl<'a> Frame<'a, '_> {
         let gone: Vec<Key> = out.gone.iter().map(|key| outward(*key)).filter(|key| *key != 0).collect();
         let left: Vec<(Key, usize)> = out.left.iter().map(|(key, at)| (outward(*key), *at)).filter(|(key, _)| *key != 0).collect();
 
-        self.state.heap = Heap::default();
         self.state.leave(&|field| left.contains(&(field.key, field.offset)));
-        self.state.heap = heap;
+        self.state.heap.add_part(heap);
         self.state.left.extend(left);
+        self.state.facts.change_all(&effects.changed);
         self.state.apply(&effects);
         if !effects.gives.is_empty() {
             self.state.steps.clear();

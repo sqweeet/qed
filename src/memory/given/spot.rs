@@ -8,7 +8,7 @@ use super::fault::Fault;
 use super::names::Name;
 use super::parts::pointers;
 use super::steps::Number;
-use super::value::{Ptr, Val};
+use super::value::{Key, Ptr, Val};
 use super::walk::Frame;
 
 pub(super) type Index = Option<Number>;
@@ -79,7 +79,10 @@ impl<'a> Frame<'a, '_> {
                 for (at, ty) in pointers(self.pass.types, &expr.ty) {
                     out.add(at, &self.state.load(&base, offset + at, self.pass.types.id(&ty), index));
                 }
-                self.name(&mut out, address(expr));
+                match element {
+                    None => self.name_field(&mut out, base.key, offset, address(expr)),
+                    Some(_) => self.name(&mut out, address(expr)),
+                }
                 out.ptrs().for_each(|ptr| self.state.note_holders(ptr));
                 if let Some(number) = index {
                     let ptrs = out.0.iter();
@@ -132,6 +135,29 @@ impl<'a> Frame<'a, '_> {
                 self.state.pending.pop();
             }
             Spot::Value(..) => {}
+        }
+    }
+
+    /// The same for what was read from the field of an object. If that did not
+    /// change since it was read before, its object keeps the name.
+    pub(super) fn name_field(&mut self, val: &mut Val, base: Key, offset: usize, expr: usize) {
+        for (at, ptr) in val.0.iter_mut().filter(|(_, ptr)| !ptr.tags.is_empty()) {
+            if let Some(key) = self.state.facts.target(base, offset + *at) {
+                ptr.key = key;
+                ptr.dead = None;
+                for same in self.state.ptrs().filter(|p| p.key == key) {
+                    ptr.above.extend(&same.above);
+                    ptr.apart.extend(&same.apart);
+                }
+                continue;
+            }
+            let key = self.pass.names.get(self.func, Name::Expr(expr, *at));
+            self.state.forget(key);
+            ptr.forget(key);
+            ptr.key = key;
+            if ptr.dead.is_none() {
+                self.state.facts.note_target(base, offset + *at, key);
+            }
         }
     }
 

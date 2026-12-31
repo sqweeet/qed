@@ -23,6 +23,8 @@ pub(super) struct Stored {
 pub(super) struct Effects {
     pub gives: BTreeSet<Given>,
     pub stores: BTreeSet<Stored>,
+    /// All fields that it changed.
+    pub changed: BTreeSet<usize>,
     /// Where it created objects.
     pub made: BTreeSet<u32>,
 }
@@ -41,6 +43,7 @@ impl Effects {
     pub fn join(&mut self, other: &Effects) {
         self.gives.extend(other.gives.iter().cloned());
         self.stores.extend(other.stores.iter().cloned());
+        self.changed.extend(&other.changed);
         self.made.extend(&other.made);
     }
 
@@ -70,6 +73,7 @@ impl Effects {
             above: all(&given.above),
             apart: all(&given.apart),
             dead: given.dead.clone(),
+            sure: given.sure,
         });
         let stores = self.stores.iter().map(|stored| Stored {
             base: tags(&stored.base),
@@ -80,7 +84,7 @@ impl Effects {
             above: all(&stored.above),
             apart: all(&stored.apart),
         });
-        Effects { gives: gives.collect(), stores: stores.collect(), made: self.made.clone() }
+        Effects { gives: gives.collect(), stores: stores.collect(), changed: self.changed.clone(), made: self.made.clone() }
     }
 }
 

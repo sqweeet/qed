@@ -11,28 +11,36 @@
 //! - `parts`: the pointers in a type, and what it owns
 //! - `walk`: statements; `eval`: expressions; `spot`: places that hold values
 //! - `give`: an object is freed or gets an owner; `call`, `effects`: calls
+//! - `facts`: what single fields surely hold
+//! - `guards`: fields that hold an object only while some variable is null
+//! - `quiet`: calls that do not matter; `part`: what the others can see
 //! - `steps`: loops over the elements of an array
 //! - `names`: numbers for objects; `fault`: messages
 
 mod call;
 mod effects;
 mod eval;
+mod facts;
 mod fault;
 mod frame;
 mod give;
+mod guards;
 mod heap;
 mod names;
+mod part;
 mod parts;
+mod quiet;
 mod spot;
 mod steps;
 mod value;
 mod walk;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{CheckedProgram, TExpr, TFunction};
+use crate::syntax::ast::Type;
 
 use super::summary::IndirectCalls;
 use super::types::Types;
@@ -41,6 +49,7 @@ use effects::Out;
 use fault::Fault;
 use heap::Heap;
 use names::{Name, Names};
+use quiet::Noise;
 use value::{Ptr, Tag, Val};
 
 /// An expression whose value the analyzer took on the word of the program.
@@ -50,6 +59,15 @@ pub(super) struct Take {
     /// Several expressions may have one span, as in lowered code.
     pub shape: String,
     pub freed: bool,
+}
+
+/// What the analyzer knows about one function.
+#[derive(Debug, Default)]
+pub(super) struct Handover {
+    /// Values without a known owner that were freed or got one.
+    pub takes: Vec<Take>,
+    /// Variables that end, and whether each end frees what they hold.
+    pub freed: BTreeMap<usize, bool>,
 }
 
 /// A function, and which of its arguments are null.
@@ -72,38 +90,43 @@ pub(super) struct Pass<'a> {
     /// Functions that call each other have the same number.
     groups: Vec<usize>,
     recursive: Vec<bool>,
+    quiet: Vec<Noise>,
     /// Addresses of expressions, and whether the value is freed.
     takes: HashMap<usize, bool>,
+    /// Parameters that each call frees, by function and variable.
+    freed: HashSet<(usize, usize)>,
     names: Names,
     cache: HashMap<(usize, Vec<Val>, Heap), Option<Rc<Out>>>,
     active: HashMap<Context, Active>,
     /// Functions whose early result was used.
     consulted: BTreeSet<Context>,
     reached: HashSet<usize>,
+    /// Only mistakes that are certain count.
+    lenient: bool,
 }
 
 fn address(expr: &TExpr) -> usize {
     std::ptr::from_ref(expr) as usize
 }
 
-/// `takes`: for every function, and then for every test.
+/// `given`: for every function, and then for every test.
 pub(super) fn check(
     program: &CheckedProgram,
     types: &Types,
     indirect: &IndirectCalls,
     order: &[(Vec<usize>, bool)],
-    takes: &[&[Take]],
+    given: &[&Handover],
 ) -> Result<(), CompileError> {
     let funcs: Vec<&TFunction> = program.functions.iter().chain(&program.tests).collect();
     let mut found = HashMap::new();
     let mut takers = Vec::new();
     for (index, func) in funcs.iter().enumerate() {
-        if func.is_library || takes[index].is_empty() {
+        if func.is_library || given[index].takes.is_empty() {
             continue;
         }
         takers.push(index);
         each_expr_in(&func.body, &mut |expr| {
-            for take in takes[index].iter().filter(|take| take.span == expr.span) {
+            for take in given[index].takes.iter().filter(|take| take.span == expr.span) {
                 if take.shape == format!("{expr:?}") {
                     *found.entry(address(expr)).or_insert(false) |= take.freed;
                 }
@@ -113,6 +136,13 @@ pub(super) fn check(
     if found.is_empty() {
         return Ok(());
     }
+    let mut freed = HashSet::new();
+    for (index, func) in funcs.iter().enumerate() {
+        let params = func.params.iter().filter(|(_, slot, ty)| {
+            matches!(ty, Type::Pointer(_)) && given[index].freed.get(slot) == Some(&true)
+        });
+        freed.extend(params.map(|(_, slot, _)| (index, *slot)));
+    }
     let mut groups = vec![usize::MAX; funcs.len()];
     let mut recursive = vec![false; funcs.len()];
     for (number, (group, is_recursive)) in order.iter().enumerate() {
@@ -121,25 +151,35 @@ pub(super) fn check(
             recursive[index] = *is_recursive;
         }
     }
+    let by_key = program.functions.iter().enumerate().map(|(i, f)| (f.key.as_str(), i)).collect();
+    let quiet = quiet::find(&quiet::Program { funcs: &funcs, by_key: &by_key, indirect, types, takes: &found, freed: &freed });
     let mut pass = Pass {
         types,
         indirect,
-        by_key: program.functions.iter().enumerate().map(|(i, f)| (f.key.as_str(), i)).collect(),
+        quiet,
+        by_key,
         by_symbol: program.functions.iter().enumerate().map(|(i, f)| (f.sym_name.as_str(), i)).collect(),
         funcs,
         groups,
         recursive,
         takes: found,
+        freed,
         names: Names::default(),
         cache: HashMap::new(),
         active: HashMap::new(),
         consulted: BTreeSet::new(),
         reached: HashSet::new(),
+        lenient: false,
     };
     let entry = (0..pass.funcs.len()).filter(|&i| pass.funcs[i].is_entry_main || pass.funcs[i].is_test);
-    let starts: Vec<usize> = entry.chain(takers).collect();
-    for start in starts {
+    // C code may call a function whose address it gets.
+    let is_taken = |func: &usize| pass.quiet[*func] != Noise::None && indirect.is_target(&pass.funcs[*func].key);
+    let taken: Vec<usize> = (0..pass.funcs.len()).filter(is_taken).collect();
+    let starts: Vec<(usize, bool)> = entry.chain(taken).map(|func| (func, false)).collect();
+    // Nothing calls the others. What they get is not known, but it does no harm.
+    for (start, lenient) in starts.into_iter().chain(takers.into_iter().map(|func| (func, true))) {
         if !pass.reached.contains(&start) {
+            pass.lenient = lenient;
             pass.start(start).map_err(|fault| pass.report(&fault))?;
         }
     }
