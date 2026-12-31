@@ -213,6 +213,7 @@ fn main() {
 - Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - `--safe`: two threads that used the same string literal for the first time at once could read garbage.
+- macOS: `lock()` could stop the program with "this thread already holds the lock of the Mutex" although it did not, when one thread ended while another took its first lock.
 - Type inference now finds the same enum type that the program writes out.
 - Function values work in shared libraries and in `test` blocks.
 

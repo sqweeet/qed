@@ -208,11 +208,15 @@ void *qed_mutex_new(void) {
 void *qed_mutex_place(void *raw) { return &((Mutex *)raw)->guard; }
 void *qed_mutex_lock(void *raw) {
     Mutex *m = raw;
-    /* Only this thread stores its own value, so a stale read is harmless. */
-    if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == self())
+    /* Before the owner is read: the first call may give this thread the value
+     * of a thread that has just ended, and the owner read earlier could still
+     * be that thread. After it only this thread stores the value, so a stale
+     * read is harmless. */
+    void *me = self();
+    if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == me)
         die("this thread already holds the lock of the Mutex");
     lock(&m->lock);
-    __atomic_store_n(&m->owner, self(), __ATOMIC_RELAXED);
+    __atomic_store_n(&m->owner, me, __ATOMIC_RELAXED);
     qed_thread_keep(m);
     return &m->guard;
 }
