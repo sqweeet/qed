@@ -74,7 +74,10 @@ fn run(s: *Settings, scheme: str, prepare: closure(*Conn) -> bool) -> int {
     println(f"listening on {scheme}://{s.host}:{listener.port()}");
     io.flush();
     let app = new_app(f"{s.root}", s.log);
-    serve(listener, app, routes, s.options, prepare);
+    if !serve(listener, app, routes, s.options, prepare) {
+        eprintln("the server ends: no worker can build its routes, see the failures above");
+        return 1;
+    }
     println(f"stopped after {app.requests.load()} requests");
     return 0;
 }

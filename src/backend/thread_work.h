@@ -6,7 +6,10 @@
  * Whoever has to wait registers first, under `waiting_lock`. From then on it
  * holds what it held and changes nothing until its wait is over. That makes
  * the answers of `stuck` exact: what it reads was written before the writer
- * registered, and a thread that does not wait in here counts as running. */
+ * registered, and a thread that does not wait in here counts as running.
+ *
+ * Threads that can never go on fail one work that waits, see `give_way`. It may
+ * be on another thread, so whoever waits in contained work can be woken. */
 
 typedef struct Mutex Mutex;
 typedef struct Loop Loop;
@@ -25,9 +28,14 @@ typedef struct Work {
 
 typedef struct { i64 refs; } Shared; /* the first field of every shared object */
 
+/* `state` is the lock itself. A thread that has to wait sleeps on `opened`, not
+ * in a lock of the system, because nothing could wake it there. */
+enum { OPEN, LOCKED, CROWDED }; /* CROWDED: maybe somebody sleeps */
 struct Mutex {
     Shared shared;
-    Lock lock;
+    int state;
+    Lock sleep;
+    Cond opened;
     Work *owner;
     void *guard;
     Mutex *next;    /* held by the same work */
@@ -68,11 +76,16 @@ typedef struct Wait {
     Work *work;
     struct Wait *next, *prev;
     int seen;
+    struct Wait *from, *then; /* the search for a circle, and the way around it */
+    char *why;  /* it has to fail, with this text. Under `waiting_lock`. */
+    int failed; /* the same for the one that waits, under the lock it sleeps with */
 } Wait;
 
 static Lock waiting_lock = GLOBAL_LOCK;
 static Wait *waits;
 static i64 waiting, alive = 1; /* the main thread, and those started here */
+static Cond ended = GLOBAL_COND; /* a thread is done, or a `join` has to fail */
+static i64 joining;              /* so many wait for `ended` */
 
 static Work *self(void) {
     Work *work = thread_value();
@@ -82,13 +95,55 @@ static Work *self(void) {
     return work;
 }
 
+/* True if no other thread runs. C code of the program may have its own.
+ *
+ * Then `try_mutex` skips the exchange that would show it what the last holder
+ * wrote, so this has to show it instead: whoever reads 1 here sees all that the
+ * threads before did, also the state and the value of every Mutex. Each of them
+ * wrote that before it left through `change_alive`, and those that leave one
+ * after another see each other through `waiting_lock`. The other way is easy:
+ * only the thread that is alone can start another one, and starting a thread
+ * shows it everything. */
+static inline int alone(void) {
+#ifdef QED_FOREIGN
+    return 0;
+#else
+    return __atomic_load_n(&alive, __ATOMIC_ACQUIRE) == 1;
+#endif
+}
+/* Under `waiting_lock`. The order is explained at `alone`. */
+static void change_alive(int by) {
+    __atomic_store_n(&alive, alive + by, __ATOMIC_RELEASE);
+}
+static inline int try_mutex(Mutex *m) {
+    int open = OPEN;
+    /* Alone, no atomic exchange is needed. */
+    if (alone()) {
+        if (__atomic_load_n(&m->state, __ATOMIC_ACQUIRE) != OPEN) return 0;
+        __atomic_store_n(&m->state, LOCKED, __ATOMIC_RELAXED);
+        return 1;
+    }
+    return __atomic_compare_exchange_n(&m->state, &open, LOCKED, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+/* The caller has a reference to `m`: another thread may take the lock and
+ * leave the Mutex before this ends. */
+static inline void open_mutex(Mutex *m) {
+    if (alone()) {
+        __atomic_store_n(&m->state, OPEN, __ATOMIC_RELEASE);
+        return;
+    }
+    if (__builtin_expect(__atomic_exchange_n(&m->state, OPEN, __ATOMIC_RELEASE) != CROWDED, 1)) return;
+    lock(&m->sleep);
+    wake_one(&m->opened);
+    unlock(&m->sleep);
+}
 static void unlock_mutex(Mutex *m) {
     Work *work = m->owner;
     Mutex **at = &work->held;
     while (*at != m) at = &(*at)->next;
     *at = m->next;
     __atomic_store_n(&m->owner, NULL, __ATOMIC_RELAXED);
-    unlock(&m->lock);
+    open_mutex(m);
 }
 
 /* ---- Failures ---- */
@@ -144,6 +199,7 @@ static int includes(Work *work, Work *wanted) {
 }
 /* Can this wait never end, as long as all that wait go on waiting? */
 static int lasts(Wait *w) {
+    if (w->why) return 0;
     switch (w->kind) {
     case LOCK: {
         Work *owner = __atomic_load_n(&((Mutex *)w->object)->owner, __ATOMIC_RELAXED);
@@ -163,6 +219,7 @@ static int lasts(Wait *w) {
 }
 /* Does `w` wait for `next` to do something? */
 static int needs(Wait *w, Wait *next) {
+    if (w->why) return 0;
     switch (w->kind) {
     case LOCK: {
         /* Only compared: the owner may be gone by now. */
@@ -178,16 +235,33 @@ static int needs(Wait *w, Wait *next) {
     default: return 0; /* anybody could use the channel */
     }
 }
-/* A chain of waits from `w` back to `first`, kept in `path`. */
-static int circle(Wait *w, Wait *first, Wait **path, int depth) {
-    path[depth] = w;
-    if (needs(w, first)) return depth + 1;
-    if (depth + 1 == 32) return 0;
-    w->seen = 1;
-    for (Wait *next = waits; next; next = next->next) {
-        if (next->seen || !needs(w, next)) continue;
-        int len = circle(next, first, path, depth + 1);
-        if (len) return len;
+/* Do waits lead from `first` back to it? Then `then` leads around the circle.
+ * The search is as wide as it is long, so it finds a shortest one. */
+static int circle(Wait *first) {
+    if (first->kind == SEND || first->kind == RECV) return 0;
+    for (Wait *w = waits; w; w = w->next) w->seen = 0;
+    first->seen = 1;
+    first->from = NULL;
+    /* `then` holds the queue of those whose needs are not looked at yet. */
+    Wait *end = first;
+    first->then = NULL;
+    for (Wait *w = first; w; w = w->then) {
+        if (needs(w, first)) {
+            Wait *then = first;
+            for (; w; w = w->from) {
+                w->then = then;
+                then = w;
+            }
+            return 1;
+        }
+        for (Wait *next = waits; next; next = next->next) {
+            if (next->seen || !needs(w, next)) continue;
+            next->seen = 1;
+            next->from = w;
+            next->then = NULL;
+            end->then = next;
+            end = next;
+        }
     }
     return 0;
 }
@@ -202,78 +276,159 @@ static size_t describe(char *out, size_t room, Wait *w) {
     return n < 0 ? 0 : (size_t)n < room ? (size_t)n : room - 1;
 }
 enum { REPORT = 4096 };
-static void report(char *out, const char *title, Wait **path, int len) {
+/* `around`: the waits of this circle, otherwise all. */
+static void report(char *out, const char *title, Wait *around) {
     size_t used = (size_t)snprintf(out, REPORT, "RUNTIME CONTRACT VIOLATION: deadlock: %s\n", title);
-    Wait *w = waits;
-    for (int i = 0; path ? i < len : w != NULL; i++) {
+    Wait *w = around ? around : waits;
+    for (int i = 0; w; i++) {
         if (i == 16) {
             snprintf(out + used, REPORT - used, "  and more\n");
             return;
         }
-        used += describe(out + used, REPORT - used, path ? path[i] : w);
-        if (!path) w = w->next;
+        used += describe(out + used, REPORT - used, w);
+        w = around ? w->then : w->next;
+        if (w == around) return;
     }
 }
 /* Nobody is left who could end one of these waits. */
-static int everybody_waits(char *out) {
+static int everybody_waits(void) {
 #ifdef QED_FOREIGN
     /* C code of the program may have threads that nobody counted. */
-    (void)out;
     return 0;
 #else
     if (waiting == 0 || waiting != alive) return 0;
     for (Wait *w = waits; w; w = w->next) if (!lasts(w)) return 0;
-    report(out, "every thread waits", NULL, 0);
     return 1;
 #endif
 }
 
-static void leave_wait(Wait *w) {
+/* Which work fails for a deadlock: the one that began to wait last among those
+ * that are contained. NULL if there is none, then the program ends. A parallel
+ * loop cannot stop waiting, since its threads use what its work owns. But one
+ * of them waits as well, and is contained like the loop. */
+static Wait *loser(Wait *around) {
+    if (!around) {
+        for (Wait *w = waits; w; w = w->next) if (w->work->contained && w->kind != LOOP) return w;
+        return NULL;
+    }
+    for (Wait *w = waits; w; w = w->next) w->seen = 0;
+    Wait *w = around;
+    do w->seen = 1; while ((w = w->then) != around);
+    for (w = waits; w; w = w->next) if (w->seen && w->work->contained && w->kind != LOOP) return w;
+    return NULL;
+}
+/* Decides under `waiting_lock` who fails, with the reason in `text`. A `later`
+ * is for `wake_loser`. Any other is awake, so it may be gone once the lock is
+ * open: then the caller may only compare what this returns. */
+static Wait *give_way(char *text, Wait *around, Wait **later) {
+    report(text, around ? "these wait for each other" : "every thread waits", around);
+    Wait *w = loser(around);
+    if (!w) return NULL;
+    w->why = zeroed(strlen(text) + 1);
+    strcpy(w->why, text);
+    /* No thread takes `waiting_lock` while it holds one of these. */
+    if (w->kind == LOCK) {
+        Mutex *m = w->object;
+        lock(&m->sleep);
+        w->failed = 1;
+        wake_all(&m->opened);
+        unlock(&m->sleep);
+    } else if (w->kind == JOIN) {
+        w->failed = 1;
+        wake_all(&ended);
+    } else {
+        *later = w;
+    }
+    return w;
+}
+/* The rest for a channel, whose lock comes before `waiting_lock`. Every thread
+ * waits, so nothing changes in between: until this wakes `w`, it stays. */
+static void wake_loser(Wait *w) {
+    Channel *c = w->object;
+    lock(&c->lock);
+    w->failed = 1;
+    wake_all(w->kind == SEND ? &c->emptied : &c->filled);
+    unlock(&c->lock);
+}
+
+/* The text if this wait was chosen to fail. The caller frees it. */
+static char *leave_wait(Wait *w) {
     lock(&waiting_lock);
     if (w->prev) w->prev->next = w->next; else waits = w->next;
     if (w->next) w->next->prev = w->prev;
     waiting--;
+    char *why = w->why;
     unlock(&waiting_lock);
+    return why;
 }
-/* Registers a wait that is about to begin. `held`: the lock of the channel. */
+static __attribute__((noreturn, cold)) void lose(Wait *w) {
+    char text[REPORT];
+    char *why = leave_wait(w);
+    snprintf(text, sizeof text, "%s", why);
+    free(why);
+    qed_thread_fail(text);
+}
+/* It ended well. That counts, even if it was chosen in the same moment. */
+static void end_wait(Wait *w) {
+    free(leave_wait(w));
+}
+/* Registers a wait that is about to begin. `held`: the lock of the channel. It
+ * may be open for a moment, so the caller looks at the channel afterwards. */
 static void enter_wait(Wait *w, int kind, void *object, const char *at, Lock *held) {
     char text[REPORT];
-    Wait *path[32];
+    Wait *later = NULL;
     *w = (Wait){.kind = kind, .object = object, .at = at ? at : "?", .work = self()};
     lock(&waiting_lock);
     w->next = waits;
     if (waits) waits->prev = w;
     waits = w;
     waiting++;
-    int len = 0;
-    if (kind != SEND && kind != RECV) {
-        for (Wait *other = waits; other; other = other->next) other->seen = 0;
-        len = circle(w, w, path, 0);
-        if (len) report(text, "these wait for each other", path, len);
+    int stuck = 0;
+    Wait *failing = NULL;
+    /* A loop waits for many threads, so one wait can close many circles, and
+     * each needs a loser. A loser is no part of a circle any more, so this ends:
+     * at the latest when `w` itself has to fail. Circles that begin later are
+     * found by whoever closes them. */
+    while (circle(w)) {
+        stuck = 1;
+        failing = give_way(text, w, &later);
+        if (!failing || failing == w) break;
     }
-    int stuck = len || everybody_waits(text);
+    if (!stuck && everybody_waits()) {
+        stuck = 1;
+        failing = give_way(text, NULL, &later);
+    }
     unlock(&waiting_lock);
     if (!stuck) return;
-    leave_wait(w);
     if (held) unlock(held);
-    qed_thread_fail(text);
+    if (failing == w) lose(w);
+    if (!failing) {
+        end_wait(w);
+        qed_thread_fail(text);
+    }
+    if (later) wake_loser(later);
+    if (held) lock(held);
 }
 
 /* ---- The life of a thread ---- */
 
 static void count_thread(int by) {
     char text[REPORT];
+    Wait *later = NULL;
     lock(&waiting_lock);
-    __atomic_store_n(&alive, alive + by, __ATOMIC_RELAXED);
-    int stuck = by < 0 && everybody_waits(text);
+    change_alive(by);
+    if (by < 0 && joining) wake_all(&ended);
+    int stuck = by < 0 && everybody_waits();
+    Wait *failing = stuck ? give_way(text, NULL, &later) : NULL;
     unlock(&waiting_lock);
-    if (stuck) qed_thread_fail(text);
+    if (later) wake_loser(later);
+    if (stuck && !failing) qed_thread_fail(text);
 }
 static int spawn_counted(Handle *out, Entry entry, void *arg) {
     count_thread(1);
     if (spawn(out, entry, arg)) return 1;
     lock(&waiting_lock);
-    __atomic_store_n(&alive, alive - 1, __ATOMIC_RELAXED);
+    change_alive(-1);
     unlock(&waiting_lock);
     return 0;
 }

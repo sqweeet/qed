@@ -5,14 +5,16 @@
 // belongs to one thread, so every worker builds its own router from its own
 // clone of the application.
 //
-// A failed check or `panic` in a handler ends only its request: see `Desk`.
+// A failed check or `panic` ends only its request: see `Kit` in session.qed.
 
 import std.os;
 import std.time;
 import std.tcp { Listener, Conn, NetError, Waiter, Parked, Event, new_waiter };
-import std.thread { AtomicInt, Channel, Task, attempt, new_atomic, new_channel, start };
-import "input.qed" { Input, Limits, Reading, Trouble, new_input, new_reading };
+import std.thread { AtomicInt, Task, attempt, new_atomic, start };
+import "input.qed" { Limits, Trouble, new_reading };
+import "session.qed" { Phase, Session, Shelf, new_kit, new_session, new_shelf };
 import "response.qed" { failure };
+import "request.qed" { Request };
 import "router.qed" { Router };
 import "date.qed" { Clock, new_clock };
 
@@ -22,28 +24,6 @@ struct Options {
     limits: Limits;
 }
 
-// What a connection waits for.
-enum Phase { Request, Answer, Goodbye }
-
-// All that a parked connection keeps.
-struct Session {
-    phase: Phase;
-    begun: bool;          // a part of the request is there
-    head: bool;           // the request in work was a HEAD
-    keep: bool;           // another request may follow the answer
-    own reading: *Reading;
-    rest: u8[];           // received and not used yet
-    own unsent: *StrBuf;  // null if there is nothing
-    sent: int;            // of `unsent`
-    drained: int;
-}
-
-fn new_session() -> *Session {
-    return new Session {
-        phase: Phase.Request, begun: false, head: false, keep: true, reading: new_reading(), rest: make u8[0], unsent: null, sent: 0, drained: 0,
-    };
-}
-
 // How often a waiting thread looks whether it has to stop.
 const LOOK_MS: int = 50;
 
@@ -51,36 +31,35 @@ const LOOK_MS: int = 50;
 // to spare. That saves a busy client the way through the waiter.
 const STAY_MS: int = 1;
 
+// A worker that cannot build its router tries again, after a pause that grows
+// from LOOK_MS to PAUSE_MS. It counts as lost after so many tries.
+const TRIES: int = 4;
+const PAUSE_MS: int = 2000;
+
 // Answers until the program is asked to stop, see `os.catch_stop`. Then the
 // workers finish the requests that have begun. `prepare` sees every connection
 // first, for example to turn TLS on, and says whether to keep it. It must not wait.
-fn serve<A>(listener: *Listener, app: *A, routes: fn(*A) -> *Router, options: Options, prepare: closure(*Conn) -> bool) {
-    let waiting: *Waiter<*Session> = new_waiter();
-    let last: *Waiter<*Session> = new_waiter();
-    let open = new_atomic(0);
-    let workers: *Vec<*Task> = new_vec();
+// False if the server had to end because no worker can build its router: a
+// `routes` that fails again and again may have met a poisoned Mutex.
+fn serve<A>(listener: *Listener, app: *A, routes: fn(*A) -> *Router, options: Options, prepare: closure(*Conn) -> bool) -> bool {
     let crew = max_one(options.workers);
+    let desk = new Desk<A> {
+        app: app.clone(), first: new_waiter(), last: new_waiter(), open: new_atomic(0), lost: new_atomic(0), over: new_atomic(0),
+        routes: routes, crew: crew, limits: options.limits,
+    };
+    let workers: *Vec<*Task> = new_vec();
     for i in 0..crew {
-        let desk = new Desk<A> { app: app.clone(), first: waiting.clone(), last: last.clone(), open: open.clone(), held: new_channel(1), routes: routes, crew: crew, limits: options.limits };
-        workers.push(start(move fn() {
-            // What a failed worker owned stays allocated. The next one starts anew.
-            loop {
-                let mine = desk.clone();
-                match attempt(move fn() -> bool { work(mine); return true; }) {
-                    Ok(done) => return,
-                    Err(why) => { if let Some(p) = desk.held.try_recv() { apologize(p, desk.first, desk.limits); } }
-                }
-            }
-        }));
+        let own_desk = desk.clone();
+        workers.push(start(move fn() { live(own_desk); }));
     }
-    while !os.stop_requested() {
+    while !os.stop_requested() && desk.lost.load() < crew {
         match listener.accept_for(LOOK_MS) {
             Ok(conn) => {
                 conn.set_deadline(options.limits.head_ms);
-                if open.load() >= max_one(options.connections) { turn_away(conn); continue; }
+                if desk.open.load() >= max_one(options.connections) { turn_away(conn); continue; }
                 if !prepare(conn) { continue; }
-                open.add(1);
-                waiting.park_read(conn, new_session());
+                desk.open.add(1);
+                desk.first.park_read(conn, new_session());
             }
             Err(e) => {
                 // Too many open files, for example. Connections that end help.
@@ -88,8 +67,16 @@ fn serve<A>(listener: *Listener, app: *A, routes: fn(*A) -> *Router, options: Op
             }
         }
     }
-    waiting.close();
+    let good = os.stop_requested();
+    desk.over.store(1);
+    desk.first.close();
     while workers.len > 0 { workers.pop().join(); }
+    // Only lost workers leave connections behind.
+    while let Some(p) = desk.first.next_for(0) { leave(p); }
+    while desk.last.len() > 0 {
+        if let Some(p) = desk.last.next_for(LOOK_MS) { leave(p); }
+    }
+    return good;
 }
 
 fn max_one(n: int) -> int
@@ -98,21 +85,32 @@ fn max_one(n: int) -> int
     return if n < 1 { 1 } else { n };
 }
 
+const BUSY: str = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
 fn turn_away(own conn: *Conn) {
     conn.set_deadline(LOOK_MS);
-    let _ = conn.write("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let _ = conn.write(BUSY);
 }
 
-// All that a worker needs. The handles lead to what the workers share, but
-// `held` is only for one of them: there it leaves its connection while the
-// application runs. If that fails, the worker is gone, and the code around it
-// finds the connection there.
+// Nobody can go on with this connection. What fits is sent without waiting: the
+// rest of its answer, or 503 for a request without one.
+fn leave(own p: *Parked<*Session>) {
+    let s = p.value;
+    if s.phase == Phase.Answer { let _ = p.conn.try_write_buf(s.unsent, s.sent); }
+    if s.phase != Phase.Request || !s.begun && !p.conn.wait_readable(0) { return; }
+    let out = new_strbuf();
+    out.append(BUSY);
+    let _ = p.conn.try_write_buf(out, 0);
+}
+
+// What the workers share.
 struct Desk<A> {
     own app: *A;
     own first: *Waiter<*Session>;
     own last: *Waiter<*Session>;    // for the time after the program was asked to stop
-    own open: *AtomicInt;
-    own held: *Channel<*Parked<*Session>>;
+    own open: *AtomicInt;           // connections
+    own lost: *AtomicInt;           // workers that cannot build their router
+    own over: *AtomicInt;           // 1: the server ends
     routes: fn(*A) -> *Router;
     crew: int;
     limits: Limits;
@@ -121,18 +119,49 @@ struct Desk<A> {
 impl<A> Desk<A> {
     fn clone(self) -> *Desk<A> {
         return new Desk<A> {
-            app: self.app.clone(), first: self.first.clone(), last: self.last.clone(), open: self.open.clone(), held: self.held.clone(),
-            routes: self.routes, crew: self.crew, limits: self.limits,
+            app: self.app.clone(), first: self.first.clone(), last: self.last.clone(), open: self.open.clone(), lost: self.lost.clone(),
+            over: self.over.clone(), routes: self.routes, crew: self.crew, limits: self.limits,
         };
     }
 }
 
-fn work<A>(desk: *Desk<A>) {
+// The life of a worker: one work after another, until one ends well.
+fn live<A>(desk: *Desk<A>) {
+    let shelf = new_shelf(new_kit(desk.limits));
+    loop {
+        let mine = desk.clone();
+        let kits = shelf.clone();
+        if let Ok(done) = attempt(move fn() -> bool { work(mine, kits); return true; }) { return; }
+        let kit = shelf.take();
+        if kit.busy {
+            // The failure belongs to one connection.
+            kit.busy = false;
+            let p = move kit.parked;
+            // An answer that has begun cannot turn into another one.
+            if p != null && p.value.phase == Phase.Request { apologize(p, desk.first, desk.limits); } else { desk.open.add(-1); }
+            shelf.put(kit);
+            continue;
+        }
+        kit.tries += 1;
+        let tries = kit.tries;
+        shelf.put(kit);
+        if tries == TRIES { desk.lost.add(1); }
+        let pause = LOOK_MS;
+        for i in 1..tries { if pause < PAUSE_MS { pause *= 2; } }
+        let end = time.monotonic_ms() + pause;
+        while time.monotonic_ms() < end {
+            if desk.over.load() != 0 || os.stop_requested() { return; }
+            time.sleep_ms(LOOK_MS);
+        }
+    }
+}
+
+fn work<A>(desk: *Desk<A>, shelf: *Shelf) {
     let routes = desk.routes;
-    let worker = new Worker {
-        router: routes(desk.app), clock: new_clock(), input: new_input(desk.limits), out: new_strbuf(),
-        open: desk.open.clone(), held: desk.held.clone(), crew: desk.crew, limits: desk.limits,
-    };
+    let router = routes(desk.app);
+    if shelf.kit().tries >= TRIES { desk.lost.add(-1); }
+    shelf.kit().tries = 0;
+    let worker = new Worker { router: router, clock: new_clock(), shelf: shelf.clone(), open: desk.open.clone(), crew: desk.crew, limits: desk.limits };
     while let Some(p) = desk.first.next() {
         let place = if p.event == Event.Stopped { desk.last } else { desk.first };
         worker.turn(p, place);
@@ -145,6 +174,8 @@ fn work<A>(desk: *Desk<A>) {
 // The answer after a failure. Any worker sends it, like the rest of a long one.
 fn apologize(own p: *Parked<*Session>, place: *Waiter<*Session>, limits: Limits) {
     let s = p.value;
+    s.reading = new_reading();
+    s.rest = make u8[0];
     s.keep = false;
     s.phase = Phase.Answer;
     s.unsent = new_strbuf();
@@ -157,10 +188,8 @@ fn apologize(own p: *Parked<*Session>, place: *Waiter<*Session>, limits: Limits)
 struct Worker {
     own router: *Router;
     own clock: *Clock;
-    own input: *Input;
-    own out: *StrBuf;
+    own shelf: *Shelf;
     own open: *AtomicInt;
-    own held: *Channel<*Parked<*Session>>;    // see `Desk`
     crew: int;     // all workers
     limits: Limits;
 }
@@ -171,25 +200,34 @@ enum Next { Read, Write, Handle, End }
 impl Worker {
     // Does what can be done for a connection without waiting, and parks it.
     fn turn(self, own given: *Parked<*Session>, place: *Waiter<*Session>) {
-        let p = move given;
-        let next = self.step(p.conn, p.value, p.event);
-        loop {
-            if next == Next.Handle {
-                p = self.handle(p);
-                next = self.send(p.conn, p.value);
-                // The next request may be here already, unless this was the last one.
-                if next == Next.Read && p.value.phase == Phase.Request { next = self.read_on(p.conn, p.value, false); }
-            } else if next == Next.Read && self.may_stay(p.value) && p.conn.wait_readable(STAY_MS) {
-                next = self.step(p.conn, p.value, Event.Ready);
-            } else {
-                break;
-            }
-        }
+        let event = given.event;
+        self.shelf.kit().parked = given;
+        self.shelf.kit().busy = true;
+        let next = self.serve(self.shelf.kit().parked.conn, self.shelf.kit().parked.value, event);
+        let p = move self.shelf.kit().parked;
         match next {
             Next.Read => place.park_read(move p.conn, move p.value),
             Next.Write => place.park_write(move p.conn, move p.value),
             Next.Handle | Next.End => { self.open.add(-1); }
         }
+        self.shelf.kit().busy = false;
+    }
+
+    fn serve(self, conn: *Conn, s: *Session, event: Event) -> Next {
+        let next = self.step(conn, s, event);
+        loop {
+            if next == Next.Handle {
+                self.handle(s);
+                next = self.send(conn, s);
+                // The next request may be here already, unless this was the last one.
+                if next == Next.Read && s.phase == Phase.Request { next = self.read_on(conn, s, false); }
+            } else if next == Next.Read && self.may_stay(s) && conn.wait_readable(STAY_MS) {
+                next = self.step(conn, s, Event.Ready);
+            } else {
+                return next;
+            }
+        }
+        return next;
     }
 
     // Only between two requests, and only while every connection could have a
@@ -203,7 +241,7 @@ impl Worker {
             Phase.Goodbye => return if event == Event.TimedOut { Next.End } else { self.drain(conn, s) },
             Phase.Answer => {
                 if event == Event.TimedOut { return Next.End; }
-                self.input.load(s.rest);
+                self.shelf.kit().input.load(s.rest);
                 let next = self.write_on(conn, s);
                 if next != Next.Read || s.phase != Phase.Request { return next; }
                 // The next request may be here already.
@@ -211,7 +249,7 @@ impl Worker {
             }
             Phase.Request => {}
         }
-        self.input.load(s.rest);
+        self.shelf.kit().input.load(s.rest);
         if event == Event.TimedOut { return if s.begun { self.refuse(conn, s, 408) } else { Next.End }; }
         return self.read_on(conn, s, true);
     }
@@ -220,7 +258,7 @@ impl Worker {
     // if a request is complete.
     fn read_on(self, conn: *Conn, s: *Session, fill: bool) -> Next {
         if fill {
-            match self.input.fill(conn) {
+            match self.shelf.kit().input.fill(conn) {
                 Ok(some) => {}
                 Err(Trouble.Gone) => return Next.End,
                 // A byte may arrive just when the time is over. Then this is the end,
@@ -232,23 +270,23 @@ impl Worker {
         // An answer has just been sent. Without one the old deadline goes on, or a
         // client could stretch it with bytes that are no request yet.
         let answered = !fill;
-        if self.input.has_more() {
+        if self.shelf.kit().input.has_more() {
             if !s.begun {
                 s.begun = true;
                 conn.set_deadline(self.limits.head_ms);
             }
             let had_head = s.reading.request != null;
-            match self.input.advance(s.reading, self.limits) {
+            match self.shelf.kit().input.advance(s.reading, self.limits) {
                 Ok(true) => return Next.Handle,
                 Ok(false) => {
                     if s.reading.request != null && !had_head { conn.set_deadline(self.limits.body_ms); }
                     if s.reading.invite {
                         s.reading.invite = false;
                         let line = f"HTTP/1.1 100 Continue\r\n\r\n";
-                        self.out.clear();
-                        self.out.append(line);
+                        self.shelf.kit().out.clear();
+                        self.shelf.kit().out.append(line);
                         // This fits, or the client has not read the answers before.
-                        match conn.try_write_buf(self.out, 0) {
+                        match conn.try_write_buf(self.shelf.kit().out, 0) {
                             Ok(n) => { if n != line.len { return Next.End; } }
                             Err(e) => return Next.End,
                         }
@@ -263,44 +301,43 @@ impl Worker {
             if os.stop_requested() { return Next.End; }
             if answered { conn.set_deadline(self.limits.idle_ms); }
         }
-        s.rest = self.input.rest();
+        s.rest = self.shelf.kit().input.rest();
         return Next.Read;
     }
 
-    // The only place where the application runs. The answer is in `out`.
-    fn handle(self, own p: *Parked<*Session>) -> *Parked<*Session> {
-        let reading = move p.value.reading;
-        p.value.reading = new_reading();
-        p.value.begun = false;
-        let request = reading.request;
-        let head = request.method == "HEAD";
-        p.value.head = head;
-        self.held.send(p);
+    // The answer is in `out`.
+    fn handle(self, s: *Session) {
+        s.head = s.reading.request.method == "HEAD";
+        s.keep = self.answer(s.reading.request, s.head);
+        s.reading = new_reading();
+        s.begun = false;
+    }
+
+    // The only place where the application runs. Whether to go on afterwards.
+    fn answer(self, request: *Request, head: bool) -> bool {
         let response = self.router.handle(request);
         let keep = request.keeps_alive() && !os.stop_requested();
-        self.out.clear();
-        response.encode(self.out, self.clock.date(), request.minor, keep, head);
-        let back = self.held.try_recv().unwrap();
-        back.value.keep = keep;
-        return back;
+        self.shelf.kit().out.clear();
+        response.encode(self.shelf.kit().out, self.clock.date(), request.minor, keep, head);
+        return keep;
     }
 
     fn refuse(self, conn: *Conn, s: *Session, status: int) -> Next {
         s.keep = false;
-        self.out.clear();
-        failure(status, "the request cannot be read").encode(self.out, self.clock.date(), 1, false, false);
+        self.shelf.kit().out.clear();
+        failure(status, "the request cannot be read").encode(self.shelf.kit().out, self.clock.date(), 1, false, false);
         return self.send(conn, s);
     }
 
     // Sends `out`. `Read` if all of it is gone and another request may follow.
     fn send(self, conn: *Conn, s: *Session) -> Next {
         conn.set_deadline(self.limits.write_ms);
-        let n = match conn.try_write_buf(self.out, 0) { Ok(n) => n, Err(e) => return Next.End };
-        if n < self.out.len {
-            s.phase = Phase.Answer;
-            s.rest = self.input.rest();
-            s.unsent = move self.out;
-            self.out = new_strbuf();
+        s.phase = Phase.Answer;
+        let n = match conn.try_write_buf(self.shelf.kit().out, 0) { Ok(n) => n, Err(e) => return Next.End };
+        if n < self.shelf.kit().out.len {
+            s.rest = self.shelf.kit().input.rest();
+            s.unsent = move self.shelf.kit().out;
+            self.shelf.kit().out = new_strbuf();
             s.sent = n;
             return Next.Write;
         }
@@ -333,7 +370,7 @@ impl Worker {
 
     fn drain(self, conn: *Conn, s: *Session) -> Next {
         for i in 0..16 {
-            match conn.try_read(self.input.buf, 0) {
+            match conn.try_read(self.shelf.kit().input.buf, 0) {
                 Ok(None) => return Next.Read,
                 Ok(Some(n)) => {
                     s.drained += n;

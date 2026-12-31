@@ -47,8 +47,11 @@ fn tls_client() -> Result<*TlsClient, str> {
 }
 
 // A client that trusts only the certificates in a PEM file, for servers with a
-// certificate of your own.
+// certificate of your own. `null` is an error: it must not trust more than asked.
 fn tls_client_with(roots: str) -> Result<*TlsClient, str> {
+    if roots == null {
+        return Result.Err("no file with trusted certificates was given");
+    }
     return client_of(roots);
 }
 
@@ -63,6 +66,12 @@ fn client_of(roots: str) -> Result<*TlsClient, str> {
 // Reads the certificate, followed by those that lead to a known one, and the
 // key. Both are PEM files, and the key has no password.
 fn tls_server(chain: str, key: str) -> Result<*TlsServer, str> {
+    if chain == null {
+        return Result.Err("no file with a certificate was given");
+    }
+    if key == null {
+        return Result.Err("no file with a key was given");
+    }
     let core = c_server(chain, key);
     if core == null {
         return Result.Err(adopt_text(c_problem() as *u8));
