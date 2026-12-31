@@ -277,8 +277,12 @@ fn main() {
 - Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - `--safe`: two threads that used the same string literal for the first time at once could read garbage.
+- macOS: `lock()` could stop the program with "this thread already holds the lock of the Mutex" although it did not, when one thread ended while another took its first lock.
 - Type inference now finds the same enum type that the program writes out.
 - Function values work in shared libraries and in `test` blocks.
+- Apple ARM64: a callback with `extern struct`s by value got wrong numbers in the `i32`, `u8`, `bool` and other narrow parameters behind them once the arguments reached the stack.
+- Apple ARM64: a C function called through a variable got wrong numbers in the `i32` parameters behind `extern struct`s by value once the arguments reached the stack.
+- An enum that C returned or passed to a callback had garbage in its upper half: `next() == Col.Red` was `false` for a C function that returned `RED`, which is -1. It is a C `int` now, see [breaking changes](#programs-that-behave-differently).
 
 ### Breaking changes
 
@@ -292,6 +296,7 @@ These programs still compile. Check them for the following places.
 4. `println(a, f())` calls `f` before it writes anything. Output of `f` came after `a`.
 5. A struct that is passed by value is copied before later arguments run, so `two(p, p.bump())` gets the old `p`. The order for `get(c).v += f(c)` is now: first `f(c)`, then `get(c)` and the read of `v`.
 6. Casts from `float` to `int` saturate, and NaN gives 0. On x86, NaN and too large numbers gave the smallest `int`.
+7. An enum in the signature of an `extern fn` or a callback is an `int` of C with 32 bits. It was passed as 64 bits, which was wrong for C enums. If your C function declares `int64_t` there, write `int` in QED and cast.
 
 #### Programs that do not compile any more
 
@@ -312,7 +317,7 @@ These programs still compile. Check them for the following places.
 
 2. Programs cannot write the fields of `Vec`, `Map`, `Set` and `StrBuf`, or build them from a literal (`E0313`). Use `new_vec`, `with_capacity`, `reserve`, `truncate`, `clear` and `pop`. `v.len = n` still works, but only to make the `Vec` or `StrBuf` shorter, and not for a `Vec` whose elements own memory. A larger `n` is refused or stopped at run time.
 
-3. More uses of freed memory, double frees and values that outlive their `arena` are found (`E0406`, `E0407`, `E0408`). Examples are an element read through `v.data` after `v.clear()`, `[r, r]` with an owned `r`, and an object that is freed while another variable still points into it. `a[0] = b[0]` with two pointers to structs that own memory is refused too, because both would own the same text. It ended with a double free. Copy the fields instead, as in `a.name = b.name;`.
+3. More uses of freed memory, double frees and values that outlive their `arena` are found (`E0406`, `E0407`, `E0408`). Examples are an element read through `v.data` after `v.clear()`, `[r, r]` with an owned `r`, and an object that is freed while another variable still points into it. `a[0] = b[0]` with two pointers to structs that own memory is refused too, because both would own the same text. It ended with a double free. Copy the fields instead, as in `a.name = b.name;`. The compiler also follows a string that is borrowed by an object without an owner, as in `new W { e: new E { text: c.s } }` with a plain field `e`: `b.e = w.e; c.s = "new"; println(b.e.text);` read freed memory in every version before this one. Give `E` its own copy, `own text: str`, or read it before the owner changes.
 
 4. A `Result` that nothing looks at is an error (`E0325`). Write `let _ = f();` to ignore it.
 
@@ -328,6 +333,8 @@ These programs still compile. Check them for the following places.
 
 10. Names that begin with `__qed_` or `__impl_`, and `__Tuple2` or `__m0` with any number, belong to the compiler (`E0234`). Rename them. Other names may begin with `__`.
 
+11. Enums and C, all `E0301`: an enum with a variant outside of 32 bits in the signature of an `extern fn` or a callback, a callback with enum parameters that comes from a variable instead of a function name, and a variable behind `...` that holds a function with narrow or enum parameters.
+
 `sort_by` and `sort_vec_by` take a `closure(T, T) -> int` now. Plain functions still fit. Tools that read the output of `qedc` should use `--json`: the text of the reports has changed, and `runtime_checked` now includes `asserts`. The checks inside the standard library are in `library_checks`.
 
 How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs that the test suite compiles and 348 more from the tests, examples, libraries and documents of 0.2.0. We compared which programs they accept and what 500 of them print, and read the differences in output. We also compared 468 combinations of operators, and 850 programs that use words such as `loop`, `step` or `Vec` as their own names. The comparison of the 1,987 programs was made before the last fixes of the borrow rules, which refuse a few more programs. Other programs may be affected in ways that these do not show.
@@ -340,7 +347,8 @@ How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs t
 - **Threads:** two threads that wait for each other are not detected. A failed check in any thread ends the whole program. The prover knows only the type of a value that comes from `lock()`, `load()` or `recv()`.
 - **TCP:** no TLS and no waiting for many connections at once: a server needs a thread for each open connection. The timeout of `connect` does not cover the name lookup.
 - **`extern struct`:** no inline arrays, unions, bit fields or packed structs. Passing one by value needs the C backend; `--safe` and `--backend asm` report `E0328`.
-- **Borrow rules:** some valid programs are refused, mostly recursion over a list whose nodes also lead to other objects through plain fields. [Guide](GUIDE.md#borrowed-values)
+- **Borrow rules:** some valid programs are refused, mostly recursion over a list whose nodes also lead to other objects through plain fields, and a borrow that is stored in an object without an owner after a second pointer to it was made. [Guide](GUIDE.md#borrowed-values)
+- **Use after free that is not detected:** a pointer from a plain field can be given to an owner, by `free(w.e)`, an `own` parameter, an `own` field, or a tuple or enum that takes it. The compiler does not notice that other copies of this pointer lead to freed memory after that. `b.e = w.e; free(w.e); println(b.e.n);` compiles, is reported as `Q.E.D.` and reads freed memory, and so does `eat(w.e); println(w.e.n);` with `fn eat(own e: *E)`. Giving the same field to two owners frees it twice. Declare the field `own`, or set every copy to `null` right after it. [Guide](GUIDE.md#borrowed-values)
 - **Memory that stays allocated until the program ends:** what plain fields and variables of a module hold, and the old contents of an object that a generic function replaces through a pointer, as in `fn put<T>(a: *T, x: T) { a[0] = x; }`. `panic` ends the program without running `defer`.
 - **Raw memory:** the compiler trusts `ptr` and C code. The report counts the raw accesses that nothing checks.
 - **`arena`:** an array inside it does not free heap values that a nested block puts into it. They stay allocated until the program ends. Build such arrays outside of the `arena`, or use a `Vec`. The same happens to the old contents of a copy `a[..]` in which the program stores values of the `arena`, as in `let w = a[..]; w[0] = User { ... };`.

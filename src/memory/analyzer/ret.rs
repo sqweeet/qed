@@ -154,6 +154,13 @@ impl<'a> Analyzer<'a> {
             let expr = self.copy_string(res.expr);
             return self.return_owned(Res { expr, val: Val::owned() }, span);
         }
+        // The caller cannot look behind the plain fields of a local.
+        let mut res = res;
+        let ty = self.ctx.types.id(&res.expr.ty);
+        self.borrow_behind(&mut res.val, ty);
+        if let Some(dead) = &res.val.dead {
+            return Err(self.dead_error("the returned value", dead, span));
+        }
         let local = res.val.tied().find(|l| matches!(l.root, Root::Slot(_)));
         let error = local.map(|l| self.return_local_error(l, span));
         let whole = |l: &Loan| l.reach == Reach::Whole;

@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use std::path::Path;
 
-use crate::sema::externs::is_narrow;
+use crate::sema::externs::{as_c, is_narrow};
 use crate::sema::ir::{CheckedProgram, Static, StructLayout, TFuncRef, TFunction};
 use crate::syntax::ast::{Narrow, Type};
 
@@ -196,7 +196,7 @@ impl<'a> CGen<'a> {
             let name = self.slot_names[*slot].clone();
             params.push(match declared.map(|types| &types[i]).filter(|ty| is_narrow(ty)) {
                 Some(narrow) => {
-                    let c = if *narrow == Type::Bool { "u8".to_string() } else { self.ctype(narrow) };
+                    let c = if *narrow == Type::Bool { "u8".to_string() } else { self.ctype(&as_c(narrow)) };
                     packed.push(format!("QCLEAR({name}c); i64 {name} = {name}c;"));
                     format!("QPACKED({c}) {name}c")
                 }

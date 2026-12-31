@@ -3,14 +3,17 @@
 //! QED passes every integer in 64 bits. C leaves the upper bits of an `int`,
 //! `bool` or `uint8_t` undefined, in the parameters of a callback as well as in
 //! the result of a C function called through a function value. An adapter
-//! clears them. It is ordinary typed IR, so every backend compiles it. Apple
-//! ARM64 also packs such parameters when they are on the stack; the C backend
-//! reads them there with the types of `CheckedProgram::callbacks`.
-use std::collections::HashMap;
+//! clears them. It is ordinary typed IR, so every backend compiles it.
+//!
+//! Apple ARM64 also packs such parameters when they are on the stack. A call
+//! through a function value knows only the QED types, so an adapter calls the C
+//! function by its name. The other way round the C backend reads the parameters
+//! with the types of `CheckedProgram::callbacks`.
+use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::Span;
-use crate::sema::externs::{as_value, is_narrow};
-use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
+use crate::sema::externs::{as_c, as_value, is_narrow};
+use crate::sema::ir::{CheckedProgram, StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::sema::visit::exprs_mut;
 use crate::syntax::ast::{BinOp, Type};
 
@@ -22,6 +25,8 @@ fn module(key: &str) -> &str {
 pub fn add_adapters(program: &mut CheckedProgram) {
     let mut adapters = Adapters {
         registry: &program.func_registry,
+        layouts: &program.struct_layouts,
+        for_c: HashSet::new(),
         module: String::new(),
         made: HashMap::new(),
         functions: Vec::new(),
@@ -37,6 +42,9 @@ pub fn add_adapters(program: &mut CheckedProgram) {
 
 struct Adapters<'a> {
     registry: &'a HashMap<String, TFuncRef>,
+    layouts: &'a HashMap<String, StructLayout>,
+    /// C functions that go back to C as they are.
+    for_c: HashSet<*const TExpr>,
     /// The module of the function at hand.
     module: String,
     /// Adapter symbols by target and declared parameter types.
@@ -47,9 +55,15 @@ struct Adapters<'a> {
 
 impl<'a> Adapters<'a> {
     fn expr(&mut self, e: &mut TExpr) {
+        if self.for_c.remove(&std::ptr::from_ref::<TExpr>(e)) {
+            return;
+        }
         match &mut e.kind {
             TExprKind::Call { callee_key, args, .. } => {
                 let Some(callee) = self.registry.get(callee_key).filter(|f| f.is_extern) else { return };
+                for arg in args.iter_mut().skip(callee.param_types.len()) {
+                    self.variadic(arg);
+                }
                 for (arg, declared) in args.iter_mut().zip(&callee.param_types) {
                     let (TExprKind::FuncRef { target_sym }, Type::Fn { params, .. }) = (&mut arg.kind, declared) else {
                         continue;
@@ -60,12 +74,25 @@ impl<'a> Adapters<'a> {
                 }
             }
             TExprKind::FuncRef { target_sym } => {
-                let ret = self.target(target_sym).filter(|(_, f)| f.is_extern).map(|(_, f)| (f.ret_is_i32, &f.return_type));
-                if ret.is_some_and(|(is_i32, ty)| is_i32 || is_narrow(ty)) {
+                let Some((_, f)) = self.target(target_sym).filter(|(_, f)| f.is_extern) else { return };
+                if f.ret_is_i32 || f.param_types.iter().chain([&f.return_type]).any(is_narrow) {
                     *target_sym = self.adapter(target_sym, &[]);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Nothing declares what C passes to a function it got behind `...`: these
+    /// are the types of the function itself.
+    fn variadic(&mut self, arg: &mut TExpr) {
+        let place = std::ptr::from_ref::<TExpr>(arg);
+        let TExprKind::FuncRef { target_sym } = &mut arg.kind else { return };
+        let Some((_, f)) = self.target(target_sym) else { return };
+        if f.is_extern {
+            self.for_c.insert(place);
+        } else if f.param_types.iter().any(is_narrow) && !f.param_types.iter().any(|t| t.is_value_aggregate(self.layouts)) {
+            *target_sym = self.adapter(target_sym, &f.param_types);
         }
     }
 
@@ -102,9 +129,9 @@ impl<'a> Adapters<'a> {
                 expr(TExprKind::Cast { expr: Box::new(value), from_ty, to_ty: to.clone() }, to)
             };
             args.push(match narrow {
-                Some(c @ (Type::Narrow(_) | Type::U8)) => {
-                    let value = cast(load, c);
-                    if ty == *c { value } else { cast(value, &ty) }
+                Some(c @ (Type::Narrow(_) | Type::U8 | Type::Enum(..))) => {
+                    let value = cast(load, &as_c(c));
+                    if ty == value.ty { value } else { cast(value, &ty) }
                 }
                 Some(_) => binary(BinOp::Neq, binary(BinOp::BitAnd, load, int(255), &Type::Int), int(0), &Type::Bool),
                 None => load,

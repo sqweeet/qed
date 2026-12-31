@@ -445,7 +445,7 @@ Valid signatures for the entry module's `main`:
 - `panic("message");` — prints `PANIC (file:line): message` to standard error, writes out everything printed so far and ends the program with code 1, from any thread. Nothing after it runs, also no `defer`, so no value is needed there: a function may end with it, and so may a branch of `if` or `match` that gives a value, and `let ... else`. Takes one `str`; use `f"..."` for other values. The prover treats the code after it as unreachable, so `if i >= xs.len { panic("index"); }` proves the bound for the rest. Anything of your own with this name takes precedence.
 - `assert(cond, "message");` — aborts with an error message if `cond` is false (used in runtime checks and `test` blocks).
 - `prove(cond);` / `prove(cond, "message");` — compile-time formal proof obligation.
-- `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free.
+- `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free. The verification does not cover a pointer from a plain field, such as `free(w.e)`: see "Not detected yet" under [Borrowed Values](#borrowed-values).
 
 ---
 
@@ -684,10 +684,13 @@ rename(x, y);
 rename(x, x); // E0406: 'rename' may release 'x' and use it after that
 ```
 
-**Known limits.** Two harmless forms are refused with `E0406`, because the compiler cannot tell them from a real use after free:
+**Known limits.** Three harmless forms are refused with `E0406`, because the compiler cannot tell them from a real use after free:
 
 - **A closure called while a string is replaced.** A call to a closure counts as a call to every closure of the same type. With `let r = fn() -> int { return s.len; };`, the statement `s = s + f"{r()}";` in another closure of type `closure() -> int` is refused, although `r` only reads `s`. Call it in a statement before: `let n = r(); s = s + f"{n}";`.
 - **A list whose nodes lead to other objects through plain fields.** `fn walk(w: *N) { if w == null { return; } update(w.peer); walk(w.next); }` is refused if `update` prints the plain field `n.text` and then replaces a string of another object, as in `n.c.s = n.c.s + "1";`: the `text` of a later node may be that string. Declare the field as `own text: str`, so that every node has its own copy.
+- **An object without an owner that gets a borrow while other pointers may lead to it.** `new W { e: new E { ... } }` with a plain field `e` creates an `E` that nobody owns. After `b.e = w.e;`, the statement `w.e.text = c.s;` is refused, also if `c` lives long enough: `b` would lead to the string of `c`, and the compiler does not follow the change to `b`. A module variable, or a closure that stores such a pointer (`fn() { b.e = w.e; }`), counts as such another way to the object if its type allows it. Give the object its text first and share it afterwards, or declare `own text: str`.
+
+**Not detected yet.** A plain field does not own what it points to, but its pointer can still be handed to an owner: `free(w.e)`, an `own` parameter, an `own` field, or a tuple or enum that takes it. The object is gone when that owner ends, and the compiler does not notice that other copies of the pointer still lead there. `b.e = w.e; free(w.e); println(b.e.n);` and, with `fn eat(own e: *E)`, `eat(w.e); println(w.e.n);` compile, are reported as `Q.E.D.` and read freed memory; `eat(w.e); eat(w.e);` frees twice. `free(w.e)` sets only this one field to `null`, so reading `w.e.n` after it crashes. Declare the field `own`, or set every copy to `null` in the next statement.
 
 ### Struct Field Ownership (`own` vs Raw `*T`)
 
@@ -999,6 +1002,7 @@ extern "exit" fn c_exit(code: i32);
 
 - Every field of an ordinary QED struct (`int`, `float`, `bool`, `u8`, `str`, `ptr`, `*T`) occupies an **8-byte slot** in declaration order (`int64_t`, `double`, pointers in C). Do not mirror QED slices (`T[]`) directly in C structs — pass `slice.ptr` and `slice.len` instead. For a C struct with smaller fields use `extern struct`.
 - An `i32` parameter or result of an `extern fn` also takes and gives an `int`, without a cast: the low 32 bits are passed, a result is sign-extended. The other narrow types need matching values. As a function value, an `extern fn` with `i32` parameters has the type `fn(int) -> ...`. `bool` and `u8` results use the low byte of the C result.
+- An enum without payloads in the signature of an `extern fn` or of a callback is an `int` of C, 32 bits, as C enums are. A result may be a number that is none of the variants: a `match` without `_` on such an enum is checked at run time and is `E0319` under `--strict`. An enum with a variant outside of 32 bits is `E0301`; declare `u32` or `int` and cast. For a C enum with a type of its own (`enum E : uint8_t`), declare that type. Memory is different: an enum in a `Mode[]`, behind a `*Mode` or in an ordinary struct takes 8 bytes, so read C enums there as `i32`.
 - The names of C math functions (`sqrt`, `round`, `exp`, ...) belong to the C library. The C backend lets the compiler replace such a call with its own code, so give your own functions other names.
 - Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. They are compiled with `-O2` and [cached](#native-files-and-the-object-cache). Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
 
@@ -1058,7 +1062,7 @@ let text = make u8[64];
 snprintf(text.ptr as ptr, text.len, "%lld items, %.2f kg, %s", 3, 1.5, "ok");
 ```
 
-- Behind `...` you may pass numbers, strings, pointers and functions. Integers travel as 64 bits, so format them with `%lld`; `%d` and other `int` readers see the low half. Slices and structs are rejected (`E0301`).
+- Behind `...` you may pass numbers, enums without payloads, strings, pointers and functions. Integers and enums travel as 64 bits, so format them with `%lld`; `%d` and other `int` readers see the low half. Slices and structs are rejected (`E0301`).
 - `...` is required. Apple ARM64 passes these arguments on the stack, so a fixed parameter list would send garbage. Known C variadics (`printf` and `scanf` families, `open`, `fcntl`, `ioctl`, `execl`, `curl_easy_setopt` and others) are rejected without it (`E0323`).
 - A function value cannot hold a variadic function.
 
@@ -1076,7 +1080,7 @@ fn ascending(a: ptr, b: ptr) -> int {
 ```
 
 - Where a callback has `i32`, the QED function may use `i32` or `int`.
-- For a callback with `i32`, `u8`, `bool` or other narrow parameters, pass the function by its name. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
+- For a callback with `i32`, `u8`, `bool`, enum or other narrow parameters, pass the function by its name, also behind `...`. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
 - `null` is a valid argument for a callback parameter. Slices, functions and ordinary structs cannot be parameters of a callback; an `extern struct` can, by value with the C backend and by pointer with every backend.
 - A callback may run on another thread. The compiler checks threads that `std/thread` starts, not those that C code starts: a callback that C calls from another thread needs its own protection.
 

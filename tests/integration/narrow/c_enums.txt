@@ -1,0 +1,13 @@
+Blue Green Red 2
+Blue -1 Red
+Blue
+-1 255 -2 65535 4294967295 1 1.5 -7
+-1 255 -2 65535 4294967295 1 1.5 -7
+-7 -7
+1.5 1.5
+Red true 5 A
+Blue false -3 B
+Red true 4 A
+1 Green
+Red -1 -2
+1 3

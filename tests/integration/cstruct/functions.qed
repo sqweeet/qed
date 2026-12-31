@@ -1,0 +1,33 @@
+// The structs fill the registers, so every number behind them is on the stack.
+extern struct Pair { a: int; b: int; }
+enum Col { Red = -1, Blue = 2 }
+
+extern fn ints(a: Pair, b: Pair, c: Pair, d: Pair, e: i32, f: i32) -> i32;
+extern fn enums(a: Pair, b: Pair, c: Pair, d: Pair, e: Col, f: Col) -> Col;
+extern fn small(a: Pair, b: Pair, c: Pair, d: Pair, e: bool, f: i8, g: u8, h: u16) -> int;
+extern fn wide(a: Pair, b: Pair, c: Pair, d: Pair, e: i16, f: u32, g: f32, h: i32) -> u32;
+extern fn pair(a: i32, b: Col) -> Pair;
+extern fn call(f: fn(Pair, Pair, Pair, Pair, Col, Col, i8, i32) -> Col) -> Col;
+
+fn on(a: Pair, b: Pair, c: Pair, d: Pair, e: Col, f: Col, g: i8, h: i32) -> Col {
+    println(a.a + b.b + c.a + d.b, e, f, g, h);
+    return e;
+}
+
+fn twice(f: fn(Pair, Pair, Pair, Pair, int, int) -> int, p: Pair) -> int {
+    return f(p, p, p, p, -5, -6) + f(p, p, p, p, 7, 8);
+}
+
+fn main() {
+    let p = Pair { a: 1, b: 2 };
+    println(ints(p, p, p, p, -5, -6), twice(ints, p));
+    let f = enums;
+    println(enums(p, p, p, p, Col.Red, Col.Blue), f(p, p, p, p, Col.Blue, Col.Red));
+    let g = small;
+    println(small(p, p, p, p, true, -3, 200, 65535), g(p, p, p, p, true, -3, 200, 65535));
+    let h = wide;
+    println(wide(p, p, p, p, -9, 4294967295, 1.5, -7), h(p, p, p, p, -9, 4294967295, 1.5, -7));
+    let k = pair;
+    println(pair(-5, Col.Blue), k(-6, Col.Red));
+    println(call(on));
+}
