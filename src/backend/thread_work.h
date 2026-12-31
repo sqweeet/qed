@@ -95,13 +95,25 @@ static Work *self(void) {
     return work;
 }
 
-/* True if no other thread runs. C code of the program may have its own. */
+/* True if no other thread runs. C code of the program may have its own.
+ *
+ * Then `try_mutex` skips the exchange that would show it what the last holder
+ * wrote, so this has to show it instead: whoever reads 1 here sees all that the
+ * threads before did, also the state and the value of every Mutex. Each of them
+ * wrote that before it left through `change_alive`, and those that leave one
+ * after another see each other through `waiting_lock`. The other way is easy:
+ * only the thread that is alone can start another one, and starting a thread
+ * shows it everything. */
 static inline int alone(void) {
 #ifdef QED_FOREIGN
     return 0;
 #else
-    return __atomic_load_n(&alive, __ATOMIC_RELAXED) == 1;
+    return __atomic_load_n(&alive, __ATOMIC_ACQUIRE) == 1;
 #endif
+}
+/* Under `waiting_lock`. The order is explained at `alone`. */
+static void change_alive(int by) {
+    __atomic_store_n(&alive, alive + by, __ATOMIC_RELEASE);
 }
 static inline int try_mutex(Mutex *m) {
     int open = OPEN;
@@ -226,6 +238,7 @@ static int needs(Wait *w, Wait *next) {
 /* Do waits lead from `first` back to it? Then `then` leads around the circle.
  * The search is as wide as it is long, so it finds a shortest one. */
 static int circle(Wait *first) {
+    if (first->kind == SEND || first->kind == RECV) return 0;
     for (Wait *w = waits; w; w = w->next) w->seen = 0;
     first->seen = 1;
     first->from = NULL;
@@ -370,9 +383,21 @@ static void enter_wait(Wait *w, int kind, void *object, const char *at, Lock *he
     if (waits) waits->prev = w;
     waits = w;
     waiting++;
-    Wait *around = kind != SEND && kind != RECV && circle(w) ? w : NULL;
-    int stuck = around || everybody_waits();
-    Wait *failing = stuck ? give_way(text, around, &later) : NULL;
+    int stuck = 0;
+    Wait *failing = NULL;
+    /* A loop waits for many threads, so one wait can close many circles, and
+     * each needs a loser. A loser is no part of a circle any more, so this ends:
+     * at the latest when `w` itself has to fail. Circles that begin later are
+     * found by whoever closes them. */
+    while (circle(w)) {
+        stuck = 1;
+        failing = give_way(text, w, &later);
+        if (!failing || failing == w) break;
+    }
+    if (!stuck && everybody_waits()) {
+        stuck = 1;
+        failing = give_way(text, NULL, &later);
+    }
     unlock(&waiting_lock);
     if (!stuck) return;
     if (held) unlock(held);
@@ -391,7 +416,7 @@ static void count_thread(int by) {
     char text[REPORT];
     Wait *later = NULL;
     lock(&waiting_lock);
-    __atomic_store_n(&alive, alive + by, __ATOMIC_RELAXED);
+    change_alive(by);
     if (by < 0 && joining) wake_all(&ended);
     int stuck = by < 0 && everybody_waits();
     Wait *failing = stuck ? give_way(text, NULL, &later) : NULL;
@@ -403,7 +428,7 @@ static int spawn_counted(Handle *out, Entry entry, void *arg) {
     count_thread(1);
     if (spawn(out, entry, arg)) return 1;
     lock(&waiting_lock);
-    __atomic_store_n(&alive, alive - 1, __ATOMIC_RELAXED);
+    change_alive(-1);
     unlock(&waiting_lock);
     return 0;
 }

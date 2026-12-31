@@ -287,6 +287,77 @@ failed: deadlock: these wait for each other
 "#);
 }
 
+/// The end of a loop waits for many threads, so one wait closes many circles.
+/// Another thread lives on: only the circles tell that this is a deadlock.
+#[test]
+fn all_stuck_helpers_of_a_loop_give_way() {
+    says("attempt_circles", r#"
+import std.thread { AtomicInt };
+import std.io;
+import std.os;
+fn watch() {
+    start(fn() { time.sleep_ms(20000); println("it hangs"); io.flush(); os.exit(3); });
+}
+// The work holds the lock that helpers want, and comes to the end of the loop last.
+fn below(stuck: int) -> bool {
+    let m = new_mutex(0);
+    let r = attempt(move fn() -> int {
+        let g = m.lock();
+        parallel_for(8, m, fn(m: *Mutex<int>, i: int) {
+            if i >= 1 && i <= stuck { m.lock().value += 1; } else { time.sleep_ms(30); }
+        });
+        return 1;
+    });
+    // If the thread of the work itself got such an index, it locked twice.
+    return r.is_err();
+}
+// Helpers that contain their own failures: the loop ends well.
+fn inside(tries: *AtomicInt) -> bool {
+    let m = new_mutex(0);
+    let t = tries.clone();
+    let r = attempt(move fn() -> int {
+        let g = m.lock();
+        let all = (m.clone(), t.clone());
+        parallel_for(8, all, fn(all: (*Mutex<int>, *AtomicInt), i: int) {
+            if i == 0 { time.sleep_ms(30); return; }
+            let n = all.0.clone();
+            if attempt(move fn() -> int { return n.lock().value; }).is_err() { all.1.add(1); }
+        });
+        return 1;
+    });
+    return r.is_ok();
+}
+// The loop is in the middle: main waits for a thread, that for its helpers, and those for main.
+fn between() -> bool {
+    let m = new_mutex(0);
+    let n = m.clone();
+    let g = m.lock();
+    let t = spawn(move fn() -> bool {
+        let k = n.clone();
+        return attempt(move fn() -> int {
+            parallel_for(8, k, fn(m: *Mutex<int>, i: int) { if i > 0 { m.lock().value += 1; } });
+            return 1;
+        }).is_err();
+    });
+    time.sleep_ms(30);
+    return t.join();
+}
+fn main() {
+    watch();
+    let good = 0;
+    for stuck in 1..8 { for i in 0..3 { if below(stuck) { good += 1; } } }
+    println(good);
+    let tries = new_atomic(0);
+    good = 0;
+    for i in 0..5 { if inside(tries) { good += 1; } }
+    println(good, tries.load());
+    good = 0;
+    for i in 0..5 { if between() { good += 1; } }
+    println(good);
+}
+"#, "21\n5 35\n5\n");
+}
+
 /// The value comes in the last moment of the last helper: it always counts.
 #[test]
 fn a_value_that_just_arrives_is_no_deadlock() {
