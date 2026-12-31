@@ -6,6 +6,7 @@ use crate::sema::ir::*;
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
 use crate::syntax::ast::*;
 
+use super::index::load;
 use super::narrow;
 use super::typecall::call;
 use super::FnChecker;
@@ -1352,8 +1353,39 @@ impl<'a> FnChecker<'a> {
                 .err("E0317", span, format!("'{struct_name}.{name}' has no 'self' and is not called on a value"))
                 .with_hint(format!("write `{struct_name}.{name}(...)`")));
         }
-        let args = self.check_args(&format!("{struct_name}.{name}"), sig, Some(tbase), args, span)?;
+        let owned = sig.param_owned.first().copied().unwrap_or(false);
+        let object = self.receiver(tbase, (&sig.params[0].1, owned), &format!("{struct_name}.{name}"), span)?;
+        let args = self.check_args(&format!("{struct_name}.{name}"), sig, Some(object), args, span)?;
         Ok(call(sig, args, span))
+    }
+
+    /// The object of a call as the method takes it. `self: P` gets a copy of
+    /// what a `*P` leads to, like `p[0]`. A `P` serves for `*P` too: it is
+    /// passed by its address.
+    fn receiver(
+        &self, object: TExpr, (wanted, owned): (&Type, bool), method: &str, span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let whole = match &object.ty {
+            Type::Pointer(inner) => inner.as_ref(),
+            ty => ty,
+        };
+        if wanted == whole && wanted != &object.ty {
+            if owned && self.has_one_owner(whole) {
+                let message = format!("'{method}' takes the parts of the struct with `own self: {wanted}`, but they belong to the object behind the '{}'", object.ty);
+                return Err(self
+                    .err("E0406", span, message)
+                    .with_hint("write `own self` without a type: the method then takes the whole object"));
+            }
+            // `buffers.rs` tells this from a written `p[0]` by the equal spans.
+            let first = TExpr { kind: TExprKind::IntLit(0), ty: Type::Int, span };
+            return Ok(load(object, first, wanted.clone(), false, span));
+        }
+        if wanted == whole || matches!(wanted, Type::Pointer(inner) if **inner == *whole) {
+            return Ok(object);
+        }
+        Err(self
+            .err("E0301", span, format!("'{method}' takes a '{wanted}' as 'self' and cannot be called on a '{}'", object.ty))
+            .with_hint("write `self` without a type"))
     }
 }
 

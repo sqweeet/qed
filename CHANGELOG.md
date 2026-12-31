@@ -225,9 +225,13 @@ fn main() {
 - Apple ARM64: a callback with `extern struct`s by value got wrong numbers in the `i32`, `u8`, `bool` and other narrow parameters behind them once the arguments reached the stack.
 - Apple ARM64: a C function called through a variable got wrong numbers in the `i32` parameters behind `extern struct`s by value once the arguments reached the stack.
 - An enum that C returned or passed to a callback had garbage in its upper half: `next() == Col.Red` was `false` for a C function that returned `RED`, which is -1. It is a C `int` now, see [breaking changes](#programs-that-behave-differently).
+- A method with `self: P` called through a `*P` gets a copy of the struct. The C backend stopped with `E0502`.
+- A method of `P` whose `self` has another type, such as `self: *Q`, could read memory behind the object. Calling it is an error now (`E0301`).
+- Prover: the fields of `p[0]` are those of `p`, so after `let v = p[0]` it knows `v.x`.
 - `--strict` accepted programs that read outside of an array after C code had changed an index or an enum. The prover did not see writes by a C function that was called through a variable, a parameter or a field, that got the object behind `...` or inside of another object as `ptr`, or that called a function of the program from there. `let f = fill; f(p); println([10, 20][p.x]);` counted as proven. The checks for freed memory and for shared memory in threads had the same gap where a C function and a QED function have the same type.
 - A callback behind `...` got garbage in its `u8`, `bool`, `i32` and enum parameters if it also takes an `extern struct` by value.
 - `i < 0 || i >= v.len` is understood after a call that may have changed `v`.
+- A struct, enum, `Option` or tuple parameter that `ensures` uses as a whole (`g(p)`, `p.area()`, `result == p`) means the value that the caller passed, as the guide says. After a change in the body it was the changed one: true claims stopped the program or were refused with a wrong counterexample, and false ones passed. If the body releases a part of the parameter, such a claim is an error (`E0406`).
 
 ### Breaking changes
 
@@ -245,12 +249,13 @@ These programs still compile. Check them for the following places.
 8. A constant in the place of a payload is compared. `Some(K)` with `const K = 5;` took every `Some` and gave the payload the name `K`. It takes only `Some(5)` now, like `5` or `(K, _)`. Use a name that is no constant to get the payload:
 
    ```qed
+   import std.option { Option };
    const LIMIT = 5;
    fn main() {
-       match Some(4) {
-           Some(LIMIT) => { println("the limit"); }   // 0.2.0 came here, and LIMIT was 4
-           Some(n) => { println(n); }                 // 4
-           None => { }
+       let o: Option<int> = Option.Some(4);
+       match o {
+           Option.Some(LIMIT) => { println("the limit"); }   // 0.2.0 came here, and LIMIT was 4
+           _ => { println("another number"); }               // now
        }
    }
    ```

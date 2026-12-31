@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::prover::walk::parts;
 use crate::sema::ir::{StructLayout, TExpr, TExprKind, TFunction};
-use crate::syntax::ast::{BinOp, Type};
+use crate::syntax::ast::{BinOp, Type, TUPLE};
 
 use super::program::Index;
 use super::value::{container, leads_somewhere, origin_of, Origin, Val};
@@ -285,7 +285,13 @@ impl<'a> Eval<'a> {
             let value = self.expr(init, frame)?;
             // An enum that borrows its payload does not free it.
             if !is_enum && self.owns_field(&e.ty, *offset) {
-                self.give(ty, &value, init.span.line)?;
+                self.give(ty, &value, init.span.line).map_err(|effect| match &e.ty {
+                    Type::Struct(_, name) if name.starts_with(TUPLE) => Effect {
+                        what: format!("puts a '{ty}' that it did not create into a tuple, which owns and frees it"),
+                        ..effect
+                    },
+                    _ => effect,
+                })?;
             }
             self.put(Cell::Field(container(&e.ty).unwrap_or_else(|| key.to_string()), *offset), &value);
             self.copy_in(ty, &value);
