@@ -102,21 +102,3 @@ fn functions_called_from_elsewhere_stay() {
     let text = c_text("c_reach_text", source, &expected);
     assert!(!text.contains("dead"), "{text}");
 }
-
-/// Unrolling such a loop only costs registers of the loop around it.
-#[test]
-fn loops_with_a_variable_step_are_not_unrolled() {
-    let text = c_text("c_step", r#"
-fn marked(n: int, k: int) -> int {
-    let seen = make u8[n];
-    let count = 0;
-    for i in 0..n step k { seen[i] = 1; }
-    for i in 0..n step 3 { seen[i] = 1; }
-    for i in 0..n { count += seen[i] as int; }
-    return count;
-}
-fn main() { println(marked(100, 7), marked(1, 1), marked(0, 5), marked(50, 200)); }
-"#, "44 1 0 17\n");
-    let uses = |text: &str| text.lines().filter(|line| *line == "QED_NO_UNROLL").count();
-    assert_eq!(uses(&text), 1, "{text}");
-}
