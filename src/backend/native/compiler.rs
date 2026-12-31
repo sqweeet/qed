@@ -94,9 +94,14 @@ fn add_environment(key: &mut Hash) {
     }
 }
 
+/// The file that `Command` starts. Windows adds `.exe` to the name and passes
+/// over a file without it; it looks next to qedc first.
 fn find_program(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .flat_map(|dir| [dir.join(name), dir.join(format!("{name}.exe"))])
+    let own = if cfg!(windows) { std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) } else { None };
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    own.into_iter()
+        .chain(std::env::split_paths(&std::env::var_os("PATH")?))
+        .map(|dir| dir.join(&file))
         .find(|path| is_program(path))
 }
 
