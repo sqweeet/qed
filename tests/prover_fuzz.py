@@ -9,6 +9,8 @@ Three things are bugs: a check that fails although every visit was reported as
 proven, a check that runs although the prover never visited it, and a
 counterexample that does not make its check fail. `--native` also builds that
 share of the programs with `--keep-checks` and compares their output.
+For each case, `fuzzeffects.py` also writes a contract that calls methods which
+change something: `E0411` has to refuse it if and only if it is not a copy.
 """
 import argparse
 import json
@@ -19,6 +21,7 @@ import random
 import subprocess
 import tempfile
 
+import fuzzeffects
 from fuzzgen import Gen
 from fuzzlang import (FUEL, MAX, MIN, REPLAY_FUEL, WIDTHS, OutOfFuel, P, S, Block, If, Loop, Plain, Prove, Return, Run,
                       Slice, Trap, Vec, const, narrow)
@@ -280,8 +283,11 @@ def doubt(rng, here, error):
 def case(job):
     qedc, seed, native, root = job
     rng = random.Random(seed)
-    stats = dict(programs=0, rejected=0, proven=0, runtime=0, refuted=0, runs=0, native=0, slow=0)
-    found = []
+    stats = dict(programs=0, rejected=0, proven=0, runtime=0, refuted=0, runs=0, native=0, slow=0, effects=1)
+    path = Path(root) / f'{os.getpid()}.qed'
+    # Its own numbers, so that a seed still gives the same program below.
+    luck = random.Random(f'effects {seed}')
+    found = fuzzeffects.check(qedc, luck, path, seed, luck.random() < native)
     global writable
     writable = rng.random() < 0.5
     main = [WRITER] * writable + [f'fn main() {{ {MAKER} }}']
@@ -289,7 +295,6 @@ def case(job):
         funcs = program(rng)
     except RecursionError:
         return stats, found
-    path = Path(root) / f'{os.getpid()}.qed'
     for _ in range(8):
         source, checks = render(funcs, main)
         path.write_text(source, encoding='utf-8')

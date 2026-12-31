@@ -4,16 +4,19 @@
 //! object was built from. The object is named by the manifest plus the state
 //! of those files, so a changed file leads to another name and an old object
 //! is never picked up. Anything the manifest cannot describe is not cached.
-use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::hash::Hasher;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::super::embedded::Unit;
-use super::super::output::Staged;
 use super::super::toolchain::Toolchain;
 use super::deps;
+use super::hash::Hash;
+use super::inputs::{self, stamp, Inputs};
+use super::store::Store;
+
+/// Part of every name. Change it with the meaning or the form of the files.
+const FORMAT: &[u8] = b"1";
 
 /// Variables that add search paths or options behind our back.
 const UNTRACKED: &[&str] = &[
@@ -24,10 +27,9 @@ const UNTRACKED: &[&str] = &[
 /// to this. It is where the compiler looks first anyway.
 const DEFAULT_CPATH: &str = "/usr/local/include";
 const TRACKED: &[&str] = &["CPATH", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "DEVELOPER_DIR", "TOOLCHAINS", "SOURCE_DATE_EPOCH"];
-const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
 pub(super) struct Cache {
-    dir: PathBuf,
+    store: Store,
     compiler: Hash,
     toolchain: Option<String>,
 }
@@ -35,30 +37,8 @@ pub(super) struct Cache {
 pub(super) struct Entry<'a> {
     cache: &'a Cache,
     key: String,
-}
-
-/// Two independently seeded 64-bit hashes.
-#[derive(Clone)]
-struct Hash(DefaultHasher, DefaultHasher);
-
-impl Hash {
-    fn new() -> Self {
-        let mut second = DefaultHasher::new();
-        second.write(b"qed");
-        Self(DefaultHasher::new(), second)
-    }
-
-    /// The length separates neighbouring fields.
-    fn add(&mut self, bytes: &[u8]) {
-        for h in [&mut self.0, &mut self.1] {
-            h.write_u64(bytes.len() as u64);
-            h.write(bytes);
-        }
-    }
-
-    fn hex(&self) -> String {
-        format!("{:016x}{:016x}", self.0.finish(), self.1.finish())
-    }
+    /// The file if it is a text of the compiler itself.
+    own: Option<&'a Path>,
 }
 
 /// `QED_CACHE_DIR`, or the platform's directory for data that may be deleted.
@@ -84,12 +64,11 @@ impl Cache {
         if UNTRACKED.iter().any(|name| changes_paths(&name)) {
             return None;
         }
-        let dir = directory()?.join("objects");
-        fs::create_dir_all(&dir).ok()?;
         // Not `canonicalize`: on Windows it returns `\\?\C:\...`, and gcc takes
         // the question mark for a file name pattern.
-        let dir = std::path::absolute(dir).ok()?;
+        let store = Store::open(&std::path::absolute(directory()?).ok()?)?;
         let mut compiler = Hash::new();
+        compiler.add(FORMAT);
         compiler.add(env!("CARGO_PKG_VERSION").as_bytes());
         // `clang` may be a front that picks a toolchain; the version text
         // names what it picked, the file catches a rebuild of the same version.
@@ -99,28 +78,26 @@ impl Cache {
         }
         compiler.add(&version.stdout);
         let program = find_program(cc.program())?;
-        compiler.add(&file_stamp(&program)?);
+        // Either adds options and search paths that we do not see.
+        if String::from_utf8_lossy(&version.stdout).contains("Configuration file: ") || is_script(&program) {
+            return None;
+        }
+        compiler.add(&stamp(&program)?);
         for name in TRACKED {
             compiler.add(std::env::var_os(name).unwrap_or_default().as_encoded_bytes());
         }
         let toolchain = if cfg!(windows) { deps::windows_toolchain(&program) } else { None };
-        Some(Self { dir, compiler, toolchain })
+        Some(Self { store, compiler, toolchain })
     }
 
     /// Keeps embedded C under a fixed path, so its objects can be cached too.
     pub fn unit(&self, unit: &Unit) -> Option<PathBuf> {
         let mut hash = Hash::new();
         hash.add(unit.source.as_bytes());
-        let path = self.dir.join(format!("{}-{}.c", unit.name, hash.hex()));
-        if fs::read(&path).is_ok_and(|text| text == unit.source.as_bytes()) {
-            touch(&path);
-            return Some(path);
-        }
-        Staged::new(&self.dir, "c", unit.source.as_bytes()).ok()?.publish(&path).ok()?;
-        Some(path)
+        self.store.text(&format!("{}-{}.c", unit.name, hash.hex()), unit.source)
     }
 
-    pub fn entry(&self, cc: &Toolchain, source: &Path) -> Entry<'_> {
+    pub fn entry<'a>(&'a self, cc: &Toolchain, source: &Path, own: Option<&'a Path>) -> Entry<'a> {
         let mut hash = self.compiler.clone();
         for flag in cc.native_flags() {
             hash.add(flag.as_bytes());
@@ -129,118 +106,83 @@ impl Cache {
         hash.add(source.as_os_str().as_encoded_bytes());
         let absolute = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
         hash.add(absolute.as_os_str().as_encoded_bytes());
-        Entry { cache: self, key: hash.hex() }
+        Entry { cache: self, key: hash.hex(), own }
     }
 
-    fn add_file(&self, state: &mut Hash, path: &Path, content: Option<Vec<u8>>) -> Option<()> {
-        state.add(path.as_os_str().as_encoded_bytes());
-        if deps::is_system(path, self.toolchain.as_deref()) {
-            state.add(&file_stamp(path)?);
-        } else {
-            state.add(&content.or_else(|| fs::read(path).ok())?);
-        }
-        Some(())
-    }
-
-    /// Drops what no build has used for a month.
-    fn evict(&self) {
-        let Ok(files) = fs::read_dir(&self.dir) else { return };
-        for file in files.flatten() {
-            let old = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > MAX_AGE));
-            if old {
-                let _ = fs::remove_file(file.path());
-            }
-        }
+    fn headers(&self) -> Option<&str> {
+        self.toolchain.as_deref()
     }
 }
 
 impl Entry<'_> {
-    fn manifest(&self) -> PathBuf {
-        self.cache.dir.join(format!("{}.d", self.key))
+    fn manifest(&self) -> String {
+        format!("{}.d", self.key)
     }
 
-    fn object(&self, state: &Hash) -> PathBuf {
-        self.cache.dir.join(format!("{}-{}.o", self.key, state.hex()))
+    fn object(&self, state: &str) -> String {
+        format!("{}-{state}.o", self.key)
     }
 
-    pub fn lookup(&self) -> Option<PathBuf> {
-        let manifest = fs::read_to_string(self.manifest()).ok()?;
-        let mut state = Hash::new();
-        for line in manifest.lines() {
-            match line.strip_prefix('!') {
-                Some(absent) if Path::new(absent).exists() => return None,
-                Some(absent) => state.add(absent.as_bytes()),
-                None => self.cache.add_file(&mut state, Path::new(line), None)?,
-            }
+    pub fn lookup(&self) -> Option<Vec<u8>> {
+        let manifest = String::from_utf8(self.cache.store.get(&self.manifest())?).ok()?;
+        self.cache.store.get(&self.object(&inputs::state_of(&manifest, self.cache.headers())?))
+    }
+
+    /// Before the compiler reads the files. None if the build cannot be
+    /// described exactly.
+    pub fn inputs(&self, cc: &Toolchain, source: &Path, rule: &Path) -> Option<Inputs> {
+        // Tells most of the files that cannot be cached, without a compiler.
+        if self.own.is_none() {
+            deps::quoted_includes(source, &String::from_utf8_lossy(&fs::read(source).ok()?), false)?;
         }
-        let object = self.object(&state);
-        if !object.is_file() {
+        let mut cmd = std::process::Command::new(cc.program());
+        cmd.args(cc.native_flags()).arg("-M").arg("-MF").arg(rule).arg(source);
+        cc.run(cmd).ok()?;
+        self.describe(rule)
+    }
+
+    fn describe(&self, rule: &Path) -> Option<Inputs> {
+        let files = deps::parse_rule(&fs::read_to_string(rule).ok()?)?;
+        inputs::describe(&files, self.own, self.cache.headers())
+    }
+
+    /// Keeps the object if it was made from what the inputs hold: the compiler
+    /// has read the same files, and all of them are what they were before.
+    pub fn store(&self, object: &Path, before: &Inputs, rule: &Path) -> Option<()> {
+        let content = fs::read(object).ok()?;
+        if self.describe(rule)? != *before {
             return None;
         }
-        touch(&object);
-        touch(&self.manifest());
-        Some(object)
-    }
-
-    /// None if the build cannot be described exactly; the object is then used
-    /// once and forgotten.
-    pub fn store(&self, object: &Path, rule: &Path, started: SystemTime) -> Option<PathBuf> {
-        let files = deps::parse_rule(&fs::read_to_string(rule).ok()?)?;
-        let mut manifest = String::new();
-        let mut absent = Vec::new();
-        let mut state = Hash::new();
-        for file in &files {
-            // A file saved during the build may differ from what was compiled.
-            if fs::metadata(file).ok()?.modified().ok()? >= started {
-                return None;
-            }
-            if deps::is_system(file, self.cache.toolchain.as_deref()) {
-                absent.extend(deps::local_override(file));
-                self.cache.add_file(&mut state, file, None)?;
-            } else {
-                let content = fs::read(file).ok()?;
-                absent.extend(deps::quoted_includes(file, &String::from_utf8_lossy(&content))?);
-                self.cache.add_file(&mut state, file, Some(content))?;
-            }
-            manifest.push_str(line_safe(file)?);
-            manifest.push('\n');
-        }
-        absent.sort();
-        absent.dedup();
-        for path in &absent {
-            let path = line_safe(path)?;
-            state.add(path.as_bytes());
-            manifest.push('!');
-            manifest.push_str(path);
-            manifest.push('\n');
-        }
-        let cached = self.object(&state);
-        Staged::new(&self.cache.dir, "o", &fs::read(object).ok()?).ok()?.publish(&cached).ok()?;
-        Staged::new(&self.cache.dir, "d", manifest.as_bytes()).ok()?.publish(&self.manifest()).ok()?;
-        self.cache.evict();
-        Some(cached)
+        self.cache.store.put(&self.object(&before.state), &content)?;
+        self.cache.store.put(&self.manifest(), before.manifest.as_bytes())?;
+        self.cache.store.evict();
+        Some(())
     }
 }
 
-/// One line of the manifest: a path that needs no escaping.
-fn line_safe(path: &Path) -> Option<&str> {
-    path.to_str().filter(|p| !p.contains(['\n', '\r']) && !p.starts_with('!'))
-}
-
-fn file_stamp(path: &Path) -> Option<Vec<u8>> {
-    let meta = fs::metadata(path).ok()?;
-    let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some(format!("{} {}", meta.len(), time.as_nanos()).into_bytes())
-}
-
+/// The file that `Command` starts. Windows adds `.exe` to the name and passes
+/// over a file without it; it looks next to qedc first.
 fn find_program(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .flat_map(|dir| [dir.join(name), dir.join(format!("{name}.exe"))])
-        .find(|p| p.is_file())
+    let own = if cfg!(windows) { std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) } else { None };
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    own.into_iter()
+        .chain(std::env::split_paths(&std::env::var_os("PATH")?))
+        .map(|dir| dir.join(&file))
+        .find(|path| is_program(path))
 }
 
-fn touch(path: &Path) {
-    if let Ok(file) = fs::File::options().append(true).open(path) {
-        let _ = file.set_modified(SystemTime::now());
-    }
+fn is_program(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| {
+        #[cfg(unix)]
+        let can_run = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+        #[cfg(not(unix))]
+        let can_run = true;
+        meta.is_file() && can_run
+    })
+}
+
+/// A script may take its options from anywhere.
+fn is_script(program: &Path) -> bool {
+    let mut start = [0; 2];
+    fs::File::open(program).and_then(|mut file| file.read_exact(&mut start)).is_ok() && start == *b"#!"
 }

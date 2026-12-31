@@ -68,7 +68,7 @@ impl FnVerifier<'_> {
                 self.record_as(title.0, title.1, span, ObligationStatus::Disproven, None);
                 return Err(self
                     .error("E0405", span, "raw pointer access outside of its allocation")
-                    .with_hint("keep the index in 0..n for `new T[n]`, or use a slice `new [T; n]`"));
+                    .with_hint("keep the index in 0..n for `new T[n]`, or use a slice `make T[n]`"));
             }
         }
         self.count_raw(site);

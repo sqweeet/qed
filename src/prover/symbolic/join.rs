@@ -43,10 +43,9 @@ impl FnVerifier<'_> {
         // A local that was not there before the branch is out of scope now.
         let mut slots: Vec<usize> = state.env.keys().copied().collect();
         slots.sort_unstable();
-        let func = self.func;
         for slot in slots {
             if let (Some(a), Some(b)) = (then.env.get(&slot), other.env.get(&slot)) {
-                let (name, ty) = (&func.slot_names[slot], &func.slot_types[slot]);
+                let (name, ty) = (self.slot_name(slot), self.slot_type(slot));
                 let val = self.join_values(&mut out, name, ty, (a, &then), (b, &other), &mut merged);
                 out.env.insert(slot, val);
             }

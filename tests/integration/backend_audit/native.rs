@@ -1,12 +1,12 @@
 //! Native files: optimization and the object cache.
 use super::*;
 
-struct Project {
-    dir: TestDir,
+pub(super) struct Project {
+    pub(super) dir: TestDir,
 }
 
 impl Project {
-    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+    pub(super) fn new(name: &str, files: &[(&str, &str)]) -> Self {
         let project = Project { dir: TestDir(temp_test_dir(name)) };
         for (file, text) in files {
             project.write(file, text);
@@ -14,7 +14,7 @@ impl Project {
         project
     }
 
-    fn write(&self, file: &str, text: &str) {
+    pub(super) fn write(&self, file: &str, text: &str) {
         let path = self.dir.0.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text).unwrap();
@@ -23,16 +23,16 @@ impl Project {
         fs::File::options().append(true).open(&path).unwrap().set_modified(old).unwrap();
     }
 
-    fn run(&self, args: &[&str]) -> String {
+    pub(super) fn run(&self, args: &[&str]) -> String {
         self.run_with(args, &[])
     }
 
-    fn run_with(&self, args: &[&str], vars: &[(&str, &str)]) -> String {
+    pub(super) fn run_with(&self, args: &[&str], vars: &[(&str, &str)]) -> String {
         let out = Command::new(env!("CARGO_BIN_EXE_qedc"))
             .current_dir(&self.dir.0)
             .env_remove("CPATH")
-            .envs(vars.iter().copied())
             .env("QED_CACHE_DIR", self.dir.0.join("cache"))
+            .envs(vars.iter().copied())
             .arg("run")
             .args(args)
             .output()
@@ -41,13 +41,13 @@ impl Project {
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
 
-    fn objects(&self) -> usize {
+    pub(super) fn objects(&self) -> usize {
         let Ok(files) = fs::read_dir(self.dir.0.join("cache/objects")) else { return 0 };
         files.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "o")).count()
     }
 }
 
-const MAIN: &str = "extern fn value() -> i32; fn main() { println(value()); }";
+pub(super) const MAIN: &str = "extern fn value() -> i32; fn main() { println(value()); }";
 
 #[test]
 fn cached_objects_follow_every_input() {

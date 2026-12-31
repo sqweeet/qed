@@ -39,6 +39,7 @@ impl<'a> FnChecker<'a> {
                     raw_text: raw_text.clone(),
                     message: message.clone(),
                     runtime_failure: failure.clone(),
+                    relies_on: Vec::new(),
                     span: *span,
                     emit_runtime_check: false,
                 })

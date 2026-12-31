@@ -128,13 +128,43 @@ impl Drop for Workdir {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Access {
+    Umask,
+    Private,
+}
+
+#[cfg(unix)]
+impl Access {
+    fn mode(self) -> u32 {
+        match self {
+            Access::Umask => 0o666,
+            Access::Private => 0o600,
+        }
+    }
+}
+
 impl Staged {
     pub(super) fn new(dir: &Path, ext: &str, data: &[u8]) -> Result<Self, CompileError> {
+        Self::with_access(dir, ext, data, Access::Umask)
+    }
+
+    /// Only this user can read or write the file.
+    pub(super) fn private(dir: &Path, ext: &str, data: &[u8]) -> Result<Self, CompileError> {
+        Self::with_access(dir, ext, data, Access::Private)
+    }
+
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn with_access(dir: &Path, ext: &str, data: &[u8], access: Access) -> Result<Self, CompileError> {
         let pid = std::process::id();
         for _ in 0..1024 {
             let seq = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
             let path = dir.join(format!(".qed_{pid}_{seq}.{ext}"));
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, access.mode());
+            match options.open(&path) {
                 Ok(mut file) => {
                     let staged = Self(path);
                     let result = file.write_all(data);

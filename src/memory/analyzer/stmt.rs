@@ -62,7 +62,7 @@ impl<'a> Analyzer<'a> {
                     out.push(TStmt::Expr(res.expr));
                 }
             }
-            TStmt::Prove { cond, raw_text, message, runtime_failure, span, emit_runtime_check } => {
+            TStmt::Prove { cond, raw_text, message, runtime_failure, relies_on, span, emit_runtime_check } => {
                 let cond = if *emit_runtime_check {
                     self.operand(cond, out)?.expr
                 } else {
@@ -75,6 +75,7 @@ impl<'a> Analyzer<'a> {
                     raw_text: raw_text.clone(),
                     message: message.clone(),
                     runtime_failure: runtime_failure.clone(),
+                    relies_on: relies_on.clone(),
                     span: *span,
                     emit_runtime_check: *emit_runtime_check,
                 });

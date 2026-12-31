@@ -224,7 +224,8 @@ impl<'a> FnVerifier<'a> {
             return Ok(self.symbol("__qed_len".into(), (0, max), Origin::Lost));
         };
         let limit = Form::le(&len, &LinExpr::constant(max));
-        if !self.proven(state, &limit) {
+        // A contract may skip the allocation, or not run at all.
+        if !self.in_contract && !self.proven(state, &limit) {
             state.assume(limit);
         }
         Ok(len)

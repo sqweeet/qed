@@ -117,7 +117,7 @@ fn what_other_threads_decide_is_never_disproven() {
     for body in [
         "fn main() { let a = new_atomic(1); prove(a.load() == a.load()); }",
         "fn f(a: *AtomicInt) { prove(a.load() == 3); }\nfn main() { f(new_atomic(3)); }",
-        "fn f(a: *AtomicInt) { a.store(3); prove(a.add(1) == 4); }\nfn main() { f(new_atomic(3)); }",
+        "fn f(a: *AtomicInt) { a.store(3); let n = a.add(1); prove(n == 4); }\nfn main() { f(new_atomic(3)); }",
         "fn main() { let c: *Channel<int> = new_channel(3); c.send(1); prove(c.len() == 1); }",
         "fn f(c: *Channel<int>) { let x = c.recv().get_or(5); prove(x == 5); }\nfn main() { let c: *Channel<int> = new_channel(1); c.close(); f(c); }",
         "fn f(m: *Mutex<int>) { let g = m.lock(); prove(g.value == 4); }\nfn main() { f(new_mutex(4)); }",

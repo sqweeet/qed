@@ -3,6 +3,7 @@
 mod access;
 mod arith;
 mod call;
+mod defined;
 mod difference;
 mod explain;
 mod expr;
@@ -124,9 +125,11 @@ struct FnVerifier<'a> {
     inference: Inference,
     /// Pending deferred statements of every open block.
     defers: Vec<Vec<&'a TStmt>>,
-    /// Inside a contract. It is evaluated for its meaning and has no
-    /// obligations of its own.
+    /// Inside a contract that is evaluated for its meaning. What it has to
+    /// prove itself is up to `gap`.
     in_contract: bool,
+    /// Set while `gap` verifies the operations of a contract.
+    inside: Option<defined::Inside<'a>>,
 }
 
 impl<'a> FnVerifier<'a> {
@@ -163,6 +166,7 @@ impl<'a> FnVerifier<'a> {
             inference: Inference::default(),
             defers: Vec::new(),
             in_contract: false,
+            inside: None,
         }
     }
 
@@ -204,7 +208,7 @@ impl<'a> FnVerifier<'a> {
         let outer = std::mem::replace(&mut self.in_contract, true);
         let val = self.eval(&contract.expr, state);
         self.in_contract = outer;
-        // Only obligations fail, and a contract has none.
+        // Only obligations fail, and here a contract has none.
         val.map_or(Form::Opaque, SymVal::form)
     }
 
