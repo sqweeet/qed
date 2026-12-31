@@ -199,11 +199,12 @@ fn emit_c(
 ) -> Result<(String, VerificationReport), CompileError> {
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
     let (mut checked, report) = check_program(program, mode, !opts.test_mode, opts.keep_checks, &opts.protect)?;
+    let pooled = backend::c::Pooled::find(&checked, opts.opt.enabled && !opts.debug && !program.native.may_run_threads());
     if opts.opt.enabled {
         opt::optimize_for_c(&mut checked);
     }
     let files = opts.debug.then(|| program.modules.iter().map(|m| m.path.as_path()).collect());
-    Ok((backend::c::emit_c(&checked, opts.test_mode, files), report))
+    Ok((backend::c::emit_c(&checked, opts.test_mode, files, pooled), report))
 }
 
 pub fn compile_to_binary(

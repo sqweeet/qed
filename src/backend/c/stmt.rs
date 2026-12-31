@@ -3,6 +3,7 @@ use crate::sema::effects::has_effects;
 use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
+use super::pool;
 use super::value::Val;
 use super::CGen;
 
@@ -190,7 +191,11 @@ impl CGen<'_> {
             }
             TStmt::DropPtr { slot, .. } => {
                 let name = &self.slot_names[*slot];
-                self.line(&format!("free({name}); {name} = 0;"));
+                let release = match self.pooled.size(&self.slot_types[*slot], self.layouts) {
+                    Some(size) => pool::give(name, size),
+                    None => format!("free({name});"),
+                };
+                self.line(&format!("{release} {name} = 0;"));
             }
             TStmt::DropSlice { slot, .. } => {
                 let n = &self.slot_names[*slot];

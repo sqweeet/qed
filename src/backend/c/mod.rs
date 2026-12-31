@@ -13,6 +13,7 @@ mod call;
 mod expr;
 mod names;
 mod ops;
+mod pool;
 mod print;
 mod reach;
 mod statics;
@@ -26,6 +27,8 @@ use std::path::Path;
 
 use crate::sema::ir::{CheckedProgram, Static, StructLayout, TFuncRef, TFunction};
 use crate::syntax::ast::{Narrow, Type};
+
+pub use pool::Pooled;
 
 use names::{c_string, func_name};
 
@@ -52,11 +55,15 @@ struct CGen<'a> {
     next_id: usize,
     debug: Option<Vec<&'a Path>>,
     uses_runtime: bool,
+    /// Structs whose freed blocks are kept for the next object.
+    pooled: Pooled,
 }
 
 /// `debug` holds the path of every module. With it the text keeps variable
 /// names and maps every statement to its QED line.
-pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a Path>>) -> String {
+pub fn emit_c<'a>(
+    program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a Path>>, pooled: Pooled,
+) -> String {
     let mut g = CGen {
         layouts: &program.struct_layouts,
         registry: &program.func_registry,
@@ -74,6 +81,7 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
         next_id: 0,
         debug,
         uses_runtime: false,
+        pooled,
     };
 
     let tests: &[TFunction] = if test_mode { &program.tests } else { &[] };
@@ -97,6 +105,9 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
         c.push_str("#define QED_CONTAINED 1\n");
     }
     c.push_str(PRELUDE);
+    if g.pooled.any() {
+        c.push_str(pool::TEXT);
+    }
     if g.uses_runtime {
         c.push_str(print::RUNTIME_DECLS);
     }
@@ -226,10 +237,11 @@ impl<'a> CGen<'a> {
     fn entry_main(&mut self, main: &TFunction) {
         let args = if main.main_has_args { "argc, argv" } else { "" };
         let call = format!("{}({args})", func_name(&main.sym_name));
+        let end = self.pooled.end();
         self.line(&if main.return_type == Type::Void {
-            format!("int main(int argc, char **argv) {{ {call}; return 0; }}")
+            format!("int main(int argc, char **argv) {{ {call}; {end}return 0; }}")
         } else {
-            format!("int main(int argc, char **argv) {{ return (int){call}; }}")
+            format!("int main(int argc, char **argv) {{ int code = (int){call}; {end}return code; }}")
         });
     }
 
@@ -242,7 +254,7 @@ impl<'a> CGen<'a> {
             let call = func_name(&test.sym_name);
             self.line(&format!("if (first <= {index}) {{ {call}(); qed_rt_test_passed({title}, {index}); }}"));
         }
-        self.line("return 0; }");
+        self.line(&format!("{}return 0; }}", self.pooled.end()));
     }
 
     /// Maps the C text that follows to a line of the QED source.
