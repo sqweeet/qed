@@ -219,6 +219,9 @@ fn main() {
 - Apple ARM64: a callback with `extern struct`s by value got wrong numbers in the `i32`, `u8`, `bool` and other narrow parameters behind them once the arguments reached the stack.
 - Apple ARM64: a C function called through a variable got wrong numbers in the `i32` parameters behind `extern struct`s by value once the arguments reached the stack.
 - An enum that C returned or passed to a callback had garbage in its upper half: `next() == Col.Red` was `false` for a C function that returned `RED`, which is -1. It is a C `int` now, see [breaking changes](#programs-that-behave-differently).
+- `--strict` accepted programs that read outside of an array after C code had changed an index or an enum. The prover did not see writes by a C function that was called through a variable, a parameter or a field, that got the object behind `...` or inside of another object as `ptr`, or that called a function of the program from there. `let f = fill; f(p); println([10, 20][p.x]);` counted as proven. The checks for freed memory and for shared memory in threads had the same gap where a C function and a QED function have the same type.
+- A callback behind `...` got garbage in its `u8`, `bool`, `i32` and enum parameters if it also takes an `extern struct` by value.
+- `i < 0 || i >= v.len` is understood after a call that may have changed `v`.
 
 ### Breaking changes
 
@@ -263,13 +266,19 @@ These programs still compile. Check them for the following places.
 
 7. Assigning to a field of a temporary copy is an error (`E0301`): `p().x = 5;` had no effect.
 
-8. More false claims are found: a counterexample, an index outside of `new T[n]`, or a wrong invariant that 0.2.0 left to a runtime check is an error now. Under `--strict`, some claims are no longer proven (`E0400`, `E0401`, `E0405`) because 0.2.0 ignored a second pointer to the same object. This includes a field after a write through another typed pointer, in a program where C functions take or return typed pointers. Check the value again with `if`, or read it before the write.
+8. More false claims are found: a counterexample, an index outside of `new T[n]`, or a wrong invariant that 0.2.0 left to a runtime check is an error now. Under `--strict`, some claims are no longer proven (`E0400`, `E0401`, `E0405`) because 0.2.0 ignored a second pointer to the same object. This includes a field after a write through another typed pointer, in a program where C functions take or return typed pointers. Check the value again with `if`, or read it before the write. It also includes everything that a C function can reach through `...`, through a `ptr`, through a struct by value, or when it is called through a variable (`E0319`, `E0402`, `E0405`).
 
 9. Under `--strict`, a cast to an enum needs a proof that the number is a variant (`E0314`, `E0319`).
 
 10. Names that begin with `__qed_` or `__impl_`, and `__Tuple2` or `__m0` with any number, belong to the compiler (`E0234`). Rename them. Other names may begin with `__`.
 
-11. Enums and C, all `E0301`: an enum with a variant outside of 32 bits in the signature of an `extern fn` or a callback, a callback with enum parameters that comes from a variable instead of a function name, and a variable behind `...` that holds a function with narrow or enum parameters.
+11. Enums and C, all `E0301`: an enum with a variant outside of 32 bits in the signature of an `extern fn` or a callback, a callback with enum parameters that is anything but a function name or a closure, and, behind `...`, a function with narrow or enum parameters that is anything but a function name or a closure.
+
+12. C code cannot get a function with narrow or enum parameters in memory (`E0301`): in a field of a struct, in an array or in a `Vec`, also as `ptr` or behind `...`. C leaves the upper bits of such arguments undefined, so the function read wrong numbers. Use `int` or `ptr` for its parameters, or pass the function by its name as an argument. Behind `...`, a function cannot take slices, functions, ordinary structs or enums with payloads.
+
+   ```qed
+   struct Events { key: fn(int) -> void; }   // before: fn(u8) -> void
+   ```
 
 `sort_by` and `sort_vec_by` take a `closure(T, T) -> int` now. Plain functions still fit. Tools that read the output of `qedc` should use `--json`: the text of the reports has changed, and `runtime_checked` now includes `asserts`. The checks inside the standard library are in `library_checks`.
 

@@ -82,6 +82,7 @@ src/
 │   ├── globals.rs             # Начальные значения переменных модулей: порядок, `__qed_start`, проверка порядка
 │   ├── global_use.rs          # `Uses`: какие переменные модулей читает и пишет функция, включая вызовы
 │   ├── ir.rs                  # Типизированный IR (CheckedProgram, TFunction, TStmt, TExpr)
+│   ├── border.rs              # `Border`: что код C может записать или вызвать. Спрашивать только здесь (prover, enum, память, потоки)
 │   ├── externs.rs             # Сигнатуры extern fn: i32, callback, `...`, список variadic-функций C
 │   ├── visit.rs               # exprs_mut: единый обход выражений typed IR
 │   ├── effects.rs             # has_effects: какие выражения видны соседним операндам
