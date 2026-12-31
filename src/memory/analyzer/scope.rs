@@ -116,6 +116,7 @@ impl<'a> Analyzer<'a> {
         if self.scopes[depth..].iter().all(|s| s.exits.is_empty()) {
             return Ok(());
         }
+        self.settle_pieces();
         self.run_exits(depth, 0, out)?;
         for level in depth..self.scopes.len() {
             self.forget_exits(&self.scopes[level].exits.clone());

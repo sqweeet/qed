@@ -271,7 +271,7 @@ impl Analyzer<'_> {
             None => Except::default(),
         };
         let whole = self.note_taken(&object, offset);
-        let pieces = self.pieces_of(&object, &source_object.ty, offset);
+        let pieces = self.pieces_of(&object, (&source_object, offset));
         self.learn_null(&source_object, offset);
         self.settle_pieces();
         self.release(&res.val, None, &types, Cause::Taken, span, except);

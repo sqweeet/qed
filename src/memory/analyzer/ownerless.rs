@@ -59,18 +59,23 @@ impl Analyzer<'_> {
     /// The chain with the object `source` lost nodes, or all of them. `source`
     /// is behind a plain field of a local, and so is what holds the chain.
     pub(super) fn chain_gone_behind(&mut self, at: &Loan, source: &TExpr, nodes: &[TyId], fresh: &BTreeSet<usize>, span: Span) {
-        let types = self.ctx.types;
-        let (Root::Slot(slot), Some(field), Some((_, path))) = (at.root, at.field, path_of(source)) else { return };
-        if self.is_split_via(at, nodes) {
-            return;
+        if let Some((_, path)) = path_of(source).filter(|_| !self.is_split_via(at, nodes)) {
+            self.nodes_gone_behind(at, path.last(), nodes, fresh, span);
         }
+    }
+
+    /// The same for nodes that were taken out before. `at_node` is the field that
+    /// leads to the node in front of them.
+    pub(super) fn nodes_gone_behind(&mut self, at: &Loan, at_node: Option<&(Type, usize)>, nodes: &[TyId], fresh: &BTreeSet<usize>, span: Span) {
+        let types = self.ctx.types;
+        let (Root::Slot(slot), Some(field)) = (at.root, at.field) else { return };
         let holder = self.type_of(at.root).and_then(|ty| types.pointee(ty)).and_then(|layout| {
             layout.fields.iter().find(|(_, _, offset)| *offset == field).map(|(_, ty, _)| ty)
         });
         let Some(holder) = holder.filter(|ty| !types.is_link(types.id(ty))) else { return };
         let id = types.id(holder);
         // `b.list.tail.next = null`: the node at `b.list.tail` stays.
-        let kept = path.last().filter(|(ty, at)| *ty == place(holder, *at).0).map(|(_, at)| (slot, Some(field), id, *at));
+        let kept = at_node.filter(|(ty, at)| *ty == place(holder, *at).0).map(|(_, at)| (slot, Some(field), id, *at));
         let fields = types.pointee(holder).into_iter().flat_map(|layout| &layout.fields);
         let inside = fields.filter(|(_, ty, offset)| {
             nodes.contains(&types.id(ty)) && !types.owns_field(holder, *offset) && !fresh.contains(offset)

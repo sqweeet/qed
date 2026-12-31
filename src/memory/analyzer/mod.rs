@@ -20,6 +20,7 @@ mod elements;
 mod expr;
 mod fields;
 mod free;
+mod front;
 mod hold;
 mod inline;
 mod known;

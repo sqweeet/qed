@@ -229,6 +229,7 @@ impl Analyzer<'_> {
         let object = buffer.val;
         if self.ctx.types.is_aggregate(elem_ty) || self.ctx.types.is_owner(elem_ty) {
             self.state.nulls.clear();
+            self.state.names.clear();
         }
         self.note_write(&object, &base.ty, base.span)?;
         let owning = self.ctx.types.is_owned_element(elem_ty)

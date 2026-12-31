@@ -187,6 +187,9 @@ pub(super) struct Piece {
     pub split: bool,
     /// The chain has got nodes from elsewhere since.
     pub mixed: bool,
+    /// They came right behind the first node, and nothing else was there. So if
+    /// they are the new chain, only that node is lost. See `front.rs`.
+    pub near: bool,
 }
 
 pub(super) type Pieces = BTreeMap<Loan, Piece>;
@@ -406,5 +409,6 @@ pub(super) fn add_pieces(into: &mut Pieces, more: &Pieces) {
         known.fresh.retain(|at| piece.fresh.contains(at));
         known.split |= piece.split;
         known.mixed |= piece.mixed;
+        known.near &= piece.near;
     }
 }

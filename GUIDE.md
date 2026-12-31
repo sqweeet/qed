@@ -796,7 +796,7 @@ The compiler does not tell the nodes of one chain apart, so it asks what happene
 
 The elements of a `Vec` are not told apart either. Before you remove elements that others point at, reset the field in all of them with a loop that has no `break` and skips nothing: `for a in actors { a.target = null; }`.
 
-There is one case the compiler does not check. If you take a node out of a chain and keep the rest (`let n = move list.head; list.head = move n.next;`), it does not know which of these plain pointers led to `n`, and trusts them when `n` is freed. The same holds for several nodes that are skipped at once: `let r = move c.next.next; c.next = r;`. Reset the pointers yourself, as in `if list.head == null { list.tail = null; }`. A node with two `own` links to other nodes may take a whole branch along, so after such a removal the plain pointers must be set again.
+There is one case the compiler does not check. If you take a node out of a chain and keep the rest (`let n = move list.head; list.head = move n.next;`), it does not know which of these plain pointers led to `n`, and trusts them when `n` is freed. The same holds for several nodes that are skipped at once behind a node: `let r = move c.next.next; c.next = r;`. Skipping several nodes at the start of the list is checked: after `let r = move cursor.next; list.head = r;`, set `list.tail` again. Only `list.head = move list.head.next;`, also with `let n = list.head;` before it, counts as taking out one node. Reset the pointers yourself, as in `if list.head == null { list.tail = null; }`. A node with two `own` links to other nodes may take a whole branch along, so after such a removal the plain pointers must be set again.
 
 ### `Vec<T>` Bounds & Ownership
 

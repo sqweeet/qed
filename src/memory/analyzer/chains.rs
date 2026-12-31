@@ -160,7 +160,9 @@ impl Analyzer<'_> {
         });
         let is_next = |base: &TExpr| direct_local(base).is_some() || next.is_some() && path_of(base) == next;
         let place = given.value.taken_place().is_some_and(|place| match &place.kind {
-            TExprKind::FieldLoad { base, .. } => is_link(&base.ty) && is_next(base),
+            TExprKind::FieldLoad { base, offset, .. } => {
+                is_link(&base.ty) && is_next(base) && (is_link(&object.ty) || self.is_front(base, *offset))
+            }
             _ => false,
         });
         place || given.val.taken.and_then(|(root, _)| self.type_of(root)).is_some_and(is_link)
@@ -186,13 +188,16 @@ impl Analyzer<'_> {
         let changed = place(object, offset);
         let whole = matches!(ty, Type::Struct(..));
         self.state.nulls.retain(|(_, fields)| !whole && !fields.contains(&changed));
+        self.state.names.retain(|(_, (_, fields))| !whole && !fields.contains(&changed));
     }
 
     /// The same for everything that the call may write.
     pub(super) fn forget_nulls(&mut self, call: &TExpr) {
         self.forget_stores(call);
         let writes = self.ctx.writes;
-        self.state.nulls.retain(|(_, fields)| !fields.iter().any(|(ty, at)| writes.in_itself(call, ty, *at)));
+        let is_written = |fields: &[(Type, usize)]| fields.iter().any(|(ty, at)| writes.in_itself(call, ty, *at));
+        self.state.nulls.retain(|(_, fields)| !is_written(fields));
+        self.state.names.retain(|(_, (_, fields))| !is_written(fields));
     }
 
     /// Paths that are null if the condition has the value `outcome`.

@@ -23,27 +23,31 @@ use super::Analyzer;
 
 impl Analyzer<'_> {
     /// `move object.offset`: what the value and its owner are pieces of.
-    pub(super) fn pieces_of(&self, object: &Val, node: &Type, offset: usize) -> Pieces {
+    pub(super) fn pieces_of(&self, object: &Val, (source, offset): (&TExpr, usize)) -> Pieces {
         let mut out = Pieces::new();
-        let types = self.ctx.types;
+        let (types, node) = (self.ctx.types, &source.ty);
         for loan in object.tied() {
             if let Root::Slot(slot) = loan.root {
                 add_pieces(&mut out, &self.state.slot(slot).pieces);
             }
         }
-        if types.trusted_nodes(node, Some(offset)).is_empty() {
-            return out;
-        }
+        let Some(ty) = self.node_type(node, Some(offset)) else { return out };
         if let Some(root) = self.exact_root(object) {
-            out.insert(Loan::new(root, Reach::Inside, ANY, Some(offset)), Piece::default());
+            out.insert(Loan::new(root, Reach::Inside, ANY, Some(offset)), Piece { near: true, ..Piece::default() });
             return out;
         }
+        let near = !types.is_link(types.id(node)) || self.is_front(source, offset);
         for loan in &object.loans {
-            if let Some(from) = self.chain_at(loan, types.id(node)) {
-                out.insert(from, Piece { split: true, ..Piece::default() });
+            if let Some(from) = self.chain_at(loan, ty) {
+                out.insert(from, Piece { split: true, near, ..Piece::default() });
             }
         }
         out
+    }
+
+    /// The nodes of the chain in this field, whether a node or its holder has it.
+    fn node_type(&self, holder: &Type, field: Option<usize>) -> Option<TyId> {
+        self.ctx.types.trusted_nodes(holder, field).into_iter().min()
     }
 
     /// Names the chain that the node at `node` belongs to.
@@ -54,7 +58,7 @@ impl Analyzer<'_> {
                 (!self.is_arena(node.root)).then(|| Loan::new(node.root, Reach::Inside, ANY, node.field))
             }
             Reach::Via | Reach::Beyond => {
-                matches!(node.root, Root::Param(_)).then(|| Loan::new(node.root, Reach::Beyond, ty, node.field))
+                (node.root != Root::Holder).then(|| Loan::new(node.root, Reach::Beyond, ty, node.field))
             }
         }
     }
@@ -66,22 +70,25 @@ impl Analyzer<'_> {
 
     /// The value goes back to the chain that it came from.
     pub(super) fn comes_home(&self, object: &Val, node: &Type, offset: usize, given: &Val) -> bool {
-        let ty = self.ctx.types.id(node);
+        let Some(ty) = self.node_type(node, Some(offset)) else { return false };
         let whole = self.exact_root(object).map(|root| Loan::new(root, Reach::Inside, ANY, Some(offset)));
         let mut chains = object.loans.iter().filter_map(|loan| self.chain_at(loan, ty)).chain(whole);
-        chains.any(|chain| given.pieces.contains_key(&chain))
+        let inside = self.ctx.types.is_link(self.ctx.types.id(node));
+        chains.any(|chain| given.pieces.get(&chain).is_some_and(|piece| inside || piece.near))
     }
 
     /// The new value of the field `at` is what was left of its nodes, so only
     /// those that the program took it from are freed.
     pub(super) fn is_rest(&self, (root, offset): (Root, usize), given: &Val) -> bool {
         let is_chain = |from: &Loan| from.root == root && from.reach.is_tied() && from.field == Some(offset);
-        given.pieces.iter().any(|(from, piece)| is_chain(from) && piece.split && !piece.mixed)
+        let inside = self.type_of(root).is_some_and(|ty| self.ctx.types.is_link(self.ctx.types.id(ty)));
+        let is_rest = |piece: &Piece| piece.split && !piece.mixed && (inside || piece.near);
+        given.pieces.iter().any(|(from, piece)| is_chain(from) && is_rest(piece))
     }
 
     /// The object owns the value now.
     pub(super) fn put_pieces(&mut self, object: &Val, node: &Type, offset: Option<usize>, given: &Val) {
-        let ty = self.ctx.types.id(node);
+        let ty = self.node_type(node, offset).unwrap_or_else(|| self.ctx.types.id(node));
         let whole = self.exact_root(object).map(|root| Loan::new(root, Reach::Inside, ANY, offset));
         let homes: BTreeSet<Loan> = object.loans.iter().filter_map(|loan| self.chain_at(loan, ty)).chain(whole).collect();
         if !given.is_nothing() && !given.pieces.keys().any(|from| homes.contains(from)) {
@@ -121,6 +128,7 @@ impl Analyzer<'_> {
         for (from, Piece { fresh, .. }) in pieces {
             if !from.reach.is_tied() {
                 self.rest_gone_via(&from, &[from.ty], &fresh, Except::default(), span);
+                self.nodes_gone_behind(&from, None, &[from.ty], &BTreeSet::new(), span);
                 continue;
             }
             for field in self.chain_fields(from.root, from.field) {
@@ -132,10 +140,16 @@ impl Analyzer<'_> {
     /// The fields that own nodes: `known`, or all of them.
     fn chain_fields(&self, root: Root, known: Option<usize>) -> Vec<usize> {
         let Some(ty) = self.type_of(root) else { return Vec::new() };
-        let fields = self.ctx.types.pointee(ty).into_iter().flat_map(|l| &l.owned_fields).map(|(at, _)| *at);
+        let types = self.ctx.types;
+        let fields = types.pointee(ty).into_iter().flat_map(|l| &l.owned_fields);
+        // A node may own a string too, which leads to no other node.
+        let has_nodes = |at: usize, field: &Type| {
+            types.trusted_nodes(ty, Some(at)).into_iter().any(|node| types.has_part(types.id(field), node))
+        };
         fields
-            .filter(|at| known.is_none_or(|field| field == *at))
-            .filter(|at| !self.ctx.types.trusted_nodes(ty, Some(*at)).is_empty())
+            .filter(|(at, _)| known.is_none_or(|field| field == *at))
+            .filter(|(at, field)| has_nodes(*at, field))
+            .map(|(at, _)| *at)
             .collect()
     }
 
@@ -215,7 +229,7 @@ impl Analyzer<'_> {
                 let ty = if from.ty == ANY { loan.ty } else { from.ty };
                 if let Some(chain) = self.chain_at(loan, ty) {
                     let mut one = Pieces::new();
-                    one.insert(chain, Piece { fresh, split: true, mixed: false });
+                    one.insert(chain, Piece { fresh, split: true, ..Piece::default() });
                     add_pieces(&mut out, &one);
                 }
             }

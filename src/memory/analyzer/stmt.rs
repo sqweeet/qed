@@ -172,6 +172,7 @@ impl<'a> Analyzer<'a> {
     ) -> Result<(), CompileError> {
         let first = !self.declared.contains_key(&slot);
         self.state.nulls.retain(|(root, _)| *root != slot);
+        self.state.names.retain(|(name, (root, _))| *name != slot && *root != slot);
         if first && matches!(value.kind, TExprKind::Move { slot: from } if from == slot) {
             // The checker marks here where a slot begins that branches fill.
             self.declare(slot);
@@ -246,6 +247,7 @@ impl<'a> Analyzer<'a> {
         val.gone = None;
         self.forget_fields(Root::Slot(slot));
         self.state.set(slot, val);
+        self.note_name(slot, value);
         Ok(())
     }
 

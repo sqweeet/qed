@@ -51,6 +51,8 @@ pub(super) struct State {
     pub ownerless: Ownerless,
     /// Paths `a.b.c` that are null.
     pub nulls: HashSet<Path>,
+    /// Variables with the same pointer as a path: `let n = l.head`.
+    pub names: HashSet<(usize, Path)>,
     /// Plain fields of a parameter that are right although the release of this
     /// number, a number of `Analyzer::doubts`, may have ended others.
     pub kept: BTreeSet<(usize, usize, u16)>,
@@ -89,6 +91,7 @@ impl State {
             unlinked: BTreeSet::new(),
             ownerless: Ownerless::default(),
             nulls: HashSet::new(),
+            names: HashSet::new(),
             kept: BTreeSet::new(),
         }
     }
@@ -280,6 +283,7 @@ impl State {
         self.unlinked.extend(&other.unlinked);
         self.ownerless.join(&other.ownerless);
         self.nulls.retain(|path| other.nulls.contains(path));
+        self.names.retain(|name| other.names.contains(name));
         self.kept.retain(|field| other.kept.contains(field) || !other.released.contains(&field.2));
         self.kept.extend(other.kept.iter().filter(|field| !before.contains(&field.2)));
     }
