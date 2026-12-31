@@ -50,8 +50,20 @@ pub(crate) struct Closures {
     /// `let f = fn() { ... };` where `f` never gets another value, by the
     /// place of the function: calls of `f` need not look at the variant.
     pub fixed: HashMap<Place, String>,
+    /// The same for the captures of another closure: its struct is made at one
+    /// place, so such a field always holds this one function.
+    pub captured: HashMap<Capture, String>,
+    pub found: RefCell<BTreeMap<Capture, String>>,
     /// The structs of `CELL` by the type of the variable.
     known_cells: HashSet<String>,
+}
+
+/// A field of the struct with the captures of a closure.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct Capture {
+    pub module: usize,
+    pub env: String,
+    pub field: String,
 }
 
 pub(crate) struct ClosureType {
@@ -113,7 +125,10 @@ impl Closures {
     }
 
     fn is_idle(&self) -> bool {
-        self.made.borrow().is_empty() && self.cells.borrow().is_empty() && self.sources.borrow().is_empty()
+        self.made.borrow().is_empty()
+            && self.cells.borrow().is_empty()
+            && self.sources.borrow().is_empty()
+            && self.found.borrow().is_empty()
     }
 }
 
@@ -236,6 +251,8 @@ impl Monomorphizer {
         if self.generics.closures.is_idle() {
             return false;
         }
+        let found = self.generics.closures.found.take();
+        self.generics.closures.captured.extend(found);
         let cells = self.generics.closures.cells.take();
         let made = self.generics.closures.made.take();
         for closure in made {

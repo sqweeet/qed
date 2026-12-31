@@ -198,6 +198,7 @@ fn main() {
 - Memory: enums that hold memory leaked when they lay in an ordinary slice.
 - Memory: some uses of freed memory were accepted. They are listed under breaking changes.
 - Memory: deep trees whose nodes lead through several types overflowed the stack when they were freed.
+- Memory: a closure could not call another closure of the same type, kept in a variable around it, in the statement that replaces a string the other one reads (`E0406`).
 - Memory: loops that insert or remove nodes through a variable that walks the list or tree, as in `at.next = move at.next.next;`, `prev.next = move cur.next;` or `node.kids.insert(k, trie())`, were rejected with `E0406`. [Guide](GUIDE.md#linked-structures)
 - Memory: valid programs were rejected with `E0406` when they passed on the error of a `Result<*T, E>`, took one entry out of a container and went on using the others, or moved an owned variable into a call whose later argument contains `?`, `if` or `match`.
 - Memory: a write into a nested struct was lost when its value needed temporaries: after `d.c.tag = s[0..1][0].tag % 2;`, `d.c.tag` had its old value, although `prove(d.c.tag < 2)` was proven.
@@ -273,7 +274,7 @@ How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs t
 
 - **Interfaces:** a generic type can have an interface only as a bound, not as a value. The `impl` stands in the module of the type. There is no conversion back to the concrete type. A caller knows only the contract of the interface.
 - **Tuples:** `<` and `sort()` are not defined for them. C functions cannot take them.
-- **Closures:** they cannot be compared or cloned, and C callbacks take only functions without captures. The prover does not know what a closure returns. If a closure reads a string, it cannot be called in the statement that replaces this string inside another closure of the same type: with `let r = fn() -> int { return s.len; };`, the statement `s = s + f"{r()}";` there is `E0406`. Call it before: `let n = r(); s = s + f"{n}";`. Outside of a closure the statement compiles. [Guide](GUIDE.md#borrowed-values)
+- **Closures:** they cannot be compared or cloned, and C callbacks take only functions without captures. The prover does not know what a closure returns. A closure from a parameter, a field, a container or a variable that is assigned again counts as every closure of its type: calling it in the statement that replaces a string which one of these replaces, as in `s = s + f"{r()}";`, is `E0406`. Call it before: `let n = r(); s = s + f"{n}";`. [Guide](GUIDE.md#borrowed-values)
 - **Threads:** two threads that wait for each other are not detected. A failed check in any thread ends the whole program. The prover knows only the type of a value that comes from `lock()`, `load()` or `recv()`.
 - **TCP:** no TLS and no waiting for many connections at once: a server needs a thread for each open connection. The timeout of `connect` does not cover the name lookup.
 - **`extern struct`:** no inline arrays, unions, bit fields or packed structs. Passing one by value needs the C backend; `--safe` and `--backend asm` report `E0328`.

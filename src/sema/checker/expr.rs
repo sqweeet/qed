@@ -191,6 +191,7 @@ impl<'a> FnChecker<'a> {
             ExprKind::ArrayLit { elems } => self.check_array(elems, None, span),
             ExprKind::NewStruct { module: mod_alias, name, fields, is_heap, .. } => {
                 self.check_generic_struct(expr, None)?;
+                self.note_captures(name, fields);
                 if *is_heap {
                     self.check_new_struct(mod_alias, name, fields, span)
                 } else {
