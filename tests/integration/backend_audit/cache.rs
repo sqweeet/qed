@@ -49,12 +49,35 @@ fn a_damaged_object_is_compiled_again() {
     }
 }
 
+#[cfg(unix)]
+const COMPILER: &str = if cfg!(target_os = "macos") { "clang" } else { "cc" };
+
+#[cfg(unix)]
+fn real_compiler() -> String {
+    let out = Command::new("sh").args(["-c", &format!("command -v {COMPILER}")]).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// A PATH whose compiler is a program that runs `front.sh`. A script in its
+/// place would turn the cache off.
+#[cfg(unix)]
+fn front(p: &Project) -> String {
+    let bin = p.dir.0.join("bin");
+    p.write("bin/front.c", &format!(
+        "#include <unistd.h>\nint main(int n, char **a) {{\n    char *all[256] = {{\"sh\", \"{}/front.sh\"}};\n    \
+         for (int i = 1; i < n && i < 250; i++) all[i + 1] = a[i];\n    execv(\"/bin/sh\", all);\n    return 1;\n}}\n",
+        p.dir.0.display(),
+    ));
+    let built = Command::new(real_compiler()).arg(bin.join("front.c")).arg("-o").arg(bin.join(COMPILER)).status().unwrap();
+    assert!(built.success());
+    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+}
+
 /// The object belongs to what the compiler has read, not to what lies there
 /// when it is done, whatever the dates of the files say.
 #[cfg(unix)]
 #[test]
 fn a_file_replaced_during_the_compile_is_not_cached() {
-    use std::os::unix::fs::PermissionsExt;
     let changes = [
         ("header moved in", "mv new.h inc/v.h"),
         ("header copied with its date", "cp -p new.h inc/v.h"),
@@ -63,9 +86,7 @@ fn a_file_replaced_during_the_compile_is_not_cached() {
         ("source replaced", "mv new.c value.c"),
         ("nearer header added", "mv shadow.h stddef.h"),
     ];
-    let name = if cfg!(target_os = "macos") { "clang" } else { "cc" };
-    let real = Command::new("sh").args(["-c", &format!("command -v {name}")]).output().unwrap();
-    let real = String::from_utf8(real.stdout).unwrap();
+    let real = real_compiler();
     for (what, change) in changes {
         let p = Project::new("replaced_input", &[
             ("main.qed", MAIN),
@@ -76,15 +97,12 @@ fn a_file_replaced_during_the_compile_is_not_cached() {
             ("new.h", "#define V 2\n"),
             ("shadow.h", "#define SHADOW\n"),
             // Changes the files once, after the compiler has made the object.
-            ("bin/compiler", &format!(
+            ("front.sh", &format!(
                 "#!/bin/sh\n{} \"$@\" || exit $?\ncase \" $* \" in *\" -MD \"*\" value.c \"*) \
-                 if [ ! -e done ]; then : > done; {change}; fi;; esac\n", real.trim(),
+                 if [ ! -e done ]; then : > done; {change}; fi;; esac\n", real,
             )),
         ]);
-        let script = p.dir.0.join("bin").join(name);
-        fs::rename(p.dir.0.join("bin/compiler"), &script).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!("{}:{}", script.parent().unwrap().display(), std::env::var("PATH").unwrap());
+        let path = front(&p);
         let run = || p.run_with(RUN, &[("PATH", &path)]);
         assert_eq!(run(), "1", "{what}");
         assert!(p.dir.0.join("done").exists(), "{what}: the compiler was not called with -MD");
@@ -95,6 +113,103 @@ fn a_file_replaced_during_the_compile_is_not_cached() {
         assert_eq!(run(), "2", "{what}");
         assert_eq!(p.objects(), before + 1, "{what}");
     }
+}
+
+/// The compiler reads a folder that is back in its old place when it is done.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_and_swapped_back_during_the_compile_is_noticed() {
+    let p = Project::new("swapped_folder", &[
+        ("main.qed", MAIN),
+        ("value.c", "#include \"inc/deep/v.h\"\nint value(void) { return V; }\n"),
+        ("inc/deep/v.h", "#define V 1\n"),
+        ("other/deep/v.h", "#define V 2\n"),
+        ("front.sh", &format!(
+            "case \" $* \" in *\" -MD \"*\" value.c \"*) if [ ! -e done ]; then : > done; mv inc t; mv other inc; \
+             {0} \"$@\"; r=$?; mv inc other; mv t inc; exit $r; fi;; esac\nexec {0} \"$@\"\n", real_compiler(),
+        )),
+    ]);
+    let path = front(&p);
+    let run = || p.run_with(RUN, &[("PATH", &path)]);
+    assert_eq!((run(), run()), ("2".into(), "1".into()));
+}
+
+/// Its options and search paths may come from anywhere.
+#[cfg(unix)]
+#[test]
+fn a_script_in_the_place_of_the_compiler_turns_the_cache_off() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new("compiler_script", &[
+        ("main.qed", MAIN),
+        ("value.c", "#include <v.h>\nint value(void) { return V + W + X; }\n"),
+        ("b/v.h", "#define V 1\n"),
+        ("flags", "-DW=10"),
+    ]);
+    let script = p.dir.0.join("bin").join(COMPILER);
+    p.write(&format!("bin/{COMPILER}"), &format!("#!/bin/sh\nexec {} -Ia -Ib $(cat flags) ${{MORE:--DX=0}} \"$@\"\n", real_compiler()));
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", script.parent().unwrap().display(), std::env::var("PATH").unwrap());
+    let run = || p.run_with(RUN, &[("PATH", &path)]);
+    assert_eq!(run(), "11");
+    p.write("a/v.h", "#define V 2\n");
+    assert_eq!(run(), "12", "a header in an earlier folder of the script");
+    p.write("flags", "-DW=20");
+    assert_eq!(run(), "22", "another option");
+    assert_eq!(p.run_with(RUN, &[("PATH", &path), ("MORE", "-DX=100")]), "122", "an option from a variable");
+    assert_eq!(p.objects(), 0);
+}
+
+/// A damaged file may say that it is larger than any memory.
+#[cfg(unix)]
+#[test]
+fn a_huge_damaged_object_is_compiled_again() {
+    let p = Project::new("huge_object", &[("main.qed", MAIN), ("value.c", "int value(void) { return 41; }")]);
+    assert_eq!(p.run(RUN), "41");
+    let objects = object_files(&p);
+    for object in &objects {
+        // Takes up no space.
+        fs::File::create(object).unwrap().set_len(8 << 40).unwrap();
+    }
+    assert_eq!(p.run(RUN), "41");
+    assert!(objects.iter().all(|o| fs::metadata(o).unwrap().len() < 1 << 30));
+}
+
+/// The path only looks like the one of an installed header.
+#[cfg(unix)]
+#[test]
+fn a_header_reached_through_a_system_folder_is_read() {
+    let p = Project::new("not_installed", &[("main.qed", MAIN)]);
+    let place = p.dir.0.canonicalize().unwrap();
+    p.write("value.c", &format!("#include \"/usr/lib/../..{}/s.h\"\nint value(void) {{ return V; }}\n", place.display()));
+    for (header, near) in [
+        ("#if __has_include(\"opt.h\")\n#include \"opt.h\"\n#else\n#define V 1\n#endif\n", "opt.h"),
+        ("#include \"limits.h\"\n#ifndef V\n#define V 1\n#endif\n", "limits.h"),
+    ] {
+        p.write("s.h", header);
+        assert_eq!(p.run(RUN), "1", "{near}");
+        p.write(near, "#define V 2\n");
+        assert_eq!(p.run(RUN), "2", "{near}");
+        fs::remove_file(p.dir.0.join(near)).unwrap();
+    }
+}
+
+/// `#pragma once` looks at a link and its target as one file, at a copy maybe
+/// not.
+#[cfg(unix)]
+#[test]
+fn a_link_that_becomes_a_copy_is_noticed() {
+    let once = "#pragma once\n#ifdef S\n#undef V\n#define V 2\n#else\n#define V 1\n#define S\n#endif\n";
+    let p = Project::new("link_to_copy", &[
+        ("main.qed", MAIN),
+        ("value.c", "#include \"a.h\"\n#include \"b.h\"\nint value(void) { return V; }\n"),
+        ("a.h", once),
+    ]);
+    std::os::unix::fs::symlink("a.h", p.dir.0.join("b.h")).unwrap();
+    assert_eq!(p.run(RUN), "1");
+    fs::remove_file(p.dir.0.join("b.h")).unwrap();
+    p.write("b.h", once);
+    let fresh = p.dir.0.join("fresh");
+    assert_eq!(p.run(RUN), p.run_with(RUN, &[("QED_CACHE_DIR", fresh.to_str().unwrap())]));
 }
 
 /// Whoever can write to the cache decides what the program does.
@@ -118,17 +233,27 @@ fn a_cache_that_others_can_write_to_is_not_used() {
     assert_eq!((mode(&root), mode(&folder)), (0o700, 0o700));
     assert!(object_files(&p).iter().all(|o| mode(o) == 0o600));
 
+    // Closed again and emptied: what lies there may come from anybody.
     let count = p.objects();
-    for (n, (path, open)) in [(&folder, 0o777), (&folder, 0o770), (&root, 0o777), (&folder, 0o1777)].into_iter().enumerate() {
+    for (n, (path, open)) in [(&folder, 0o777), (&folder, 0o775), (&root, 0o777), (&folder, 0o1777)].into_iter().enumerate() {
+        fs::write(folder.join("planted.o"), "").unwrap();
         set(path, open);
         p.write("value.c", &format!("int value(void) {{ return {}; }}", n + 1));
-        let (printed, said) = run();
-        assert_eq!(printed, (n + 1).to_string());
-        assert_eq!(said.matches("does not use the object cache").count(), 1, "{open:o}: {said}");
-        assert!(said.contains(path.to_str().unwrap()), "{said}");
+        assert_eq!(run(), ((n + 1).to_string(), String::new()), "{open:o}");
+        assert_eq!((mode(&root), mode(&folder)), (0o700, 0o700), "{open:o}");
+        assert!(!folder.join("planted.o").exists(), "{open:o}");
         assert_eq!(p.objects(), count, "{open:o}");
-        set(path, 0o755);
     }
+    // A folder with other files in it is not ours to close.
+    fs::write(root.join("notes.txt"), "").unwrap();
+    set(&root, 0o777);
+    p.write("value.c", "int value(void) { return 8; }");
+    let (printed, said) = run();
+    assert_eq!((printed.as_str(), mode(&root)), ("8", 0o777));
+    assert_eq!(said.matches("does not use the object cache").count(), 1, "{said}");
+    assert!(said.contains(root.to_str().unwrap()), "{said}");
+    assert_eq!(p.objects(), count);
+    fs::remove_file(root.join("notes.txt")).unwrap();
     // Like /tmp: others can write there, but not replace what is ours.
     set(&root, 0o1777);
     p.write("value.c", "int value(void) { return 9; }");
