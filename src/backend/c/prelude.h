@@ -1,9 +1,11 @@
 
 /* Operations of generated C. */
+/* GCC takes such a pragma only for loops with a condition in their head, and
+   without -funroll-loops it leaves these loops alone anyway. */
 #ifdef __clang__
 #define QED_NO_UNROLL _Pragma("clang loop unroll(disable)")
 #else
-#define QED_NO_UNROLL _Pragma("GCC unroll 1")
+#define QED_NO_UNROLL
 #endif
 /* A null string is an empty text. */
 static inline i64 qed_len(const char *s) { return (i64)strlen(s ? s : ""); }
