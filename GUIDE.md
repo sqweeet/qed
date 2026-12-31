@@ -1599,7 +1599,7 @@ Tests: 1 passed, 1 failed.
 
 The meaning of a program does not depend on the backend, the target or the optimization level: integers wrap, shift counts are taken modulo 64, a `float` cast to `int` saturates and turns NaN into 0, operands are evaluated from left to right, floating-point operations are never fused, and a loop without an exit runs forever. A raw pointer may view memory as any type. Reading through an unproven null pointer faults and never removes a check; only a load whose result nobody uses may disappear.
 
-Unless `--no-opt` is given, a function that ends in a call of itself (also `n + f(...)` and `n * f(...)` for `int`) runs as a loop and does not use up the stack, whatever its parameters are. Two functions that call each other may use a frame per call.
+Unless `--no-opt` is given, a function that ends in a call of itself (also `n + f(...)` and `n * f(...)` for `int`) runs as a loop and does not use up the stack, whatever its parameters are. Two functions that call each other may use a frame per call. How deep such a recursion gets before the stack is full depends on the build: `qedc run`, `qedc test` and `qedc build --quick` compile modules apart, so functions of two modules that call each other can run out of stack at a depth that plain `qedc build` still manages.
 
 The C backend works with clang and gcc. It uses `clang` on macOS, `cc` on Linux and `gcc` (MinGW-w64) on Windows.
 
@@ -1607,7 +1607,14 @@ The C backend works with clang and gcc. It uses `clang` on macOS, `cc` on Linux 
 
 `.c`, `.m`, `.mm`, `.cc`, `.cpp` and `.cxx` files, and the C parts of the standard library, are compiled with `-O2` in parallel. Other files (`.o`, `.a`, `.s`) go to the linker. The C of the program itself is one text for `qedc build`. `qedc run`, `qedc test` and `qedc build --quick` cut it into parts, by module, and compile them in parallel. Objects, also those of the program, are cached in the user's cache directory: `~/Library/Caches/qed` on macOS, `$XDG_CACHE_HOME/qed` or `~/.cache/qed` on Linux, `%LOCALAPPDATA%\qed\cache` on Windows. `QED_CACHE_DIR` selects another place.
 
-An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time. A file whose result depends on more than that (headers named by macros or tested with `__has_include`, `.incbin` data, `__DATE__` and `__TIME__`) is compiled every time, and so is everything while a variable like `CPATH` changes the search path. Objects unused for 30 days are removed, and the oldest ones beyond 4000 files. If the linker fails, objects of earlier builds are compiled again, and if one of them was damaged, the program is linked once more. The directory can be deleted at any time.
+An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time. A file whose result depends on more than that (headers named by macros or tested with `__has_include`, `.incbin` data, `__DATE__` and `__TIME__`) is compiled every time, and so is everything while a variable like `CPATH` changes the search path. An object is kept only if every file it was made from is the same before and after the compile, so a file that changes meanwhile leads to one more compile and never to a wrong object. If the compiler is a script or a small program (less than 1 MB), its content counts, for a script also the environment.
+
+- **Damage:** every file in the cache ends with its length and a checksum. One that does not match is compiled again. The checksum finds accidents, not a forgery. If the linker fails, objects of earlier builds are compiled again as well.
+- **Other users:** whoever can write to the cache decides what your programs do. On macOS and Linux the directory is made for you alone, and a build does not use one that belongs to another user or that others can write to. It says so once (`warning: this build does not use the object cache: ...`) and compiles everything. On Windows `%LOCALAPPDATA%` is closed to other users by its access rights and `qedc` checks nothing more: if you set `QED_CACHE_DIR`, choose a directory that only you can write to.
+- **Size:** once an hour a build removes objects that nobody used for 30 days, and the oldest ones beyond 4000 files or 2 GiB. A file dated more than an hour into the future counts as the oldest. What the build itself uses always stays.
+- **Deleting it:** the directory can be deleted at any time, also during a build, which links its own copies.
+
+A build that is killed leaves a directory `.qed_<process>_<number>` in the directory for temporary files. A later build removes it, at most once an hour, and never one that a build or a program still uses.
 
 ---
 

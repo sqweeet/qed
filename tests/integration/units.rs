@@ -2,6 +2,9 @@
 //! text, and an edit leaves the other objects in the cache valid.
 use super::*;
 
+#[path = "units/cache.rs"]
+mod cache;
+
 const SHAPES: &str = r#"
 import std.vec { Vec };
 struct Item { own name: str; size: int; }
