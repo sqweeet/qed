@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "units/cache.rs"]
 mod cache;
+#[path = "units/pool.rs"]
+mod pool;
 
 const SHAPES: &str = r#"
 import std.vec { Vec };
