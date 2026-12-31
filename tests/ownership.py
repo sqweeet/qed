@@ -521,7 +521,9 @@ def check(qedc, guard, folder, seed, codes):
     # Without counts and without a fault nobody knows how the program ended.
     crashed = int(fault.group(1)) >= 4096 if fault else not counts
     silent = not fault and not ended and b'CONTRACT VIOLATION' not in wipe.stdout + wipe.stderr
-    if not same or bad_frees or leaked or crashed or silent:
+    # The pool finds an object that is freed twice before the guard sees it.
+    twice = b'freed twice' in wipe.stdout + wipe.stderr + keep.stdout + keep.stderr
+    if not same or bad_frees or twice or leaked or crashed or silent:
         raise AssertionError(f'seed {seed}: same output {same}, {wipe.stderr[-200:]!r}, status {wipe.returncode}\n{source}')
     entry.unlink()
     binary.unlink()
