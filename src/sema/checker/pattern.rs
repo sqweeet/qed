@@ -8,7 +8,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::*;
 use crate::syntax::ast::*;
 
-use super::matching::{compare, either};
+use super::matching::{compare, either, new_name};
 use super::FnChecker;
 
 /// A checked pattern.
@@ -209,6 +209,11 @@ impl FnChecker<'_> {
             if !self.is_constant_name(name) {
                 return Ok(Pat::Any((name != "_").then(|| (name.clone(), span))));
             }
+            if self.lookup_var(name).is_some() {
+                return Err(self
+                    .err("E0319", span, format!("'{name}' is a constant and also a variable here"))
+                    .with_hint("a pattern compares with the constant: rename the variable, or use another name for the value"));
+            }
         }
         let Shape::Of(ty) = shape else {
             return Err(self
@@ -227,9 +232,11 @@ impl FnChecker<'_> {
             Some(_) => {}
             None if ty.is_integer() || matches!(ty, Type::Bool | Type::Str) => {}
             None => {
-                return Err(self
-                    .err("E0319", span, format!("a value of type '{ty}' has no pattern"))
-                    .with_hint("give it a name, or write `_`"));
+                let hint = match &part.value.kind {
+                    ExprKind::Var(name) => new_name(name),
+                    _ => "give it a name, or write `_`".to_string(),
+                };
+                return Err(self.err("E0319", span, format!("a value of type '{ty}' has no pattern")).with_hint(hint));
             }
         }
         let value = self.check_pattern_value(&part.value, ty)?;
@@ -254,12 +261,16 @@ impl FnChecker<'_> {
         let (name, bound) = self.parse_data_enum_pattern(&part.value, def)?;
         let (tag, payload) = self.find_variant(def, &name, span)?;
         let full = format!("{}.{name}", def.display_name);
-        let inner = match (&part.inner, bound) {
-            (Some(Inner::Payload(inner)), _) => Some(match &payload {
-                Some(ty) => self.check_pattern(inner, &Shape::Of(ty.clone()), span)?,
-                None => NONE,
+        let inner = match (&part.inner, bound, &payload) {
+            (Some(Inner::Payload(inner)), _, Some(ty)) => Some(self.check_pattern(inner, &Shape::Of(ty.clone()), span)?),
+            (Some(Inner::Payload(_)), _, None) => Some(NONE),
+            (_, Some(name), payload) => Some(match (self.constant_payload(&part.value), payload) {
+                (Some(constant), Some(ty)) => {
+                    let part = PatternPart { value: constant.clone(), end: None, inclusive: false, inner: None };
+                    self.check_part(&part, &Shape::Of(ty.clone()))?
+                }
+                _ => Pat::Any((name != "_").then_some((name, span))),
             }),
-            (_, Some(name)) => Some(Pat::Any((name != "_").then_some((name, span)))),
             _ => None,
         };
         match (&payload, &inner) {

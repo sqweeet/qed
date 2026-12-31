@@ -7,6 +7,11 @@ use crate::syntax::ast::*;
 
 use super::FnChecker;
 
+/// For a constant that was meant as a name.
+pub(super) fn new_name(constant: &str) -> String {
+    format!("'{constant}' is a constant, so the pattern compares with it; use another name to name the value")
+}
+
 /// A checked arm. No condition means that it takes everything.
 struct Arm {
     cond: Option<TExpr>,
@@ -32,7 +37,7 @@ impl FnChecker<'_> {
                 self.reject_variant_of_other(part, &ty, Some(scrutinee))?;
             }
         }
-        if self.is_tuple(&ty) || arms.iter().any(|arm| arm.pattern.is_deep()) {
+        if self.is_tuple(&ty) || arms.iter().any(|arm| arm.pattern.is_deep() || self.asks_for_constant(&arm.pattern)) {
             return self.match_deep(value, arms, span);
         }
         if !matches!(ty, Type::Int | Type::U8 | Type::Narrow(_) | Type::Bool | Type::Str | Type::Enum(..)) {
@@ -138,9 +143,19 @@ impl FnChecker<'_> {
         let value = self.check_expr_expected(pattern, Some(ty))?;
         if value.ty != *ty {
             let message = format!("match pattern expects '{ty}', found '{}'", value.ty);
-            return Err(self.err("E0301", pattern.span, message));
+            let error = self.err("E0301", pattern.span, message);
+            return Err(match &pattern.kind {
+                ExprKind::Var(name) if self.is_constant_name(name) => error.with_hint(new_name(name)),
+                _ => error,
+            });
         }
         Ok(value)
+    }
+
+    /// `Some(K)` with a constant `K` compares the payload, as `(K, _)` does.
+    fn asks_for_constant(&self, pattern: &MatchPattern) -> bool {
+        let MatchPattern::Any(parts) = pattern else { return false };
+        parts.iter().any(|part| self.constant_payload(&part.value).is_some())
     }
 
     /// `whole => ...` needs the matched value in one piece.
@@ -150,6 +165,13 @@ impl FnChecker<'_> {
             return false;
         };
         name != "_" && !self.is_constant_name(name)
+    }
+
+    /// The constant in the place of a payload that would otherwise get a name.
+    pub(super) fn constant_payload<'e>(&self, pattern: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::MethodCall { args, .. } = &pattern.kind else { return None };
+        let [payload @ Expr { kind: ExprKind::Var(name), .. }] = args.as_slice() else { return None };
+        self.is_constant_name(name).then_some(payload)
     }
 
     /// `Shape.Circle(r) => ...` or `Shape.Dot | Shape.Empty => ...`.

@@ -27,8 +27,15 @@ PRELUDE = '''import std/os;
 enum A { A0, A1, A2 }
 enum P { P0 = 1, P1, P2 = 9 }
 enum W { X(A), Y((P, int)), Z, V(str) }
+const FOUR = 4;
+const TEXT = "s1";
+const YES = true;
+const FIRST: A = A.A0;
+const LAST: P = P.P2;
 struct Zero { a: A; p: P; }
 '''
+# A constant compares wherever its value does.
+CONSTS = {'4': 'FOUR', '"s1"': 'TEXT', 'true': 'YES', 'A.A0': 'FIRST', 'P.P2': 'LAST'}
 OWN = {'W': (('W.X', 'A'), ('W.Y', ('tuple', 'P', 'int')), ('W.Z', None), ('W.V', 'str'))}
 
 
@@ -132,7 +139,8 @@ class Program:
             return '_'
         kind = pattern[0]
         if kind == 'value':
-            return f'{ty}.{pattern[1]}' if ty in PLAIN else pattern[1]
+            value = f'{ty}.{pattern[1]}' if ty in PLAIN else pattern[1]
+            return CONSTS.get(value, value) if self.rng.random() < 0.4 else value
         if kind == 'or':
             return f'{ty}.{pattern[1]} | {ty}.{pattern[2]}'
         if kind == 'range':

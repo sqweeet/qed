@@ -236,6 +236,20 @@ These programs still compile. Check them for the following places.
 5. A struct that is passed by value is copied before later arguments run, so `two(p, p.bump())` gets the old `p`. The order for `get(c).v += f(c)` is now: first `f(c)`, then `get(c)` and the read of `v`.
 6. Casts from `float` to `int` saturate, and NaN gives 0. On x86, NaN and too large numbers gave the smallest `int`.
 7. An enum in the signature of an `extern fn` or a callback is an `int` of C with 32 bits. It was passed as 64 bits, which was wrong for C enums. If your C function declares `int64_t` there, write `int` in QED and cast.
+8. A constant in the place of a payload is compared. `Some(K)` with `const K = 5;` took every `Some` and gave the payload the name `K`. It takes only `Some(5)` now, like `5` or `(K, _)`. Use a name that is no constant to get the payload:
+
+   ```qed
+   const LIMIT = 5;
+   fn main() {
+       match Some(4) {
+           Some(LIMIT) => { println("the limit"); }   // 0.2.0 came here, and LIMIT was 4
+           Some(n) => { println(n); }                 // 4
+           None => { }
+       }
+   }
+   ```
+
+   A match with only `Some(LIMIT)` and `None` is an error now (`E0319`), and so is a constant of another type (`E0301`).
 
 #### Programs that do not compile any more
 
