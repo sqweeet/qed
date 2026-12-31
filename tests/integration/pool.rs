@@ -41,6 +41,8 @@ fn objects_take_over_the_memory_of_freed_ones() {
     for part in ["qed_take(&qed_pools[0], 16)", "qed_take_zeroed(&qed_pools[3], 40)", "qed_give(&qed_pools[0]", "qed_empty_pools(); return"] {
         assert!(text.contains(part), "{part} is missing");
     }
+    // Else C takes a new object for one that others may write to.
+    assert!(text.contains("noinline, malloc)) void *qed_take("));
     let expected = {
         let trees: i64 = (0..60).map(|i| (2 << (i % 12)) - 1).sum::<i64>() + 60 * 15;
         let chains: i64 = (0..60).flat_map(|i| 0..i * 7).map(|k: i64| k + 1 + k.to_string().len() as i64).sum();

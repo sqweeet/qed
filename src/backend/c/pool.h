@@ -6,15 +6,18 @@ typedef struct { Block *first; i64 bytes; } Pool;
 static Pool qed_pools[7];
 /* A block has this value in `mark` while it is in a list. */
 static inline u64 qed_mark(Block *b) { return (u64)b ^ 0x9e3779b97f4a7c15ULL; }
-static inline void *qed_take(Pool *pool, i64 size) {
+/* Not inlined: only the result of a call can be `malloc`, memory that no other
+   pointer leads to. Without that C reads the fields of a new object again after
+   every write to something else. */
+static __attribute__((noinline, malloc)) void *qed_take(Pool *pool, i64 size) {
     Block *b = pool->first;
-    if (!b) return qed_malloc(size);
+    if (!QLIKELY(b != 0)) return qed_malloc(size);
     pool->first = b->next;
     pool->bytes -= size;
     return b;
 }
 static inline void *qed_take_zeroed(Pool *pool, i64 size) {
-    return pool->first ? __builtin_memset(qed_take(pool, size), 0, size) : qed_calloc(1, size);
+    return __builtin_memset(qed_take(pool, size), 0, size);
 }
 /* An object may hold the mark by chance, so the list has the last word. */
 static __attribute__((noinline, cold)) void qed_not_freed(Pool *pool, Block *b) {
