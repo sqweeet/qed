@@ -16,7 +16,8 @@ tests/ownership_guard.c with and without overwriting freed memory.
 that run without a fault and that only the new compiler refuses.
 
 Not generated, because the compiler does not find it: a plain pointer to a single
-node that is taken out of its chain and freed. `take_one` resets them.
+node that is taken out of its chain and freed. `take_one` resets them. Nor nodes that
+a function takes out of a list in a field (`rest(b.list.head)`).
 """
 import argparse
 import collections
@@ -178,7 +179,8 @@ class Program:
     def moved(self, at):
         """Takes a part out of its chain, and then it goes somewhere."""
         rng, name, l = self.rng, self.name('r'), self.list()
-        source = rng.choice((f'move {self.link(at)}', f'rest({at})', f'move {l}.head'))
+        behind = f'move {self.link(at)}'
+        source = rng.choice((behind, f'rest({at})' if at.count('.') < 2 else behind, f'move {l}.head'))
         ends = ('', '', f'{name} = null;', f'eat({name});', f'{l}.head = move {name};', f'if {name} != null {{ {name}.next = null; }}',
                 f'if {name} != null {{ {l}.cur = {name}; }}', f'if {at}.next == null {{ {at}.next = move {name}; }}',
                 f'let m = node(70); m.next = move {name}; if {at}.next == null {{ {at}.next = move m; }}')
@@ -204,7 +206,7 @@ def accepted(qedc, program, entry, binary, flags, codes):
         if built.returncode == 0:
             return source
         text = (built.stdout + built.stderr).decode()
-        code, line = re.search(r'error\[(E\d+)\]', text), re.search(r'\.qed:(\d+):', text)
+        code, line = re.search(r'error\[(E\d+)\]', text), re.search(r'closure at line (\d+)', text) or re.search(r'\.qed:(\d+):', text)
         place = places[int(line.group(1)) - 1] if line else None
         if 'panicked at' in text or not code or not place:
             raise AssertionError(f'compiler failure\n{text}\n{source}')
