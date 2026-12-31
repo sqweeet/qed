@@ -392,6 +392,7 @@ python3 tests/targets.py --cases 40    # `цель = значение;` прот
 python3 tests/prover_fuzz.py --seed 1 --cases 2000 --native 0.05   # вердикты прувера против настоящих запусков (генераторы: fuzzgen.py, fuzzshapes.py, язык: fuzzlang.py)
 python3 tests/array_fuzz.py --seed 1 --cases 60    # встроенные массивы: запись по индексу, через указатели и копии против модели на Python; ложное утверждение должно быть отвергнуто
 python3 tests/number_fuzz.py --seed 1 --cases 40   # случайная арифметика всех целых типов против той же программы на C; --runner добавляет другую цель
+python3 tests/abi_fuzz.py --seed 1 --cases 100     # `extern struct` по значению: вызовы C и callback из C, узкие параметры в регистрах и на стеке, против того, что напечатал бы C
 ```
 
 *и коммить плиз каждую фичу адекватно там чтобы воркало и типо fix(): .... ну ты понял
