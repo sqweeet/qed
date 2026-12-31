@@ -823,6 +823,17 @@ println(tree.last.val); // reads freed memory, no error
 
 This holds for `clear`, `pop` and `remove`, also in another function and if the pointer is in another object. After each of them, set such pointers to `null` or read them from the `Vec` again.
 
+A pointer that a closure stores in a captured list is not followed either, nor one that a function stores through a plain field of its argument:
+
+```qed
+let mark = fn() { list.tail = list.head.next; };
+mark();
+list.head.next = null;
+println(list.tail.val); // reads freed memory, no error
+```
+
+Set the pointer again after nodes are freed, or do the store in a function that gets the list itself, like `fn mark(list: *List)`. Then it is checked.
+
 ### `Vec<T>` Bounds & Ownership
 
 - `m[key]` on a `Map` is `m.at(key)`: a missing key stops the program, so ask `m.contains(key)` or use `get` when it may be missing. `m[key] = value` inserts or replaces, `m[key] += 1` needs an existing key. `m[key].x = 5` changes a struct where it lies, and `m.take(key)` removes the entry and returns `Some(value)`, or `None`.
