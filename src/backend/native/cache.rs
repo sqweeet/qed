@@ -8,6 +8,8 @@
 //! Generated C includes nothing: its text, the compiler and the flags name the
 //! object directly.
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
+use std::time::SystemTime;
 
 use super::super::embedded::Unit;
 use super::super::toolchain::Toolchain;
@@ -33,6 +35,14 @@ pub(super) struct Entry<'a> {
     key: String,
     /// The file if it is a text of the compiler itself.
     own: Option<&'a Path>,
+}
+
+/// What is known of the inputs when the compiler starts.
+pub(super) enum Before {
+    Seen(Inputs),
+    /// Text of the compiler itself reads files of the system only. Their age
+    /// tells afterwards that they were the same, without a call that lists them.
+    Since(SystemTime),
 }
 
 /// Files for the cache, with their names.
@@ -99,7 +109,7 @@ impl Cache {
 
     /// Files the objects of this build, if one compiler has made all of them:
     /// they carry its name from the beginning of the build.
-    pub fn keep(&self, objects: Vec<Finished>, jobs: usize) {
+    fn keep(&self, objects: Vec<Finished>, jobs: usize) {
         if !objects.is_empty() && self.compiler.is_unchanged() {
             in_parallel(objects.len(), jobs, |i| {
                 // Without it the next build compiles again. The manifest comes
@@ -147,15 +157,16 @@ impl Entry<'_> {
 
     /// Before the compiler reads the files. None if the build cannot be
     /// described exactly.
-    pub fn inputs(&self, cc: &Toolchain, source: &Path, rule: &Path) -> Option<Inputs> {
-        // Tells most of the files that cannot be cached, without a compiler.
-        if self.own.is_none() {
-            deps::quoted_includes(source, &String::from_utf8_lossy(&std::fs::read(source).ok()?))?;
+    pub fn inputs(&self, cc: &Toolchain, source: &Path, rule: &Path) -> Option<Before> {
+        if self.own.is_some() {
+            return Some(Before::Since(SystemTime::now()));
         }
+        // Tells most of the files that cannot be cached, without a compiler.
+        deps::quoted_includes(source, &String::from_utf8_lossy(&std::fs::read(source).ok()?), false)?;
         let mut cmd = std::process::Command::new(cc.program());
         cmd.args(cc.native_flags()).arg("-M").arg("-MF").arg(rule).arg(source);
         cc.run(cmd).ok()?;
-        self.describe(rule)
+        self.describe(rule).map(Before::Seen)
     }
 
     fn describe(&self, rule: &Path) -> Option<Inputs> {
@@ -165,17 +176,46 @@ impl Entry<'_> {
 
     /// None unless the object was made from what the inputs hold: the compiler
     /// has read the same files, and all of them are what they were before.
-    pub fn finish(&self, object: &Path, before: Inputs, rule: &Path) -> Option<Finished> {
+    pub fn finish(&self, object: &Path, before: Before, rule: &Path) -> Option<Finished> {
         let content = std::fs::read(object).ok()?;
-        if self.describe(rule)? != before {
-            return None;
-        }
-        Some(Finished(vec![(self.object(&before.state), content), (self.manifest(), before.manifest.into_bytes())]))
+        let inputs = self.describe(rule)?;
+        let is_same = match before {
+            Before::Seen(before) => inputs == before,
+            Before::Since(start) => inputs.are_older_than(start),
+        };
+        is_same.then(|| Finished(vec![(self.object(&inputs.state), content), (self.manifest(), inputs.manifest.into_bytes())]))
+    }
+}
+
+/// Fills the cache while the build goes on.
+pub(super) struct Filing(Option<JoinHandle<()>>);
+
+impl Filing {
+    pub const NONE: Self = Self(None);
+
+    pub fn start(cache: Option<Cache>, objects: Vec<Finished>, jobs: usize) -> Self {
+        Self(Some(std::thread::spawn(move || {
+            if let Some(cache) = &cache {
+                cache.keep(objects, jobs);
+            }
+            clean(cache.as_ref());
+        })))
+    }
+
+    /// Without its files the next build compiles again.
+    pub fn finish(&mut self) {
+        let _ = self.0.take().map(JoinHandle::join);
+    }
+}
+
+impl Drop for Filing {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
 /// Removes old objects and what killed builds have left, now and then.
-pub(super) fn clean(cache: Option<&Cache>) {
+fn clean(cache: Option<&Cache>) {
     if let Some(cache) = cache {
         if !cache.store.is_due() {
             return;
