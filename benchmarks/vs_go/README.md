@@ -48,7 +48,7 @@ small objects came later: the next sections measure them on other machines.
 
 ubuntu-24.04 with 4 CPUs of an AMD EPYC 9V45, gcc 13.3 and Go 1.26.11, 15
 rounds, wall time in ms. "Before" is commit e402357. The median deviation is
-below 3% of the time, for `map_str` 6%.
+below 4% of the time, for `map_str` 6%.
 
 | Program | Before | QED | Go | C | Before, MB | QED, MB | Go, MB |
 |---|---:|---:|---:|---:|---:|---:|---:|
