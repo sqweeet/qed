@@ -7,6 +7,9 @@ and has to accept it where every enum holds a variant.
 
     cargo build --release
     python3 tests/matches.py --cases 200 --seed 7
+
+Such numbers come from casts, from C behind `...`, or through a cast of a
+pointer to a struct that holds another pointer (--no-borders: only casts).
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -23,12 +26,39 @@ MODES = ((), ('--no-opt',), ('--backend', 'c'), ('--backend', 'c', '--no-opt'), 
 STOPPED = 'not one of the variants'
 # Zero is a variant of `A`, so zeroed memory holds only variants of it.
 PLAIN = {'A': {'A0': 0, 'A1': 1, 'A2': 2}, 'P': {'P0': 1, 'P1': 2, 'P2': 9}}
-PRELUDE = '''import std/os;
-enum A { A0, A1, A2 }
+PRELUDE = '''enum A { A0, A1, A2 }
 enum P { P0 = 1, P1, P2 = 9 }
 enum W { X(A), Y((P, int)), Z, V(str) }
+const FOUR = 4;
+const TEXT = "s1";
+const YES = true;
+const FIRST: A = A.A0;
+const LAST: P = P.P2;
 struct Zero { a: A; p: P; }
 '''
+# What C writes behind `...`, and what a cast of the pointer around it shows.
+BORDERS = '''extern fn put(n: i32, ...) -> int;
+struct Raw { at: *int; }
+struct HoldA { at: *A; }
+struct HoldP { at: *P; }
+fn a_dots(n: int) -> A { let s = [A.A0]; put(1, s.ptr, n); return s[0]; }
+fn p_dots(n: int) -> P { let s = [P.P0]; put(1, s.ptr, n); return s[0]; }
+fn a_hold(n: int) -> A { let m = new int[1]; m[0] = n; let r = new Raw { at: m }; let h = r as ptr as *HoldA; return h.at[0]; }
+fn p_hold(n: int) -> P { let m = new int[1]; m[0] = n; let r = new Raw { at: m }; let h = r as ptr as *HoldP; return h.at[0]; }
+'''
+PUT = '''#include <stdarg.h>
+#include <stdint.h>
+int64_t put(int n, ...) {
+    va_list args;
+    va_start(args, n);
+    int64_t *at = va_arg(args, int64_t *);
+    *at = va_arg(args, int64_t);
+    va_end(args);
+    return n;
+}
+'''
+# A constant compares wherever its value does.
+CONSTS = {'4': 'FOUR', '"s1"': 'TEXT', 'true': 'YES', 'A.A0': 'FIRST', 'P.P2': 'LAST'}
 OWN = {'W': (('W.X', 'A'), ('W.Y', ('tuple', 'P', 'int')), ('W.Z', None), ('W.V', 'str'))}
 
 
@@ -51,8 +81,10 @@ def variants(ty):
 
 
 class Program:
-    def __init__(self, rng):
+    def __init__(self, rng, borders=False):
         self.rng = rng
+        # One source for a program: a cast to an enum makes its matches check.
+        self.source = rng.choice(('', '_dots', '_hold')) if borders else ''
         self.type = self.some_type(3, True)
         self.arms = self.split(None, self.type, 4)
         self.names = 0
@@ -103,7 +135,7 @@ class Program:
         if ty in PLAIN:
             if rng.random() < odd:
                 number = rng.choice((3, 7, -1, 100))
-                return f'{ty.lower()}({number})', number
+                return f'{ty.lower()}{self.source}({number})', number
             name = rng.choice(list(PLAIN[ty]))
             return f'{ty}.{name}', PLAIN[ty][name]
         if ty == 'int':
@@ -132,7 +164,8 @@ class Program:
             return '_'
         kind = pattern[0]
         if kind == 'value':
-            return f'{ty}.{pattern[1]}' if ty in PLAIN else pattern[1]
+            value = f'{ty}.{pattern[1]}' if ty in PLAIN else pattern[1]
+            return CONSTS.get(value, value) if self.rng.random() < 0.4 else value
         if kind == 'or':
             return f'{ty}.{pattern[1]} | {ty}.{pattern[2]}'
         if kind == 'range':
@@ -158,10 +191,15 @@ class Program:
         calls = [f'    if k == {i} {{ let v: {whole} = {text}; f(v); }}' for i, (text, _) in enumerate(values)]
         casts = 'fn a(n: int) -> A { return n as A; }\nfn p(n: int) -> P { return n as P; }\n'
         main = '\n'.join(calls)
+        if self.source:
+            casts = BORDERS if self.source in main else ''
         if zeroed:
-            return f'{PRELUDE}fn f(v: {whole}) {{\n{body}\n}}\nfn main() {{ let z = make Zero[2]; let v: {whole} = {zeroed}; f(v); }}\n'
+            # `make` of an enum without a zero would make the matches check.
+            make = 'let z = make Zero[2]; ' if 'z[1]' in zeroed else ''
+            borders = '' if make else BORDERS
+            return f'{PRELUDE}{borders}fn f(v: {whole}) {{\n{body}\n}}\nfn main() {{ {make}let v: {whole} = {zeroed}; f(v); }}\n'
         return (f'{PRELUDE}{casts}fn f(v: {whole}) {{\n{body}\n}}\n'
-                f'fn main() {{\n    let k = os.args().len;\n{main}\n}}\n')
+                f'fn main(argc: int, argv: *str) -> int {{\n    let k = argc - 1;\n{main}\n    return 0;\n}}\n')
 
 
 def takes(pattern, value, ty):
@@ -189,19 +227,19 @@ def leaves(pattern, value, ty):
     return []
 
 
-def zero_of(program, ty):
-    """A value whose plain enums come from zeroed memory."""
+def zero_of(program, ty, source=None):
+    """A value whose plain enums come from zeroed memory, or from a border."""
     rng = program.rng
     if ty in PLAIN:
-        return f'z[1].{ty.lower()}', 0
+        return (f'{ty.lower()}{source}(77)', 77) if source else (f'z[1].{ty.lower()}', 0)
     if isinstance(ty, tuple) and ty[0] == 'tuple':
-        parts = [zero_of(program, part) for part in ty[1:]]
+        parts = [zero_of(program, part, source) for part in ty[1:]]
         return '(' + ', '.join(p[0] for p in parts) + ')', tuple(p[1] for p in parts)
     if variants(ty):
         name, payload = rng.choice(variants(ty))
         if not payload:
             return name, (name, None)
-        text, seen = zero_of(program, payload)
+        text, seen = zero_of(program, payload, source)
         return f'{name}({text})', (name, seen)
     return program.value(ty, 0)
 
@@ -211,9 +249,9 @@ def run(*command):
     return done.returncode, (done.stdout + done.stderr).decode(errors='replace').replace('\r\n', '\n')
 
 
-def check(qedc, folder, seed):
+def check(qedc, folder, seed, borders):
     """What went wrong, or None. Also how many values stopped a program."""
-    program = Program(random.Random(seed))
+    program = Program(random.Random(seed), borders)
     entry, binary = folder / f'm{seed}.qed', folder / f'm{seed}{EXE}'
     taken = lambda seen: next((i for i, arm in enumerate(program.arms) if takes(arm, seen, program.type)), None)
     values = [program.value(program.type, 0.4) for _ in range(8)]
@@ -221,7 +259,11 @@ def check(qedc, folder, seed):
     entry.write_text(source)
     stops = 0
     flags = MODES[seed % len(MODES)]
-    code, out = run(qedc, 'build', entry, *flags, '-o', binary)
+    natives = []
+    if borders:
+        natives = [folder / f'm{seed}.c']
+        natives[0].write_text(PUT)
+    code, out = run(qedc, 'build', entry, *natives, *flags, '-o', binary)
     if code:
         return f'seed {seed}: {out}\n{source}', 0
     for k, (_, seen) in enumerate(values):
@@ -245,12 +287,15 @@ def check(qedc, folder, seed):
     code, out = run(qedc, 'verify', entry, '--strict')
     if code or ' 0 runtime-checked' not in out:
         return f'seed {seed}, strict with variants only: {out}\n{source}', stops
-    text, seen = zero_of(program, program.type)
-    source = program.render([], text)
-    entry.write_text(source)
-    code, out = run(qedc, 'verify', entry, '--strict')
-    if taken(seen) is None and (code == 0 or 'E0319' not in out) or code and 'E0319' not in out:
-        return f'seed {seed}, strict with zeroed memory: {out}\n{source}', stops
+    for origin in (None, '_dots', '_hold') if borders else (None,):
+        text, seen = zero_of(program, program.type, origin)
+        source = program.render([], text)
+        entry.write_text(source)
+        code, out = run(qedc, 'verify', entry, '--strict')
+        if taken(seen) is None and (code == 0 or 'E0319' not in out) or code and 'E0319' not in out:
+            return f'seed {seed}, strict with {origin or "zeroed memory"}: {out}\n{source}', stops
+    for native in natives:
+        native.unlink()
     entry.unlink()
     return None, stops
 
@@ -261,10 +306,11 @@ def main():
     parser.add_argument('--cases', type=int, default=200)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--borders', action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(args.jobs) as pool:
         seeds = range(args.seed, args.seed + args.cases)
-        results = list(pool.map(lambda seed: check(args.qedc.resolve(), Path(folder), seed), seeds))
+        results = list(pool.map(lambda seed: check(args.qedc.resolve(), Path(folder), seed, args.borders), seeds))
     wrong = [problem for problem, _ in results if problem]
     for problem in wrong[:5]:
         print(problem)
