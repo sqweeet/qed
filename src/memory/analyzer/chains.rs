@@ -85,6 +85,7 @@ impl Analyzer<'_> {
                 self.chain_gone((loan.root, field), fresh, Cause::Changed, span);
             } else if !loan.reach.is_tied() {
                 self.chain_gone_via(loan, (&nodes, only), fresh, span);
+                self.chain_gone_behind(loan, source, &nodes, fresh, span);
             }
         }
     }
@@ -105,12 +106,13 @@ impl Analyzer<'_> {
                     let fresh = kept.filter(|(place, _)| *place == loan.root).map(|(_, at)| at).into_iter().collect();
                     self.rest_gone_via(loan, nodes, &fresh, spare, span);
                 }
+                (Reach::Via | Reach::Beyond, _) => self.chain_gone_behind(loan, source, nodes, &BTreeSet::new(), span),
                 _ => {}
             }
         }
     }
 
-    fn is_split_via(&self, at: &Loan, nodes: &[TyId]) -> bool {
+    pub(super) fn is_split_via(&self, at: &Loan, nodes: &[TyId]) -> bool {
         nodes.iter().any(|ty| {
             self.state.unlinked.contains(ty)
                 || self.has_piece(|from| !from.reach.is_tied() && (from.root, from.ty) == (at.root, *ty))
@@ -148,12 +150,17 @@ impl Analyzer<'_> {
         Some((root, offset))
     }
 
-    /// The new value of a field came out of the same field of a node, as in
-    /// `before.next = move gone.next`: only `gone` leaves the chain.
-    pub(super) fn from_link(&self, given: &Given) -> bool {
+    /// The new value of `object.offset` came out of a field of its next node, as
+    /// in `before.next = move gone.next`: only `gone` leaves the chain.
+    pub(super) fn from_link(&self, (object, offset): (&TExpr, usize), given: &Given) -> bool {
         let is_link = |ty: &Type| self.ctx.types.is_link(self.ctx.types.id(ty));
+        let next = path_of(object).map(|(slot, mut fields)| {
+            fields.push(place(&object.ty, offset));
+            (slot, fields)
+        });
+        let is_next = |base: &TExpr| direct_local(base).is_some() || next.is_some() && path_of(base) == next;
         let place = given.value.taken_place().is_some_and(|place| match &place.kind {
-            TExprKind::FieldLoad { base, .. } => is_link(&base.ty),
+            TExprKind::FieldLoad { base, .. } => is_link(&base.ty) && is_next(base),
             _ => false,
         });
         place || given.val.taken.and_then(|(root, _)| self.type_of(root)).is_some_and(is_link)
@@ -183,6 +190,7 @@ impl Analyzer<'_> {
 
     /// The same for everything that the call may write.
     pub(super) fn forget_nulls(&mut self, call: &TExpr) {
+        self.forget_stores(call);
         let writes = self.ctx.writes;
         self.state.nulls.retain(|(_, fields)| !fields.iter().any(|(ty, at)| writes.in_itself(call, ty, *at)));
     }
@@ -256,7 +264,7 @@ impl Analyzer<'_> {
 }
 
 /// `a.b.c` without calls and indexes.
-fn path_of(expr: &TExpr) -> Option<Path> {
+pub(super) fn path_of(expr: &TExpr) -> Option<Path> {
     match &expr.kind {
         TExprKind::LoadLocal(slot) => Some((*slot, Vec::new())),
         TExprKind::Cast { expr, .. } => path_of(expr),

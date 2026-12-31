@@ -82,6 +82,7 @@ impl Analyzer<'_> {
             } else if types.tracks(ty) {
                 let own = self.own_loans(&object, value);
                 self.reset_behind(source, &object.val, at);
+                self.store_behind(&object.val, &source.ty, at, &val.val);
                 self.hold_in(&self.known_part(source, &object.val), Some(at), ty, &val.val, &own, span)?;
             }
             let (base, value) = (with_object(base, source, object.expr), val.expr);
@@ -118,7 +119,7 @@ impl Analyzer<'_> {
             let except = Except { slot: direct_local(&target), id: object.id };
             self.release(&object, Some(offset), &released, Cause::Changed, span, except);
             self.lose(&object, (&target.ty, Some(offset)), ty, Cause::Changed, span);
-            if !self.from_link(&Given { value, val: &given.val }) {
+            if !self.from_link((source, offset), &Given { value, val: &given.val }) {
                 self.part_lost(&object, &target.ty, offset, span);
             }
         } else {

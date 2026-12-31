@@ -195,7 +195,10 @@ impl Analyzer<'_> {
                 found.add_loan(Loan::new(object.root, Reach::Inside, id, None));
             }
         } else if let Some(unknown) = self.unknown_pointer(object, offset, id) {
-            found.add_loan(unknown);
+            // Of a local with nothing but known pointers, all of them are found.
+            if found.loans.is_empty() || !self.is_nowhere(&unknown) {
+                found.add_loan(unknown);
+            }
         }
         // A node that is still there does not point to those that are gone.
         let chain = match (object.root, object.field) {
@@ -263,6 +266,10 @@ impl Analyzer<'_> {
                 let place = Place { offset: Some(part), ..place };
                 known |= self.load_entries(&holder.held, object.root, place, id, trusted, out);
             }
+        }
+        let lost = offset.and_then(|at| self.state.ownerless.lost(&self.place_of(object, at)?));
+        if out.dead.is_none() {
+            out.dead = lost.cloned();
         }
         let own = self.holder_root(object.root);
         if own != object.root {

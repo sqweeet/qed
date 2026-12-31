@@ -66,7 +66,7 @@ impl Analyzer<'_> {
         let with_null = given.val.is_nothing();
         let Some(root) = self.exact_root(object) else {
             if !self.is_known_null(source, offset)
-                && !self.from_link(given)
+                && !self.from_link((source, offset), given)
                 && !self.comes_home(object, &source.ty, offset, given.val)
             {
                 self.some_chain_gone(object, (source, offset, given.value), &BTreeSet::new(), span);
@@ -213,6 +213,9 @@ impl Analyzer<'_> {
     pub(super) fn forget_fields(&mut self, root: Root) {
         self.state.empty.retain(|(other, _)| *other != root);
         self.state.split.retain(|(other, _)| *other != root);
+        if let Root::Slot(slot) = root {
+            self.state.ownerless.forget(slot);
+        }
         self.state.each_pieces(|pieces| pieces.retain(|from, _| from.root != root));
     }
 

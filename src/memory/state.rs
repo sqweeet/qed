@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
+use super::ownerless::Ownerless;
 use super::spot::{Fresh, Spot};
 use super::types::TyId;
 use super::value::{Dead, Held, Loan, Owns, Pieces, Root, Val};
@@ -46,6 +47,8 @@ pub(super) struct State {
     /// Types of nodes that gave the ones behind them to an owner that nobody
     /// follows, reached through plain pointers. That part may live on.
     pub unlinked: BTreeSet<TyId>,
+    /// Lost chains behind the plain fields of locals.
+    pub ownerless: Ownerless,
     /// Paths `a.b.c` that are null.
     pub nulls: HashSet<Path>,
     /// Plain fields of a parameter that are right although the release of this
@@ -84,6 +87,7 @@ impl State {
             reset_via: BTreeSet::new(),
             cut_via: BTreeMap::new(),
             unlinked: BTreeSet::new(),
+            ownerless: Ownerless::default(),
             nulls: HashSet::new(),
             kept: BTreeSet::new(),
         }
@@ -274,6 +278,7 @@ impl State {
         self.reset_via.retain(|field| other.reset_via.contains(field));
         other.cut_via.iter().for_each(|(at, fresh)| add_drop(&mut self.cut_via, *at, fresh));
         self.unlinked.extend(&other.unlinked);
+        self.ownerless.join(&other.ownerless);
         self.nulls.retain(|path| other.nulls.contains(path));
         self.kept.retain(|field| other.kept.contains(field) || !other.released.contains(&field.2));
         self.kept.extend(other.kept.iter().filter(|field| !before.contains(&field.2)));
