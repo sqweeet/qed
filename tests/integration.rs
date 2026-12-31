@@ -3800,13 +3800,12 @@ fn main() {
         dir.join("call_rhs.qed"),
         r#"
 fn side(p: *int) -> bool {
-    p[0] += 1;
-    return false;
+    return p[0] > 0;
 }
 fn main() {
     let p = new int[1];
     prove(true && side(p));
-    println(p[0]);
+    println(p[0] + 1);
 }
 "#,
     )
@@ -5467,6 +5466,8 @@ mod narrow;
 mod cstruct;
 #[path = "integration/nested_contracts.rs"]
 mod nested_contracts;
+#[path = "integration/pure_contracts.rs"]
+mod pure_contracts;
 #[path = "integration/nested_targets.rs"]
 mod nested_targets;
 #[path = "integration/given_operands.rs"]

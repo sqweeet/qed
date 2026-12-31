@@ -100,7 +100,7 @@ fn add(used: &mut Used, place: Place, access: Access) {
 }
 
 /// Can C reach a function through a value of this type?
-fn holds_function(ty: &Type, layouts: &HashMap<String, StructLayout>) -> bool {
+pub(super) fn holds_function(ty: &Type, layouts: &HashMap<String, StructLayout>) -> bool {
     let mut work = vec![ty];
     let mut seen = HashSet::new();
     while let Some(ty) = work.pop() {
