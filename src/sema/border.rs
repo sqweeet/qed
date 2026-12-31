@@ -215,7 +215,7 @@ pub(crate) fn check(program: &CheckedProgram) -> Result<(), CompileError> {
             }
         });
         hidden(func, registry, &library, &mut |from, to, value| {
-            let found = Some(from).filter(|ty| has_narrow_params(ty)).cloned().or_else(|| stored(from)).or_else(|| stored(to));
+            let found = Some(from).filter(|ty| has_narrow_params(ty, layouts)).cloned().or_else(|| stored(from)).or_else(|| stored(to));
             if let Some(found) = found {
                 problem.get_or_insert((value.span, found));
             }
@@ -236,8 +236,8 @@ fn is_sealed(ty: &Type, library: &HashSet<&str>, layouts: &Layouts) -> bool {
         && inside(ty, layouts).any(|field| *field == Type::Ptr)
 }
 
-fn has_narrow_params(ty: &Type) -> bool {
-    matches!(ty, Type::Fn { params, .. } if params.iter().any(is_narrow))
+fn has_narrow_params(ty: &Type, layouts: &Layouts) -> bool {
+    matches!(ty, Type::Fn { params, .. } if params.iter().any(|ty| is_narrow(ty, layouts)))
 }
 
 /// A function with narrow parameters in memory that this value leads to. The
@@ -251,7 +251,7 @@ fn stored_function(ty: &Type, layouts: &Layouts) -> Option<Type> {
         }
         match &ty {
             Type::Pointer(inner) | Type::Slice(inner) => work.push(((**inner).clone(), true)),
-            Type::Fn { .. } if in_memory && has_narrow_params(&ty) => return Some(ty),
+            Type::Fn { .. } if in_memory && has_narrow_params(&ty, layouts) => return Some(ty),
             Type::Fn { params, ret } => work.extend(params.iter().chain([&**ret]).map(|ty| (ty.clone(), false))),
             _ => work.extend(inside(&ty, layouts).map(|ty| (ty.clone(), true))),
         }

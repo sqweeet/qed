@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use crate::diagnostics::Span;
 use crate::sema::border::Border;
 use crate::sema::externs::{as_c, as_value, is_narrow};
-use crate::sema::ir::{CheckedProgram, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
+use crate::sema::ir::{CheckedProgram, StructLayout, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::sema::visit::exprs_mut;
 use crate::syntax::ast::{BinOp, Type};
 
@@ -49,6 +49,7 @@ pub fn add_adapters(program: &mut CheckedProgram) {
     let mut adapters = Adapters {
         border: &border,
         registry: &program.func_registry,
+        layouts: &program.struct_layouts,
         for_c: HashSet::new(),
         module: String::new(),
         made: HashMap::new(),
@@ -66,6 +67,7 @@ pub fn add_adapters(program: &mut CheckedProgram) {
 struct Adapters<'a> {
     border: &'a Border,
     registry: &'a HashMap<String, TFuncRef>,
+    layouts: &'a HashMap<String, StructLayout>,
     /// C functions that go back to C as they are.
     for_c: HashSet<*const TExpr>,
     /// The module of the function at hand.
@@ -91,14 +93,14 @@ impl<'a> Adapters<'a> {
                     let (TExprKind::FuncRef { target_sym }, Type::Fn { params, .. }) = (&mut arg.kind, declared) else {
                         continue;
                     };
-                    if params.iter().any(is_narrow) {
+                    if params.iter().any(|ty| is_narrow(ty, self.layouts)) {
                         *target_sym = self.adapter(target_sym, params);
                     }
                 }
             }
             TExprKind::CallIndirect { callee, .. } => {
                 let Type::Fn { ret, .. } = &mut callee.ty else { return };
-                if is_narrow(ret) && self.border.may_make(&callee.ty) {
+                if is_narrow(ret, self.layouts) && self.border.may_make(&callee.ty) {
                     let Type::Fn { ret, .. } = &mut callee.ty else { return };
                     let declared = std::mem::replace(&mut **ret, Type::Int);
                     let ty = std::mem::replace(&mut e.ty, Type::Int);
@@ -108,7 +110,7 @@ impl<'a> Adapters<'a> {
             }
             TExprKind::FuncRef { target_sym } => {
                 let Some((_, f)) = self.target(target_sym).filter(|(_, f)| f.is_extern) else { return };
-                if f.ret_is_i32 || f.param_types.iter().chain([&f.return_type]).any(is_narrow) {
+                if f.ret_is_i32 || f.param_types.iter().chain([&f.return_type]).any(|ty| is_narrow(ty, self.layouts)) {
                     *target_sym = self.adapter(target_sym, &[]);
                 }
             }
@@ -124,7 +126,7 @@ impl<'a> Adapters<'a> {
         let Some((_, f)) = self.target(target_sym) else { return };
         if f.is_extern {
             self.for_c.insert(place);
-        } else if f.param_types.iter().any(is_narrow) {
+        } else if f.param_types.iter().any(|ty| is_narrow(ty, self.layouts)) {
             *target_sym = self.adapter(target_sym, &f.param_types);
         }
     }
@@ -149,7 +151,7 @@ impl<'a> Adapters<'a> {
         let mut args = Vec::new();
         for (slot, ty) in target.param_types.iter().enumerate() {
             let ty = if target.is_extern { as_value(ty) } else { ty.clone() };
-            let narrow = declared.get(slot).filter(|d| is_narrow(d));
+            let narrow = declared.get(slot).filter(|d| is_narrow(d, self.layouts));
             let raw = if narrow.is_some() { Type::Int } else { ty.clone() };
             let load = expr(TExprKind::LoadLocal(slot), &raw);
             slot_types.push(raw);

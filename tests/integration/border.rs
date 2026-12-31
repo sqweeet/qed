@@ -224,6 +224,21 @@ fn main() {{ let m = thread.new_mutex(new F {{ c: C.R }}); {call} let g = m.lock
     verify(&program("vc(1, 2);"), VerifyMode::Strict).unwrap();
 }
 
+/// Their bits are no number, so no call may clear a part of them.
+#[test]
+fn an_enum_with_payloads_is_not_narrow() {
+    check_c("border_payload", "struct F { find: fn(int) -> Option<int>; is: fn(int) -> bool; put: fn(Option<int>) -> int; }
+extern fn keep(p: ptr);
+fn find(n: int) -> Option<int> { if n > 1 { return Some(n * 1000000007); } return None; }
+fn is(n: int) -> bool { return n > 1; }
+fn put(n: Option<int>) -> int { return n.unwrap_or(-5); }
+fn main() {
+    let f = new F { find: find, is: is, put: put };
+    keep(f as ptr);
+    println(f.find(7).unwrap_or(0), f.find(1).unwrap_or(-3), f.is(2), f.put(f.find(9)));
+}", &format!("{HEADERS}void keep(void *p) {{ (void)p; }}\n"), "7000000049 -3 true 9000000063\n");
+}
+
 /// C gives any names it likes to its functions. Only `free` of `std` is known.
 #[test]
 fn a_c_function_is_not_trusted_by_its_name() {

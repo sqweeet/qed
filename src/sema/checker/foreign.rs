@@ -12,7 +12,7 @@ impl FnChecker<'_> {
     /// function it knows.
     pub(super) fn check_callback(&self, declared: &Type, arg: &TExpr) -> Result<(), CompileError> {
         let Type::Fn { params, .. } = declared else { return Ok(()) };
-        if !params.iter().any(is_narrow) || matches!(arg.kind, TExprKind::FuncRef { .. } | TExprKind::NullLit) {
+        if !params.iter().any(|ty| is_narrow(ty, self.struct_layouts)) || matches!(arg.kind, TExprKind::FuncRef { .. } | TExprKind::NullLit) {
             return Ok(());
         }
         Err(self
