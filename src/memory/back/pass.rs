@@ -7,7 +7,7 @@ use crate::syntax::ast::{BinOp, Type};
 
 use super::super::state::Path;
 use super::super::types::Types;
-use super::super::walk::{each_expr, each_expr_in, each_stmt_in};
+use super::super::walk::{each_expr, each_expr_in, each_stmt_in, operands_mut, substitute};
 use super::super::writes::{place, Writes};
 use super::facts::{meet, Facts, Names, New, Value, Var, ANY};
 use super::Failed;
@@ -236,6 +236,9 @@ impl Pass<'_> {
     /// What the parts of the expression do. Returns its calls. A variable that
     /// is the `whole` expression counts too.
     fn uses(&mut self, expr: &TExpr, whole: bool) -> Vec<TExpr> {
+        let mut own = expr.clone();
+        settle_checks(&mut own);
+        let expr = &own;
         // Variables that are only looked at.
         let mut looked: HashSet<*const TExpr> = HashSet::new();
         if !whole {
@@ -364,6 +367,15 @@ impl Pass<'_> {
 }
 
 /// The expression and everything inside it, from the outside in.
+/// A check of a precondition is over the parameters of the callee. This puts in
+/// what they are here.
+fn settle_checks(expr: &mut TExpr) {
+    if let TExprKind::Call { args, runtime_requires, .. } = &mut expr.kind {
+        runtime_requires.iter_mut().for_each(|(check, _)| substitute(check, args));
+    }
+    operands_mut(expr, &mut settle_checks);
+}
+
 fn collect(expr: &TExpr) -> Vec<&TExpr> {
     let mut out = Vec::new();
     each_expr(expr, &mut |e| out.push(e));
