@@ -33,6 +33,13 @@ pub(super) struct ParamEffect {
     /// `own` fields whose whole chain of nodes may be freed, with the plain
     /// fields that surely have a new value then.
     pub drops: BTreeMap<usize, BTreeSet<usize>>,
+    /// Plain fields that lead to objects which lost the whole chain of an `own`
+    /// field, None if the field is not known. With them come the plain fields
+    /// of these objects that surely have a new value then.
+    pub drops_via: BTreeMap<Option<usize>, BTreeSet<usize>>,
+    /// Plain fields that lead to a node which lost those behind it. With them
+    /// come the plain fields of the argument that surely are right after that.
+    pub cuts_via: BTreeMap<Option<usize>, BTreeSet<usize>>,
     /// A consumed argument may be freed with its whole chain of nodes.
     pub ends: bool,
     /// `own` fields that may lose some nodes of their chain to another owner.
@@ -111,6 +118,9 @@ pub(super) struct Summary {
     /// Parts of parameters that other parameters own now, with the borrows that
     /// they brought along.
     pub moves: BTreeSet<Move>,
+    /// Chains of parameters that the returned value took nodes from, with the
+    /// plain fields of the parameter that got a new value after that.
+    pub gives: BTreeMap<Loan, BTreeSet<usize>>,
 }
 
 impl Summary {
@@ -132,6 +142,7 @@ impl Summary {
             clashes: BTreeSet::new(),
             later: BTreeSet::new(),
             moves: BTreeSet::new(),
+            gives: BTreeMap::new(),
         }
     }
 
@@ -154,6 +165,8 @@ impl Summary {
             theirs.losses_via.iter().for_each(|(loss, fresh)| add_drop(&mut mine.losses_via, *loss, fresh));
             mine.frees.extend(&theirs.frees);
             theirs.drops.iter().for_each(|(field, fresh)| add_drop(&mut mine.drops, *field, fresh));
+            theirs.drops_via.iter().for_each(|(field, fresh)| add_drop(&mut mine.drops_via, *field, fresh));
+            theirs.cuts_via.iter().for_each(|(field, fresh)| add_drop(&mut mine.cuts_via, *field, fresh));
             mine.splits.extend(&theirs.splits);
             mine.ends |= theirs.ends;
             mine.releases_via.extend(&theirs.releases_via);
@@ -174,6 +187,7 @@ impl Summary {
         self.clashes.extend(&other.clashes);
         self.later.extend(other.later.iter().cloned());
         self.moves.extend(&other.moves);
+        other.gives.iter().for_each(|(from, fresh)| add_drop(&mut self.gives, *from, fresh));
     }
 
     /// May something that came out of parameter `index` be back there?
@@ -194,7 +208,7 @@ impl Summary {
         let mut out = Vec::new();
         for (via, parts) in [(false, &effect.releases), (true, &effect.releases_via)] {
             for (field, _) in parts {
-                let release = Release { param, via, field: *field };
+                let release = Release { param, via, field: *field, chain: false };
                 if out.last() != Some(&release) {
                     out.push(release);
                 }

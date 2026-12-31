@@ -786,11 +786,17 @@ impl Stack {
 }
 ```
 
-Nodes may also point at each other through plain fields (`tail`, `prev`, `parent`). Set these pointers to `null` or to another node when you free the chain they lead into: after `list.head = null;`, reading `list.tail` is `E0406`. The compiler does not tell the nodes of one chain apart. To replace a borrow in the plain field of a node, set and reset it through one variable: `let n = list.head; n.tag = name; n.tag = "";`.
+Nodes may also point at each other through plain fields (`tail`, `prev`, `parent`). Set these pointers to `null` or to another node when you free the chain they lead into: after `list.head = null;`, reading `list.tail` is `E0406`. The same holds when a node loses the ones behind it, as in `list.head.next = null;`, also if another function does it or if a variable took the nodes with `move` and freed them.
+
+The compiler does not tell the nodes of one chain apart, so it asks what happened to the `own` link:
+
+- The link was `null` before. Nothing is freed, and all pointers stay right. Say so with a test if the compiler cannot know it: `let last = list.tail; if last.next == null { last.next = new Node { ... }; }`. Without the test, `list.tail` cannot be read after the store. `list.tail.next = new Node { ... }; list.tail = list.tail.next;` needs no test, because `list.tail` gets a new value.
+- The old nodes were moved out and are still there, as when a node is inserted or removed or a list is reversed. All pointers stay right.
+- Otherwise nodes are freed, and every plain pointer that may lead to one of them must get a new value before it is read. In a tree this includes pointers into the other branches: after `tree.root.left = null;`, set `tree.last` again, even if it was on the right. To replace a borrow in the plain field of a node, set and reset it through one variable: `let n = list.head; n.tag = name; n.tag = "";`.
 
 The elements of a `Vec` are not told apart either. Before you remove elements that others point at, reset the field in all of them with a loop that has no `break` and skips nothing: `for a in actors { a.target = null; }`.
 
-There is one case the compiler does not check. If you take single nodes out of a chain (`let n = move list.head; list.head = move n.next;`) and free them, it does not know which of these plain pointers led to `n`, and trusts them. Reset them yourself, as in `if list.head == null { list.tail = null; }`.
+There is one case the compiler does not check. If you take a node out of a chain and keep the rest (`let n = move list.head; list.head = move n.next;`), it does not know which of these plain pointers led to `n`, and trusts them when `n` is freed. The same holds for several nodes that are skipped at once behind a node: `let r = move c.next.next; c.next = r;`. Skipping several nodes at the start of the list is checked: after `let r = move cursor.next; list.head = r;`, set `list.tail` again. Only `list.head = move list.head.next;`, also with `let n = list.head;` before it, counts as taking out one node. Reset the pointers yourself, as in `if list.head == null { list.tail = null; }`. A node with two `own` links to other nodes may take a whole branch along, so after such a removal the plain pointers must be set again.
 
 ### `Vec<T>` Bounds & Ownership
 

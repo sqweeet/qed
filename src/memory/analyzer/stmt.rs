@@ -37,6 +37,14 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let mark = self.temps_mark();
+        self.settle_pieces();
+        if let TStmt::StoreLocal { span, .. }
+        | TStmt::StoreField { span, .. }
+        | TStmt::StoreIndex { span, .. }
+        | TStmt::Expr(TExpr { span, .. }) = stmt
+        {
+            self.now = *span;
+        }
         match stmt {
             TStmt::StoreLocal { slot, value, span } => self.store_local(*slot, value, *span, out)?,
             TStmt::StoreField { base, offset, field_ty, value, span } => {
@@ -130,8 +138,14 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let (if_so, if_not) = (self.null_fields(cond, true), self.null_fields(cond, false));
+        let nulls = (self.nulls_if(cond, true), self.nulls_if(cond, false));
+        let slots = (self.null_slots(cond, true), self.null_slots(cond, false));
         let cond = self.condition(cond, out)?;
         let mut before = self.state.clone();
+        before.learn_null_slots(&slots.1);
+        self.state.learn_null_slots(&slots.0);
+        before.learn_nulls(nulls.1);
+        self.state.learn_nulls(nulls.0);
         before.empty.extend(if_not);
         self.state.empty.extend(if_so);
         let then_out = self.block(then_body)?;
@@ -158,6 +172,8 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let first = !self.declared.contains_key(&slot);
+        self.state.nulls.retain(|(root, _)| *root != slot);
+        self.state.names.retain(|(name, (root, _))| *name != slot && *root != slot);
         if first && matches!(value.kind, TExprKind::Move { slot: from } if from == slot) {
             // The checker marks here where a slot begins that branches fill.
             self.declare(slot);
@@ -232,6 +248,7 @@ impl<'a> Analyzer<'a> {
         val.gone = None;
         self.forget_fields(Root::Slot(slot));
         self.state.set(slot, val);
+        self.note_name(slot, value);
         Ok(())
     }
 
@@ -298,7 +315,7 @@ impl<'a> Analyzer<'a> {
         let other = whole.is_other_payload(types.id(field_ty));
         let held = if other { Vec::new() } else { whole.held.clone() };
         let val = if whole.owns == Owns::Yes || is_text {
-            Val { held, known: whole.known && !whole.raw, ..Val::owned() }
+            Val { held, known: whole.known && !whole.raw, pieces: whole.pieces.clone(), ..Val::owned() }
         } else {
             // The inner enum owns its strings and borrows its pointers as well.
             let loans = if other { Vec::new() } else { whole.loans.clone() };
