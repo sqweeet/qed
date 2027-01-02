@@ -372,6 +372,11 @@ pub(super) fn either(first: Option<TExpr>, second: TExpr) -> TExpr {
 /// The arms as `if`s, from the last to the first. `takes_rest` says that the
 /// last arm needs no check, because the others handle everything else.
 fn chain(arms: Vec<Arm>, ty: &Type, takes_rest: bool, def: Option<&EnumDef>) -> Vec<TStmt> {
+    // The name as it is written in the program, without the module.
+    let shown = match ty {
+        Type::Enum(_, name) => name.clone(),
+        other => other.to_string(),
+    };
     let mut chain: Option<Vec<TStmt>> = None;
     for Arm { cond, body, span } in arms.into_iter().rev() {
         chain = Some(match cond {
@@ -381,8 +386,8 @@ fn chain(arms: Vec<Arm>, ty: &Type, takes_rest: bool, def: Option<&EnumDef>) -> 
                 // The arms above handle all other variants. The prover drops the
                 // check unless the value may be none of them.
                 let message = match def.is_some_and(|def| def.is_interface) {
-                    true => format!("this value of '{ty}' is empty: nothing was stored in it yet"),
-                    false => format!("match on '{ty}' got a value that is not one of its variants"),
+                    true => format!("this value of '{shown}' is empty: nothing was stored in it yet"),
+                    false => format!("match on '{shown}' got a value that is not one of its variants"),
                 };
                 let guard = TStmt::Prove {
                     cond,
