@@ -4,8 +4,12 @@
 //! that walked behind it stay valid (`src/memory/above.rs`). A pointer to a part
 //! that may be below `c` does not.
 
+use std::fs;
+use std::process::Command;
+
 use super::rejected;
-use crate::backend_audit::check_all;
+use crate::backend_audit::{check_all, modes};
+use crate::{bin_path, temp_test_dir, TestDir};
 
 #[test]
 fn remove_after_a_cursor() {
@@ -226,13 +230,30 @@ fn a_plain_field_below_the_cut() {
 /// `v[i] = v[i];` releases nothing. Another index may be another element.
 #[test]
 fn an_element_stored_where_it_is() {
-    let show = r#"
+    let src = r#"
 fn keep(v: str[], i: int) { v[i] = v[i]; }
-fn main() { let v = [f"a{1}", f"b{2}"]; keep(v, 1); v[0] = v[0]; println(v[0], v[1]); let m = [[1], [2, 3]]; m[1] = m[1]; println(m[1].len); }
+fn put(v: str[], i: int, j: int) { let old = v[i]; v[i] = v[j]; println(old, v[i]); }
+fn main() {
+    let v = [f"a{1}", f"b{2}"];
+    keep(v, 1); v[0] = v[0]; println(v[0], v[1]);
+    put(v, 0, 1); put(v, 1, 1);
+    let m = [[1], [2, 3]]; m[1] = m[1]; println(m[1].len);
+}
 "#;
-    check_all("element_same", show, "a1 b2\n2\n");
-    let borrow = r#"fn main() { let v = [f"a{1}", f"b{2}"]; let i = 0; let j = 1; let s = v[0]; v[i] = v[j]; println(s); }"#;
-    rejected("element_other", borrow, "E0406", &[]);
+    check_all("element_same", src, "a1 b2\na1 b2\nb2 b2\n2\n");
+    // The index is still checked, before the program runs or while it does.
+    let outside = r#"fn main() { let v = [f"a{1}", f"b{2}"]; let i = v.len; v[i] = v[i]; println(v[0]); }"#;
+    rejected("element_outside", outside, "E0405", &["array index out of bounds"]);
+    let dir = TestDir(temp_test_dir("element_outside_run"));
+    fs::write(dir.0.join("main.qed"), src.replace("keep(v, 1);", "keep(v, v.len);")).unwrap();
+    for (mode, opts) in modes() {
+        let bin = bin_path(&dir.0, "app");
+        qed::compile_to_binary(&dir.0.join("main.qed"), &bin, &opts).unwrap_or_else(|e| panic!("{mode}: {e}"));
+        let output = Command::new(&bin).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{mode}: {text}");
+        assert!(text.contains("array index out of bounds"), "{mode}: {text}");
+    }
 }
 
 /// The object that a closure changes has no statement of its own to point at.

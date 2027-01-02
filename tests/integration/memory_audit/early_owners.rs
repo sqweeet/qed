@@ -87,13 +87,13 @@ fn the_node_ends_after_the_move() {
 #[test]
 fn a_pointer_read_before_the_move() {
     let main = "fn main() { let l = list(); let w = new Box { list: l }; f(l, w); println(l.head.val); }";
-    for (name, rest) in [
-        ("after", "l.head = move n; l.head.next = null;"),
-        ("before", "n.next = null; l.head = move n;"),
+    for (name, rest, part) in [
+        ("after", "l.head = move n; l.head.next = null;", "points to freed memory"),
+        ("before", "n.next = null; l.head = move n;", "a value borrowed from 'n' does not live long enough"),
     ] {
         let body = format!("struct Box {{ list: *List; }}
 fn f(l: *List, w: *Box) {{ let n = node(1); n.next = node(2); l.tail = n; w.list.tail = w.list.tail.next; {rest} println(l.tail.val); }}");
-        bad(&format!("early_read_{name}"), &body, main, "a value borrowed from 'n' does not live long enough");
+        bad(&format!("early_read_{name}"), &body, main, part);
     }
 }
 
