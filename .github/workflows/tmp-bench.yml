@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [1, 2, 3]
+        runner: [1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,10 +26,10 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev
       - run: |
-          for pair in main=47f9077 v03=e18a982 v04=387ef81; do
+          for pair in rel=35bdd20 main=47f9077 v04=387ef81; do
             git worktree add --detach "$RUNNER_TEMP/${pair%=*}" "${pair#*=}"
             (cd "$RUNNER_TEMP/${pair%=*}" && cargo build --release)
           done
-      - run: python3 benchmarks/vs_go/tmp/bench.py bench.json 21 7 main="$RUNNER_TEMP/main" v03="$RUNNER_TEMP/v03" v04="$RUNNER_TEMP/v04"
+      - run: python3 benchmarks/vs_go/tmp/bench.py bench.json 7 0 rel="$RUNNER_TEMP/rel" main="$RUNNER_TEMP/main" v04="$RUNNER_TEMP/v04"
       - if: always()
         run: echo "JSON $(python3 -c 'import json; print(json.dumps(json.load(open("bench.json"))))')"

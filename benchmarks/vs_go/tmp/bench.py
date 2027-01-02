@@ -182,5 +182,5 @@ info += [f'{k} {subprocess.run(["git", "log", "-1", "--format=%h %cs %s"], cwd=v
 print(*info, sep='\n', flush=True)
 data = {'info': info, 'run': runtime()}
 RESULT.write_text(json.dumps(data))
-data['build'] = builds()
+data['build'] = builds() if BUILDS else {}
 RESULT.write_text(json.dumps(data, indent=1))
