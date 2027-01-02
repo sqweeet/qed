@@ -255,7 +255,8 @@ static int circle(Wait *first) {
             return 1;
         }
         for (Wait *next = waits; next; next = next->next) {
-            if (next->seen || !needs(w, next)) continue;
+            /* One that has lost needs nobody, so no circle leads through it. */
+            if (next->seen || next->why || !needs(w, next)) continue;
             next->seen = 1;
             next->from = w;
             next->then = NULL;
