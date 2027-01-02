@@ -21,9 +21,9 @@ fn stops(name: &str, code: &str, by_value: bool, source: &str, c: &str) {
             continue;
         }
         opts.extra_c_files = vec![dir.0.join("native.c")];
-        let (exit, out) = compile_and_run(&dir.0, "main.qed", opts);
-        assert_ne!(exit, 0, "{name}, {mode}: {out}");
-        assert!(out.starts_with("RUNTIME CONTRACT VIOLATION") || out.starts_with("panic") , "{name}, {mode}: {out}");
+        let (exit, out, err) = compile_and_watch(&dir.0, "main.qed", opts);
+        assert!(exit != 0 && out.is_empty(), "{name}, {mode}: {out}");
+        assert!(err.starts_with("RUNTIME CONTRACT VIOLATION") || err.starts_with("panic"), "{name}, {mode}: {err}");
     }
 }
 

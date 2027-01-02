@@ -157,9 +157,9 @@ fn main() -> int {{
         fs::write(dir.0.join("main.qed"), source).unwrap();
         for enabled in [true, false] {
             let opts = BuildOptions { opt: OptConfig { enabled }, ..Default::default() };
-            let (code, output) = compile_and_run(&dir.0, "main.qed", opts);
+            let (code, output, err) = compile_and_watch(&dir.0, "main.qed", opts);
             assert_eq!(code, 1, "{name}: {output}");
-            assert!(output.contains("array index out of bounds"), "{name}: {output}");
+            assert!(output.is_empty() && err.contains("array index out of bounds"), "{name}: {output}{err}");
         }
     }
 }

@@ -80,7 +80,7 @@ fn main() -> int {
     return 0;
 }
 "#).unwrap();
-    let (code, out) = compile_and_run(&dir.0, "main.qed", BuildOptions::default());
+    let (code, out, err) = compile_and_watch(&dir.0, "main.qed", BuildOptions::default());
     assert_eq!(code, 1);
-    assert!(out.contains("array index out of bounds") && !out.contains("unreachable"));
+    assert!(err.contains("array index out of bounds") && !out.contains("unreachable"));
 }

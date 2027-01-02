@@ -1,0 +1,83 @@
+// What is kept for a connection, and what of a worker outlives a failure.
+
+import std.tcp { Parked };
+import std.thread { Channel, new_channel };
+import "input.qed" { Input, Limits, Reading, new_input, new_reading };
+
+// What a connection waits for.
+enum Phase { Request, Answer, Goodbye }
+
+// All that a parked connection keeps.
+struct Session {
+    phase: Phase;
+    begun: bool;          // a part of the request is there
+    head: bool;           // the request in work was a HEAD
+    keep: bool;           // another request may follow the answer
+    own reading: *Reading;
+    rest: u8[];           // received and not used yet
+    own unsent: *StrBuf;  // null if there is nothing
+    sent: int;            // of `unsent`
+    drained: int;
+}
+
+fn new_session() -> *Session {
+    return new Session {
+        phase: Phase.Request, begun: false, head: false, keep: true, reading: new_reading(), rest: make u8[0], unsent: null, sent: 0, drained: 0,
+    };
+}
+
+// What has to outlive a failure. All that failed work owned is lost, so this
+// belongs to a `Shelf` while the work only borrows it. The code around the work
+// takes it from there, with the connection, its request and the
+// body. A failure still leaks the router and all that the handler owned, also a
+// copy that it made of the body.
+struct Kit {
+    own parked: *Parked<*Session>;    // the connection in work, or null
+    own input: *Input;
+    own out: *StrBuf;
+    busy: bool;    // a turn has begun
+    tries: int;    // to build the router, all in vain
+}
+
+fn new_kit(limits: Limits) -> *Kit {
+    return new Kit { parked: null, input: new_input(limits), out: new_strbuf(), busy: false, tries: 0 };
+}
+
+// Where the kit of one worker is. The channel owns it. The work may get a
+// handle of the channel but no pointer, so the address goes along as a number.
+struct Shelf {
+    own held: *Channel<*Kit>;
+    place: int[];
+}
+
+fn new_shelf(own kit: *Kit) -> *Shelf {
+    let shelf = new Shelf { held: new_channel(1), place: make int[1] };
+    shelf.put(kit);
+    return shelf;
+}
+
+impl Shelf {
+    fn clone(self) -> *Shelf {
+        return new Shelf { held: self.held.clone(), place: self.place.clone() };
+    }
+
+    fn put(self, own kit: *Kit) {
+        self.place[0] = address(kit);
+        self.held.send(kit);
+    }
+
+    fn take(self) -> *Kit {
+        return self.held.try_recv().unwrap();
+    }
+
+    // Only for the work, and only until it ends: `live` takes the kit after that.
+    fn kit(self) -> *Kit {
+        return (self.place.ptr as ptr as *ptr)[0] as *Kit;
+    }
+}
+
+fn address(kit: *Kit) -> int {
+    let word = make int[1];
+    (word.ptr as ptr as *ptr)[0] = kit as ptr;
+    return word[0];
+}

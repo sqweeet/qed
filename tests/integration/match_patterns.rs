@@ -61,7 +61,8 @@ fn main() { for n in [0, 5, 6, 3] { println(name(n as Color)); } }
     let run = Command::new(env!("CARGO_BIN_EXE_qedc")).arg("run").arg(&path).output().unwrap();
     let out = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
     assert!(!run.status.success() && out.starts_with("other\ngreen\nother\n"), "{out}");
-    assert!(out.contains("not one of its variants"), "{out}");
+    assert_eq!(out, "other\ngreen\nother\n");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("not one of its variants"), "{run:?}");
 }
 
 #[test]

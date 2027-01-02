@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::prover::walk::{each_stmt, parts, run_exprs};
 use crate::syntax::ast::Type;
 
-use super::border::{holds_function, Border};
-use super::ir::{CheckedProgram, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
+use super::border::Border;
+use super::ir::{CheckedProgram, TExpr, TExprKind, TFunction, TStmt};
 
 /// A variable of a module: a field of the static object `sym`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,7 +52,7 @@ impl Uses {
         let threads = thread_module(program);
         let is_threads = |key: &str| key.split_once("::").is_some_and(|(module, _)| Some(module) == threads);
         let is_extern = |key: &&str| !is_threads(key) && program.func_registry.get(*key).is_some_and(|f| f.is_extern);
-        let has_callbacks = calls_back(program).is_some();
+        let has_callbacks = Border::of_program(program, threads).calls_back();
         for (_, function) in direct.iter_mut().filter(|(key, _)| !is_threads(key)) {
             if function.calls_unknown || has_callbacks && function.calls.iter().any(is_extern) {
                 function.calls.extend(&taken);
@@ -85,24 +85,6 @@ impl Uses {
         static NOTHING: Used = Used::new();
         self.functions.get(key).unwrap_or(&NOTHING)
     }
-}
-
-/// How C can get a function of the program, except in `std/thread`: the name of
-/// the C function that takes one. It is empty if a function gets there only in
-/// an object that C knows as `ptr`.
-pub fn calls_back(program: &CheckedProgram) -> Option<&str> {
-    let threads = thread_module(program);
-    let border = Border::of_program(program, threads);
-    if !border.calls_back() {
-        return None;
-    }
-    let outside = |key: &str| key.split_once("::").map(|(module, _)| module) != threads;
-    let takes = |key: &str, f: &TFuncRef| {
-        let types = f.param_types.iter().chain([&f.return_type]).chain(border.passed(key));
-        types.into_iter().any(|ty| holds_function(ty, &program.struct_layouts))
-    };
-    let externs = program.func_registry.iter().filter(|(key, f)| f.is_extern && outside(key));
-    Some(externs.filter(|(key, f)| takes(key, f)).map(|(_, f)| f.display_name.as_str()).min().unwrap_or_default())
 }
 
 /// The module `std/thread`, if the program uses it: `m3`.

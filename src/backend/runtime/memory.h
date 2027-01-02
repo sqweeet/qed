@@ -14,7 +14,7 @@ static __attribute__((noinline, cold, noreturn)) void qed_die(const char *m) {
 #ifdef QED_CONTAINED
     qed_thread_fail(m);
 #else
-    if (m) printf("%s", m);
+    if (m) qed_say(m);
     exit(1);
 #endif
 }

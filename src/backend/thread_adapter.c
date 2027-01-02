@@ -54,13 +54,23 @@ _Bool qed_thread_finish(void *raw, void *result) {
     free(t);
     return 0;
 }
+/* Waits like `await`, but this wait may be told to fail. */
+static void await_or_fail(Wait *w, Thread *t) {
+    lock(&waiting_lock);
+    joining++;
+    while (!w->failed && __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != FINISHED) cond_wait(&ended, &waiting_lock);
+    joining--;
+    unlock(&waiting_lock);
+    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != FINISHED) lose(w);
+}
 void *qed_thread_join(void *raw, const char *at) {
     Thread *t = raw;
     if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != FINISHED) {
         Wait wait;
         enter_wait(&wait, JOIN, t, at, NULL);
+        if (wait.work->contained) await_or_fail(&wait, t);
         await(t->handle);
-        leave_wait(&wait);
+        end_wait(&wait);
     } else {
         await(t->handle);
     }
@@ -116,7 +126,8 @@ char *qed_attempt_reason(void) {
 void *qed_mutex_new(void) {
     Mutex *m = zeroed(sizeof *m);
     m->shared.refs = 1;
-    lock_init(&m->lock);
+    lock_init(&m->sleep);
+    cond_init(&m->opened);
     return m;
 }
 /* The place of the guard, for its creation and its end. */
@@ -127,15 +138,16 @@ static __attribute__((noinline)) void lock_slowly(Mutex *m, Work *work, const ch
         violation("this thread already holds the lock of the Mutex", at);
     Wait wait;
     enter_wait(&wait, LOCK, m, at, NULL);
-    lock(&m->lock);
-    leave_wait(&wait);
+    lock(&m->sleep);
+    int taken;
+    while (!(taken = __atomic_exchange_n(&m->state, CROWDED, __ATOMIC_ACQUIRE) == OPEN) && !wait.failed) cond_wait(&m->opened, &m->sleep);
+    unlock(&m->sleep);
+    if (!taken) lose(&wait);
+    end_wait(&wait);
 }
 static inline void take(Mutex *m, const char *at) {
     Work *work = self();
-    /* Alone, nobody else can hold it, and the plain call is cheaper: glibc
-     * then needs no atomic instruction. */
-    if (__atomic_load_n(&alive, __ATOMIC_RELAXED) == 1 && !__atomic_load_n(&m->owner, __ATOMIC_RELAXED)) lock(&m->lock);
-    else if (__builtin_expect(!try_lock(&m->lock), 0)) lock_slowly(m, work, at);
+    if (__builtin_expect(!try_mutex(m), 0)) lock_slowly(m, work, at);
     __atomic_store_n(&m->owner, work, __ATOMIC_RELAXED);
     m->at = at;
     m->next = work->held;
@@ -176,7 +188,8 @@ void qed_mutex_unlock(void *raw) { unlock_mutex(raw); }
 _Bool qed_mutex_leave(void *raw) { return last(raw); }
 void qed_mutex_free(void *raw) {
     Mutex *m = raw;
-    lock_free(&m->lock);
+    lock_free(&m->sleep);
+    cond_free(&m->opened);
     free(m->guard);
     free(m);
 }
@@ -220,9 +233,13 @@ i64 qed_channel_put(void *raw, const char *at) {
         Wait wait;
         enter_wait(&wait, SEND, c, at, &c->lock);
         c->writers++;
-        while (!c->closed && c->len == c->cap) cond_wait(&c->emptied, &c->lock);
+        while (!c->closed && c->len == c->cap && !wait.failed) cond_wait(&c->emptied, &c->lock);
         c->writers--;
-        leave_wait(&wait);
+        if (!c->closed && c->len == c->cap) {
+            unlock(&c->lock);
+            lose(&wait);
+        }
+        end_wait(&wait);
     }
     if (c->closed) {
         unlock(&c->lock);
@@ -247,9 +264,13 @@ i64 qed_channel_take(void *raw, _Bool patient, const char *at) {
         Wait wait;
         enter_wait(&wait, RECV, c, at, &c->lock);
         c->readers++;
-        while (!c->closed && c->len == 0) cond_wait(&c->filled, &c->lock);
+        while (!c->closed && c->len == 0 && !wait.failed) cond_wait(&c->filled, &c->lock);
         c->readers--;
-        leave_wait(&wait);
+        if (!c->closed && c->len == 0) {
+            unlock(&c->lock);
+            lose(&wait);
+        }
+        end_wait(&wait);
     }
     if (c->len == 0) {
         unlock(&c->lock);
@@ -311,7 +332,7 @@ static void end_loop(Loop *loop, Work *work) {
         int waits_for = __atomic_load_n(&loop->running, __ATOMIC_ACQUIRE) > 0;
         if (waits_for) enter_wait(&wait, LOOP, loop, loop->at, NULL);
         while (loop->started > 0) await(loop->helpers[--loop->started]);
-        if (waits_for) leave_wait(&wait);
+        if (waits_for) end_wait(&wait);
     }
     work->loops = loop->outer;
 }

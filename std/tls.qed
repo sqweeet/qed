@@ -1,0 +1,113 @@
+// QED Standard Library: TLS for the connections of std/tcp, with OpenSSL.
+//
+// A `Conn` with TLS works like any other: it reads, writes, has deadlines and
+// can be parked. A client always checks the certificate and the host name.
+
+import std.result { Result };
+import std.tcp { Conn, release_conn };
+
+extern "qed_tls_client" fn c_client(roots: str) -> ptr;
+extern "qed_tls_server" fn c_server(chain: str, key: str) -> ptr;
+extern "qed_tls_keep" fn c_keep(context: ptr);
+extern "qed_tls_drop" fn c_drop(context: ptr);
+extern "qed_tls_accept" fn c_accept(context: ptr, conn: ptr) -> bool;
+extern "qed_tls_connect" fn c_connect(context: ptr, host: str, port: int, ms: int) -> ptr;
+extern "qed_tls_problem" fn c_problem() -> ptr;
+extern "qed_tcp_free" fn c_free(object: ptr);
+
+// The settings of a client. Any number of connections and threads may use it.
+struct TlsClient {
+    core: ptr;
+    release: fn(ptr) -> void;
+}
+
+// The certificate and the key of a server.
+struct TlsServer {
+    core: ptr;
+    release: fn(ptr) -> void;
+}
+
+fn release_client(raw: ptr) {
+    c_drop((raw as *TlsClient).core);
+    c_free(raw);
+}
+
+fn release_server(raw: ptr) {
+    c_drop((raw as *TlsServer).core);
+    c_free(raw);
+}
+
+fn adopt_text(own p: *u8) -> str {
+    return p as str;
+}
+
+// A client that trusts what the system trusts.
+fn tls_client() -> Result<*TlsClient, str> {
+    return client_of(null);
+}
+
+// A client that trusts only the certificates in a PEM file, for servers with a
+// certificate of your own. `null` is an error: it must not trust more than asked.
+fn tls_client_with(roots: str) -> Result<*TlsClient, str> {
+    if roots == null {
+        return Result.Err("no file with trusted certificates was given");
+    }
+    return client_of(roots);
+}
+
+fn client_of(roots: str) -> Result<*TlsClient, str> {
+    let core = c_client(roots);
+    if core == null {
+        return Result.Err(adopt_text(c_problem() as *u8));
+    }
+    return Result.Ok(new TlsClient { core: core, release: release_client });
+}
+
+// Reads the certificate, followed by those that lead to a known one, and the
+// key. Both are PEM files, and the key has no password.
+fn tls_server(chain: str, key: str) -> Result<*TlsServer, str> {
+    if chain == null {
+        return Result.Err("no file with a certificate was given");
+    }
+    if key == null {
+        return Result.Err("no file with a key was given");
+    }
+    let core = c_server(chain, key);
+    if core == null {
+        return Result.Err(adopt_text(c_problem() as *u8));
+    }
+    return Result.Ok(new TlsServer { core: core, release: release_server });
+}
+
+impl TlsClient {
+    // Connects and makes sure that the server is `host`, in `timeout_ms`
+    // together. The error is a text for people.
+    fn connect(self, host: str, port: int, timeout_ms: int) -> Result<*Conn, str> {
+        let core = c_connect(self.core, host, port, timeout_ms);
+        if core == null {
+            return Result.Err(adopt_text(c_problem() as *u8));
+        }
+        return Result.Ok(new Conn { core: core, release: release_conn });
+    }
+
+    fn clone(self) -> *TlsClient {
+        c_keep(self.core);
+        return new TlsClient { core: self.core, release: self.release };
+    }
+}
+
+impl TlsServer {
+    // Turns TLS on for a connection that was just accepted. This does not wait:
+    // the client is heard with the first read or write.
+    fn secure(self, conn: *Conn) -> Result<bool, str> {
+        if !c_accept(self.core, conn.core) {
+            return Result.Err(adopt_text(c_problem() as *u8));
+        }
+        return Result.Ok(true);
+    }
+
+    fn clone(self) -> *TlsServer {
+        c_keep(self.core);
+        return new TlsServer { core: self.core, release: self.release };
+    }
+}

@@ -46,7 +46,7 @@ impl FnChecker<'_> {
             Some(at) => self.check_expr(at)?,
             None => TExpr { kind: TExprKind::StrLit(self.panic_place(span)), ty: Type::Str, span },
         };
-        let print = TExprKind::BuiltinPrint { newline: true, stderr: true, args: vec![at, message] };
+        let print = TExprKind::BuiltinPrint { newline: true, to: Stream::Failure, args: vec![at, message] };
         let truth = |value| TExpr { kind: TExprKind::BoolLit(value), ty: Type::Bool, span };
         Ok(Some(TStmt::Block(vec![
             TStmt::Expr(TExpr { kind: print, ty: Type::Void, span }),

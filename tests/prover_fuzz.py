@@ -448,7 +448,7 @@ def run_native(qedc, rng, funcs, path, seed):
             found.append(('native', seed, f'{flags} case {i} hangs', source))
             continue
         got = proc.stdout.splitlines()
-        violated = 'RUNTIME CONTRACT VIOLATION' in proc.stdout
+        violated = 'RUNTIME CONTRACT VIOLATION' in proc.stdout + proc.stderr
         assertion = proc.returncode != 0
         said = proc.stdout + proc.stderr
         known = {'division safety': 'division by zero', 'allocation size': 'negative allocation length',

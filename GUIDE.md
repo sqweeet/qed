@@ -443,8 +443,9 @@ Valid signatures for the entry module's `main`:
 
 - `print(a, b, ...)` / `println(a, b, ...)` — prints any number of values (space-separated; `println` appends `\n`). Every value can be printed, see [Printing values](#printing-values). All arguments are evaluated first, then the text goes to C `stdout` in one write, so it keeps its order with C `printf`.
 - `eprint(a, b, ...)` / `eprintln(a, b, ...)` — the same for standard error. A function of your own with one of these names takes precedence.
-- `panic("message");` — prints `PANIC (file:line): message` to standard error, writes out everything printed so far and ends the program with code 1, from any thread. Nothing after it runs, also no `defer`, so no value is needed there: a function may end with it, and so may a branch of `if` or `match` that gives a value, and `let ... else`. Takes one `str`; use `f"..."` for other values. The prover treats the code after it as unreachable, so `if i >= xs.len { panic("index"); }` proves the bound for the rest. Anything of your own with this name takes precedence.
-- `assert(cond, "message");` — aborts with an error message if `cond` is false (used in runtime checks and `test` blocks).
+- `panic("message");` — writes out everything printed so far, prints `PANIC (file:line): message` to standard error and ends the program with code 1, from any thread. Nothing after it runs, also no `defer`, so no value is needed there: a function may end with it, and so may a branch of `if` or `match` that gives a value, and `let ... else`. Takes one `str`; use `f"..."` for other values. The prover treats the code after it as unreachable, so `if i >= xs.len { panic("index"); }` proves the bound for the rest. Anything of your own with this name takes precedence.
+- `assert(cond, "message");` — ends the program with code 1 and `ASSERTION FAILED (file:line): message` if `cond` is false (used in runtime checks and `test` blocks).
+- Every failed check does the same: a contract, an index, a division by zero, an allocation, a [deadlock](#deadlocks) and `assert` print their message to standard error, `RUNTIME CONTRACT VIOLATION: ...` for all but `assert`, and end the program with code 1. What was printed before is written out first, so standard output holds only what the program printed, all of it, and a terminal shows both in order. Only text that waits in a `Writer` of `std/io` is not printed yet, so call `flush()` on it.
 - `prove(cond);` / `prove(cond, "message");` — compile-time formal proof obligation.
 - `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free. The verification does not cover a pointer from a plain field, such as `free(w.e)`. The report counts these places, see "Counted, not checked" under [Borrowed Values](#borrowed-values).
 
@@ -1042,7 +1043,7 @@ strict = false           # default: false
 safe = false             # default: false
 # target = "x86_64-linux"
 c_files = ["c_src/helper.c"]
-libs = ["m"]             # passed as -lm (or raw -L... / -Wl,... flags)
+libs = ["z"]             # passed as -lz (or raw -L... / -Wl,... flags)
 frameworks = []          # macOS only: passed as -framework <Name>
 
 [dependencies]
@@ -1078,7 +1079,7 @@ extern "exit" fn c_exit(code: i32);
 - An `i32` parameter or result of an `extern fn` also takes and gives an `int`, without a cast: the low 32 bits are passed, a result is sign-extended. The other narrow types need matching values. As a function value, an `extern fn` with `i32` parameters has the type `fn(int) -> ...`. `bool` and `u8` results use the low byte of the C result.
 - An enum without payloads in the signature of an `extern fn` or of a callback is an `int` of C, 32 bits, as C enums are. A result may be a number that is none of the variants: a `match` without `_` on such an enum is checked at run time and is `E0319` under `--strict`. An enum with a variant outside of 32 bits is `E0301`; declare `u32` or `int` and cast. For a C enum with a type of its own (`enum E : uint8_t`), declare that type. Memory is different: an enum in a `Mode[]`, behind a `*Mode` or in an ordinary struct takes 8 bytes, so read C enums there as `i32`.
 - The names of C math functions (`sqrt`, `round`, `exp`, ...) belong to the C library. The C backend lets the compiler replace such a call with its own code, so give your own functions other names.
-- Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lm -framework Foundation`) or permanently via `[build]` in `qed.toml`. They are compiled with `-O2` and [cached](#native-files-and-the-object-cache). Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
+- Link `.c` files and libraries on the CLI (`qedc run main.qed helper.c -lz -framework Foundation`) or permanently via `[build]` in `qed.toml`. They are compiled with `-O2` and [cached](#native-files-and-the-object-cache). Under `--safe`, linked `.c` files are compiled with `-fvisibility=hidden` and stripped.
 
 #### Structs with the Layout of C
 
@@ -1187,10 +1188,9 @@ fn ascending(a: ptr, b: ptr) -> int {
 | **`std/utf8`** | internal shared validator: `is_valid(p: *u8, n: int) -> bool` (strict RFC 3629 UTF-8 validation) |
 | **`std/json`** | [Reading and writing JSON](#json): `parse(text: str) -> *Document`, getters by JSON Pointer path or by node, `quote(text: str) -> str`, and `new_writer() -> *Writer`. |
 | **`std/tcp`** | [Servers and clients over TCP](#tcp-connections): `listen(host, port)`, `connect(host, port, timeout_ms)`, `Listener`, `Conn`, `NetError`. No libcurl needed. |
+| **`std/tls`** | [TLS for connections of `std/tcp`](#tls): `tls_client()`, `tls_client_with(roots)`, `tls_server(chain, key)`. Needs OpenSSL 3 or later. |
 | **`std/net`** | [Binary HTTP and file transfers](#binary-http) plus text requests with `Response { status: int; own body: str; error: str; own headers: str; }` with `ok() -> bool` and `header(name: str) -> str` (case-insensitive, last value trimmed, missing => empty owned string); `get(url: str) -> *Response`, `post_json(url: str, body: str) -> *Response` (10 s timeout, `Content-Type: application/json`), `request(method: str, url: str, headers: str[], body: str, timeout_ms: int) -> *Response`. Methods: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`; HTTP/HTTPS only; no redirect following; 4 MiB in-memory response and 64 KiB header limits; stable error strings `invalid_argument`, `invalid_url`, `invalid_header`, `timeout`, `tls`, `too_large`, `invalid_text`, `network`. `invalid_url` covers malformed schemes/hosts/brackets and invalid ports (including libcurl `CURLE_URL_MALFORMAT`); TLS error classification uses named libcurl `CURLE_SSL*`/`CURLE_PEER_FAILED_VERIFICATION` constants. Uses the system libcurl through a small built-in C adapter; programs resolving the canonical `std/net` are linked with `-lcurl` automatically (no manual C file/flag). `QED_NET_CA_FILE` optionally selects a local CA file for TLS; certificate and hostname verification stay enabled. |
 | **`std/vec`** | `struct Vec<T> { own data: *T; len: int; cap: int; }`, `new_vec<T>()`, `with_capacity<T>(n)`, `from_slice<T>(items: T[])` *(copies strings)*, `extend_slice<T>(v, items)`, `index_of<T>(v, x) -> int`, `contains<T>(v, x) -> bool`. Methods: `push(own x)`, `get(i)` or `v[i]`, `set(i, own x)` or `v[i] = x`, `check_index(i)` *(returns `i`, requires it in range)*, `first()`, `last()`, `pop()`, `insert(i, own x)`, `remove(i)` *(keeps the order)*, `swap_remove(i)` *(O(1))*, `swap(i, j)`, `reverse()`, `extend(own other: *Vec<T>)`, `reserve(extra)`, `truncate(n)`, `is_empty()`, `clear()` |
-
-Note: on Linux/Windows when calling `libm` float functions from `std/math` (`sqrt`, `sin`, etc.), pass `-lm` or add `libs = ["m"]` in `qed.toml`.
 
 **libcurl dependency for `std/net`:** linking a program that resolves the standard `std/net` module requires system libcurl development headers (`curl/curl.h`) and library (`-lcurl`): supplied by the macOS SDK/Xcode Command Line Tools on macOS, `libcurl4-openssl-dev` / `libcurl-devel` on Linux, and the matching MinGW-w64 libcurl package on Windows. `qedc verify`/`qedc asm` and programs that do not use `std/net` never require libcurl. Missing headers/library produce `E0502` with a platform hint. DNS resolution and TLS trust use the platform libcurl backend; certificate and hostname verification are always enabled (no insecure/downgrade switch, no localhost exception). `QED_NET_CA_FILE` may point at an explicit CA file via `CURLOPT_CAINFO`; an explicitly set but unreadable file reports `tls`. The system trust store is never modified. DNS behavior/timeouts follow the linked libcurl build and system resolver.
 
@@ -1233,8 +1233,102 @@ match listen("127.0.0.1", 8080) {
 - `c.wait_readable(ms)` tells if there is something to read. `c.finish()` ends only the direction of writing. `c.peer()` is the address of the other side.
 - `NetError` is `Timeout`, `Closed`, `Refused`, `InUse`, `Denied`, `NotFound` or `Failed`. A broken connection is an error and never ends the program with a signal.
 - A `Listener` or a `Conn` closes itself when its owner drops it, like the handles of `std/thread`, and may move to another thread. `close()` does it earlier. One connection is for one thread at a time, and `clone()` is an error (`E0317`).
-- There is no TLS and no waiting for many connections at once. Use one thread for each connection that is being served.
+- For encrypted connections see [TLS](#tls).
+- `c.try_read(buf, start)` and `c.try_write_buf(builder, start)` never wait. The first gives `Ok(None)` if nothing has come yet, the second tells how many bytes it took, `0` if there is no room now. The deadline holds for them as well.
 - When the output goes to a file or a pipe, `println` collects it. Call `io.flush()` before waiting for clients, or a log shows nothing until the program ends.
+
+#### Many connections
+
+A thread for each connection is enough for a few hundred clients. For more, a `Waiter<T>` keeps the connections that have nothing to do, each with a value of your own, and gives one back when it can go on. A few threads then serve thousands of clients, and a slow one holds none of them.
+
+```qed
+import std.tcp { listen, new_waiter, Waiter, Event };
+import std.thread { start };
+
+fn main() {
+    let l = listen("127.0.0.1", 8080).unwrap();
+    let w: *Waiter<int> = new_waiter();              // here the value counts the bytes
+    for i in 0..4 {
+        let mine = w.clone();
+        start(move fn() {
+            let buf = make u8[4096];
+            while let Some(p) = mine.next() {
+                if p.event != Event.Ready { continue; }              // too late: closed here
+                let Ok(got) = p.conn.try_read(buf, 0) else { continue; };
+                let n = got.unwrap_or(0);
+                if got.is_some() && n == 0 { println(p.value); continue; }   // the end
+                if let Err(e) = p.conn.write_bytes(buf[..n]) { continue; }
+                p.conn.set_deadline(30000);
+                mine.park_read(move p.conn, p.value + n);
+            }
+        });
+    }
+    loop {
+        if let Ok(c) = l.accept() {
+            c.set_deadline(30000);
+            w.park_read(c, 0);
+        }
+    }
+}
+```
+
+- `park_read(conn, value)` and `park_write(conn, value)` take both away. `next()` gives a `*Parked<T>` with `conn`, `value` and `event`: `Ready`, `TimedOut` when the deadline of the connection is over, or `Stopped`. Each connection comes back once, to one thread. Take the parts out with `move p.conn` to park them again. What you do not take is closed with `p`.
+- `Ready` also means that the other side is gone. The next read or write tells. `try_read` may still give `None`, so be ready to park again.
+- Without a deadline a silent client stays forever. The waiter needs no thread to watch the time.
+- After `close()` every connection comes back as `Stopped`, also those that are parked later, and then `next()` gives `None`. `next_for(ms)` gives `None` as well if nothing happens in time. `len()` counts what is parked.
+- The value goes to another thread, so it has to own all it leads to, as with `Channel.send` (`E0420`).
+- `new_waiter()` raises the limit of open files of the program to what the system allows. Above that, `accept` gives `Err(Failed)`.
+- Linux uses `epoll` and macOS `kqueue`. On Windows one thread looks at all connections with `WSAPoll`, so each round costs more the more connections there are.
+- `write_bytes` in the example waits for a client that does not read, at most until the deadline. [`examples/server`](examples/server/README.md) shows how to park such a client too.
+
+#### TLS
+
+`std/tls` encrypts connections with OpenSSL. The result is a `Conn` like any other: reading, writing, deadlines and `Waiter` work the same.
+
+```qed
+import std.tls { tls_client };
+
+fn main() {
+    let client = tls_client().unwrap();
+    match client.connect("example.com", 443, 5000) {
+        Ok(c) => {
+            c.set_deadline(5000);
+            c.write("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n").unwrap();
+            let buf = make u8[1024];
+            println(c.read(buf));
+        }
+        Err(why) => println(why),      // such as "the certificate is not trusted: hostname mismatch"
+    }
+}
+```
+
+A server reads its certificate once and turns TLS on for each connection it accepts:
+
+```qed
+import std.tcp { listen };
+import std.tls { tls_server };
+
+fn main() {
+    let tls = tls_server("chain.pem", "key.pem").unwrap();
+    let l = listen("", 8443).unwrap();
+    loop {
+        let Ok(c) = l.accept() else { continue; };
+        c.set_deadline(5000);
+        if tls.secure(c).is_err() { continue; }
+        let _ = c.write("hello\n");
+    }
+}
+```
+
+- **A client always checks** that a trusted authority signed the certificate and that it is for this host. There is no way to turn that off. `tls_client()` trusts what the system trusts. For a certificate of your own use `tls_client_with("ca.pem")`, which trusts only the certificates in that file. Without a file, so for `null`, it is an `Err`.
+- `connect` finishes the handshake within its timeout. `secure` does not wait: the handshake happens with the first reads and writes and falls under the deadline of the connection. If it goes wrong, that read or write gives an error.
+- A dot at the end of the host (`example.com.`) is for the search of the address only. The certificate is checked for the name without it.
+- TLS 1.2 is the oldest version. `tls_server` takes PEM files, the certificate of the server first. The key must not have a password.
+- `Ok(0)` from `read` means that the other side said it is done. If the connection just ends, the answer may have been cut, and `read` gives `Err(Closed)`. Some servers never say goodbye: then rely on the length that the protocol tells.
+- After `try_write_buf` gave `0`, go on with the same bytes. Also `try_read` may have to send, and a write may have to receive. `park_read` and `park_write` know what to wait for.
+- `clone()` of the settings gives another thread its own handle.
+- There are no client certificates, no ALPN (so no HTTP/2) and no choice of certificates by host name. A server sends no TLS 1.3 session tickets, so each new TLS 1.3 connection does the full handshake; in return, what a client wrote just before it closed is not lost.
+- **OpenSSL 3 or later is needed only by programs that import `std/tls`.** Linux: `libssl-dev` or `openssl-devel`. Windows: the OpenSSL package of MinGW-w64, for example `mingw-w64-ucrt-x86_64-openssl`; it trusts the certificates of Windows. macOS has no headers for its own TLS library, so there it is `brew install openssl`, which brings its own list of authorities. The compiler takes the first of `openssl@4`, `openssl@3` and `openssl` that Homebrew has. Without OpenSSL the build ends with `E0502` and says what to install. The programs load it when they start, so the computer that runs them needs it too.
 
 ### Stopping a program
 
@@ -1410,7 +1504,7 @@ fn main() {
 - `spawn(move fn() -> R { ... })` runs a [closure](#closures) in a new thread and returns a `*Thread<R>`. `join()` waits, returns the result and ends the handle. `start` does the same for a closure without a result and returns a `*Task`. The thread takes what the closure uses: using it afterwards is `E0406`, so `clone()` a handle first.
 - `spawn_with(f, value)` and `start_with(f, value)` run `f(value)` instead. The value is given to the thread.
 - A handle that ends without `join()` lets its thread go on alone. The program ends when `main` returns, whatever its threads are doing, so join those whose work matters.
-- A failed check in any thread (`assert`, division by zero, a bound) prints its message and ends the whole program with code 1. There is no result to hand to `join`. [`attempt`](#work-that-may-fail) contains a failure instead.
+- A failed check in any thread (`assert`, division by zero, a bound) prints its message to standard error and ends the whole program with code 1. There is no result to hand to `join`. [`attempt`](#work-that-may-fail) contains a failure instead.
 - `new_mutex(value)` takes a value. `lock()` waits and returns a guard; read and change `guard.value`. The lock opens at `guard.unlock()` or when the guard goes out of scope, also on an early `return`. A guard without a name (`m.lock().value += 1`) lives until the end of its statement, or as long as a variable points into the value: after `let s = m.lock().value;` with a text the lock stays closed, so write `m.lock().value.clone()`. Two such guards in one statement lock twice. Locking twice in one thread is a failed check instead of waiting forever.
 - `move guard.value` takes the value out and leaves `null` for the next holder of the lock, so store a new value before the lock opens.
 - `new_atomic(n)` is an `*AtomicInt` with `load()`, `store(n)`, `add(n)` *(returns the new value)*, `swap(n)` *(returns the old value)* and `compare_swap(old, n) -> bool`.
@@ -1421,7 +1515,7 @@ fn main() {
 
 #### Deadlocks
 
-Threads that can never go on end the program with code 1 and a message that names the places:
+Threads that can never go on end the program with code 1 and a message on standard error that names the places. If work inside of [`attempt`](#work-that-may-fail) takes part, only that work fails:
 
 ```text
 RUNTIME CONTRACT VIOLATION: deadlock: these wait for each other
@@ -1429,14 +1523,14 @@ RUNTIME CONTRACT VIOLATION: deadlock: these wait for each other
   main.qed:16: lock() waits for the Mutex locked at main.qed:18
 ```
 
-- A circle of `lock()`, `join()` and parallel loops is found while other threads go on. A channel is never part of a circle, because anybody with a handle could use it.
+- A circle of `lock()`, `join()` and parallel loops is found while other threads go on, however long it is. The message names at most 16 places. A channel is never part of a circle, because anybody with a handle could use it.
 - `every thread waits` means that all threads of the program are in `lock()`, `send()`, `recv()`, `join()` or at the end of a parallel loop, and none of them can go on.
 - The compiler puts the places in. A call cannot give one: `m.lock("here")` has too many arguments (`E0318`).
 - There is no false alarm. A thread that sleeps, computes, reads a file, waits for a socket or runs C code counts as one that may still help. For the same reason only circles are found in a program that declares its own `extern` functions or links C files: C code may have threads that nobody counted.
 
 #### Work that may fail
 
-`attempt(work)` runs a closure on the same thread and returns a `Result<R, str>`. A failed check or a `panic` in it prints its message as always, but ends only the work:
+`attempt(work)` runs a closure on the same thread and returns a `Result<R, str>`. A failed check or a `panic` in it prints its message to standard error as always, but ends only the work:
 
 ```qed
 import std.thread { attempt, new_mutex };
@@ -1458,13 +1552,14 @@ fn main() {
 ```
 
 - The text of the `Err` is the message of the check, or `panic`. The work has to return a value; `return true;` will do.
-- Nothing is unwound. What the work owned when it failed stays allocated, a file or socket it held stays open, and no `defer` runs. The clones of handles that it held count as still in use. So `attempt` is for failures that are rare, not for control flow: return a `Result` where you expect one.
+- Nothing is unwound. What the work owned when it failed stays allocated, a file or socket it held stays open, and no `defer` runs. The clones of handles that it held count as still in use. A thread that it started and did not join runs on, and about 20 KB of it stay allocated after its end. So `attempt` is for failures that are rare, not for control flow: return a `Result` where you expect one.
 - The work gets only what nobody else can reach, like a thread: `E0420`, `E0421` and `E0422` apply to its captures, the variables of modules and its result. So nobody can meet a half changed value.
 - A Mutex that the failed work held is poisoned. Its lock opens, but `lock()` is a failed check from then on. `is_poisoned()` asks, and `reset(value)` puts a new value in. The old value is lost without being looked at.
 - A failure in the body of a parallel loop is a failure of the work that runs the loop, once all its threads are done.
-- An `attempt` inside of another one ends alone. A deadlock is a failed check of the work that would have waited last.
-- `os.exit`, a stack overflow, memory that runs out inside of the library and crashes in C code still end the program.
-- `E0423`: a program with `attempt` cannot give functions to its own C code, because a failure in a callback would skip the C code that called it.
+- An `attempt` inside of another one ends alone.
+- A [deadlock](#deadlocks) fails contained work too, if any of the work that waits for each other is contained: the one that began to wait last. It makes no difference which thread notices it. If one wait closes several circles, as the end of a parallel loop with several stuck threads does, one of each fails. The program ends only if none of the work in a circle is contained. Work that waits at the end of a parallel loop cannot give way itself, but the threads of its loop can. If a value or a lock arrives in the same moment, the work goes on.
+- `os.exit`, a stack overflow, memory that runs out inside of the library and crashes in C code still end the program. So does reading or writing through a `null` pointer that no check looked at: the system stops the program, without a message of QED. Test with `== null` where a pointer may be missing.
+- `E0423`: a program with `attempt` cannot give functions to its own C code, because a failure in a callback would skip the C code that called it. An object that holds a function counts as well.
 - A call costs about 50 ns.
 
 #### What the compiler checks
@@ -1531,7 +1626,7 @@ test "clamp bounds" {
 
 Run with `qedc test [file.qed] [--strict] [--safe] [--filter <text>]`. Test files do not require a `main` function. `qedc test` builds one native binary with the `test` blocks of all loaded modules and runs them in order. `--filter` picks the tests with that text in their names.
 
-A test fails when an assertion or a contract stops it, when it crashes, or when it ends the program. The other tests still run, and the exit code is 1:
+A test fails when an assertion or a contract stops it, when it crashes, or when it ends the program. The other tests still run, and the exit code is 1. `qedc test` writes what the tests print and their messages to standard output, in order:
 
 ```
 [PASS] clamp bounds
@@ -1551,12 +1646,12 @@ Tests: 1 passed, 1 failed.
 | :--- | :--- |
 | `qedc new <name> [--lib]` | Create a new project directory with `qed.toml` and starter code |
 | `qedc init [--lib]` | Initialize `qed.toml` in the current directory |
-| `qedc run [file.qed] ... [-- <args...>]` | Verify, compile to a temp binary, execute with optional program args. The exit code is that of the program, or 128 plus the signal number when a signal stopped it |
+| `qedc run [file.qed] ... [-- <args...>]` | Verify, compile to a temp binary, execute with optional program args. The exit code is that of the program, or 128 plus the signal number when a signal stopped it. The program may be up to about 7% slower than one from `qedc build`, see [`--quick`](#flags): measure with `qedc build` |
 | `qedc build [file.qed] ... [-o <out>]` | Verify, compile, and link a native binary (`build/<name>` in projects) |
 | `qedc test [file.qed] ...` | Verify and run all `test "..."` blocks |
 | `qedc verify [file.qed] [--strict] [--json] [--facts [file:]line]` | Run type checker, formal prover, and memory analyzer without linking. `--facts` shows what the prover knows in front of a line |
 | `qedc asm [file.qed] [--target <t>]` | Print generated native assembly to stdout |
-| `qedc runtime` | Print the C file that assembly from `qedc asm` links with when it prints values or formats strings |
+| `qedc runtime` | Print the C file that assembly from `qedc asm` links with when it prints values, formats strings or checks something at run time |
 | `qedc spec` | Print compact LLM reference specification |
 
 ### Flags
@@ -1566,6 +1661,7 @@ Tests: 1 passed, 1 failed.
 - `--json` — output structured JSON diagnostics / verification report. When tests fail, the last line is `{"ok":false,"tests":{"passed":1,"failed":[{"name":"...","file":"...","line":7}]}}`. The type checker reports the first error of every function, so `errors` may hold several.
 - `--target <t>` — `arm64-macos` (`arm64`, `macos`), `x86_64-linux` (`x64`, `linux`), `x86_64-windows` (`win64`, `windows`, `x64-windows`).
 - `--backend c|asm` — code generator. The default is `c`: `qedc` emits C and the system compiler optimizes it with `-O3`. `asm` is qedc's own assembly generator. It is always used for `--safe`, for another `--target` and for `qedc asm`. Both give the same results (see below).
+- `--quick` — with `qedc build`: compile the C of every module on its own at `-O3`, as `qedc run` and `qedc test` always do. After an edit only the changed parts are compiled again, which is much faster in a large program. The result behaves the same. It was up to 7% slower in our measurements, so measure the speed of a program with plain `qedc build`. It has no effect with `-g`, `--emit-asm` and the `asm` backend.
 - `--no-opt` — no QED optimizer passes, and `-O0` with the C backend. The build is the fastest and the code maps directly to the source, which suits a debugger. Tail recursion is not turned into loops.
 - `--keep-checks` — also leaves the runtime checks of proven facts in the program. It costs speed and is only useful to test the prover: such a check must never fail.
 - `-g` — debug data with QED file names, lines and variable names for `lldb` or `gdb`. Best together with `--no-opt`. On macOS it also writes `<out>.dSYM`. Needs the C backend.
@@ -1579,18 +1675,22 @@ Tests: 1 passed, 1 failed.
 
 The meaning of a program does not depend on the backend, the target or the optimization level: integers wrap, shift counts are taken modulo 64, a `float` cast to `int` saturates and turns NaN into 0, operands are evaluated from left to right, floating-point operations are never fused, and a loop without an exit runs forever. A raw pointer may view memory as any type. Reading through an unproven null pointer faults and never removes a check; only a load whose result nobody uses may disappear.
 
-Unless `--no-opt` is given, a function that ends in a call of itself (also `n + f(...)` and `n * f(...)` for `int`) runs as a loop and does not use up the stack, whatever its parameters are. Two functions that call each other may use a frame per call.
+Unless `--no-opt` is given, a function that ends in a call of itself (also `n + f(...)` and `n * f(...)` for `int`) runs as a loop and does not use up the stack, whatever its parameters are. Two functions that call each other may use a frame per call. How deep such a recursion gets before the stack is full depends on the build: `qedc run`, `qedc test` and `qedc build --quick` compile modules apart, so functions of two modules that call each other can run out of stack at a depth that plain `qedc build` still manages.
 
 The C backend works with clang and gcc. It uses `clang` on macOS, `cc` on Linux and `gcc` (MinGW-w64) on Windows.
 
 ### Native Files and the Object Cache
 
-`.c`, `.m`, `.mm`, `.cc`, `.cpp` and `.cxx` files, and the C parts of the standard library, are compiled with `-O2` in parallel. Other files (`.o`, `.a`, `.s`) go to the linker. Objects are cached in the user's cache directory: `~/Library/Caches/qed` on macOS, `$XDG_CACHE_HOME/qed` or `~/.cache/qed` on Linux, `%LOCALAPPDATA%\qed\cache` on Windows. `QED_CACHE_DIR` selects another place.
+`.c`, `.m`, `.mm`, `.cc`, `.cpp` and `.cxx` files, and the C parts of the standard library, are compiled with `-O2` in parallel. Other files (`.o`, `.a`, `.s`) go to the linker. The C of the program itself is one text for `qedc build`. `qedc run`, `qedc test` and `qedc build --quick` cut it into parts, by module, and compile them in parallel. Objects, also those of the program, are cached in the user's cache directory: `~/Library/Caches/qed` on macOS, `$XDG_CACHE_HOME/qed` or `~/.cache/qed` on Linux, `%LOCALAPPDATA%\qed\cache` on Windows. `QED_CACHE_DIR` selects another place.
 
-An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time, on Windows by content. A file whose result depends on more than that (headers named by macros or tested with `__has_include`, `.incbin` data, `__DATE__` and `__TIME__`) is compiled every time. So is one that reaches two different files with the same text: compilers disagree on whether `#pragma once` skips the second. That also holds for headers of installed packages: C++ libraries such as fmt, simdjson and Abseil use `__has_include`, OpenSSL, SQLite, zstd and libuv do not. Everything is compiled every time while a variable like `CPATH` changes the search path, if clang uses a configuration file, and if `clang`, `cc` or `gcc` is a script, because it may take options from anywhere. If a file changes while the compiler reads it, the object is used for this build but not kept. Objects unused for 30 days are removed. The directory can be deleted between builds.
+An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time, on Windows by content. A file whose result depends on more than that (headers named by macros or tested with `__has_include`, `.incbin` data, `__DATE__` and `__TIME__`) is compiled every time. So is one that reaches two different files with the same text: compilers disagree on whether `#pragma once` skips the second. That also holds for headers of installed packages: C++ libraries such as fmt, simdjson and Abseil use `__has_include`, OpenSSL, SQLite, zstd and libuv do not. Everything is compiled every time while a variable like `CPATH` changes the search path, if a configuration file of clang names other files or folders, and if `clang`, `cc` or `gcc` is a script, because it may take options from anywhere. The scripts of Nix are the exception, as long as `NIX_CFLAGS_COMPILE` leads only into `/nix/store`. An object is kept only if every file it was made from is the same before and after the compile, so a file that changes meanwhile leads to one more compile and never to a wrong object. If the compiler is a small program (less than 1 MB), its content counts.
 
-- **Damage:** every object in the cache ends with its length and a checksum. One that does not match is compiled again. The checksum finds accidents, not a forgery.
+- **Damage:** every file in the cache ends with its length and a checksum. One that does not match is compiled again. The checksum finds accidents, not a forgery. If the linker fails, objects of earlier builds are compiled again as well.
 - **Other users:** whoever can write to the cache decides what your programs do. On macOS and Linux the directory is made for you alone. If the group or others can write to it, `qedc` closes it and starts with an empty one. It does not use a directory that belongs to another user, or an open one that `QED_CACHE_DIR` names and that holds other files too: it says so once (`warning: this build does not use the object cache: ...`) and compiles everything. Access lists (`ls -le` on macOS) are not looked at. On Windows `%LOCALAPPDATA%` is closed to other users by its access rights and `qedc` checks nothing more: if you set `QED_CACHE_DIR`, choose a directory that only you can write to.
+- **Size:** once an hour a build removes objects that nobody used for 30 days, and the oldest ones beyond 4000 files or 2 GiB. A file dated more than an hour into the future counts as the oldest. What the build itself uses always stays.
+- **Deleting it:** the directory can be deleted at any time, also during a build, which links its own copies.
+
+A build that is killed leaves a directory `.qed_<process>_<number>` in the directory for temporary files. A later build removes it, at most once an hour, and never one of a `qedc` that still runs. A program whose `qedc run` was killed goes on without its directory.
 
 ---
 

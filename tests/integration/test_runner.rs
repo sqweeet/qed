@@ -16,7 +16,8 @@ test "h last" { let v = [1, 2]; let i = v.len; if i > 5 { println(v[0]); } }
 test "a two" { println(os.args().len); }
 "#;
 
-/// The exit code and the output without the messages of the C library.
+/// The exit code and the output. The messages of the tests are in it, even if
+/// they wrote them to stderr.
 fn qedc_test(source: &str, args: &[&str]) -> (Option<i32>, String) {
     let dir = TestDir(temp_test_dir("test_runner"));
     fs::write(dir.0.join("main.qed"), source).unwrap();

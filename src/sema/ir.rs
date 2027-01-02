@@ -240,6 +240,8 @@ pub struct CheckedProgram {
     pub statics: Vec<Static>,
     /// True when the program resolved the canonical std/net module anywhere.
     pub uses_std_net: bool,
+    /// The program declares C functions of its own, outside of `std`.
+    pub has_own_c: bool,
     pub raw_arrays: RawArrays,
     /// Functions that only C calls, by symbol, with the parameter types C
     /// declares. `backend::adapters` makes them.
@@ -471,6 +473,15 @@ impl TExpr {
     }
 }
 
+/// Where a text goes. The numbers are known to `qed_rt_print`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    Out = 0,
+    Err = 1,
+    /// stderr, after everything that was printed so far.
+    Failure = 2,
+}
+
 #[derive(Debug, Clone)]
 pub enum TExprKind {
     IntLit(i64),
@@ -511,7 +522,7 @@ pub enum TExprKind {
     },
     BuiltinPrint {
         newline: bool,
-        stderr: bool,
+        to: Stream,
         args: Vec<TExpr>,
     },
     BuiltinFree {

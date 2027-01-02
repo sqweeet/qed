@@ -80,7 +80,7 @@ fn ends_of_ranges_are_proven_or_checked() {
         fs::write(&path, format!("{PRELUDE}fn main() {{ {call} }}")).unwrap();
         let run = Command::new(env!("CARGO_BIN_EXE_qedc")).arg("run").arg(&path).output().unwrap();
         assert!(!run.status.success(), "{call}");
-        assert!(String::from_utf8_lossy(&run.stdout).contains("range out of bounds"), "{call}: {run:?}");
+        assert!(String::from_utf8_lossy(&run.stderr).contains("range out of bounds"), "{call}: {run:?}");
     }
 }
 
@@ -149,5 +149,5 @@ fn main() {
         for k in 0..3 { t.i += 1; println(t.s[t.i]); } }").unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_qedc")).arg("run").arg(&path).output().unwrap();
     assert!(!run.status.success(), "{run:?}");
-    assert!(String::from_utf8_lossy(&run.stdout).contains("precondition 'i >= 0 && i < s.len'"), "{run:?}");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("precondition 'i >= 0 && i < s.len'"), "{run:?}");
 }

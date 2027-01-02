@@ -149,6 +149,7 @@ fn check_expanded(
         enum_tags,
         statics,
         uses_std_net: program.uses_std_net,
+        has_own_c: program.native.foreign,
         raw_arrays: Default::default(),
         callbacks: Default::default(),
         names: Default::default(),

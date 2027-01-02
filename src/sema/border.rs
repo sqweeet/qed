@@ -156,6 +156,19 @@ impl Border {
         self.functions().next().is_some()
     }
 
+    /// A C function outside of the module `trusted` through which C learns of a
+    /// function, if it is a call or a declaration that tells.
+    pub fn giver<'p>(&self, program: &'p CheckedProgram, trusted: Option<&str>) -> Option<&'p str> {
+        let outside = |key: &str| trusted.is_none_or(|module| module_of(key) != module);
+        let gives = |(key, f): &(&'p String, &'p TFuncRef)| {
+            let mut border = Self::default();
+            let types = f.param_types.iter().chain(self.passed(key)).map(|ty| (ty.clone(), false));
+            border.cross(types.chain([(f.return_type.clone(), true)]).collect(), &program.struct_layouts);
+            f.is_extern && outside(key) && border.calls_back()
+        };
+        program.func_registry.iter().filter(gives).map(|(_, f)| f.display_name.as_str()).min()
+    }
+
     /// A value of this function type may be a function that C has put there.
     pub fn may_make(&self, ty: &Type) -> bool {
         self.crossed.contains(&(ty.clone(), true))
@@ -229,21 +242,6 @@ pub(crate) fn check(program: &CheckedProgram) -> Result<(), CompileError> {
         }
     }
     Ok(())
-}
-
-/// Can C reach a function through a value of this type?
-pub(crate) fn holds_function(ty: &Type, layouts: &Layouts) -> bool {
-    let mut seen = HashSet::new();
-    let mut work = vec![ty];
-    while let Some(ty) = work.pop() {
-        match ty {
-            Type::Fn { .. } => return true,
-            Type::Pointer(inner) | Type::Slice(inner) => work.push(inner),
-            _ if seen.insert(ty) => work.extend(inside(ty, layouts)),
-            _ => {}
-        }
-    }
-    false
 }
 
 fn is_sealed(ty: &Type, library: &HashSet<&str>, layouts: &Layouts) -> bool {

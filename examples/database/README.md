@@ -36,8 +36,8 @@ Tables and indexes are B-trees of fixed-size pages. The page cache holds a limit
 ## Tests
 
 ```sh
-qedc test src/wal.qed -lm             # QED tests of one module
-qedc test tests/btree_test.qed -lm
+qedc test src/wal.qed                 # QED tests of one module
+qedc test tests/btree_test.qed
 python3 tests/compare.py ./qedb       # random SQL, every answer compared with sqlite3
 python3 tests/crash.py ./qedb         # SIGKILL while it writes, then recovery
 python3 tests/crash.py ./qedb --damage   # the end of the log is also damaged

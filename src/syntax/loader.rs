@@ -34,6 +34,7 @@ pub struct NativeModules {
     pub os: bool,
     pub thread: bool,
     pub tcp: bool,
+    pub tls: bool,
     /// The program declares C functions of its own.
     pub foreign: bool,
 }
@@ -49,6 +50,7 @@ impl NativeModules {
             "os" => self.os = true,
             "thread" => self.thread = true,
             "tcp" => self.tcp = true,
+            "tls" => self.tls = true,
             _ => {}
         }
     }

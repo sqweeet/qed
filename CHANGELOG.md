@@ -2,9 +2,27 @@
 
 ## 0.4 (Unreleased)
 
+All changes since 0.3.
+
+### Breaking changes
+
+**The messages of failed checks go to standard error**, no longer to standard output: contract violations, `ASSERTION FAILED`, division by zero, index and allocation errors, and the deadlock report. The texts and the exit code 1 stay the same. [Guide](GUIDE.md#built-in-functions)
+
+- A script that reads these messages from the output of a program has to read stderr, for example with `app 2>&1`.
+- What the program printed before the failure is written out first, also inside `attempt` and in threads. A terminal or a file that takes both streams has them in order. As before, a `Writer` of `std/io` loses what it did not `flush()`. This order now holds for the message of `panic` too, which could come before text that was printed earlier.
+- `qedc test` still shows everything on standard output, in order. What a test itself writes to stderr now comes there as well.
+- Each message is one write, so the messages of two threads do not mix, on Windows too. The same holds for `eprintln`, also the one of `std/io`.
+- Assembly from `qedc asm` that checks something at run time needs the C file from `qedc runtime`.
+
 ### New features
 
-**Deadlocks end the program with a message** that names the places, instead of waiting forever: threads that wait for each other's Mutex or `join`, and programs in which every thread waits. There is no false alarm for threads that sleep, compute, read or run C code. [Guide](GUIDE.md#deadlocks)
+**Many TCP connections with few threads.** `Waiter<T>` of `std/tcp` keeps connections that wait, each with a value, and gives them back when they can go on, their deadline is over, or the waiter is closed. It uses `epoll`, `kqueue` or `WSAPoll`. `Conn` has `try_read` and `try_write_buf`, which never wait. [Guide](GUIDE.md#many-connections)
+
+`examples/server` uses it: idle and slow clients hold no worker, `--workers` is now twice the number of processors, and `--connections` limits the open connections. A handler that fails ends only its request, with the answer 500. The memory of the request is given back; what the handler itself had made stays allocated. If no worker can build its routes any more, `serve` gives `false` and the server ends with code 1.
+
+**TLS** for servers and clients: `std/tls` encrypts connections of `std/tcp` with OpenSSL 3 or later. Clients always check certificates and host names. Only programs that import the module need OpenSSL. `examples/server/tls.qed` is the example server with TLS. [Guide](GUIDE.md#tls)
+
+**Deadlocks end the program with a message** that names the places, instead of waiting forever: threads that wait for each other's Mutex or `join`, and programs in which every thread waits. If work inside of `attempt` takes part, only that work fails. There is no false alarm for threads that sleep, compute, read or run C code. [Guide](GUIDE.md#deadlocks)
 
 **`attempt` of `std/thread` contains a failure**, for example to one request of a server. A failed check or `panic` in the work gives an `Err`, and the program goes on. A Mutex that the work held is poisoned: `lock()` fails until `reset(value)`, and `is_poisoned()` asks. Without `attempt` a failure ends the whole program as before. [Guide](GUIDE.md#work-that-may-fail)
 
@@ -57,6 +75,17 @@ fn main() {
 - A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`. A result of written numbers that no `u64` can hold, such as `0 - 9223372036854775808`, is the error `E0301`.
 - `-9223372036854775808` is the smallest `int`. It was the error `E0301`.
 - `Writer.unsigned(n)` of `std/json` and `StrBuf.append_u64(n)` write a `u64`.
+- Programs that use `std/math` or other functions of libm need no `-lm` on Linux any more.
+
+### Faster builds
+
+- `qedc run`, `qedc test` and the new `qedc build --quick` cut the C of a program into parts by module, compile them in parallel and keep the objects in the cache. After an edit only the changed parts are compiled again. Such a program behaves the same and may be up to about 7% slower than one from plain `qedc build`, which still compiles one text: measure with that.
+- `qedc build` caches the object of the program, so a build without a change only links. [Guide](GUIDE.md#native-files-and-the-object-cache)
+- The object cache notices more: a header that is replaced during the compile, a nearer header behind `%:include`, a comment or a spliced line, and what a header of an installed package looks for. It is off if the C compiler is a script, except for those of Nix. Every file has a checksum, so a damaged one is compiled again.
+- On macOS and Linux the cache is closed to other users: one that the group or others can write to is closed and emptied. The cache is limited to 2 GiB, may be deleted during a build, and survives files dated in the future, which made every build fail. [Guide](GUIDE.md#native-files-and-the-object-cache)
+- C code whose functions are named like those in the C of the program links with `run` as with `build`.
+- Temporary files of a killed build are removed by a later one.
+- Checking and proving takes about a fifth less time.
 
 ### Fixes
 
@@ -68,9 +97,19 @@ fn main() {
 - A message about two types of the same name from different modules names the modules: `expects 'one.Pair', found 'two.Pair'`.
 - An import of several names that do not exist always reports the first one.
 
+### Known limits
+
+- **`Waiter`:** on Windows each round of waiting looks at every connection, so it slows down with their number.
+- **`std/tls`:** no client certificates, no ALPN, no TLS 1.3 session tickets, one certificate for each server. On macOS OpenSSL has to come from Homebrew.
+- **`Waiter` and `std/tls`:** the lookup of a host name in `connect` waits without a deadline, as in 0.3.
+- **Deadlocks:** a thread that waits in C code, for a connection or for input counts as running, so a wait for such a thread is not reported.
+- **Inline arrays** stand only in fields of an `extern struct`, have 1 to 4096 elements, and cannot hold `str`, `ptr` or `*T`.
+- **`u64`:** the prover does not reason about products and divisors that are not constants when a value may be above 9223372036854775807; such checks stay in the program.
+- The limits of 0.3 below still hold, except these: deadlocks are found now, `attempt` keeps a failed check from ending the whole program, `std/tcp` has TLS and can wait for many connections, and an `extern struct` can hold inline arrays.
+
 ## 0.3 (Unreleased)
 
-All changes since version 0.2.0. Read [breaking changes](#breaking-changes) first if you have programs for 0.2.0: some of them keep compiling and print something else.
+All changes since version 0.2.0. Read [breaking changes](#breaking-changes-1) first if you have programs for 0.2.0: some of them keep compiling and print something else.
 
 ### New features
 

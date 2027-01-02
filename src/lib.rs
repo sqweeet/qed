@@ -36,6 +36,9 @@ pub struct BuildOptions {
     pub debug: bool,
     /// Leave the runtime checks of proven facts in the program as well.
     pub keep_checks: bool,
+    /// Compile the C of each module on its own. An edit then compiles only what
+    /// it changed, and the program may be a few percent slower.
+    pub quick: bool,
 }
 
 fn load_project_for_entry(entry_path: &Path) -> Result<pkg::ResolvedProject, CompileError> {
@@ -142,7 +145,7 @@ pub fn compile_to_c(entry_path: &Path, opts: &BuildOptions) -> Result<(String, V
     on_compiler_stack(|| {
         let project = load_project_for_entry(entry_path)?;
         let program = syntax::loader::load_program_with_project(entry_path, &project)?;
-        emit_c(&program, opts)
+        with_c(&program, opts, |checked, files| backend::c::emit_c(checked, opts.test_mode, files))
     })
 }
 
@@ -202,10 +205,11 @@ fn emit_asm(
     Ok((asm, report))
 }
 
-fn emit_c(
+fn with_c<T>(
     program: &syntax::loader::Program,
     opts: &BuildOptions,
-) -> Result<(String, VerificationReport), CompileError> {
+    emit: impl FnOnce(&CheckedProgram, Option<Vec<&Path>>) -> T,
+) -> Result<(T, VerificationReport), CompileError> {
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
     let (mut checked, report) = check_program(program, mode, !opts.test_mode, opts.keep_checks, &opts.protect)?;
     meet_c(&mut checked);
@@ -213,7 +217,7 @@ fn emit_c(
         opt::optimize_for_c(&mut checked);
     }
     let files = opts.debug.then(|| program.modules.iter().map(|m| m.path.as_path()).collect());
-    Ok((backend::c::emit_c(&checked, opts.test_mode, files), report))
+    Ok((emit(&checked, files), report))
 }
 
 pub fn compile_to_binary(
@@ -228,18 +232,27 @@ pub fn compile_to_binary(
     if opts.debug && !use_c {
         return Err(usage("-g needs the C backend: it cannot be combined with --safe, --backend asm or another target".into()));
     }
-    let (code, report, modules, project) = on_compiler_stack(|| {
+    let (code, report, modules, project, compiler) = on_compiler_stack(|| {
         let project = load_project_for_entry(entry_path)?;
         let program = syntax::loader::load_program_with_project(entry_path, &project)?;
         backend::output::check_paths(&program, &project, output_bin, opts)?;
+        let compiler = backend::native::identify(target);
         let (code, report) = if use_c {
-            let (text, report) = emit_c(&program, opts)?;
-            (Generated::C(text), report)
+            with_c(&program, opts, |checked, files| {
+                // One text for debuggers and for people who read the assembly.
+                if opts.debug || opts.keep_asm_path.is_some() {
+                    Generated::C(backend::c::emit_c(checked, opts.test_mode, files))
+                } else if !opts.quick {
+                    Generated::Units(vec![backend::c::emit_c(checked, opts.test_mode, files)])
+                } else {
+                    Generated::Units(backend::c::emit_units(checked, opts.test_mode))
+                }
+            })?
         } else {
             let (text, report) = emit_asm(&program, target, mode, opts.test_mode, opts.keep_checks, &opts.opt, &opts.protect)?;
             (Generated::Assembly(text), report)
         };
-        Ok((code, report, program.native, project))
+        Ok((code, report, program.native, project, compiler))
     })?;
 
     let mut extra_files = opts.extra_c_files.clone();
@@ -251,7 +264,7 @@ pub fn compile_to_binary(
     let mut link_flags = opts.link_flags.clone();
     link_flags.extend(project.dep_link_flags.iter().cloned());
 
-    backend::link::link_binary(&LinkJob {
+    backend::link::link_with(&LinkJob {
         entry: entry_path,
         code: &code,
         target,
@@ -263,6 +276,6 @@ pub fn compile_to_binary(
         debug: opts.debug,
         optimize: opts.opt.enabled,
         modules,
-    })?;
+    }, compiler)?;
     Ok(report)
 }

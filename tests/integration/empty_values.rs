@@ -39,10 +39,10 @@ fn stops(name: &str, top: &str, main: &str, c: &str, before: &str, message: &str
         if !c.is_empty() {
             opts.extra_c_files = vec![dir.join("native.c")];
         }
-        let (status, out) = compile_and_run(&dir, "main.qed", opts);
-        let (printed, reason) = out.split_once("RUNTIME CONTRACT VIOLATION: ").unwrap_or((&out, ""));
-        assert_eq!((status, printed), (1, before), "{name}, {mode}: {out}");
-        assert!(reason.contains(message), "{name}, {mode}: {out}");
+        let (status, out, err) = compile_and_watch(&dir, "main.qed", opts);
+        let reason = err.strip_prefix("RUNTIME CONTRACT VIOLATION: ").unwrap_or("");
+        assert_eq!((status, out.as_str()), (1, before), "{name}, {mode}: {err}");
+        assert!(reason.contains(message), "{name}, {mode}: {err}");
     }
     match verify(&source, VerifyMode::Strict) {
         Ok(report) => panic!("{name} was accepted:\n{}", report.format_text(name)),
@@ -147,10 +147,10 @@ void wipe_it(void **object) { object[0] = 0; }
         fs::write(dir.join("native.c"), c).unwrap();
         for (mode, mut opts) in modes() {
             opts.extra_c_files = vec![dir.join("native.c")];
-            let (status, out) = compile_and_run(&dir, "main.qed", opts);
-            let (printed, reason) = out.split_once("RUNTIME CONTRACT VIOLATION: ").unwrap_or((&out, ""));
-            assert_eq!((status, printed), expected, "{name}, {mode}: {out}");
-            assert_eq!(reason.contains(FN), status == 1, "{name}, {mode}: {out}");
+            let (status, out, err) = compile_and_watch(&dir, "main.qed", opts);
+            let reason = err.strip_prefix("RUNTIME CONTRACT VIOLATION: ").unwrap_or("");
+            assert_eq!((status, out.as_str()), expected, "{name}, {mode}: {err}");
+            assert_eq!(reason.contains(FN), status == 1, "{name}, {mode}: {err}");
         }
         let _ = fs::remove_dir_all(&dir);
     }

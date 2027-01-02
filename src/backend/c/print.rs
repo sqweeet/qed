@@ -1,11 +1,14 @@
 //! print, println and string building.
 use crate::backend::format::{Template, FORMAT, PRINT};
-use crate::sema::ir::TExpr;
+use crate::sema::ir::{Stream, TExpr};
 use crate::syntax::ast::{FmtSpec, Type};
 
 use super::names::c_string;
 use super::value::Val;
 use super::CGen;
+
+pub(super) const RUNTIME_NAMES: &[&str] =
+    &["QVal", "qed_rt_print", "qed_rt_format", "qed_rt_first_test", "qed_rt_test_passed"];
 
 /// Follows the prelude in programs that need the runtime.
 pub(super) const RUNTIME_DECLS: &str = "\
@@ -17,14 +20,14 @@ void qed_rt_test_passed(const char *, i64);
 ";
 
 impl CGen<'_> {
-    pub(super) fn print(&mut self, newline: bool, stderr: bool, args: &[TExpr]) {
+    pub(super) fn print(&mut self, newline: bool, to: Stream, args: &[TExpr]) {
         let template = Template::print(args, newline, self.layouts);
-        if let (Some(text), false) = (template.literal(), stderr) {
+        if let (Some(text), Stream::Out) = (template.literal(), to) {
             self.line(&format!("printf(\"%s\", {});", c_string(&text)));
             return;
         }
         let values = self.values(&template);
-        self.line(&format!("{PRINT}({}, {values}, {});", c_string(&template.text), stderr as u8));
+        self.line(&format!("{PRINT}({}, {values}, {});", c_string(&template.text), to as u8));
     }
 
     pub(super) fn str_build(&mut self, parts: &[TExpr], specs: &[FmtSpec], arena: Option<usize>) -> Val {

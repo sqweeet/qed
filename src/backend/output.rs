@@ -85,48 +85,11 @@ pub(super) fn check_link_paths(
     Ok(())
 }
 
-static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
+pub(super) static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
 
 // The linker may truncate or delete its output even if it fails. Stage on
 // the destination filesystem so publishing is a single rename.
 pub(super) struct Staged(PathBuf);
-
-/// A private directory for one build. File names inside are fixed: gcc writes
-/// the name of its input into the object, and builds should be reproducible.
-pub(super) struct Workdir(PathBuf);
-
-impl Workdir {
-    pub(super) fn new() -> Result<Self, CompileError> {
-        let pid = std::process::id();
-        let temp = std::env::temp_dir();
-        for _ in 0..1024 {
-            let seq = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
-            let path = temp.join(format!(".qed_{pid}_{seq}"));
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(error(&path, e)),
-            }
-        }
-        Err(CompileError::new("E0500", temp.display().to_string(), "cannot reserve a temporary directory"))
-    }
-
-    pub(super) fn file(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-
-    pub(super) fn write(&self, name: &str, text: &str) -> Result<PathBuf, CompileError> {
-        let path = self.file(name);
-        fs::write(&path, text).map_err(|e| error(&path, e))?;
-        Ok(path)
-    }
-}
-
-impl Drop for Workdir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[derive(Clone, Copy)]
 enum Access {
@@ -198,6 +161,6 @@ impl Drop for Staged {
     }
 }
 
-fn error(path: &Path, err: io::Error) -> CompileError {
+pub(super) fn error(path: &Path, err: io::Error) -> CompileError {
     CompileError::new("E0500", path.display().to_string(), format!("cannot write build output: {err}"))
 }

@@ -1,6 +1,6 @@
 use super::*;
 
-fn run_checked(name: &str, source: &str, code: i32, stdout: &str, inlined: &[&str]) {
+fn run_checked(name: &str, source: &str, code: i32, stdout: &str, message: &str, inlined: &[&str]) {
     let dir = TestDir(temp_test_dir(name));
     let entry = dir.0.join("main.qed");
     fs::write(&entry, source).unwrap();
@@ -9,8 +9,8 @@ fn run_checked(name: &str, source: &str, code: i32, stdout: &str, inlined: &[&st
             opt: OptConfig { enabled },
             ..Default::default()
         };
-        let actual = compile_and_run(&dir.0, "main.qed", options);
-        assert_eq!((actual.0, actual.1.as_str()), (code, stdout), "opt={enabled}");
+        let actual = compile_and_watch(&dir.0, "main.qed", options);
+        assert_eq!((actual.0, &*actual.1, &*actual.2), (code, stdout, message), "opt={enabled}");
         for target in [Target::Arm64Macos, Target::X86_64Linux, Target::X86_64Windows] {
             let text = asm(&entry, target, enabled);
             for suffix in inlined {
@@ -50,7 +50,7 @@ fn main() -> int {
 }
 "#;
     run_checked(
-        "checked_effects", source, 0, "91\n92\n0\n1\n700\n1\n800 2\n12 false true\n",
+        "checked_effects", source, 0, "91\n92\n0\n1\n700\n1\n800 2\n12 false true\n", "",
         &["__combine", "__write", "__empty"],
     );
 }
@@ -77,7 +77,8 @@ fn main() -> int {
 "#;
     run_checked(
         "checked_vec", source, 1,
-        concat!("0\n0\n0\n42\n1\n17\nRUNTIME CONTRACT VIOLATION: precondition ",
+        "0\n0\n0\n42\n1\n17\n",
+        concat!("RUNTIME CONTRACT VIOLATION: precondition ",
                 "'idx >= 0 && idx < self.len' of 'vec.Vec<int>.set' failed at main.qed:9\n"),
         &["__int__get", "__int__set", "__release_elem__int"],
     );
@@ -98,11 +99,11 @@ fn main() -> int {
 }
 "#;
     let failure = "RUNTIME CONTRACT VIOLATION: precondition 'y >= 0' of 'combine' failed at main.qed:8\n";
-    run_checked("checked_clause", source, 1, &format!("0\n1\n{failure}"), &["__combine"]);
+    run_checked("checked_clause", source, 1, "0\n1\n", failure, &["__combine"]);
 
     // All arguments are evaluated before the line is printed.
     let nested = source
         .replace("let x = combine(a[mark(0)], a[mark(1)]);", "println(99, combine(a[0], a[1]));")
         .replace("println(x);", "println(900);");
-    run_checked("checked_nested", &nested, 1, &failure, &[]);
+    run_checked("checked_nested", &nested, 1, "", failure, &[]);
 }

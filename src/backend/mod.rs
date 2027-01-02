@@ -6,11 +6,12 @@ pub(crate) mod embedded;
 mod format;
 mod frame;
 pub mod link;
-mod native;
+pub(crate) mod native;
 pub(crate) mod output;
 mod statics;
 mod toolchain;
 pub(crate) mod widen;
+pub(crate) mod workdir;
 pub mod x86_64;
 pub mod x86_64_win;
 

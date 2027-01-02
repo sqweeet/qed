@@ -19,7 +19,8 @@ fn stuck(name: &str, body: &str, title: &str, waits: &[&str]) {
         let bin = bin_path(&dir.0, "app_bin");
         qed::compile_to_binary(&entry, &bin, &opts).unwrap_or_else(|e| panic!("{name}, {mode}: {e}"));
         let run = Command::new(&bin).output().unwrap();
-        let text = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+        let text = String::from_utf8_lossy(&run.stderr).replace("\r\n", "\n");
+        assert!(!String::from_utf8_lossy(&run.stdout).contains("deadlock"), "{name}, {mode}");
         assert_eq!(run.status.code(), Some(1), "{name}, {mode}: {text}");
         let mut lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.remove(0), format!("RUNTIME CONTRACT VIOLATION: {title}"), "{name}, {mode}: {text}");
@@ -80,6 +81,27 @@ fn main() {{
     t.join();
 }}
 "#), CIRCLE, &["  main.qed:11: lock() waits for the Mutex locked at main.qed:8"; 3]);
+}
+
+#[test]
+fn a_circle_may_be_long() {
+    const MANY: usize = 60;
+    let line = "  main.qed:14: lock() waits for the Mutex locked at main.qed:12";
+    let mut waits = vec![line; 16];
+    waits.push("  and more");
+    stuck("deadlock_long", &format!(r#"
+fn main() {{
+{BUSY}    let (go, ready) = (new_channel<int>({MANY}), new_channel<int>({MANY}));
+    let all: *Vec<*Mutex<int>> = new_vec();
+    for i in 0..{MANY} {{ all.push(new_mutex(i)); }}
+    for i in 0..{MANY} {{ let (a, b) = (all.get(i).clone(), all.get((i + 1) % {MANY}).clone()); let (go2, ready2) = (go.clone(), ready.clone()); start(move fn() {{ let g = a.lock();
+        ready2.send(1); go2.recv();
+        b.lock(); }}); }}
+    for i in 0..{MANY} {{ ready.recv(); }}
+    for i in 0..{MANY} {{ go.send(1); }}
+    while true {{ time.sleep_ms(5); }}
+}}
+"#), CIRCLE, &waits);
 }
 
 #[test]

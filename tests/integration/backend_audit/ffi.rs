@@ -120,7 +120,7 @@ fn main() { println(match wrong() { Col.Red => 1, Col.Blue => 2 }); }";
     fs::write(dir.0.join("wrong.c"), "int wrong(void) { return 7; }").unwrap();
     for (mode, mut opts) in modes() {
         opts.extra_c_files = vec![dir.0.join("wrong.c")];
-        let (code, output) = compile_and_run(&dir.0, "main.qed", opts);
+        let (code, _, output) = compile_and_watch(&dir.0, "main.qed", opts);
         assert!(code != 0 && output.contains("match on 'Col' got a value"), "{mode}: {code} {output}");
     }
     let err = qed::verify_file(&dir.0.join("main.qed"), VerifyMode::Strict, false).unwrap_err().to_string();

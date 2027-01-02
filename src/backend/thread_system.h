@@ -28,8 +28,12 @@ typedef void (*Entry)(void *);
 /* A thread gets what the main thread usually has: macOS would give 512 KB. */
 #define STACK_BYTES ((size_t)8 << 20)
 
+static inline void qed_say(const char *m);
+
 static __attribute__((noreturn, cold)) void die(const char *why) {
-    printf("RUNTIME CONTRACT VIOLATION: %s\n", why);
+    char text[200];
+    snprintf(text, sizeof text, "RUNTIME CONTRACT VIOLATION: %s\n", why);
+    qed_say(text);
     exit(1);
 }
 
@@ -68,7 +72,6 @@ static void let_go(Handle h) { CloseHandle(h); }
 static void lock_init(Lock *l) { InitializeSRWLock(l); }
 static void lock_free(Lock *l) { (void)l; }
 static void lock(Lock *l) { AcquireSRWLockExclusive(l); }
-static int try_lock(Lock *l) { return TryAcquireSRWLockExclusive(l); }
 static void unlock(Lock *l) { ReleaseSRWLockExclusive(l); }
 static void cond_init(Cond *c) { InitializeConditionVariable(c); }
 static void cond_free(Cond *c) { (void)c; }
@@ -76,6 +79,7 @@ static void cond_wait(Cond *c, Lock *l) { SleepConditionVariableSRW(c, l, INFINI
 static void wake_one(Cond *c) { WakeConditionVariable(c); }
 static void wake_all(Cond *c) { WakeAllConditionVariable(c); }
 #define GLOBAL_LOCK SRWLOCK_INIT
+#define GLOBAL_COND CONDITION_VARIABLE_INIT
 
 /* `__thread` of MinGW would need another library. */
 static DWORD volatile slot = TLS_OUT_OF_INDEXES;
@@ -128,7 +132,6 @@ static void let_go(Handle h) { pthread_detach(h); }
 static void lock_init(Lock *l) { if (pthread_mutex_init(l, NULL)) die("cannot create a lock"); }
 static void lock_free(Lock *l) { pthread_mutex_destroy(l); }
 static void lock(Lock *l) { pthread_mutex_lock(l); }
-static int try_lock(Lock *l) { return pthread_mutex_trylock(l) == 0; }
 static void unlock(Lock *l) { pthread_mutex_unlock(l); }
 static void cond_init(Cond *c) { if (pthread_cond_init(c, NULL)) die("cannot create a lock"); }
 static void cond_free(Cond *c) { pthread_cond_destroy(c); }
@@ -136,6 +139,7 @@ static void cond_wait(Cond *c, Lock *l) { pthread_cond_wait(c, l); }
 static void wake_one(Cond *c) { pthread_cond_signal(c); }
 static void wake_all(Cond *c) { pthread_cond_broadcast(c); }
 #define GLOBAL_LOCK PTHREAD_MUTEX_INITIALIZER
+#define GLOBAL_COND PTHREAD_COND_INITIALIZER
 
 static __thread void *thread_slot;
 static void *thread_value(void) { return thread_slot; }

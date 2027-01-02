@@ -1,6 +1,6 @@
 //! Statements of the functions a contract calls, see `eval.rs`.
 use crate::prover::walk::{nested, own_exprs};
-use crate::sema::ir::{TExpr, TExprKind, TStmt};
+use crate::sema::ir::{Stream, TExpr, TExprKind, TStmt};
 use crate::syntax::ast::BinOp;
 
 use super::eval::{Cell, Checked, Eval, Frame};
@@ -113,7 +113,7 @@ impl<'a> Eval<'a> {
 /// `panic(..)` prints, but nothing runs after it.
 pub(super) fn is_panic(body: &[TStmt]) -> bool {
     matches!(body, [
-        TStmt::Expr(TExpr { kind: TExprKind::BuiltinPrint { stderr: true, .. }, .. }),
+        TStmt::Expr(TExpr { kind: TExprKind::BuiltinPrint { to: Stream::Failure, .. }, .. }),
         TStmt::Assert { cond: TExpr { kind: TExprKind::BoolLit(false), .. }, .. },
         TStmt::While { cond: TExpr { kind: TExprKind::BoolLit(true), .. }, body: rest, .. },
     ] if rest.is_empty())

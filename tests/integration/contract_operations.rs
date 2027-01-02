@@ -20,8 +20,8 @@ fn stops(cases: &[(&str, &str, &str, &str)]) {
         refuses(name, code, &source);
         fs::write(dir.join("main.qed"), source).unwrap();
         for (mode, opts) in modes() {
-            let (status, out) = compile_and_run(&dir, "main.qed", opts);
-            assert!(status != 0 && out.contains(message), "{name}, {mode}: {out}");
+            let (status, out, err) = compile_and_watch(&dir, "main.qed", opts);
+            assert!(status != 0 && err.contains(message), "{name}, {mode}: {err}");
             assert!(!out.contains("went on"), "{name}, {mode}: {out}");
         }
     }

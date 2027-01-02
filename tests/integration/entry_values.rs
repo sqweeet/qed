@@ -1,5 +1,6 @@
 //! A parameter in `ensures` is the value that the caller passed, also if the
 //! postcondition uses a struct, an enum or a tuple as a whole.
+use super::backend_audit::check_all;
 use super::memory_audit::runs_everywhere;
 use super::prover_audit::{refuses, runs, traps, verify};
 use super::*;
@@ -165,4 +166,18 @@ fn a_new_text_does_not_prove_a_claim_about_the_old_one() {
         let source = format!("{TEXT}fn f({params}) -> int {body}\nfn main() {{ println(f({args})); }}\n");
         refuses("entry_new_text", "E0401", &source);
     }
+}
+
+/// What `ensures` says about a parameter is about the value of the caller, also
+/// for an inline array in a struct and for a number above the largest `int`.
+#[test]
+fn entry_values_of_inline_arrays_and_u64() {
+    check_all("entry_array", "extern struct H { data: int[2]; }
+fn next(h: H) -> H ensures result.data[0] == h.data[0] + 1 { h.data[0] += 1; return h; }
+fn half(x: u64) -> u64 ensures result * 2 <= x { x = x / 2; return x; }
+fn main() {
+    println(next(H { data: [7, 8] }).data[0]);
+    let big: u64 = 18446744073709551615;
+    println(half(big));
+}", "8\n9223372036854775807\n");
 }

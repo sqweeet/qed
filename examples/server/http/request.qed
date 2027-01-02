@@ -105,6 +105,10 @@ fn is_token(b: u8) -> bool {
     };
 }
 
+fn is_digit(b: u8) -> bool {
+    return b >= '0' && b <= '9';
+}
+
 fn token_end(b: u8[], start: int, end: int) -> int
     requires start >= 0 && end <= b.len
 {
@@ -172,7 +176,7 @@ fn parse_first_line(b: u8[], start: int, end: int) -> Result<*Request, int>
     if target >= target_end || b[target] != '/' { return Err(BAD); }
     if end - target_end != 9 { return Err(BAD); }
     let version = text(b, target_end + 1, end);
-    if version[..5] != "HTTP/" || version[6] != '.' { return Err(BAD); }
+    if version[..5] != "HTTP/" || !is_digit(version[5]) || version[6] != '.' || !is_digit(version[7]) { return Err(BAD); }
     if version[..7] != "HTTP/1." { return Err(505); }
     let path_end = if query < 0 { target_end } else { query };
     let Ok(path) = url.decode(text(b, target, path_end)) else { return Err(BAD); };

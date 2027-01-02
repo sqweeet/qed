@@ -241,8 +241,8 @@ fn main() { parallel_for(3000, 0, say); }
 fn bad(v: int, i: int) { println(1 / (i - 50)); }
 fn main() { parallel_for(1000, 0, bad); println("never"); }
 "#)).unwrap();
-    let (code, out) = compile_and_run(&dir.0, "trap.qed", BuildOptions::default());
-    assert!(code == 1 && !out.contains("never"), "{code} {out}");
+    let (code, out, err) = compile_and_watch(&dir.0, "trap.qed", BuildOptions::default());
+    assert!(code == 1 && err.contains("division by zero") && !out.contains("never"), "{code} {out}{err}");
 }
 
 #[test]

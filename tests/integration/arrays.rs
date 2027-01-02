@@ -207,9 +207,9 @@ fn small(r: *Q, i: int) -> bool requires r != null && i >= 0 && i < 3 { return r
         let source = format!("{TYPES}fn main() {{ let q = new Q {{ k: 1, n: [1, 2, 3] }}; {call}; println(\"no\"); }}\n");
         fs::write(dir.join("main.qed"), source).unwrap();
         for (mode, opts) in modes() {
-            let (code, out) = compile_and_run(&dir, "main.qed", opts);
-            assert!(code != 0 && !out.contains("no\n") && !out.contains("both"), "{call}, {mode}: {code} {out}");
-            assert!(out.contains("i >= 0 && i < 3"), "{call}, {mode}: {out}");
+            let (code, out, err) = compile_and_watch(&dir, "main.qed", opts);
+            assert!(code != 0 && !out.contains("no\n") && !out.contains("both"), "{call}, {mode}: {code} {out}{err}");
+            assert!(err.contains("i >= 0 && i < 3"), "{call}, {mode}: {out}{err}");
         }
     }
     let _ = fs::remove_dir_all(&dir);

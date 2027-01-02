@@ -1186,8 +1186,8 @@ impl<'a> FnChecker<'a> {
         {
             return self.check_map_intrinsic(name, args, span);
         }
-        if let Some((newline, stderr)) = self.print_builtin(name).filter(|_| module.is_none()) {
-            return self.check_print(newline, stderr, args, span);
+        if let Some((newline, to)) = self.print_builtin(name).filter(|_| module.is_none()) {
+            return self.check_print(newline, to, args, span);
         }
 
         if module.is_none() && name == "free" {

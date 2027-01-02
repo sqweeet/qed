@@ -1,12 +1,11 @@
 //! Direct, indirect and foreign calls.
-use std::fmt::Write;
-
 use crate::sema::effects::has_effects;
 use crate::sema::externs::{as_c, is_narrow};
 use crate::sema::ir::{TExpr, TFuncRef};
 use crate::syntax::ast::{Narrow, Type};
 
 use super::names::{c_string, func_name};
+use super::units::Item;
 use super::value::Val;
 use super::CGen;
 
@@ -112,7 +111,7 @@ impl CGen<'_> {
         };
         if doubles(1) && LIBM1.contains(&sym) || doubles(2) && LIBM2.contains(&sym) {
             if self.externs.insert(sym.into(), sym.into()).is_none() {
-                writeln!(self.extern_decls, "double {sym}({params});").unwrap();
+                self.extern_decls.push(Item::new(&[sym], format!("double {sym}({params});\n")));
             }
             return sym.to_string();
         }
@@ -120,13 +119,24 @@ impl CGen<'_> {
         if let Some(name) = self.externs.get(&key) {
             return name.clone();
         }
-        let name = format!("x{}{}", self.externs.len(), &func_name(sym)[1..]);
+        // The number depends on the declaration alone, so an edit elsewhere in
+        // the program leaves the text of a unit as it was.
+        let mut number = super::units::number(&key);
+        let taken = |name: &String| self.externs.values().any(|other| other == name);
+        let name = loop {
+            let name = format!("x{number}{}", &func_name(sym)[1..]);
+            if !taken(&name) {
+                break name;
+            }
+            number = number.wrapping_add(1);
+        };
         if let Some((_, _, _, body)) = KNOWN.iter().find(|k| (k.0, k.1, k.2) == (sym, ret.as_str(), params.as_str())) {
-            writeln!(self.extern_decls, "static inline {ret} {name}{body}").unwrap();
+            self.extern_decls.push(Item::new(&[&name], format!("static inline {ret} {name}{body}\n")));
             self.externs.insert(key, name.clone());
             return name;
         }
-        writeln!(self.extern_decls, "extern {ret} {name}({params}) QSYM({});", c_string(sym)).unwrap();
+        let text = format!("extern {ret} {name}({params}) QSYM({});\n", c_string(sym));
+        self.extern_decls.push(Item::new(&[&name], text));
         self.externs.insert(key, name.clone());
         name
     }
