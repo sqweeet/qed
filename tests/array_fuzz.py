@@ -17,6 +17,7 @@ import copy
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -164,6 +165,11 @@ class Program:
             return f'prove(sum({name}) == {literal("int", total)});', total == wrap('int', sum(self.objects[name]['n']))
         path, holder, key, ty = self.place(0)
         x = holder[key] if rng.random() < 0.5 else make(rng, ty)
+        # A contract does not call C (`E0411`): what hides an index runs before it.
+        calls = re.findall(r'same\(\d\)', path)
+        for i, call in enumerate(calls):
+            self.body.append(f'let at{i} = {call};')
+            path = path.replace(call, f'at{i}', 1)
         return f'prove({path} == {literal(ty, x)});', holder[key] == x
 
 
@@ -210,10 +216,11 @@ def main():
     parser.add_argument('--qedc', type=Path, default=ROOT / 'target' / 'release' / ('qedc' + EXE))
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--cases', type=int, default=60)
+    parser.add_argument('--jobs', type=int, default=os.cpu_count())
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='qed-array-') as root:
         jobs = [(options.qedc.resolve(), options.seed * 1_000_000 + i, Path(root)) for i in range(options.cases)]
-        with ThreadPoolExecutor(os.cpu_count()) as pool:
+        with ThreadPoolExecutor(options.jobs) as pool:
             found = [text for text in pool.map(case, jobs) if text]
     print(f'{options.cases} programs, {len(found)} wrong')
     if found:
