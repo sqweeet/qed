@@ -145,7 +145,7 @@ pub fn compile_to_c(entry_path: &Path, opts: &BuildOptions) -> Result<(String, V
     on_compiler_stack(|| {
         let project = load_project_for_entry(entry_path)?;
         let program = syntax::loader::load_program_with_project(entry_path, &project)?;
-        with_c(&program, opts, |checked, files| backend::c::emit_c(checked, opts.test_mode, files))
+        with_c(&program, opts, |checked, files, pooled| backend::c::emit_c(checked, opts.test_mode, files, pooled))
     })
 }
 
@@ -208,16 +208,18 @@ fn emit_asm(
 fn with_c<T>(
     program: &syntax::loader::Program,
     opts: &BuildOptions,
-    emit: impl FnOnce(&CheckedProgram, Option<Vec<&Path>>) -> T,
+    emit: impl FnOnce(&CheckedProgram, Option<Vec<&Path>>, backend::c::Pooled) -> T,
 ) -> Result<(T, VerificationReport), CompileError> {
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
     let (mut checked, report) = check_program(program, mode, !opts.test_mode, opts.keep_checks, &opts.protect)?;
+    // Looks at the casts of the program, without those that the next steps add.
+    let pooled = backend::c::Pooled::find(&checked, opts.opt.enabled && !opts.debug && !program.native.may_run_threads());
     meet_c(&mut checked);
     if opts.opt.enabled {
         opt::optimize_for_c(&mut checked);
     }
     let files = opts.debug.then(|| program.modules.iter().map(|m| m.path.as_path()).collect());
-    Ok((emit(&checked, files), report))
+    Ok((emit(&checked, files, pooled), report))
 }
 
 pub fn compile_to_binary(
@@ -238,14 +240,14 @@ pub fn compile_to_binary(
         backend::output::check_paths(&program, &project, output_bin, opts)?;
         let compiler = backend::native::identify(target);
         let (code, report) = if use_c {
-            with_c(&program, opts, |checked, files| {
+            with_c(&program, opts, |checked, files, pooled| {
                 // One text for debuggers and for people who read the assembly.
                 if opts.debug || opts.keep_asm_path.is_some() {
-                    Generated::C(backend::c::emit_c(checked, opts.test_mode, files))
+                    Generated::C(backend::c::emit_c(checked, opts.test_mode, files, pooled))
                 } else if !opts.quick {
-                    Generated::Units(vec![backend::c::emit_c(checked, opts.test_mode, files)])
+                    Generated::Units(vec![backend::c::emit_c(checked, opts.test_mode, files, pooled)])
                 } else {
-                    Generated::Units(backend::c::emit_units(checked, opts.test_mode))
+                    Generated::Units(backend::c::emit_units(checked, opts.test_mode, pooled))
                 }
             })?
         } else {

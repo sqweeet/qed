@@ -26,7 +26,9 @@ import tempfile
 MAC = sys.platform == 'darwin'
 PRELOAD = 'DYLD_INSERT_LIBRARIES' if MAC else 'LD_PRELOAD'
 ROOT = Path(__file__).resolve().parents[1]
-MODES = ((), ('--no-opt',), ('--safe', '--safe-seed', '5'))
+# Default builds keep the memory of freed objects for the next ones. With -g every
+# object goes through malloc and free, so the guard can overwrite it.
+MODES = ((), ('--no-opt',), ('-g',), ('--safe', '--safe-seed', '5'))
 
 END = 'reached the end'
 
@@ -502,7 +504,7 @@ def accepted(qedc, program, entry, binary, flags, codes):
 def check(qedc, guard, folder, seed, codes):
     program = Program(random.Random(seed), seed % 2 == 0)
     entry, binary = folder / f'p{seed}.qed', folder / f'p{seed}'
-    source = accepted(qedc, program, entry, binary, MODES[seed % len(MODES)], codes)
+    source = accepted(qedc, program, entry, binary, MODES[seed // 2 % len(MODES)], codes)
     if source is None:
         return 'dropped'
     try:
@@ -520,7 +522,9 @@ def check(qedc, guard, folder, seed, codes):
     # Without counts and without a fault nobody knows how the program ended.
     crashed = int(fault.group(1)) >= 4096 if fault else not counts
     silent = not fault and not ended and b'CONTRACT VIOLATION' not in wipe.stderr
-    if not same or bad_frees or leaked or crashed or silent:
+    # The pool finds an object that is freed twice before the guard sees it.
+    twice = b'freed twice' in wipe.stdout + wipe.stderr + keep.stdout + keep.stderr
+    if not same or bad_frees or twice or leaked or crashed or silent:
         raise AssertionError(f'seed {seed}: same output {same}, {wipe.stderr[-200:]!r}, status {wipe.returncode}\n{source}')
     entry.unlink()
     binary.unlink()

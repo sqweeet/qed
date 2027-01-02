@@ -10,6 +10,7 @@
 //! A text depends only on what the unit contains and uses. Destructors and
 //! literal arrays are numbered across the program, therefore each unit has its
 //! own copies and numbers.
+use super::pool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A program below this size is one unit: parts would take longer than the whole.
@@ -76,6 +77,8 @@ pub(super) struct Parts {
     /// What the prelude tests with `#ifdef`.
     pub switches: &'static str,
     pub prelude: &'static str,
+    /// Does the program keep freed objects, see `pool.rs`?
+    pub pools: bool,
     /// The types of slice elements.
     pub elements: &'static str,
     pub types: Vec<Item>,
@@ -116,6 +119,9 @@ impl Parts {
         let functions: usize = self.functions.iter().map(|f| 2 * f.signature.len() + f.body.len() + 32).sum();
         let mut c = String::with_capacity(functions + self.prelude.len() + 4096);
         c.extend([HEAD, self.switches, self.prelude]);
+        if self.pools {
+            c.push_str(&pool::text(&format!("static {};", pool::LISTS)));
+        }
         let types = |c: &mut String, named: &dyn Fn(&Item) -> bool| {
             self.types.iter().filter(|item| named(item)).for_each(|item| c.push_str(&item.text));
         };
@@ -319,7 +325,19 @@ impl Parts {
         for (storage, f) in copies().chain(shared()).chain(own()) {
             c.extend([storage, &f.signature, &f.body]);
         }
-        [HEAD, self.switches, self.prelude, &renumbered(&c)].concat()
+        let pool = if self.pools && pool::is_used(&c) { self.shared_pool(unit) } else { String::new() };
+        [HEAD, self.switches, self.prelude, &pool, &renumbered(&c)].concat()
+    }
+
+    /// All units use the same lists: one unit may free what another one makes.
+    /// The unit with `main` has them, and it always needs them to free the rest.
+    fn shared_pool(&self, unit: &Unit) -> String {
+        let lists = pool::LISTS;
+        let mut text = format!("extern {EXPORT}{lists} __asm__(\"qed_pools{SYMBOL}\");");
+        if unit.own.iter().any(|i| self.functions[*i].name == "main") {
+            text.push_str(&format!(" {EXPORT}{lists};"));
+        }
+        pool::text(&text)
     }
 }
 
@@ -358,7 +376,7 @@ fn renumbered(text: &str) -> String {
 
 /// Splits C text into names and what lies between them. A string literal is no
 /// name and is never cut.
-fn words(text: &str) -> impl Iterator<Item = (&str, bool)> {
+pub(super) fn words(text: &str) -> impl Iterator<Item = (&str, bool)> {
     let is_name = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
     let mut rest = text;
     std::iter::from_fn(move || {

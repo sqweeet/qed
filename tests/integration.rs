@@ -5472,6 +5472,10 @@ mod aliasing;
 
 #[path = "integration/c_codegen.rs"]
 mod c_codegen;
+#[path = "integration/pool.rs"]
+mod pool;
+#[path = "integration/text_keys.rs"]
+mod text_keys;
 #[path = "integration/interfaces.rs"]
 mod interfaces;
 #[path = "integration/sealed.rs"]

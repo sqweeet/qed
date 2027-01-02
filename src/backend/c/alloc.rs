@@ -5,6 +5,7 @@ use crate::sema::ir::TExpr;
 use crate::syntax::ast::Type;
 
 use super::expr::int_lit;
+use super::pool;
 use super::value::Val;
 use super::CGen;
 
@@ -66,7 +67,11 @@ impl CGen<'_> {
             self.line(&format!("{c} {t} = {{{{0}}}};"));
             format!("&{t}")
         } else {
-            let storage = self.object_storage(size, self.fills(ty, size, inits), arena);
+            let filled = self.fills(ty, size, inits);
+            let storage = match self.pooled.size(ty, self.layouts) {
+                Some(pooled) if pooled == size && arena.is_none() => pool::take(size, filled),
+                _ => self.object_storage(size, filled, arena),
+            };
             self.line(&format!("void *{t} = {storage};"));
             t.clone()
         };

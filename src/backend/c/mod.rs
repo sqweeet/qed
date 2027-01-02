@@ -13,6 +13,7 @@ mod call;
 mod expr;
 mod names;
 mod ops;
+mod pool;
 mod print;
 mod reach;
 mod statics;
@@ -28,6 +29,8 @@ use std::path::Path;
 use crate::sema::externs::{as_c, is_narrow};
 use crate::sema::ir::{CheckedProgram, Static, StructLayout, TFuncRef, TFunction};
 use crate::syntax::ast::{Narrow, Type};
+
+pub use pool::Pooled;
 
 use names::{c_string, func_name};
 use units::{Function, Item, Parts};
@@ -56,20 +59,22 @@ struct CGen<'a> {
     next_id: usize,
     debug: Option<Vec<&'a Path>>,
     uses_runtime: bool,
+    /// Structs whose freed blocks are kept for the next object.
+    pooled: Pooled,
 }
 
 /// The program as one C text. `debug` holds the path of every module. With it
 /// the text keeps variable names and maps every statement to its QED line.
-pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a Path>>) -> String {
-    parts(program, test_mode, debug).whole()
+pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a Path>>, pooled: Pooled) -> String {
+    parts(program, test_mode, debug, pooled).whole()
 }
 
 /// The program as C texts that compile on their own, see `units.rs`.
-pub fn emit_units(program: &CheckedProgram, test_mode: bool) -> Vec<String> {
-    parts(program, test_mode, None).units()
+pub fn emit_units(program: &CheckedProgram, test_mode: bool, pooled: Pooled) -> Vec<String> {
+    parts(program, test_mode, None, pooled).units()
 }
 
-fn parts<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a Path>>) -> Parts {
+fn parts<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a Path>>, pooled: Pooled) -> Parts {
     let mut g = CGen {
         layouts: &program.struct_layouts,
         registry: &program.func_registry,
@@ -88,6 +93,7 @@ fn parts<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a
         next_id: 0,
         debug,
         uses_runtime: false,
+        pooled,
     };
 
     let tests: &[TFunction] = if test_mode { &program.tests } else { &[] };
@@ -104,6 +110,7 @@ fn parts<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a
         functions.push(g.entry_main(main));
     }
 
+    let pools = g.pooled.any();
     let mut types = Vec::new();
     if g.uses_runtime {
         types.push(Item::new(print::RUNTIME_NAMES, print::RUNTIME_DECLS.into()));
@@ -117,6 +124,7 @@ fn parts<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a
         // Every unit has to agree on what a failed check does.
         switches: if super::contains_failures(program) { "#define QED_CONTAINED 1\n" } else { "" },
         prelude: PRELUDE,
+        pools,
         elements: alias::element_types(program, reached.iter().copied().chain(tests)),
         types,
         objects: statics::objects(&program.statics),
@@ -256,10 +264,11 @@ impl<'a> CGen<'a> {
     fn entry_main(&mut self, main: &TFunction) -> Function {
         let args = if main.main_has_args { "argc, argv" } else { "" };
         let call = format!("{}({args})", func_name(&main.sym_name));
+        let end = self.pooled.end();
         let body = if main.return_type == Type::Void {
-            format!(" {{ {call}; return 0; }}\n")
+            format!(" {{ {call}; {end}return 0; }}\n")
         } else {
-            format!(" {{ return (int){call}; }}\n")
+            format!(" {{ int code = (int){call}; {end}return code; }}\n")
         };
         self.main_function(module_id(&main.key), "int argc, char **argv", body)
     }
@@ -273,7 +282,7 @@ impl<'a> CGen<'a> {
             let call = func_name(&test.sym_name);
             self.line(&format!("if (first <= {index}) {{ {call}(); qed_rt_test_passed({title}, {index}); }}"));
         }
-        self.line("return 0; }");
+        self.line(&format!("{}return 0; }}", self.pooled.end()));
         let body = std::mem::take(&mut self.out);
         self.main_function(tests.first().and_then(|t| module_id(&t.key)), "void", body)
     }
