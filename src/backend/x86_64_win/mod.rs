@@ -382,9 +382,7 @@ impl Codegen {
             for reg in self.cur_plan.saved_int_regs.clone() {
                 self.ins(&format!("push {}", reg));
             }
-            if sub_rsp_bytes > 0 {
-                self.ins(&format!("sub rsp, {}", sub_rsp_bytes));
-            }
+            self.emit_frame(sub_rsp_bytes);
         }
 
         if export_global && func.main_has_args {

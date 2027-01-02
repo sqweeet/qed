@@ -260,6 +260,18 @@ impl Val {
         }
     }
 
+    /// A number or something else that nothing done to other values can end.
+    pub fn is_unattached(&self) -> bool {
+        matches!(self.owns, Owns::No)
+            && !(self.lent || self.raw || self.cell || self.buffer || self.mixed)
+            && self.loans.is_empty()
+            && self.held.is_empty()
+            && self.carriers.is_none()
+            && self.gone.is_none()
+            && self.dead.is_none()
+            && self.taken.is_none()
+    }
+
     pub fn owned() -> Self {
         Self { owns: Owns::Yes, known: false, ..Self::none() }
     }

@@ -162,3 +162,75 @@ fn main() {
     let text = qed::compile_to_c(&dir.0.join("main.qed"), &BuildOptions::default()).unwrap().0;
     assert!(!text.contains("qed_pools"));
 }
+
+/// An object of a list holds the old values until the new ones are written.
+/// A function with many literals copies some of them from constant data, with
+/// the numbers that are only known at run time stored behind the copy.
+#[test]
+fn a_pooled_object_is_filled_from_constant_data_again() {
+    const KINDS: usize = 30;
+    let bytes = |k: usize| (0..20).map(|i| match i {
+        3 => "n as u8".into(),
+        _ => ((i * 11 + k) % 256).to_string(),
+    }).collect::<Vec<_>>().join(", ");
+    let cases: String = (0..KINDS).map(|k| format!(
+        "    if kind == {k} {{ return new Node {{ next: next, part: Part {{ tag: {k}, wide: -{k}, bytes: [{}] }}, small: n as u8 }}; }}\n", bytes(k),
+    )).collect();
+    let source = format!("extern struct Part {{ tag: u8; wide: int; bytes: u8[20]; }}
+struct Node {{ own next: *Node; part: Part; small: u8; }}
+fn make_node(kind: int, n: int, own next: *Node) -> *Node {{
+{cases}    return null;
+}}
+fn sum(node: *Node) -> int {{
+    let s = node.part.tag as int * 1000000 + node.part.wide * 1000 + node.small as int;
+    for i in 0..node.part.bytes.len {{ s += node.part.bytes[i] as int * (i + 1); }}
+    return s;
+}}
+// The next object starts with these values if something is not written.
+fn spoil(node: *Node) {{
+    node.part.tag = 255; node.part.wide = -1; node.small = 255;
+    for i in 0..node.part.bytes.len {{ node.part.bytes[i] = 255; }}
+}}
+fn place(node: *Node) -> str {{ return f\"{{node as ptr}}\"; }}
+fn main() {{
+    let total = 0;
+    let same = 0;
+    for round in 0..3 {{
+        for kind in 0..{KINDS} {{
+            let old = \"\";
+            if true {{
+                let first = make_node(kind, 200, make_node({KINDS} - 1 - kind, 100, null));
+                total += sum(first) + sum(first.next);
+                old = place(first);
+                spoil(first.next);
+                spoil(first);
+            }}
+            let again = make_node(kind, round + 1, null);
+            let other = make_node({KINDS} - 1 - kind, round + 2, null);
+            if place(again) == old || place(other) == old {{ same += 1; }}
+            total += sum(again) + sum(other);
+        }}
+    }}
+    println(total);
+    //same
+}}
+");
+    let sum = |k: usize, n: usize| -> i64 {
+        let bytes: usize = (0..20).map(|i| (if i == 3 { n } else { (i * 11 + k) % 256 }) * (i + 1)).sum();
+        (k * 1_000_000 - k * 1000 + n + bytes) as i64
+    };
+    let total: i64 = (0..3).flat_map(|round| (0..KINDS).map(move |k| (round, k))).map(|(round, k)| {
+        let other = KINDS - 1 - k;
+        sum(k, 200) + sum(other, 100) + sum(k, round + 1) + sum(other, round + 2)
+    }).sum();
+
+    let text = c_text("pool_constant_text", &source, &BuildOptions::default());
+    // The value comes first, then the memory for it.
+    let constants = text.split("static const unsigned long long k").skip(1);
+    let pooled = constants.filter(|after| after.split("return").next().unwrap().contains("= qed_take_zeroed(&qed_pools[")).count();
+    assert!(pooled >= 3, "{pooled} pooled objects with constant data");
+    // Every mode, with freed memory overwritten, and no leaks.
+    memory_audit::runs_everywhere("pool_constant", &source, &format!("{total}\n"));
+    // `malloc` may give any block, a list gives the last one.
+    memory_audit::runs_with("pool_constant_same", &source.replace("//same", "println(same);"), &format!("{total}\n{}\n", 3 * KINDS), BuildOptions::default());
+}

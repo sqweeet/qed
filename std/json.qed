@@ -389,6 +389,11 @@ impl Writer {
         self.out.append_int(n);
     }
 
+    fn unsigned(self, n: u64) {
+        self.separate();
+        self.out.append_u64(n);
+    }
+
     // The shortest text that reads back as x. JSON has no infinity and no NaN,
     // so they become null.
     fn number(self, x: float) {

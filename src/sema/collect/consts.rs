@@ -8,7 +8,9 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::sema::checker::literal::{fit_f32, fit_whole, fold_whole, in_64_bits, range_hint};
+use crate::sema::checker::literal::{
+    bits_or_smallest, fit_f32, fit_whole, fold_u64, fold_whole, in_64_bits, is_written, range_hint, WRAPS,
+};
 use crate::sema::ir::{ConstVal, EnumDef, Static, StaticValue, StructLayout};
 use crate::sema::globals::start_order;
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
@@ -287,8 +289,7 @@ impl Eval<'_> {
     /// an `int` would have wrapped.
     fn exact(&self, expr: &Expr) -> Option<i128> {
         let value = match &expr.kind {
-            // Only hexadecimal and binary digits give a negative one.
-            ExprKind::IntLit(n) => i128::from(*n as u64),
+            ExprKind::IntLit(n) => bits_or_smallest(*n, &self.module.source, expr.span),
             ExprKind::Unary { op: UnaryOp::Neg, expr } => -self.exact(expr)?,
             ExprKind::Unary { op: UnaryOp::BitNot, expr } => !self.exact(expr)?,
             ExprKind::Binary { op, lhs, rhs } => fold_whole(*op, self.exact(lhs)?, self.exact(rhs)?)?,
@@ -445,6 +446,15 @@ impl Eval<'_> {
             other => other,
         };
         let packed = a.ty();
+        if let (ConstVal::Narrow(_, x), ConstVal::Narrow(_, y), true) = (&a, &b, packed.is_u64() && b.ty().is_u64()) {
+            let source = &self.module.source;
+            if is_written(left, source) && is_written(right, source) {
+                if let Some(result) = fold_u64(op, *x, *y) {
+                    let n = result.map_err(|text| self.err("E0301", span, text).with_hint(WRAPS))?;
+                    return Ok(whole(&packed, n));
+                }
+            }
+        }
         if let (ConstVal::Narrow(n, x), ConstVal::Narrow(m, y)) = (&a, &b) {
             let (x, y) = (*x as u64, *y as u64);
             match op {

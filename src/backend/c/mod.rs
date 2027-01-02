@@ -10,6 +10,7 @@
 mod alias;
 mod alloc;
 mod call;
+mod constants;
 mod expr;
 mod names;
 mod ops;
@@ -42,6 +43,8 @@ struct CGen<'a> {
     registry: &'a HashMap<String, TFuncRef>,
     statics: &'a [Static],
     callbacks: &'a HashMap<String, Vec<Type>>,
+    /// Stores for struct literals in the function being generated.
+    stores: usize,
     /// Text of the function being generated.
     out: String,
     /// Declared extern prototypes and their private names.
@@ -80,6 +83,7 @@ fn parts<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a
         registry: &program.func_registry,
         statics: &program.statics,
         callbacks: &program.callbacks,
+        stores: 0,
         out: String::new(),
         externs: HashMap::new(),
         extern_decls: Vec::new(),
@@ -200,6 +204,7 @@ impl<'a> CGen<'a> {
             self.file = path.map_or_else(|| c_string(&f.file), |p| c_string(&p.display().to_string()));
         }
         self.next_id = 0;
+        self.stores = 0;
 
         let ret = self.ctype(&f.return_type);
         let declared = self.callbacks.get(&f.sym_name);

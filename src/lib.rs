@@ -174,7 +174,7 @@ fn check_program(
     Ok((checked, report))
 }
 
-/// What every backend expects at the border to C.
+/// What every backend expects: the border to C, and `u64` as an `int`.
 fn meet_c(checked: &mut CheckedProgram) {
     backend::adapters::add_adapters(checked);
     backend::clayout::pack_fields(checked);

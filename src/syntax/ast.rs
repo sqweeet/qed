@@ -144,9 +144,9 @@ impl fmt::Display for Type {
                 write!(f, ">")
             }
             // The key of a generic enum knows its arguments: `m2::Option__int`.
-            Type::Enum(key, name) => match key.rsplit("::").next() {
-                Some(symbol) if symbol.len() > name.len() => write!(f, "{symbol}"),
-                _ => write!(f, "{name}"),
+            Type::Enum(key, name) => match key.split_once("::") {
+                Some((module, symbol)) => write!(f, "{module}.{symbol}"),
+                None => write!(f, "{name}"),
             },
             Type::Null => write!(f, "null"),
             Type::Fn { params, ret } | Type::Closure { params, ret } => {

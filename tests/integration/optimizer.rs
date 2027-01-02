@@ -1,6 +1,6 @@
 use super::*;
 
-fn asm(entry: &Path, target: Target, enabled: bool) -> String {
+pub(crate) fn asm(entry: &Path, target: Target, enabled: bool) -> String {
     qed::compile_to_asm_with_opt(
         entry,
         target,

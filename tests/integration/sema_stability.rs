@@ -163,3 +163,36 @@ fn main() {
         assert!(err.message.contains("different module"), "{err}");
     }
 }
+
+/// `argument 1 of 'take' expects 'Pair', found 'Pair'` helped nobody.
+#[test]
+fn types_of_one_name_are_shown_with_their_modules() {
+    let dir = TestDir(temp_test_dir("sema_same_names"));
+    let module = "struct Pair { a: int; }\nenum Col { A, B }\nstruct Box<T> { v: T; }\nfn take(p: Pair) {}\nfn paint(c: Col) {}\n\
+fn open(b: Box<Pair>) {}\nfn each(f: fn(Pair) -> int) {}\n";
+    fs::create_dir_all(dir.0.join("sub")).unwrap();
+    for name in ["one.qed", "two.qed", "sub/one.qed"] {
+        fs::write(dir.0.join(name), module).unwrap();
+    }
+    let path = dir.0.join("main.qed");
+    for (body, expected, found) in [
+        ("one.take(two.Pair { a: 1 });", "one.Pair", "two.Pair"),
+        ("one.take(three.Pair { a: 1 });", "one.Pair", "sub.one.Pair"),
+        ("one.take(Pair { c: 1 });", "one.Pair", "main.Pair"),
+        ("one.take(new two.Pair { a: 1 });", "one.Pair", "*two.Pair"),
+        ("one.paint(two.Col.A);", "one.Col", "two.Col"),
+        ("one.open(one.Box<two.Pair> { v: two.Pair { a: 1 } });", "Box<one.Pair>", "Box<two.Pair>"),
+        ("one.each(fn(p: two.Pair) -> int { return 1; });", "fn(one.Pair) -> int", "fn(two.Pair) -> int"),
+        ("let v: *Vec<one.Col> = new_vec<two.Col>();", "*Vec<one.Col>", "*Vec<two.Col>"),
+        ("let c: closure(one.Pair) -> int = fn(p: two.Pair) -> int { return 1; };", "closure(one.Pair) -> int", "fn(two.Pair) -> int"),
+        // One of them alone keeps its short name.
+        ("one.take(3);", "Pair", "int"),
+        ("one.take(one.Col.A);", "Pair", "Col"),
+    ] {
+        fs::write(&path, format!("import one;\nimport two;\nimport sub.one as three;\nimport std.vec {{ new_vec, Vec }};\n\
+struct Pair {{ c: int; }}\nfn main() {{ {body} }}\n")).unwrap();
+        let error = qed::verify_file(&path, VerifyMode::Hybrid, true).expect_err(body);
+        assert_eq!(error.code, "E0301", "{error}");
+        assert!(error.message.contains(&format!("'{expected}'")) && error.message.contains(&format!("'{found}'")), "{body}\n{error}");
+    }
+}

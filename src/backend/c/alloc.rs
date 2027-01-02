@@ -1,9 +1,10 @@
 //! Heap and arena values: arrays, slices, structs and built strings.
 use std::collections::BTreeMap;
 
-use crate::sema::ir::TExpr;
+use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
+use super::constants::Constant;
 use super::expr::int_lit;
 use super::pool;
 use super::value::Val;
@@ -62,25 +63,61 @@ impl CGen<'_> {
         &mut self, ty: &Type, size: usize, inits: &[(usize, Type, TExpr)], arena: Option<usize>,
     ) -> Val {
         let t = self.temp();
-        let base = if self.is_agg(ty) {
+        if self.is_agg(ty) {
             let c = self.ctype(ty);
-            self.line(&format!("{c} {t} = {{{{0}}}};"));
-            format!("&{t}")
-        } else {
-            let filled = self.fills(ty, size, inits);
-            let storage = match self.pooled.size(ty, self.layouts) {
-                Some(pooled) if pooled == size && arena.is_none() => pool::take(size, filled),
-                _ => self.object_storage(size, filled, arena),
-            };
-            self.line(&format!("void *{t} = {storage};"));
-            t.clone()
+            let place = format!("&{t}");
+            if let Some(constant) = self.constant(size, inits) {
+                self.line(&format!("{c} {t};"));
+                self.copy(&place, 0, size, constant);
+            } else {
+                self.line(&format!("{c} {t} = {{{{0}}}};"));
+                self.fields(&place, 0, inits);
+            }
+            return Val::atom(t);
+        }
+        let filled = self.fills(ty, size, inits);
+        let storage = match self.pooled.size(ty, self.layouts) {
+            Some(pooled) if pooled == size && arena.is_none() => pool::take(size, filled),
+            _ => self.object_storage(size, filled, arena),
         };
+        self.line(&format!("void *{t} = {storage};"));
         for (offset, field_ty, init) in inits {
             let v = self.expr(init);
-            let place = self.field(&base, *offset, field_ty);
+            let place = self.field(&t, *offset, field_ty);
             self.line(&format!("{place} = {};", v.s));
         }
         Val::atom(t)
+    }
+
+    /// Fills a zeroed inline struct. A literal inside of it needs no copy.
+    fn fields(&mut self, base: &str, start: usize, inits: &[(usize, Type, TExpr)]) {
+        for (offset, field_ty, init) in inits {
+            match &init.kind {
+                TExprKind::NewStruct { field_inits, arena_slot: None, size_bytes, .. } if self.is_agg(&init.ty) => {
+                    let start = start + offset;
+                    match self.constant(*size_bytes, field_inits) {
+                        Some(constant) => self.copy(base, start, *size_bytes, constant),
+                        None => self.fields(base, start, field_inits),
+                    }
+                }
+                _ => self.store_field(base, start + offset, field_ty, init),
+            }
+        }
+    }
+
+    /// The constants have no effects, so the order of the other values is right.
+    fn copy(&mut self, base: &str, start: usize, size: usize, constant: Constant) {
+        self.line(&format!("memcpy((char *){base} + {start}, {}, {size});", constant.name));
+        for (offset, ty, value) in constant.live {
+            self.store_field(base, start + offset, ty, value);
+        }
+    }
+
+    fn store_field(&mut self, base: &str, offset: usize, ty: &Type, value: &TExpr) {
+        let v = self.expr(value);
+        self.stores += 1;
+        let place = self.field(base, offset, ty);
+        self.line(&format!("{place} = {};", v.s));
     }
 
     /// Whether storing the fields writes every byte of an object. The rest of a

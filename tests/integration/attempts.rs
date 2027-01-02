@@ -390,6 +390,9 @@ fn the_work_gets_only_what_nobody_else_reaches() {
     // What the work was given ends with it.
     rejects("E0422", "fn main() { let row = new Row { name: \"a\" + \"b\", n: 1 }; let r = attempt(move fn() -> str { return row.name; }); }");
     rejects("E0423", "extern \"qsort\" fn sort(base: ptr, n: int, size: int, by: fn(ptr, ptr) -> int); fn main() { show(attempt(fn() -> int { return 1; })); }");
+    // Other ways in which a function reaches C.
+    rejects("E0423", "extern \"printf\" fn say(f: str, ...) -> i32; fn step() -> int { return 1; } fn main() { say(\"\", step); show(attempt(fn() -> int { return 1; })); }");
+    rejects("E0423", "struct S { f: fn() -> int; } extern \"puts\" fn say(p: ptr) -> i32; fn step() -> int { return 1; } fn main() { let s = new S { f: step }; say(s as ptr); show(attempt(fn() -> int { return 1; })); }");
     // C may call a function that it finds in an object, whatever its type says.
     let app = "struct App { go: fn(int) -> int; } fn inc(x: int) -> int { return x + 1; }";
     let main = "fn main() { show(attempt(fn() -> int { return 1; })); let app = new App { go: inc };";

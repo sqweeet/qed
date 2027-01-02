@@ -3,7 +3,7 @@
 //! converted while the program runs, so values of other types still need `as`.
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::*;
-use crate::syntax::ast::{BinOp, Type, UnaryOp};
+use crate::syntax::ast::{BinOp, Expr, ExprKind, Narrow, Type, UnaryOp};
 
 use super::narrow::{convert, returned_i32, I32};
 use super::FnChecker;
@@ -68,15 +68,13 @@ impl FnChecker<'_> {
     }
 
     /// The value of whole numbers and operators between them, if it is exact.
-    fn whole(&self, value: &TExpr, unsigned: bool) -> Option<i128> {
+    pub(super) fn whole(&self, value: &TExpr, unsigned: bool) -> Option<i128> {
         let result = match &value.kind {
             _ if value.ty != Type::Int => return None,
             // `0xFFFFFFFFFFFFFFFF` is -1 as an `int`. A decimal number is never
             // negative, and a constant has its name here.
             TExprKind::IntLit(n) if unsigned && *n < 0 => {
-                let text = self.module.source.get(value.span.start..).unwrap_or_default().as_bytes();
-                let is_bits = matches!(text, [b'0', b'x' | b'X' | b'b' | b'B', ..]);
-                if is_bits { i128::from(*n as u64) } else { i128::from(*n) }
+                bits_or_smallest(*n, &self.module.source, value.span)
             }
             TExprKind::IntLit(n) => i128::from(*n),
             TExprKind::Unary { op: UnaryOp::Neg, expr } => -self.whole(expr, unsigned)?,
@@ -89,6 +87,49 @@ impl FnChecker<'_> {
         in_64_bits(result, unsigned)
     }
 }
+
+/// What a negative literal is as a `u64`: hexadecimal and binary digits are its
+/// bits, and the only other one is `-9223372036854775808`.
+pub(crate) fn bits_or_smallest(n: i64, source: &str, span: Span) -> i128 {
+    if has_bits(source, span) { i128::from(n as u64) } else { i128::from(n) }
+}
+
+fn has_bits(source: &str, span: Span) -> bool {
+    let text = source.get(span.start..).unwrap_or_default().as_bytes();
+    matches!(text, [b'0', b'x' | b'X' | b'b' | b'B', ..])
+}
+
+/// Numbers and operators between them. A constant has a name and a cast is a
+/// wish, so both may wrap, but nobody expects that of numbers.
+pub(crate) fn is_written(expr: &Expr, source: &str) -> bool {
+    match &expr.kind {
+        ExprKind::IntLit(_) => true,
+        ExprKind::Unary { op: UnaryOp::Neg | UnaryOp::BitNot, expr } => is_written(expr, source),
+        ExprKind::Binary { lhs, rhs, .. } => is_written(lhs, source) && is_written(rhs, source),
+        // The parser makes this of a decimal number that needs a `u64`.
+        ExprKind::Cast { expr, target_ty: Type::Narrow(Narrow::U64) } => {
+            let is_decimal = || {
+                source.get(expr.span.start..).is_some_and(|text| text.starts_with(|c: char| c.is_ascii_digit()))
+                    && !has_bits(source, expr.span)
+            };
+            matches!(expr.kind, ExprKind::IntLit(n) if n < 0 && is_decimal())
+        }
+        _ => false,
+    }
+}
+
+/// `a op b` for two written numbers of the type `u64`. `None`: the operator
+/// gives no number, or its right side is wrong by itself.
+pub(crate) fn fold_u64(op: BinOp, a: i64, b: i64) -> Option<Result<i64, String>> {
+    let (a, b) = (i128::from(a as u64), i128::from(b as u64));
+    match fold_whole(op, a, b) {
+        Some(n) => Some(fit_whole(n, &Type::Narrow(Narrow::U64))),
+        None if op == BinOp::Mul || op == BinOp::Shl && b < 64 => Some(Err("the result does not fit in 'u64'".to_string())),
+        None => None,
+    }
+}
+
+pub(crate) const WRAPS: &str = "a 'u64' holds 0 to 18446744073709551615; write `as u64` behind one of the numbers if the result should wrap";
 
 pub(crate) fn in_64_bits(n: i128, unsigned: bool) -> Option<i128> {
     let max = if unsigned { u64::MAX.into() } else { i64::MAX.into() };
