@@ -92,6 +92,7 @@ fn main() {
 - Apple ARM64: a callback with `extern struct`s by value got wrong numbers in the `i32`, `u8`, `bool` and other narrow parameters behind them once the arguments reached the stack.
 - A large literal of an `extern struct` with inline arrays no longer makes the C compiler run for minutes, also when a few of its numbers are only known at run time.
 - Apple ARM64: `--safe` builds functions with more than a megabyte of code. The linker reported `fixup value out of range`.
+- Windows, `--backend asm` and `--safe`: a function with more than a page of locals, such as an inline array of 512 `int`s, could end the program with an access violation.
 - `match` reports every range that no number can match, such as `-5..-7` and `HI..LO` (`E0319`). It saw only ranges of plain literals.
 - `let x: u64 = -(-9223372036854775808);` works. The error named a number that is not the result.
 - A message about two types of the same name from different modules names the modules: `expects 'one.Pair', found 'two.Pair'`.

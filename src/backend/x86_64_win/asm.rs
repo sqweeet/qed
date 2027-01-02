@@ -546,6 +546,31 @@ impl Codegen {
         self.ins("add rsp, 32");
     }
 
+    /// Reserves the locals. Windows adds memory to a stack only when the page
+    /// below its end is touched, so a large frame touches one page after the
+    /// other. The arguments stay in their registers.
+    pub(super) fn emit_frame(&mut self, bytes: usize) {
+        const PAGE: usize = 4096;
+        // Less than a page, as a call in the function pushes more.
+        const SAFE: usize = PAGE / 2;
+        if bytes > SAFE {
+            let (next, last) = (self.next_label("page"), self.next_label("page_last"));
+            self.ins(&format!("lea r11, [rsp - {bytes}]"));
+            self.line(&format!("{next}:"));
+            self.ins(&format!("lea r10, [rsp - {PAGE}]"));
+            self.ins("cmp r10, r11");
+            self.ins(&format!("jbe {last}"));
+            self.ins("mov rsp, r10");
+            self.ins("test qword ptr [rsp], rsp");
+            self.ins(&format!("jmp {next}"));
+            self.line(&format!("{last}:"));
+            self.ins("mov rsp, r11");
+            self.ins("test qword ptr [rsp], rsp");
+        } else if bytes > 0 {
+            self.ins(&format!("sub rsp, {bytes}"));
+        }
+    }
+
     pub(super) fn emit_print_cstr_literal(&mut self, text: &str) {
         self.uses_fmt_str = true;
         let lbl = self.intern_string(text);

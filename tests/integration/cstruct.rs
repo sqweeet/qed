@@ -2,6 +2,7 @@
 //! programs and what they print are in `cstruct/`.
 use super::backend_audit::{check_all, modes};
 use super::narrow::{check_c, lines};
+use super::optimizer::asm;
 use super::prover_audit::{proves, verify};
 use super::*;
 
@@ -320,4 +321,27 @@ fn main() {{ println(go(5)); }}\n");
         assert_eq!(compile_and_run(&dir, "main.qed", opts), (0, expected.clone()), "{mode}");
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Windows gives a stack more memory only if its next page is touched, and
+/// ends a program that jumps over that page.
+#[test]
+fn a_large_frame_touches_every_page_of_the_stack() {
+    let source = "extern struct Big { a: int[4096]; }
+fn deep(n: int, x: float, last: int) -> int {
+    let big = Big { a: [n; 4096] };
+    big.a[0] = last;
+    if n == 0 { return big.a[0] + big.a[4095] + x as int; }
+    return deep(n - 1, x + 1.0, last + 1) + big.a[4095];
+}
+fn main() { println(deep(4, 0.5, 100)); }\n";
+    check_all("cstruct_large_frame", source, "118\n");
+
+    let dir = TestDir(temp_test_dir("cstruct_large_frame_text"));
+    let entry = dir.0.join("main.qed");
+    fs::write(&entry, source).unwrap();
+    let text = asm(&entry, Target::X86_64Windows, true);
+    let sizes = text.lines().filter_map(|line| line.trim().strip_prefix("sub rsp, ")?.parse::<usize>().ok());
+    assert!(sizes.max().is_none_or(|size| size <= 2048), "{text}");
+    assert!(text.contains("test qword ptr [rsp], rsp"), "{text}");
 }
