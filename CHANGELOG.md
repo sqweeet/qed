@@ -77,7 +77,7 @@ fn main() {
 - A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
 - A null text, such as an element of `make str[2]`, is the empty text as a key of a Map or Set. It ended the program with a read of address 0.
 - Programs that use `std/math` or other functions of libm need no `-lm` on Linux any more.
-- Only the `std` directory of the compiler counts as the standard library. Code in a directory of the program that is named `std` is checked like any other.
+- A directory of the program that is named `std` is no longer trusted with its arrays and casts like the standard library. Only the directory that the compiler uses is.
 
 ### Faster builds
 
