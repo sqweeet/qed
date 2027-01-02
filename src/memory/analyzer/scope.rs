@@ -10,7 +10,7 @@ use super::super::build::store;
 use super::super::state::{end_loans_of, Ending, Except};
 use super::super::value::{Cause, Dead, Loan, Owns, Pieces, Reach, Root, Val};
 use super::borrow::RootGone;
-use super::{Analyzer, Res};
+use super::{Analyzer, Operand, Res};
 
 /// Something to do when a scope ends, in reverse order of appearance.
 #[derive(Clone, Copy)]
@@ -84,6 +84,9 @@ impl<'a> Analyzer<'a> {
             match *exit {
                 Exit::Leave(slot) => {
                     if self.state.slot(slot).is_owned() {
+                        if self.state.absent.contains(&slot) {
+                            self.state.slot_mut(slot).taken = None;
+                        }
                         self.drop_owner(slot, out);
                     }
                 }
@@ -107,6 +110,7 @@ impl<'a> Analyzer<'a> {
             if borrowed.contains(&slot) {
                 self.end_root(slot, cause, Span::dummy());
             }
+            self.end_early(slot);
             self.state.set(slot, Val::none());
         }
     }
@@ -135,8 +139,11 @@ impl<'a> Analyzer<'a> {
     }
 
     pub(super) fn unroot(&mut self, root: Root) {
+        if let Root::Slot(slot) = root {
+            self.end_early(slot);
+        }
         self.state.unroot(root);
-        self.pending.iter_mut().for_each(|val| super::super::state::unroot(val, root));
+        self.pending.iter_mut().for_each(|operand| super::super::state::unroot(&mut operand.val, root));
     }
 
     pub(super) fn end_loans(&mut self, ending: &dyn Ending, dead: &Rc<Dead>, except: Except) {
@@ -145,8 +152,8 @@ impl<'a> Analyzer<'a> {
             self.loops.iter_mut().for_each(|l| l.ended.extend(&ended));
         }
         self.state.end_loans(ending, dead, except);
-        for val in &mut self.pending {
-            let spare = except.id != 0 && except.id == val.id;
+        for Operand { val, slot } in &mut self.pending {
+            let spare = except.spares(*slot, val, &self.state.above);
             end_loans_of(val, Root::Holder, ending, dead, spare);
         }
     }

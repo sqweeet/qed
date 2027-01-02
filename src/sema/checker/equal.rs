@@ -81,6 +81,9 @@ impl FnChecker<'_> {
                 }
                 format!("match a {{ {body}}}")
             }
+            array if self.array_layout(array).is_some() => {
+                "for i in 0..a.len { if a[i] != b[i] { return false; } } return true;".to_string()
+            }
             Type::Struct(Some(module), symbol) => {
                 if self.has_equals(module, symbol, ty) {
                     return "return a.equals(b);".to_string();

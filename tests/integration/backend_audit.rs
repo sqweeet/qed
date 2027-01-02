@@ -29,8 +29,7 @@ pub(crate) fn check_all(name: &str, source: &str, expected: &str) {
 }
 
 pub(crate) fn modes() -> Vec<(&'static str, BuildOptions)> {
-    // Linux keeps the functions of `std/math` in a library of their own.
-    let base = || BuildOptions { link_flags: vec!["-lm".into()], ..BuildOptions::default() };
+    let base = BuildOptions::default;
     let no_opt = || OptConfig { enabled: false };
     vec![
         ("c", BuildOptions { codegen: Codegen::C, ..base() }),
@@ -98,8 +97,8 @@ fn main(argc: int, argv: *str) {
 }
 "#).unwrap();
     for (mode, opts) in modes() {
-        let (code, out) = compile_and_run(&dir.0, "main.qed", opts);
+        let (code, out, err) = compile_and_watch(&dir.0, "main.qed", opts);
         assert_ne!(code, 0, "{mode}: {out}");
-        assert!(!out.contains("unreachable"), "{mode}: {out}");
+        assert!(err.contains("array index out of bounds") && !out.contains("unreachable"), "{mode}: {out}{err}");
     }
 }

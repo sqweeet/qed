@@ -202,9 +202,10 @@ fn main(argc: int, argv: *str) -> int {
         for argc in 1..=10 {
             let output = Command::new(&bin).args(vec!["x"; argc - 1]).output().unwrap();
             let reason = if argc <= 4 { "allocation size overflow" } else { "allocation failed" };
+            assert!(output.stdout.is_empty(), "argc={argc} opt={enabled} c={c}");
             assert_eq!(output.status.code(), Some(1), "argc={argc} opt={enabled} c={c}");
             assert_eq!(
-                String::from_utf8_lossy(&output.stdout).trim_end(),
+                String::from_utf8_lossy(&output.stderr).trim_end(),
                 format!("RUNTIME CONTRACT VIOLATION: {reason}"),
                 "argc={argc} opt={enabled} c={c}"
             );

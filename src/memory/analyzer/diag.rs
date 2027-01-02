@@ -15,6 +15,8 @@ use super::Analyzer;
 
 impl Analyzer<'_> {
     pub(super) fn error(&self, code: &'static str, span: Span, message: String, hint: String) -> CompileError {
+        // The compiler made this part, as the cleanup at the end of a scope.
+        let span = if span.end == 0 { self.now } else { span };
         CompileError::with_span(code, &self.func.file, &self.func.source, span, message).with_hint(hint)
     }
 
@@ -111,6 +113,8 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn dead_error(&self, what: &str, dead: &Dead, span: Span) -> CompileError {
+        // Without a statement of its own the release is the best place to show.
+        let span = if span.end == 0 && self.now.end == 0 { dead.span } else { span };
         let owner = &dead.owner;
         let line = dead.span.line;
         let (code, reason, hint) = match dead.cause {

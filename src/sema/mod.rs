@@ -17,6 +17,7 @@ pub mod names;
 mod no_value;
 mod purity;
 pub(crate) mod types;
+pub(crate) mod unsigned;
 pub mod visit;
 
 
@@ -52,6 +53,9 @@ pub(crate) struct FuncSig {
     pub param_inferred_consumed: Vec<bool>,
     /// The values of the last parameters, which a call may leave out.
     pub defaults: OnceCell<Vec<TExpr>>,
+    /// The last parameter is the place of the call, which only the compiler
+    /// gives: `std/thread` keeps the text, so it must never end.
+    pub has_place: bool,
 }
 
 pub fn check_program(program: &Program, require_main: bool) -> Result<CheckedProgram, CompileError> {
@@ -145,6 +149,7 @@ fn check_expanded(
         enum_tags,
         statics,
         uses_std_net: program.uses_std_net,
+        has_own_c: program.native.foreign,
         raw_arrays: Default::default(),
         callbacks: Default::default(),
         names: Default::default(),
@@ -185,7 +190,10 @@ fn validate_selective_imports(program: &Program) -> Result<(), CompileError> {
         .collect();
 
     for module in &program.modules {
-        for (sym_name, &(target_mod, span)) in &module.imported_symbols {
+        let mut imported: Vec<_> = module.imported_symbols.iter().collect();
+        // The first mistake in the text, not in the map.
+        imported.sort_by_key(|(_, (_, span))| span.start);
+        for (sym_name, &(target_mod, span)) in imported {
             if !exports_by_mod[target_mod].contains(sym_name.as_str()) {
                 return Err(CompileError::with_span(
                     "E0253",

@@ -239,3 +239,36 @@ fn main() {{
 }}\n");
     check_all("assert_effects", &source, "1 1 new7\n");
 }
+
+/// `h.data[i] = x` is a call into the module of inline arrays.
+#[test]
+fn a_contract_does_not_write_into_an_inline_array() {
+    let types = "extern struct Row { v: int[2]; }\nextern struct H { data: u8[4]; rows: Row[2]; }\n";
+    let main = "fn main() { let h = new H { data: [0; 4], rows: [Row { v: [1, 2] }; 2] }; prove(put(h)); println(h.data[0]); }";
+    for (name, body) in [
+        ("element", "h.data[0] = 9;"),
+        ("nested", "h.rows[1].v[0] = 9;"),
+        ("whole", "h.data = [9; 4];"),
+        ("pointer", "let p = h.data.ptr; p[1] = 9;"),
+    ] {
+        refused(name, &format!("{types}fn put(h: *H) -> bool {{ {body} return true; }}\n{main}"), &["the 'prove' in 'main'", "'put'"]);
+    }
+    // A copy belongs to the contract.
+    check_all("pure_inline_array", "extern struct H { data: int[4]; }
+fn sum(h: *H) -> int {
+    let c = h.data; c[0] += 1;
+    let s = h.data[..]; s[1] = 5;
+    let t = 0; for x in h.data { t += x; }
+    return c[0] + s[1] + t;
+}
+fn first(h: *H) -> int requires sum(h) == 16 { return h.data[0]; }
+fn main() { let h = new H { data: [1, 2, 3, 3] }; println(first(h), h.data[1]); }", "1 2\n");
+}
+
+#[test]
+fn a_contract_may_panic_but_not_print_to_stderr() {
+    refused("eprintln", "fn say() -> bool { eprintln(1); return true; }\nfn main() { prove(say()); }", &["'say' prints"]);
+    check_all("pure_panic", "fn small(x: int) -> bool { if x > 5 { panic(\"big\"); } return true; }
+fn f(x: int) -> int requires small(x) { return x; }
+fn main() { println(f(3)); }", "3\n");
+}

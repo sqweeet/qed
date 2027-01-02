@@ -156,6 +156,19 @@ impl Border {
         self.functions().next().is_some()
     }
 
+    /// A C function outside of the module `trusted` through which C learns of a
+    /// function, if it is a call or a declaration that tells.
+    pub fn giver<'p>(&self, program: &'p CheckedProgram, trusted: Option<&str>) -> Option<&'p str> {
+        let outside = |key: &str| trusted.is_none_or(|module| module_of(key) != module);
+        let gives = |(key, f): &(&'p String, &'p TFuncRef)| {
+            let mut border = Self::default();
+            let types = f.param_types.iter().chain(self.passed(key)).map(|ty| (ty.clone(), false));
+            border.cross(types.chain([(f.return_type.clone(), true)]).collect(), &program.struct_layouts);
+            f.is_extern && outside(key) && border.calls_back()
+        };
+        program.func_registry.iter().filter(gives).map(|(_, f)| f.display_name.as_str()).min()
+    }
+
     /// A value of this function type may be a function that C has put there.
     pub fn may_make(&self, ty: &Type) -> bool {
         self.crossed.contains(&(ty.clone(), true))

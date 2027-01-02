@@ -24,9 +24,8 @@ fn stops(name: &str, source: &str) {
     let dir = TestDir(temp_test_dir(name));
     fs::write(dir.0.join("main.qed"), format!("{HEAD}{source}")).unwrap();
     for (mode, opts) in modes() {
-        let (code, out) = compile_and_run(&dir.0, "main.qed", opts);
-        let (before, after) = out.split_once("RUNTIME CONTRACT VIOLATION").unwrap_or((&out, ""));
-        assert!(code != 0 && before == "1\n" && after.contains("not one of the variants"), "{name}, {mode}: {code} {out}");
+        let (code, out, err) = compile_and_watch(&dir.0, "main.qed", opts);
+        assert!(code != 0 && out == "1\n" && err.starts_with("RUNTIME CONTRACT VIOLATION") && err.contains("not one of the variants"), "{name}, {mode}: {code} {out} {err}");
     }
     refuses(name, "E0319", &format!("{HEAD}{source}"));
 }

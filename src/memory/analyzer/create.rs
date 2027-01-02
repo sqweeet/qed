@@ -167,6 +167,12 @@ impl Analyzer<'_> {
         let types = self.ctx.types;
         let inline = types.is_aggregate(&whole.ty);
         let is_enum = types.is_data_enum(&whole.ty);
+        let is_number = |e: &TExpr| matches!(e.kind, TExprKind::IntLit(_) | TExprKind::FloatLit(_)) && e.ty.is_numeric();
+        if inline && !is_enum && field_inits.iter().all(|(_, _, e)| is_number(e)) {
+            // `[0; 4096]`: nothing to follow, and the general way compares all
+            // operands with each other.
+            return Ok(Res { expr: whole.clone(), val: Val::none() });
+        }
         let borrows = is_environment(struct_key);
         let arena_slot = self.arena_slot();
         let owned: &[(usize, Type)] =

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
+use super::above::{Above, Given};
 use super::ownerless::Ownerless;
 use super::spot::{Fresh, Spot};
 use super::types::TyId;
@@ -35,6 +36,12 @@ pub(super) struct State {
     /// Chains of a parameter that some path freed: (parameter, field), with
     /// the plain fields that got a new value on each of these paths.
     pub dropped: BTreeMap<(usize, usize), BTreeSet<usize>>,
+    pub above: Above,
+    /// Variables that are null on this path: freeing them at the end of their
+    /// scope frees no node of the chain they were taken from.
+    pub absent: BTreeSet<usize>,
+    /// Plain fields that point to a local without an owner, see `follow.rs`.
+    pub early: BTreeSet<(usize, Root, usize)>,
     /// The same for objects that a plain field of a parameter leads to. The key
     /// ends with true if there is only one: the field had it all the time.
     pub dropped_via: BTreeMap<(usize, Option<usize>, bool), BTreeSet<usize>>,
@@ -67,8 +74,17 @@ pub(super) type Path = (usize, Vec<(Type, usize)>);
 /// Which borrowers survive when contents of an object are released.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Except {
+    /// Everything that is released lies below the object of this slot.
     pub slot: Option<usize>,
     pub id: u32,
+}
+
+impl Except {
+    /// Does the slot, or an operand that was read from it, stay valid?
+    pub fn spares(&self, slot: Option<usize>, val: &Val, above: &Above) -> bool {
+        let is_above = |slot: usize| self.slot.is_some_and(|base| above.survives(slot, base));
+        slot.is_some_and(is_above) || self.id != 0 && self.id == val.id
+    }
 }
 
 impl State {
@@ -85,6 +101,9 @@ impl State {
             empty: BTreeSet::new(),
             split: BTreeSet::new(),
             dropped: BTreeMap::new(),
+            above: Above::default(),
+            absent: BTreeSet::new(),
+            early: BTreeSet::new(),
             dropped_via: BTreeMap::new(),
             reset_via: BTreeSet::new(),
             cut_via: BTreeMap::new(),
@@ -113,7 +132,11 @@ impl State {
         for &slot in slots {
             match self.slot(slot).is_owned() {
                 true => self.slot_mut(slot).pieces.clear(),
-                false => self.set(slot, Val::none()),
+                false => {
+                    let above = self.above.assigned(slot, Given::Null);
+                    self.set(slot, Val::none());
+                    self.above = above;
+                }
             }
         }
     }
@@ -132,6 +155,8 @@ impl State {
 
     pub fn set(&mut self, slot: usize, val: Val) {
         *self.slot_mut(slot) = val;
+        self.above.forget(slot);
+        self.absent.remove(&slot);
     }
 
     pub fn slot_mut(&mut self, slot: usize) -> &mut Val {
@@ -160,6 +185,7 @@ impl State {
     /// Forgets slots created after `len`.
     pub fn truncate(&mut self, len: usize) {
         self.slots.truncate(len);
+        self.above.truncate(len);
     }
 
     /// Every run of a loop body gives objects new ids. Those that are not in
@@ -228,7 +254,7 @@ impl State {
     /// Applies the end of some memory to everything that points into it.
     pub fn end_loans(&mut self, ending: &dyn Ending, dead: &Rc<Dead>, except: Except) {
         for (slot, val) in self.slots.iter_mut().enumerate() {
-            let spare = except.slot == Some(slot) || (except.id != 0 && except.id == val.id);
+            let spare = except.spares(Some(slot), val, &self.above);
             end_loans_of(val, Root::Slot(slot), ending, dead, spare);
         }
         for (index, val) in self.params.iter_mut().enumerate() {
@@ -276,6 +302,9 @@ impl State {
         self.released.extend(&other.released);
         self.empty.retain(|field| other.empty.contains(field));
         self.split.extend(&other.split);
+        self.above.join(&other.above);
+        self.absent.retain(|slot| other.absent.contains(slot));
+        self.early.extend(&other.early);
         other.dropped.iter().for_each(|(field, fresh)| add_drop(&mut self.dropped, *field, fresh));
         other.dropped_via.iter().for_each(|(at, fresh)| add_drop(&mut self.dropped_via, *at, fresh));
         self.reset_via.retain(|field| other.reset_via.contains(field));

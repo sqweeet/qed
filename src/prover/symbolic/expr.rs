@@ -21,7 +21,7 @@ impl<'a> FnVerifier<'a> {
     ) -> Result<SymVal, CompileError> {
         let span = expr.span;
         Ok(match &expr.kind {
-            TExprKind::IntLit(v) => SymVal::Lin(LinExpr::constant(*v as i128)),
+            TExprKind::IntLit(v) => SymVal::Lin(LinExpr::constant(expr.ty.number(*v))),
             TExprKind::BoolLit(true) => SymVal::Bool(Form::True),
             TExprKind::BoolLit(false) => SymVal::Bool(Form::False),
             TExprKind::StrLit(text) => self.literal(text),

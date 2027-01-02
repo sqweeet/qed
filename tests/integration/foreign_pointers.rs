@@ -40,5 +40,5 @@ fn a_pointer_from_c_changes_the_field_at_run_time() {
     let qedc = env!("CARGO_BIN_EXE_qedc");
     let out = Command::new(qedc).current_dir(&dir.0).args(["run", "main.qed", "inside.c"]).output().unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("RUNTIME CONTRACT VIOLATION"), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("RUNTIME CONTRACT VIOLATION"), "{out:?}");
 }

@@ -187,7 +187,7 @@ impl Parser<'_> {
     pub(super) fn parse_let_tuple(&mut self, span: Span) -> Result<Vec<Stmt>, CompileError> {
         let whole = self.tuple_var();
         let pattern = self.parse_pattern()?;
-        let ty = if self.eat(&TokenKind::Colon) { Some(self.parse_type()?) } else { None };
+        let ty = if self.eat(&TokenKind::Colon) { Some(self.parse_declared_type(false)?) } else { None };
         self.expect_kind(&TokenKind::Eq, "E0210", "expected '=' after the pattern")?;
         let init = self.parse_expr()?;
         if self.check(&TokenKind::Else) {

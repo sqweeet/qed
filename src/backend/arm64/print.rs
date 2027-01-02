@@ -1,21 +1,21 @@
 //! print, println and string building through the C runtime.
 use crate::backend::format::{Template, FORMAT, PRINT};
-use crate::sema::ir::TExpr;
+use crate::sema::ir::{Stream, TExpr};
 use crate::syntax::ast::{FmtSpec, Type};
 
 use super::Codegen;
 
 impl Codegen {
-    pub(super) fn emit_print(&mut self, newline: bool, stderr: bool, args: &[TExpr], slot_types: &[Type]) {
+    pub(super) fn emit_print(&mut self, newline: bool, to: Stream, args: &[TExpr], slot_types: &[Type]) {
         let layouts = std::mem::take(&mut self.layouts);
         let template = Template::print(args, newline, &layouts);
         self.layouts = layouts;
-        if let (Some(text), false) = (template.literal(), stderr) {
+        if let (Some(text), Stream::Out) = (template.literal(), to) {
             self.emit_print_cstr_literal(&text);
             return;
         }
         let size = self.emit_template(&template, slot_types);
-        self.ins(&format!("mov x2, #{}", stderr as u8));
+        self.ins(&format!("mov x2, #{}", to as u8));
         self.ins(&format!("bl _{PRINT}"));
         self.release_values(size);
     }

@@ -30,6 +30,10 @@ pub(crate) trait Visitor {
     fn write(&mut self, _id: Option<usize>, _target: &mut AssignTarget) {}
     /// `x.a = value` or `x.method()`, which may change `x` in place.
     fn touch(&mut self, _id: Option<usize>, _name: &str) {}
+    /// `x.a[i] = value`, `x.a[i].method()` or `x.a.ptr`: this changes `x` only
+    /// if `a` is an inline array. With `any_time` it happens through an
+    /// address, so it may also happen later.
+    fn touch_element(&mut self, _id: Option<usize>, _any_time: bool) {}
     /// A function value uses a variable from around it. In a `move` function
     /// the name stands for the copy `inner` from now on. `depth` counts the
     /// functions around this one.
@@ -133,6 +137,18 @@ impl<'v, V: Visitor> Walker<'v, V> {
         if let ExprKind::Var(name) = &place.kind {
             let id = self.find(name);
             self.visitor.touch(id, name);
+        } else {
+            self.touch_element(place, false);
+        }
+    }
+
+    fn touch_element(&mut self, mut place: &Expr, any_time: bool) {
+        while let ExprKind::FieldAccess { base, .. } | ExprKind::Index { base, .. } = &place.kind {
+            place = base;
+        }
+        if let ExprKind::Var(name) = &place.kind {
+            let id = self.find(name);
+            self.visitor.touch_element(id, any_time);
         }
     }
 
@@ -169,6 +185,7 @@ impl<'v, V: Visitor> Walker<'v, V> {
                         self.visitor.write(id, target);
                     }
                     AssignTarget::Index { base, index } => {
+                        self.touch_element(base, false);
                         self.expr(base);
                         self.expr(index);
                     }
@@ -334,7 +351,12 @@ impl<'v, V: Visitor> Walker<'v, V> {
                 self.expr(lhs);
                 self.expr(rhs);
             }
-            ExprKind::FieldAccess { base, .. } => self.expr(base),
+            ExprKind::FieldAccess { base, field } => {
+                if field == "ptr" {
+                    self.touch_element(base, true);
+                }
+                self.expr(base);
+            }
             ExprKind::NewArray { len, .. } => self.expr(len),
             ExprKind::MakeSlice { lens: exprs, .. } | ExprKind::ArrayLit { elems: exprs } => {
                 exprs.iter_mut().for_each(|e| self.expr(e));

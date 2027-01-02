@@ -145,3 +145,12 @@ fn a_variable_that_hides_the_constant_is_an_error() {
         refused(name, &source, "E0319", &["'K' is a constant and also a variable here", "rename the variable"]);
     }
 }
+
+#[test]
+fn a_u64_constant_above_int_is_a_pattern() {
+    check_all("const_u64", "const BIG: u64 = 18446744073709551615;
+const MID: u64 = 9223372036854775808;
+fn of(x: u64) -> int { match x { BIG => { return 1; } MID => { return 2; } _ => { return 3; } } }
+fn inside(x: Option<u64>) -> int { match x { Some(BIG) => { return 1; } Some(v) => { return 2; } None => { return 0; } } }
+fn main() { println(of(BIG), of(MID), of(7), inside(Some(BIG)), inside(Some(MID)), inside(None)); }", "1 2 3 1 2 0\n");
+}

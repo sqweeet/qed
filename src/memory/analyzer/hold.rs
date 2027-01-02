@@ -223,6 +223,7 @@ impl Analyzer<'_> {
                     (Root::Param(index), Root::Slot(_)) if self.is_behind_itself(target, &loan) => {
                         self.summary.params[index].links = true;
                     }
+                    (Root::Param(_), Root::Slot(_)) if self.is_early(target, &loan) => {}
                     (Root::Param(_), Root::Slot(_)) => return Err(self.outlives_error(&loan, span)),
                     _ => {}
                 }

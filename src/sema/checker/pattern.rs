@@ -245,12 +245,22 @@ impl FnChecker<'_> {
             return Err(self.err("E0319", span, format!("a range cannot match '{ty}'")));
         }
         let end = self.check_pattern_value(end, ty)?;
-        if let (TExprKind::IntLit(first), TExprKind::IntLit(last)) = (&value.kind, &end.kind) {
-            if first > last || first == last && !part.inclusive {
-                return Err(self.err("E0319", span, "this range is empty"));
-            }
-        }
+        self.check_range_of(&value, &end, part)?;
         Ok(Pat::Range { first: value, last: if part.inclusive { BinOp::Lte } else { BinOp::Lt }, end })
+    }
+
+    /// The ends have the type of the matched value. `-5` is an operator here.
+    pub(super) fn check_range_of(&self, first: &TExpr, last: &TExpr, part: &PatternPart) -> Result<(), CompileError> {
+        let number = |e: &TExpr| match e.kind {
+            TExprKind::IntLit(n) => Some(e.ty.number(n)),
+            _ => self.whole(e, false),
+        };
+        match (number(first), number(last)) {
+            (Some(first), Some(last)) if first > last || first == last && !part.inclusive => {
+                Err(self.err("E0319", part.value.span, "this range is empty"))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn check_variant(&mut self, part: &PatternPart, ty: &Type, def: &EnumDef) -> Result<Pat, CompileError> {

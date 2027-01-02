@@ -27,6 +27,9 @@ static inline i64 qed_f2i(double x) {
     return x >= 0x1p63 ? 0x7fffffffffffffffLL : x >= -0x1p63 ? (i64)x : x != x ? 0 : -0x7fffffffffffffffLL - 1;
 #endif
 }
+static inline i64 qed_f2u(double x) { /* saturating, NaN -> 0 */
+    return x >= 0x1p64 ? -1 : x > 0 ? (i64)(u64)x : 0;
+}
 
 static inline void *qed_alloc(i64 n, i64 stride) {
     if (!QLIKELY((u64)n <= (u64)(0x7fffffffffffffffLL / stride)))

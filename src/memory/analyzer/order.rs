@@ -1,6 +1,7 @@
 //! Evaluation order: operands run from left to right, also when some of them
 //! need setup code or give their value away.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
@@ -9,8 +10,9 @@ use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use super::super::build::int;
 use super::super::value::Val;
 use super::super::walk::each_expr;
+use super::below::pointer_slot;
 use super::stmt::is_constant;
-use super::{Analyzer, Res};
+use super::{Analyzer, Operand, Res};
 
 impl Analyzer<'_> {
     /// Evaluates operands in source order. If the setup code of an operand has
@@ -48,6 +50,7 @@ impl Analyzer<'_> {
         let done = result?;
         let mut results = Vec::with_capacity(done.len());
         for ((expr, val), source) in done.into_iter().zip(vals).zip(exprs) {
+            let val = val.val;
             if let Some(dead) = &val.dead {
                 self.lend_at(dead.span);
                 return Err(self.operand_released_error(source, dead));
@@ -69,13 +72,13 @@ impl Analyzer<'_> {
             let mut setup = Vec::new();
             let res = if by_address(index) { self.address(expr, &mut setup)? } else { self.expr(expr, &mut setup)? };
             self.check_alive(&res.val, expr.span)?;
-            if self.disturbs(&setup, &done) {
+            if self.disturbs(&setup, done.iter()) {
                 self.save_args(&mut done, (by_address, is_place), out);
             }
             out.append(&mut setup);
             // The callee changes the struct where it is, not a saved copy.
             done.push(if by_address(index) { self.settled(res.expr, out) } else { res.expr });
-            self.pending.push(res.val.into());
+            self.pending.push(Operand::new(res.val, pointer_slot(expr)));
         }
         Ok(done)
     }
@@ -105,11 +108,11 @@ impl Analyzer<'_> {
     }
 
     /// Must `earlier` operands be evaluated before this setup code runs?
-    fn disturbs(&self, setup: &[TStmt], earlier: &[TExpr]) -> bool {
+    fn disturbs<'e>(&self, setup: &[TStmt], mut earlier: impl Iterator<Item = &'e TExpr>) -> bool {
         !setup.is_empty()
             && (self.changes_places(setup)
                 || setup.iter().any(|s| matches!(s, TStmt::StoreLocal { value, .. } if has_calls(value)))
-                || earlier.iter().any(has_calls))
+                || earlier.any(has_calls))
     }
 
     /// Code that only fills temporaries leaves everything else as it was.
@@ -138,32 +141,41 @@ impl Analyzer<'_> {
         out: &mut Vec<TStmt>,
         give: &mut dyn FnMut(&mut Self, usize, Res, &mut Vec<TStmt>) -> Result<Res, CompileError>,
     ) -> Result<Vec<Res>, CompileError> {
+        // Only these can change while another one is given away. A large literal
+        // of numbers has none, and to look at all of them each time is slow.
+        let mut attached: BTreeSet<usize> = (0..items.len()).filter(|i| !items[*i].val.is_unattached()).collect();
         for index in 0..items.len() {
             let empty = Res { expr: int(0, whole_span(sources)), val: Val::none() };
             let item = std::mem::replace(&mut items[index], empty);
             let first = self.pending.len();
-            self.pending.extend(items.iter().map(|r| Rc::new(r.val.clone())));
+            attached.remove(&index);
+            let waiting = attached.iter().map(|i| Operand::new(items[*i].val.clone(), pointer_slot(sources[*i])));
+            self.pending.extend(waiting);
             let mut setup = Vec::new();
             let given = give(self, index, item, &mut setup);
             let seen = self.pending.split_off(first);
             let given = given?;
-            for (at, (item, val)) in items.iter_mut().zip(seen).enumerate() {
+            for (&at, Operand { val, .. }) in attached.iter().zip(seen) {
                 if let Some(dead) = &val.dead {
                     self.lend_at(dead.span);
                     return Err(self.operand_released_error(sources[at], dead));
                 }
                 self.note_use(&val);
-                item.val = Rc::unwrap_or_clone(val);
+                items[at].val = Rc::unwrap_or_clone(val);
             }
-            let earlier: Vec<TExpr> = items[..index].iter().map(|r| r.expr.clone()).collect();
-            let save_earlier = self.disturbs(&setup, &earlier);
-            let save_later = self.changes_places(&setup);
-            for (at, item) in items.iter_mut().enumerate() {
-                if at != index && !by_address(at) && if at < index { save_earlier } else { save_later } {
-                    self.save_all(std::slice::from_mut(&mut item.expr), out);
+            if !setup.is_empty() {
+                let save_earlier = self.disturbs(&setup, items[..index].iter().map(|r| &r.expr));
+                let save_later = self.changes_places(&setup);
+                for (at, item) in items.iter_mut().enumerate() {
+                    if at != index && !by_address(at) && if at < index { save_earlier } else { save_later } {
+                        self.save_all(std::slice::from_mut(&mut item.expr), out);
+                    }
                 }
+                out.append(&mut setup);
             }
-            out.append(&mut setup);
+            if !given.val.is_unattached() {
+                attached.insert(index);
+            }
             items[index] = given;
         }
         Ok(items)

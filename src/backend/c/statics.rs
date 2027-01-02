@@ -1,29 +1,38 @@
 //! Constant slices and the variables of modules.
-use std::fmt::Write;
-
 use crate::sema::ir::{Static, StaticValue};
 use crate::syntax::ast::Type;
 
 use super::alias;
 use super::names::{c_string, func_name};
+use super::units::Object;
 use super::value::Val;
 use super::CGen;
 
-pub(super) fn emit(statics: &[Static], out: &mut String) {
-    for data in statics {
-        let name = func_name(&data.sym);
-        let values: Vec<String> = data.values.iter().map(|v| value(v, data.elem.as_ref())).collect();
-        // C has no arrays without elements.
-        let values = if values.is_empty() { "0".to_string() } else { values.join(", ") };
-        let ty = match &data.elem {
-            None => {
-                writeln!(out, "static i64 {name}[] = {{ {values} }};").unwrap();
-                continue;
-            }
-            Some(elem) => alias::element(elem),
+pub(super) fn objects(statics: &[Static]) -> Vec<Object> {
+    statics.iter().map(object).collect()
+}
+
+fn object(data: &Static) -> Object {
+    let name = func_name(&data.sym);
+    let values: Vec<String> = data.values.iter().map(|v| value(v, data.elem.as_ref())).collect();
+    // C has no arrays without elements.
+    let count = values.len().max(1);
+    let list = if values.is_empty() { "0".to_string() } else { values.join(", ") };
+    let Some(elem) = &data.elem else {
+        return Object {
+            names: vec![name.clone()],
+            definition: vec![format!("i64 {name}[] = {{ {list} }};\n")],
+            declaration: format!("i64 {name}[{count}];\n"),
         };
-        writeln!(out, "static const {ty} {name}_data[] = {{ {values} }};").unwrap();
-        writeln!(out, "static const Sl {name} = {{ (void *){name}_data, {} }};", data.values.len()).unwrap();
+    };
+    let ty = alias::element(elem);
+    Object {
+        definition: vec![
+            format!("const {ty} {name}_data[] = {{ {list} }};\n"),
+            format!("const Sl {name} = {{ (void *){name}_data, {} }};\n", data.values.len()),
+        ],
+        declaration: format!("const {ty} {name}_data[{count}]; extern const Sl {name};\n"),
+        names: vec![format!("{name}_data"), name],
     }
 }
 

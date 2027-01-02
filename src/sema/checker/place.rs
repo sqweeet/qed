@@ -11,7 +11,7 @@ use crate::sema::ir::*;
 use crate::sema::visit::expr_mut;
 use crate::syntax::ast::{AssignOp, Type};
 
-use super::index::{is_check, is_lookup, unchecked_index};
+use super::index::{is_address, is_check, is_lookup, unchecked_index};
 use super::FnChecker;
 
 impl FnChecker<'_> {
@@ -19,6 +19,7 @@ impl FnChecker<'_> {
     /// effects, or when code that runs later could change what they read.
     pub(super) fn settle_indices(&mut self, mut place: TExpr, later: bool, setup: &mut Vec<TStmt>) -> TExpr {
         let is_element = self.is_element(&place);
+        let is_address = is_address(&place);
         match &mut place.kind {
             TExprKind::FieldLoad { base, .. }
             | TExprKind::SlicePtr { slice: base }
@@ -37,6 +38,9 @@ impl FnChecker<'_> {
                 let index_runs = has_effects(&args[1]);
                 args[0] = self.settle_indices(take(&mut args[0]), later || index_runs, setup);
                 args[1] = self.settle_index(take(&mut args[1]), later, setup);
+            }
+            TExprKind::Call { args, .. } if is_address => {
+                args[0] = self.settle_indices(take(&mut args[0]), later, setup);
             }
             _ => {}
         }

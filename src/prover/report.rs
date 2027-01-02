@@ -23,7 +23,7 @@ pub struct ProofObligation {
     pub file: String,
     pub line: usize,
     pub status: ObligationStatus,
-    pub counterexample: Option<Vec<(String, i64)>>,
+    pub counterexample: Option<Vec<(String, i128)>>,
     /// The part of an unproven goal that does not follow from what is known.
     pub missing: Option<String>,
 }

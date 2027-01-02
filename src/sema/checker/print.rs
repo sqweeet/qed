@@ -1,23 +1,23 @@
 //! print, println and format strings.
 use crate::diagnostics::{CompileError, Span};
-use crate::sema::ir::{TExpr, TExprKind};
+use crate::sema::ir::{Stream, TExpr, TExprKind};
 use crate::syntax::ast::{Expr, ExprKind, FmtPart, FmtSpec, FmtStyle, Type};
 
 use super::narrow::convert;
 use super::FnChecker;
 
 impl FnChecker<'_> {
-    /// `(newline, stderr)` if `name` is a builtin here. The stderr pair came
+    /// `(newline, stream)` if `name` is a builtin here. The stderr pair came
     /// later, so a function of the program with the same name wins.
-    pub(super) fn print_builtin(&self, name: &str) -> Option<(bool, bool)> {
+    pub(super) fn print_builtin(&self, name: &str) -> Option<(bool, Stream)> {
         let taken = || {
             self.sigs[self.module.id].contains_key(name) || self.module.imported_symbols.contains_key(name)
         };
         match name {
-            "print" => Some((false, false)),
-            "println" => Some((true, false)),
-            "eprint" if !taken() => Some((false, true)),
-            "eprintln" if !taken() => Some((true, true)),
+            "print" => Some((false, Stream::Out)),
+            "println" => Some((true, Stream::Out)),
+            "eprint" if !taken() => Some((false, Stream::Err)),
+            "eprintln" if !taken() => Some((true, Stream::Err)),
             _ => None,
         }
     }
@@ -25,7 +25,7 @@ impl FnChecker<'_> {
     pub(super) fn check_print(
         &mut self,
         newline: bool,
-        stderr: bool,
+        to: Stream,
         args: &[Expr],
         span: Span,
     ) -> Result<TExpr, CompileError> {
@@ -34,7 +34,7 @@ impl FnChecker<'_> {
             let value = self.check_value_to_print(arg)?;
             shown.push(self.show(value, arg.span)?);
         }
-        Ok(TExpr { kind: TExprKind::BuiltinPrint { newline, stderr, args: shown }, ty: Type::Void, span })
+        Ok(TExpr { kind: TExprKind::BuiltinPrint { newline, to, args: shown }, ty: Type::Void, span })
     }
 
     pub(super) fn check_format_str(&mut self, parts: &[FmtPart], span: Span) -> Result<TExpr, CompileError> {

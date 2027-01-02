@@ -9,6 +9,7 @@ use crate::syntax::ast::{BinOp, Type, TUPLE_VAR};
 use super::super::build::{compare, field, int, null, store, store_field, when};
 use super::super::state::{end_loans_of, Except};
 use super::super::value::{Cause, Dead, Gone, Owns, Root, Val};
+use super::super::walk::direct_local;
 use super::borrow::RootGone;
 use super::scope::Exit;
 use super::{Analyzer, Res};
@@ -37,13 +38,14 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let mark = self.temps_mark();
+        self.check_wait(stmt);
         self.settle_pieces();
         if let TStmt::StoreLocal { span, .. }
         | TStmt::StoreField { span, .. }
         | TStmt::StoreIndex { span, .. }
         | TStmt::Expr(TExpr { span, .. }) = stmt
         {
-            self.now = *span;
+            self.now = if span.end == 0 { self.now } else { *span };
         }
         match stmt {
             TStmt::StoreLocal { slot, value, span } => self.store_local(*slot, value, *span, out)?,
@@ -138,6 +140,7 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let (if_so, if_not) = (self.null_fields(cond, true), self.null_fields(cond, false));
+        let source = cond;
         let nulls = (self.nulls_if(cond, true), self.nulls_if(cond, false));
         let slots = (self.null_slots(cond, true), self.null_slots(cond, false));
         let cond = self.condition(cond, out)?;
@@ -146,6 +149,8 @@ impl<'a> Analyzer<'a> {
         self.state.learn_null_slots(&slots.0);
         before.learn_nulls(nulls.1);
         self.state.learn_nulls(nulls.0);
+        self.state.absent.extend(null_local(source, true));
+        before.absent.extend(null_local(source, false));
         before.empty.extend(if_not);
         self.state.empty.extend(if_so);
         let then_out = self.block(then_body)?;
@@ -182,6 +187,10 @@ impl<'a> Analyzer<'a> {
                 out.push(self.clear_slot(hidden, span));
             }
             return Ok(());
+        }
+        if !first && matches!(value.kind, TExprKind::LoadLocal(from) if from == slot) {
+            // `a = a` keeps the value, which still has to be there.
+            return self.operand(value, out).map(|_| ());
         }
         let ty = self.slots.types[slot].clone();
         let Res { expr, val } = match self.moved_payload(value, out)? {
@@ -247,7 +256,9 @@ impl<'a> Analyzer<'a> {
         }
         val.gone = None;
         self.forget_fields(Root::Slot(slot));
+        let above = self.state.above.assigned(slot, self.given(value));
         self.state.set(slot, val);
+        self.state.above = above;
         self.note_name(slot, value);
         Ok(())
     }
@@ -340,4 +351,15 @@ pub(super) fn is_constant(expr: &TExpr) -> bool {
             | TExprKind::NullLit
             | TExprKind::FuncRef { .. }
     )
+}
+
+/// The variable that is null if `cond` has the value `outcome`.
+fn null_local(cond: &TExpr, outcome: bool) -> Option<usize> {
+    let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind else { return None };
+    let is_null = |e: &TExpr| matches!(e.kind, TExprKind::NullLit);
+    match (op, outcome) {
+        (BinOp::Eq, true) | (BinOp::Neq, false) if is_null(rhs) => direct_local(lhs),
+        (BinOp::Eq, true) | (BinOp::Neq, false) if is_null(lhs) => direct_local(rhs),
+        _ => None,
+    }
 }

@@ -3,8 +3,8 @@
 Renders an OBJ scene with soft shadows, mirrors and glass, and writes a PNG packed by the compressor of [the gzip example](../gzip/README.md).
 
 ```sh
-qedc run examples/raytracer/main.qed -lm -- examples/raytracer/room.obj room.png 320 320 128
-qedc test examples/raytracer/render.qed -lm
+qedc run examples/raytracer/main.qed -- examples/raytracer/room.obj room.png 320 320 128
+qedc test examples/raytracer/render.qed
 ```
 
 The arguments are the scene, the image, and optionally width, height and samples per pixel. The same arguments give the same bytes on every backend.

@@ -156,7 +156,7 @@ fn local_expr<const TRAPS: bool>(expr: &TExpr) -> bool {
             rhs,
             check_div_zero,
         } => {
-            if !TRAPS && *check_div_zero && matches!(op, BinOp::Div | BinOp::Mod) {
+            if !TRAPS && *check_div_zero && op.divides() {
                 return false;
             }
             if lhs.ty == Type::Str && matches!(op, BinOp::Eq | BinOp::Neq) {

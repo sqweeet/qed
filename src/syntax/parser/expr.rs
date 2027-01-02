@@ -75,7 +75,16 @@ impl<'a> Parser<'a> {
     fn parse_unary(&mut self) -> Result<Expr, CompileError> {
         if self.check(&TokenKind::Minus) {
             let span = self.advance().span;
+            let number = self.peek().clone();
             let expr = self.nested(Self::parse_unary)?;
+            // Without its sign the smallest `int` is a `u64`. A method call
+            // behind the number belongs to the number, so nothing may follow.
+            if number.kind == TokenKind::BigInt(i64::MIN.unsigned_abs())
+                && matches!(&expr.kind, ExprKind::Cast { expr: bits, .. }
+                    if bits.span == number.span && matches!(bits.kind, ExprKind::IntLit(_)))
+            {
+                return Ok(Expr { kind: ExprKind::IntLit(i64::MIN), span });
+            }
             return Ok(Expr {
                 kind: ExprKind::Unary {
                     op: UnaryOp::Neg,
@@ -230,6 +239,12 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Ok(Expr { kind: ExprKind::IntLit(v), span: tok.span })
             }
+            TokenKind::BigInt(v) => {
+                self.advance();
+                let bits = Expr { kind: ExprKind::IntLit(v as i64), span: tok.span };
+                let kind = ExprKind::Cast { expr: Box::new(bits), target_ty: Type::Narrow(Narrow::U64) };
+                Ok(Expr { kind, span: tok.span })
+            }
             TokenKind::Float(v) => {
                 self.advance();
                 Ok(Expr { kind: ExprKind::FloatLit(v), span: tok.span })
@@ -319,6 +334,10 @@ impl<'a> Parser<'a> {
         if !self.check(&TokenKind::RBracket) {
             loop {
                 elems.push(self.parse_expr()?);
+                if elems.len() == 1 && self.eat(&TokenKind::Semicolon) {
+                    elems = self.parse_repeated(elems.remove(0), span)?;
+                    break;
+                }
                 if !self.eat(&TokenKind::Comma) || self.check(&TokenKind::RBracket) {
                     break;
                 }

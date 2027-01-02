@@ -89,6 +89,7 @@ pub(super) fn extern_sig(
         variadic: ext.variadic,
         has_contracts: !ext.requires.is_empty() || !ext.ensures.is_empty(),
         defaults: Default::default(),
+        has_place: false,
     })
 }
 
@@ -126,5 +127,5 @@ impl FuncSig {
 /// C leaves the upper bits of these parameters undefined, so a QED function
 /// that receives them needs an adapter. An enum with payloads is no number.
 pub(crate) fn is_narrow(ty: &Type, layouts: &HashMap<String, StructLayout>) -> bool {
-    matches!(ty, Type::Narrow(_) | Type::U8 | Type::Bool | Type::Enum(..)) && !ty.is_data_enum_with(layouts)
+    matches!(ty, Type::Narrow(_) | Type::U8 | Type::Bool | Type::Enum(..)) && !ty.is_u64() && !ty.is_data_enum_with(layouts)
 }

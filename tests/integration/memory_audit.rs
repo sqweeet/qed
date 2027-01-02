@@ -36,6 +36,12 @@ mod clashes;
 mod closure_stores;
 #[path = "memory_audit/control_flow.rs"]
 mod control_flow;
+#[path = "memory_audit/cursors.rs"]
+mod cursors;
+#[path = "memory_audit/early_owners.rs"]
+mod early_owners;
+#[path = "memory_audit/kept.rs"]
+mod kept;
 #[path = "memory_audit/elements.rs"]
 mod elements;
 #[path = "memory_audit/evaluation.rs"]
@@ -105,7 +111,7 @@ pub(super) fn runs_unowned(name: &str, source: &str, expected: &str) {
     }
 }
 
-fn runs_with(name: &str, source: &str, expected: &str, opts: BuildOptions) {
+pub(super) fn runs_with(name: &str, source: &str, expected: &str, opts: BuildOptions) {
     let (_dir, bin) = prints(name, source, expected, opts);
     super::leaks::assert_no_leaks(name, &bin);
 }

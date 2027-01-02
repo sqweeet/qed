@@ -1,132 +1,5 @@
 /* Threads, locks, atomic numbers and channels for std/thread. Objects are
  * counted: every handle holds one reference, a guard holds one as well. */
-#if defined(__linux__) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE
-#endif
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0601
-#endif
-#include <windows.h>
-#else
-#include <errno.h>
-#include <pthread.h>
-#include <unistd.h>
-#ifdef __linux__
-#include <sched.h>
-#endif
-#endif
-
-typedef long long i64;
-typedef void (*Entry)(void *);
-
-/* A thread gets what the main thread usually has: macOS would give 512 KB. */
-#define STACK_BYTES ((size_t)8 << 20)
-
-static __attribute__((noreturn, cold)) void die(const char *why) {
-    printf("RUNTIME CONTRACT VIOLATION: %s\n", why);
-    exit(1);
-}
-
-static void *zeroed(size_t size) {
-    void *p = calloc(1, size);
-    if (!p) die("allocation failed");
-    return p;
-}
-
-/* ---- What differs between the systems ---- */
-
-#ifdef _WIN32
-typedef SRWLOCK Lock;
-typedef CONDITION_VARIABLE Cond;
-typedef HANDLE Handle;
-typedef struct { Entry entry; void *arg; } Start;
-
-static DWORD WINAPI trampoline(LPVOID raw) {
-    Start start = *(Start *)raw;
-    free(raw);
-    start.entry(start.arg);
-    return 0;
-}
-static int spawn(Handle *out, Entry entry, void *arg) {
-    Start *start = zeroed(sizeof *start);
-    start->entry = entry;
-    start->arg = arg;
-    *out = CreateThread(NULL, STACK_BYTES, trampoline, start, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-    if (*out) return 1;
-    free(start);
-    return 0;
-}
-static void await(Handle h) {
-    if (GetThreadId(h) == GetCurrentThreadId()) die("a thread cannot join itself");
-    if (WaitForSingleObject(h, INFINITE) != WAIT_OBJECT_0) die("cannot join a thread");
-    CloseHandle(h);
-}
-static void let_go(Handle h) { CloseHandle(h); }
-static void lock_init(Lock *l) { InitializeSRWLock(l); }
-static void lock_free(Lock *l) { (void)l; }
-static void lock(Lock *l) { AcquireSRWLockExclusive(l); }
-static void unlock(Lock *l) { ReleaseSRWLockExclusive(l); }
-static void cond_init(Cond *c) { InitializeConditionVariable(c); }
-static void cond_free(Cond *c) { (void)c; }
-static void cond_wait(Cond *c, Lock *l) { SleepConditionVariableSRW(c, l, INFINITE, 0); }
-static void wake_one(Cond *c) { WakeConditionVariable(c); }
-static void wake_all(Cond *c) { WakeAllConditionVariable(c); }
-#else
-typedef pthread_mutex_t Lock;
-typedef pthread_cond_t Cond;
-typedef pthread_t Handle;
-typedef struct { Entry entry; void *arg; } Start;
-
-static void *trampoline(void *raw) {
-    Start start = *(Start *)raw;
-    free(raw);
-    start.entry(start.arg);
-    return NULL;
-}
-static int spawn(Handle *out, Entry entry, void *arg) {
-    Start *start = zeroed(sizeof *start);
-    start->entry = entry;
-    start->arg = arg;
-    pthread_attr_t attr;
-    if (pthread_attr_init(&attr) == 0) {
-        pthread_attr_setstacksize(&attr, STACK_BYTES);
-        int failed = pthread_create(out, &attr, trampoline, start);
-        pthread_attr_destroy(&attr);
-        if (!failed) return 1;
-    }
-    free(start);
-    return 0;
-}
-static void await(Handle h) {
-    if (pthread_equal(h, pthread_self())) die("a thread cannot join itself");
-    if (pthread_join(h, NULL)) die("cannot join a thread");
-}
-static void let_go(Handle h) { pthread_detach(h); }
-static void lock_init(Lock *l) { if (pthread_mutex_init(l, NULL)) die("cannot create a lock"); }
-static void lock_free(Lock *l) { pthread_mutex_destroy(l); }
-static void lock(Lock *l) { pthread_mutex_lock(l); }
-static void unlock(Lock *l) { pthread_mutex_unlock(l); }
-static void cond_init(Cond *c) { if (pthread_cond_init(c, NULL)) die("cannot create a lock"); }
-static void cond_free(Cond *c) { pthread_cond_destroy(c); }
-static void cond_wait(Cond *c, Lock *l) { pthread_cond_wait(c, l); }
-static void wake_one(Cond *c) { pthread_cond_signal(c); }
-static void wake_all(Cond *c) { pthread_cond_broadcast(c); }
-#endif
-
-/* A value of its own, not NULL, for every thread that is alive. */
-static void *self(void) {
-#ifdef _WIN32
-    return (void *)(uintptr_t)GetCurrentThreadId();
-#else
-    static __thread char here;
-    return &here;
-#endif
-}
 
 i64 qed_thread_cpus(void) {
 #ifdef _WIN32
@@ -147,9 +20,6 @@ i64 qed_thread_cpus(void) {
 
 /* ---- References ---- */
 
-/* The first field of every shared object. */
-typedef struct { i64 refs; } Shared;
-
 void qed_thread_keep(void *raw) {
     __atomic_add_fetch(&((Shared *)raw)->refs, 1, __ATOMIC_RELAXED);
 }
@@ -161,13 +31,20 @@ void qed_thread_free(void *raw) { free(raw); }
 
 /* ---- Threads ---- */
 
-enum { RUNNING, FINISHED, DETACHED };
-typedef struct { Handle handle; void *result; int state; } Thread;
-
 void *qed_thread_new(void) { return zeroed(sizeof(Thread)); }
+static void run_thread(void *raw) {
+    Thread *t = raw;
+    __atomic_store_n(&t->work, self(), __ATOMIC_RELAXED);
+    t->entry(t->job);
+    /* `t` may be gone. */
+    end_work(self());
+    count_thread(-1);
+}
 void qed_thread_start(void *raw, Entry entry, void *job) {
     Thread *t = raw;
-    if (!spawn(&t->handle, entry, job)) die("cannot start a thread");
+    t->entry = entry;
+    t->job = job;
+    if (!spawn_counted(&t->handle, run_thread, t)) die("cannot start a thread");
 }
 /* The thread is done. False if nobody can ask for the result any more. */
 _Bool qed_thread_finish(void *raw, void *result) {
@@ -177,9 +54,26 @@ _Bool qed_thread_finish(void *raw, void *result) {
     free(t);
     return 0;
 }
-void *qed_thread_join(void *raw) {
+/* Waits like `await`, but this wait may be told to fail. */
+static void await_or_fail(Wait *w, Thread *t) {
+    lock(&waiting_lock);
+    joining++;
+    while (!w->failed && __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != FINISHED) cond_wait(&ended, &waiting_lock);
+    joining--;
+    unlock(&waiting_lock);
+    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != FINISHED) lose(w);
+}
+void *qed_thread_join(void *raw, const char *at) {
     Thread *t = raw;
-    await(t->handle);
+    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != FINISHED) {
+        Wait wait;
+        enter_wait(&wait, JOIN, t, at, NULL);
+        if (wait.work->contained) await_or_fail(&wait, t);
+        await(t->handle);
+        end_wait(&wait);
+    } else {
+        await(t->handle);
+    }
     void *result = t->result;
     free(t);
     return result;
@@ -194,41 +88,108 @@ void *qed_thread_detach(void *raw) {
     return result;
 }
 
-/* ---- Mutex ---- */
+/* ---- Work that may fail ---- */
 
-typedef struct { Shared shared; Lock lock; void *owner; void *guard; } Mutex;
+/* Runs `entry(arg)` until it ends or fails. After the jump nothing of this
+ * frame is in use, since the registers may have lost it. */
+static __attribute__((noinline)) int gets_through(Work *work, Entry entry, void *arg) {
+    if (MARK_HERE(work->home)) return 0;
+    entry(arg);
+    return 1;
+}
+/* Runs `entry(job)` on this thread. NULL if it failed, otherwise what it gave
+ * to `qed_attempt_done`. */
+void *qed_attempt(Entry entry, void *job) {
+    Work *work = zeroed(sizeof *work);
+    void *result = NULL, *call[2] = {job, &result};
+    work->outer = self();
+    work->contained = 1;
+    set_thread_value(work);
+    int through = gets_through(work, entry, call);
+    if (!through) memcpy(work->outer->why, work->why, REASON);
+    end_work(work);
+    return through ? result : NULL;
+}
+void *qed_attempt_job(void *raw) { return ((void **)raw)[0]; }
+void qed_attempt_done(void *raw, void *result) { *(void **)((void **)raw)[1] = result; }
+/* Why the last `attempt` of this thread failed. */
+char *qed_attempt_reason(void) {
+    Work *work = self();
+    size_t size = strlen(work->why) + 1;
+    char *copy = zeroed(size);
+    memcpy(copy, work->why, size);
+    return copy;
+}
+
+/* ---- Mutex ---- */
 
 void *qed_mutex_new(void) {
     Mutex *m = zeroed(sizeof *m);
     m->shared.refs = 1;
-    lock_init(&m->lock);
+    lock_init(&m->sleep);
+    cond_init(&m->opened);
     return m;
 }
 /* The place of the guard, for its creation and its end. */
 void *qed_mutex_place(void *raw) { return &((Mutex *)raw)->guard; }
-void *qed_mutex_lock(void *raw) {
+
+static __attribute__((noinline)) void lock_slowly(Mutex *m, Work *work, const char *at) {
+    if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == work)
+        violation("this thread already holds the lock of the Mutex", at);
+    Wait wait;
+    enter_wait(&wait, LOCK, m, at, NULL);
+    lock(&m->sleep);
+    int taken;
+    while (!(taken = __atomic_exchange_n(&m->state, CROWDED, __ATOMIC_ACQUIRE) == OPEN) && !wait.failed) cond_wait(&m->opened, &m->sleep);
+    unlock(&m->sleep);
+    if (!taken) lose(&wait);
+    end_wait(&wait);
+}
+static inline void take(Mutex *m, const char *at) {
+    Work *work = self();
+    if (__builtin_expect(!try_mutex(m), 0)) lock_slowly(m, work, at);
+    __atomic_store_n(&m->owner, work, __ATOMIC_RELAXED);
+    m->at = at;
+    m->next = work->held;
+    work->held = m;
+}
+void *qed_mutex_lock(void *raw, const char *at) {
     Mutex *m = raw;
-    /* Before the owner is read: the first call may give this thread the value
-     * of a thread that has just ended, and the owner read earlier could still
-     * be that thread. After it only this thread stores the value, so a stale
-     * read is harmless. */
-    void *me = self();
-    if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == me)
-        die("this thread already holds the lock of the Mutex");
-    lock(&m->lock);
-    __atomic_store_n(&m->owner, me, __ATOMIC_RELAXED);
+    take(m, at);
+    if (__builtin_expect(m->poisoned, 0)) {
+        unlock_mutex(m);
+        violation("the work that held this Mutex failed, so its value may be half changed", at);
+    }
     qed_thread_keep(m);
     return &m->guard;
 }
-void qed_mutex_unlock(void *raw) {
+/* Locks it in any state. True if the value and its guard are lost: then the
+ * caller has to make new ones. The lost guard still counts as a reference. */
+_Bool qed_mutex_reset(void *raw, const char *at) {
     Mutex *m = raw;
-    __atomic_store_n(&m->owner, NULL, __ATOMIC_RELAXED);
-    unlock(&m->lock);
+    take(m, at);
+    if (!m->poisoned) {
+        qed_thread_keep(m);
+        return 0;
+    }
+    m->guard = NULL;
+    return 1;
 }
+/* The new guard is there. */
+void qed_mutex_healed(void *raw) { ((Mutex *)raw)->poisoned = 0; }
+_Bool qed_mutex_poisoned(void *raw, const char *at) {
+    Mutex *m = raw;
+    take(m, at);
+    int poisoned = m->poisoned;
+    unlock_mutex(m);
+    return poisoned;
+}
+void qed_mutex_unlock(void *raw) { unlock_mutex(raw); }
 _Bool qed_mutex_leave(void *raw) { return last(raw); }
 void qed_mutex_free(void *raw) {
     Mutex *m = raw;
-    lock_free(&m->lock);
+    lock_free(&m->sleep);
+    cond_free(&m->opened);
     free(m->guard);
     free(m);
 }
@@ -254,15 +215,6 @@ _Bool qed_atomic_replace(void *a, i64 old, i64 n) {
 
 /* ---- Channels: a ring of `cap` elements that QED code reads and writes ---- */
 
-typedef struct {
-    Shared shared;
-    Lock lock;
-    Cond filled, emptied;
-    void *data;
-    i64 cap, len, first, readers, writers;
-    int closed;
-} Channel;
-
 void *qed_channel_new(i64 cap) {
     Channel *c = zeroed(sizeof *c);
     c->shared.refs = 1;
@@ -274,37 +226,51 @@ void *qed_channel_new(i64 cap) {
 }
 void *qed_channel_place(void *raw) { return &((Channel *)raw)->data; }
 /* Waits for room and returns the cell to fill, with the lock held. -1: closed. */
-i64 qed_channel_put(void *raw) {
+i64 qed_channel_put(void *raw, const char *at) {
     Channel *c = raw;
     lock(&c->lock);
-    while (!c->closed && c->len == c->cap) {
+    if (!c->closed && c->len == c->cap) {
+        Wait wait;
+        enter_wait(&wait, SEND, c, at, &c->lock);
         c->writers++;
-        cond_wait(&c->emptied, &c->lock);
+        while (!c->closed && c->len == c->cap && !wait.failed) cond_wait(&c->emptied, &c->lock);
         c->writers--;
+        if (!c->closed && c->len == c->cap) {
+            unlock(&c->lock);
+            lose(&wait);
+        }
+        end_wait(&wait);
     }
     if (c->closed) {
         unlock(&c->lock);
         return -1;
     }
-    i64 at = c->first + c->len;
-    return at >= c->cap ? at - c->cap : at;
+    i64 cell = c->first + c->len;
+    return cell >= c->cap ? cell - c->cap : cell;
 }
 void qed_channel_filled(void *raw) {
     Channel *c = raw;
-    c->len++;
+    __atomic_store_n(&c->len, c->len + 1, __ATOMIC_RELAXED);
     int wake = c->readers > 0;
     unlock(&c->lock);
     if (wake) wake_one(&c->filled);
 }
 /* The cell to empty, with the lock held. -1: nothing there (and never will be,
  * if the caller waits). */
-i64 qed_channel_take(void *raw, _Bool wait) {
+i64 qed_channel_take(void *raw, _Bool patient, const char *at) {
     Channel *c = raw;
     lock(&c->lock);
-    while (wait && !c->closed && c->len == 0) {
+    if (patient && !c->closed && c->len == 0) {
+        Wait wait;
+        enter_wait(&wait, RECV, c, at, &c->lock);
         c->readers++;
-        cond_wait(&c->filled, &c->lock);
+        while (!c->closed && c->len == 0 && !wait.failed) cond_wait(&c->filled, &c->lock);
         c->readers--;
+        if (!c->closed && c->len == 0) {
+            unlock(&c->lock);
+            lose(&wait);
+        }
+        end_wait(&wait);
     }
     if (c->len == 0) {
         unlock(&c->lock);
@@ -315,7 +281,7 @@ i64 qed_channel_take(void *raw, _Bool wait) {
 void qed_channel_emptied(void *raw) {
     Channel *c = raw;
     if (++c->first == c->cap) c->first = 0;
-    c->len--;
+    __atomic_store_n(&c->len, c->len - 1, __ATOMIC_RELAXED);
     int wake = c->writers > 0;
     unlock(&c->lock);
     if (wake) wake_one(&c->emptied);
@@ -323,7 +289,7 @@ void qed_channel_emptied(void *raw) {
 void qed_channel_close(void *raw) {
     Channel *c = raw;
     lock(&c->lock);
-    c->closed = 1;
+    __atomic_store_n(&c->closed, 1, __ATOMIC_RELAXED);
     unlock(&c->lock);
     wake_all(&c->filled);
     wake_all(&c->emptied);
@@ -346,26 +312,53 @@ void qed_channel_free(void *raw) {
 
 /* ---- Parallel loops: threads take ranges until none are left ---- */
 
-typedef struct { Entry entry; void *job; i64 next, count, step; } Loop;
-
-static void run_loop(void *raw) {
+/* A part of a loop. If it fails, so does the work that runs the loop. */
+static void run_part(void *raw) {
     Loop *loop = raw;
-    loop->entry(loop);
+    Work *work = self();
+    work->part_of = loop;
+    work->contained = loop->contained;
+    if (!gets_through(work, loop->entry, loop) && !__atomic_exchange_n(&loop->failed, 1, __ATOMIC_RELAXED))
+        memcpy(loop->why, work->why, REASON);
+    end_work(work);
+    /* `loop` may be gone after this. */
+    __atomic_sub_fetch(&loop->running, 1, __ATOMIC_ACQ_REL);
+    count_thread(-1);
+}
+/* Waits for the helpers. Nothing of the loop is in use then. */
+static void end_loop(Loop *loop, Work *work) {
+    if (loop->started > 0) {
+        Wait wait;
+        int waits_for = __atomic_load_n(&loop->running, __ATOMIC_ACQUIRE) > 0;
+        if (waits_for) enter_wait(&wait, LOOP, loop, loop->at, NULL);
+        while (loop->started > 0) await(loop->helpers[--loop->started]);
+        if (waits_for) end_wait(&wait);
+    }
+    work->loops = loop->outer;
 }
 /* Runs `entry` on up to `cpus` threads and waits for all of them. */
-void qed_parallel_run(Entry entry, void *job, i64 count) {
+void qed_parallel_run(Entry entry, void *job, i64 count, const char *at) {
     if (count <= 0) return;
     i64 threads = qed_thread_cpus();
     if (threads > 64) threads = 64;
     if (threads > count) threads = count;
-    Loop loop = {entry, job, 0, count, count / (threads * 8)};
+    Work *work = self();
+    Loop loop = {.entry = entry, .job = job, .count = count, .step = count / (threads * 8), .at = at, .outer = work->loops};
     if (loop.step < 1) loop.step = 1;
-    Handle started[64];
-    i64 n = 0;
+    loop.contained = work->contained;
+    work->loops = &loop;
     /* This thread works too. Fewer threads do the same work. */
-    while (n + 1 < threads && spawn(&started[n], run_loop, &loop)) n++;
+    while (loop.started + 1 < threads) {
+        __atomic_add_fetch(&loop.running, 1, __ATOMIC_RELAXED);
+        if (!spawn_counted(&loop.helpers[loop.started], run_part, &loop)) {
+            __atomic_sub_fetch(&loop.running, 1, __ATOMIC_RELAXED);
+            break;
+        }
+        loop.started++;
+    }
     entry(&loop);
-    while (n > 0) await(started[--n]);
+    end_loop(&loop, work);
+    if (loop.failed) give_up(loop.why);
 }
 void *qed_parallel_job(void *raw) { return ((Loop *)raw)->job; }
 /* The start of the next range, or -1. */
@@ -373,6 +366,7 @@ i64 qed_parallel_next(void *raw) {
     Loop *loop = raw;
     i64 at = __atomic_load_n(&loop->next, __ATOMIC_RELAXED);
     do {
+        if (__atomic_load_n(&loop->failed, __ATOMIC_RELAXED)) return -1;
         if (at >= loop->count) return -1;
     } while (!__atomic_compare_exchange_n(&loop->next, &at, at + (loop->count - at < loop->step ? loop->count - at : loop->step),
                                           1, __ATOMIC_RELAXED, __ATOMIC_RELAXED));

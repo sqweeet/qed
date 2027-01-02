@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use crate::diagnostics::Span;
 use crate::prover::walk::{each_expr, each_stmt, own_exprs, parts};
 use crate::sema::ir::{TExpr, TExprKind, TFunction, TStmt};
+use crate::syntax::array::array_len;
 use crate::syntax::ast::Type;
 
 use super::{module, Threads};
@@ -259,8 +260,12 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 if module(callee_key) == self.threads.home {
                     return None;
                 }
+                let is_array = callee_key
+                    .split("::__impl_").nth(1).is_some_and(|name| array_len(name).is_some());
                 let callee = self.threads.functions.get(callee_key.as_str()).copied()?;
-                self.uses(callee, &given).change
+                let change = self.uses(callee, &given).change?;
+                // `h.data[i] = x`: the program did not write the function.
+                if is_array { here("changes") } else { Some(change) }
             }
             TExprKind::CallIndirect { callee, args } => {
                 let given = self.given(args, marks);

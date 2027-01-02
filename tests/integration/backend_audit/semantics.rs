@@ -161,9 +161,9 @@ fn main() {
     let dir = TestDir(temp_test_dir("struct_ensures"));
     fs::write(dir.0.join("main.qed"), source).unwrap();
     for (mode, opts) in modes() {
-        let (code, out) = compile_and_run(&dir.0, "main.qed", opts);
+        let (code, out, err) = compile_and_watch(&dir.0, "main.qed", opts);
         assert_ne!(code, 0, "{mode}: {out}");
-        assert!(out.starts_with("15 5\n") && out.contains("postcondition"), "{mode}: {out}");
+        assert!(out == "15 5\n" && err.contains("postcondition"), "{mode}: {out}{err}");
         assert!(!out.contains("\n12"), "{mode}: {out}");
     }
 }

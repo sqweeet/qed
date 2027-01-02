@@ -43,6 +43,20 @@ impl Types<'_> {
         std::iter::once(holder).chain(led_by).map(|ty| self.id(ty)).filter(|id| self.is_link(*id)).collect()
     }
 
+    /// True if a plain field of the object, or of a part that it owns, may point
+    /// to such a part. Releasing some of them can leave it behind in the others.
+    pub fn points_inside(&self, object: &Type) -> bool {
+        let parts = self.released_with(object);
+        parts.iter().any(|part| {
+            let Some(layout) = self.pointee(&self.name(*part)) else { return false };
+            let is_plain = |at: usize| !layout.owned_fields.iter().any(|(own, _)| *own == at);
+            let plain = layout.fields.iter().filter(|(_, _, at)| is_plain(*at)).map(|(_, field, _)| field);
+            plain.filter(|field| self.tracks(field)).any(|field| {
+                self.pointers_in(self.id(field)).iter().any(|ty| parts.binary_search(ty).is_ok())
+            })
+        })
+    }
+
     /// `released_with` by id.
     pub fn parts_of(&self, ty: TyId) -> Rc<Vec<TyId>> {
         let name: Type = self.name(ty);

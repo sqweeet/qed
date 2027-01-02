@@ -245,11 +245,12 @@ fn use_first(n: *N) { println(n.t); n.c.s = n.c.s + "1"; }
 /// guide and the hint tell to write instead has to work.
 #[test]
 fn known_limits_have_a_way_out() {
-    let closure = |statements: &str| {
+    let closure = |again: &str, statements: &str| {
         format!(
             r#"fn main() {{
     let s = "a" + "b";
     let r = fn() -> int {{ return s.len; }};
+    {again}
     let f = fn() -> int {{ {statements} return 1; }};
     println(f(), f());
     println(s);
@@ -257,8 +258,12 @@ fn known_limits_have_a_way_out() {
 "#
         )
     };
-    rejected("clash_limit_closure", &closure(r#"s = s + f"{r()}";"#), "E0406", &["may release", "`let n = r();`"]);
-    runs("clash_limit_closure", &closure(r#"let n = r(); s = s + f"{n}";"#), "1 1\nab23\n");
+    let again = "r = fn() -> int { return s.len; };";
+    let direct = r#"s = s + f"{r()}";"#;
+    rejected("clash_limit_closure", &closure(again, direct), "E0406", &["may release", "`let n = r();`"]);
+    runs("clash_limit_closure", &closure(again, r#"let n = r(); s = s + f"{n}";"#), "1 1\nab23\n");
+    // A closure that never changes is known, so this is no limit any more.
+    runs("clash_known_closure", &closure("", direct), "1 1\nab23\n");
 
     let list = |own: &str| {
         format!(

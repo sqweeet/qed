@@ -7,6 +7,7 @@
 
 mod address;
 mod behind;
+mod below;
 mod borrow;
 mod call;
 mod chains;
@@ -19,6 +20,7 @@ mod effects;
 mod elements;
 mod expr;
 mod fields;
+mod follow;
 mod free;
 mod front;
 mod hold;
@@ -114,6 +116,21 @@ struct Res {
     val: Val,
 }
 
+/// An operand that waits for the others of its statement.
+#[derive(Debug, Clone)]
+struct Operand {
+    val: Rc<Val>,
+    /// The variable it was read from. No expression assigns to a variable, so
+    /// that one still holds the same pointer.
+    slot: Option<usize>,
+}
+
+impl Operand {
+    fn new(val: impl Into<Rc<Val>>, slot: Option<usize>) -> Self {
+        Self { val: val.into(), slot }
+    }
+}
+
 struct Analyzer<'a> {
     ctx: &'a Context<'a>,
     func: &'a TFunction,
@@ -138,7 +155,7 @@ struct Analyzer<'a> {
     /// What the last loop over a container did to all of its elements.
     cleared: Vec<elements::Cleared>,
     /// Operands that are evaluated but not used yet.
-    pending: Vec<Rc<Val>>,
+    pending: Vec<Operand>,
     /// `x.f = g(x.f)`: the field is replaced anyway, so passing it moves it.
     replaced_field: Option<(usize, usize)>,
     summary: Summary,
@@ -151,6 +168,11 @@ struct Analyzer<'a> {
     returns: Vec<ret::Returned>,
     /// Where locals were moved into plain fields.
     plain_moves: Vec<Span>,
+    /// The store that is checked right now, see `follow.rs`.
+    storing: Option<follow::Early>,
+    early_spans: HashMap<follow::Early, Span>,
+    /// An early store whose object did not get the expected owner.
+    unowned: Option<CompileError>,
     /// The statement being analyzed. What a scope frees at its end is reported there.
     now: Span,
     /// A part of a copied struct was replaced through a pointer to the copy.
@@ -228,6 +250,9 @@ impl<'a> Analyzer<'a> {
             releasers: BTreeMap::new(),
             returns: Vec::new(),
             plain_moves: Vec::new(),
+            storing: None,
+            early_spans: HashMap::new(),
+            unowned: None,
             now: Span::dummy(),
             broken_copy: None,
             owned_copies: false,
@@ -260,6 +285,9 @@ impl<'a> Analyzer<'a> {
             self.note_exit();
         }
         self.finish_returns()?;
+        if let Some(error) = self.unowned.take() {
+            return Err(error);
+        }
         Ok(out)
     }
 

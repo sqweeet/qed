@@ -100,6 +100,8 @@ impl FnVerifier<'_> {
             }
             _ if !ty.is_integer() => SymVal::Opaque,
             BinOp::Add | BinOp::Sub | BinOp::Mul => self.int_arith(ty, op, lv, rv, state),
+            // These come up only after the proofs.
+            BinOp::UDiv | BinOp::UMod | BinOp::UShr | BinOp::ULt | BinOp::ULte | BinOp::UGt | BinOp::UGte => SymVal::Opaque,
             BinOp::Div | BinOp::Mod | BinOp::Shr => self.quotient(ty, op, &lv, &rv, state),
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl => {
                 match (self.settle(&lv), self.settle(&rv)) {
@@ -177,7 +179,8 @@ impl FnVerifier<'_> {
             return SymVal::Opaque;
         };
         let shift = op == BinOp::Shr;
-        if let (true, Some(by @ 0..=62)) = (shift, b.as_const()) {
+        let last = if width == MachineInt::U64 { 63 } else { 62 };
+        if let (true, Some(by)) = (shift, b.as_const().filter(|by| (0..=last).contains(by))) {
             b = LinExpr::constant(1 << by);
         } else if shift {
             return self.wrapped(op, width, a, b);
@@ -208,7 +211,7 @@ impl FnVerifier<'_> {
             let args = (a.clone(), b);
             // k*q <= a <= k*q + k-1 determines q.
             let term = Term { op: BinOp::Div, width, natural: true, args };
-            let q = self.term(term, (0, I64_MAX), Origin::Free);
+            let q = self.term(term, (0, width.bounds().1.max(I64_MAX)), Origin::Free);
             let Some(kq) = q.scale(k) else { return SymVal::Opaque };
             if state.defined.insert(q.terms[0].0) {
                 state.assume(Form::le(&kq, &a));
@@ -218,6 +221,9 @@ impl FnVerifier<'_> {
                 BinOp::Mod => a.sub(&kq).map_or(SymVal::Opaque, SymVal::Lin),
                 _ => SymVal::Lin(q),
             };
+        }
+        if width == MachineInt::U64 && !self.proven(state, &Form::le(&a, &LinExpr::constant(I64_MAX))) {
+            return self.wrapped(op, width, a, b);
         }
         self.divide(state, op, a, b)
     }

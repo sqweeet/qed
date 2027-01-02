@@ -6,11 +6,12 @@ pub(crate) mod embedded;
 mod format;
 mod frame;
 pub mod link;
-mod native;
+pub(crate) mod native;
 pub(crate) mod output;
 mod statics;
 mod toolchain;
 pub(crate) mod widen;
+pub(crate) mod workdir;
 pub mod x86_64;
 pub mod x86_64_win;
 
@@ -118,4 +119,17 @@ pub fn emit_asm(
         asm.push_str(&format!("\n{comment} Prints through the QED runtime. Link the C file from `qedc runtime` with this one.\n"));
     }
     asm
+}
+
+/// Does the program use `attempt` of `std/thread`? Then a failed check asks the
+/// runtime what ends: the program or only some work.
+fn contains_failures(program: &crate::sema::ir::CheckedProgram) -> bool {
+    use crate::prover::walk::{each_expr, each_stmt, own_exprs};
+    let mut found = false;
+    for func in program.functions.iter().chain(&program.tests) {
+        each_stmt(&func.body, &mut |stmt| own_exprs(stmt, &mut |e| each_expr(e, &mut |e| {
+            found |= matches!(&e.kind, crate::sema::ir::TExprKind::Call { target_sym, .. } if target_sym.trim_start_matches('_') == "qed_attempt");
+        })));
+    }
+    found
 }

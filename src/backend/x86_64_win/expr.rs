@@ -1,6 +1,6 @@
 use crate::backend::frame::{field_store, ReturnFix};
 use crate::sema::ir::{TExpr, TExprKind};
-use crate::syntax::ast::{BinOp, Type, UnaryOp};
+use crate::syntax::ast::{BinOp, Narrow, Type, UnaryOp};
 
 use super::asm::coff_sym;
 use super::Codegen;
@@ -63,6 +63,9 @@ impl Codegen {
             } => {
                 self.emit_expr(inner, slot_types);
                 match (from_ty, to_ty) {
+                    (Type::Narrow(Narrow::U64), Type::Float) => self.emit_u64_to_float("sd"),
+                    (Type::Narrow(Narrow::U64), Type::F32) => self.emit_u64_to_float("ss"),
+                    (Type::Float, Type::Narrow(Narrow::U64)) => self.emit_float_to_u64(),
                     (Type::Int | Type::U8, Type::Float) => self.ins("cvtsi2sd xmm0, rax"),
                     (Type::Float, Type::Int) => self.emit_float_to_int(),
                     (Type::Float, Type::U8) => {
@@ -477,8 +480,8 @@ impl Codegen {
                     self.emit_shadowed_call("free");
                 }
             }
-            TExprKind::BuiltinPrint { newline, stderr, args } => {
-                self.emit_print(*newline, *stderr, args, slot_types);
+            TExprKind::BuiltinPrint { newline, to, args } => {
+                self.emit_print(*newline, *to, args, slot_types);
             }
         }
     }
@@ -799,6 +802,53 @@ impl Codegen {
         self.line(&format!("{}:", done));
     }
 
+    /// `suffix` tells a `float` from an `f32`. From 2^63 on, half of the number
+    /// is converted and doubled. The bit that falls out stays in the lowest one,
+    /// so that the result is rounded as the whole number would be.
+    fn emit_u64_to_float(&mut self, suffix: &str) {
+        let large = self.next_label("u2f_large");
+        let done = self.next_label("u2f_done");
+        self.ins("test rax, rax");
+        self.ins(&format!("js {large}"));
+        self.ins(&format!("cvtsi2{suffix} xmm0, rax"));
+        self.ins(&format!("jmp {done}"));
+        self.line(&format!("{large}:"));
+        self.ins("mov rcx, rax");
+        self.ins("shr rcx, 1");
+        self.ins("and rax, 1");
+        self.ins("or rax, rcx");
+        self.ins(&format!("cvtsi2{suffix} xmm0, rax"));
+        self.ins(&format!("add{suffix} xmm0, xmm0"));
+        self.line(&format!("{done}:"));
+    }
+
+    /// A number out of range becomes the nearest `u64`, and NaN becomes 0.
+    fn emit_float_to_u64(&mut self) {
+        let [positive, large, most, done] = ["positive", "large", "most", "done"].map(|part| self.next_label(&format!("f2u_{part}")));
+        self.ins("xorpd xmm1, xmm1");
+        self.ins("ucomisd xmm0, xmm1");
+        self.ins(&format!("ja {positive}"));
+        self.ins("xor eax, eax");
+        self.ins(&format!("jmp {done}"));
+        self.line(&format!("{positive}:"));
+        self.emit_load_flt_imm("xmm1", 9223372036854775808.0);
+        self.ins("ucomisd xmm0, xmm1");
+        self.ins(&format!("jae {large}"));
+        self.ins("cvttsd2si rax, xmm0");
+        self.ins(&format!("jmp {done}"));
+        self.line(&format!("{large}:"));
+        self.ins("subsd xmm0, xmm1");
+        self.ins("ucomisd xmm0, xmm1");
+        self.ins(&format!("jae {most}"));
+        self.ins("cvttsd2si rax, xmm0");
+        self.ins("movabs rcx, -9223372036854775808");
+        self.ins("xor rax, rcx");
+        self.ins(&format!("jmp {done}"));
+        self.line(&format!("{most}:"));
+        self.ins("mov rax, -1");
+        self.line(&format!("{done}:"));
+    }
+
     fn emit_float_op_xmm0(&mut self, op: BinOp, rhs_xmm: &str) {
         match op {
             BinOp::Add => self.ins(&format!("addsd xmm0, {}", rhs_xmm)),
@@ -890,6 +940,7 @@ impl Codegen {
                         BinOp::BitXor => { self.emit_expr(lhs, slot_types); self.ins(&format!("xor rax, {}", imm)); return; }
                         BinOp::Shl if (0..64).contains(&imm) => { self.emit_expr(lhs, slot_types); self.ins(&format!("shl rax, {}", imm)); return; }
                         BinOp::Shr if (0..64).contains(&imm) => { self.emit_expr(lhs, slot_types); self.ins(&format!("sar rax, {}", imm)); return; }
+                        BinOp::UShr if (0..64).contains(&imm) => { self.emit_expr(lhs, slot_types); self.ins(&format!("shr rax, {}", imm)); return; }
                         BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte => {
                             self.emit_expr(lhs, slot_types);
                             self.ins(&format!("cmp rax, {}", imm));
@@ -1006,7 +1057,7 @@ impl Codegen {
             return;
         }
 
-        if check_div_zero && matches!(op, BinOp::Div | BinOp::Mod) {
+        if check_div_zero && op.divides() {
             let ok_lbl = self.next_label("div_ok");
             self.ins("test rcx, rcx");
             self.ins(&format!("jnz {}", ok_lbl));
@@ -1061,6 +1112,18 @@ impl Codegen {
             BinOp::Lte => { self.ins("cmp rax, rcx"); self.ins("setle al"); self.ins("movzx rax, al"); }
             BinOp::Gt => { self.ins("cmp rax, rcx"); self.ins("setg al"); self.ins("movzx rax, al"); }
             BinOp::Gte => { self.ins("cmp rax, rcx"); self.ins("setge al"); self.ins("movzx rax, al"); }
+            BinOp::UDiv | BinOp::UMod => {
+                self.ins("xor edx, edx");
+                self.ins("div rcx");
+                if op == BinOp::UMod {
+                    self.ins("mov rax, rdx");
+                }
+            }
+            BinOp::UShr => self.ins("shr rax, cl"),
+            BinOp::ULt => { self.ins("cmp rax, rcx"); self.ins("setb al"); self.ins("movzx rax, al"); }
+            BinOp::ULte => { self.ins("cmp rax, rcx"); self.ins("setbe al"); self.ins("movzx rax, al"); }
+            BinOp::UGt => { self.ins("cmp rax, rcx"); self.ins("seta al"); self.ins("movzx rax, al"); }
+            BinOp::UGte => { self.ins("cmp rax, rcx"); self.ins("setae al"); self.ins("movzx rax, al"); }
             BinOp::And | BinOp::Or => unreachable!(),
         }
 

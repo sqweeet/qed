@@ -7,6 +7,7 @@ use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type
 use crate::syntax::ast::*;
 
 use super::index::load;
+use super::literal::{fold_u64, is_written, WRAPS};
 use super::narrow;
 use super::typecall::call;
 use super::FnChecker;
@@ -78,11 +79,19 @@ impl<'a> FnChecker<'a> {
                                 format!("unary '~' requires a whole number, found '{}'", tinner.ty),
                             ));
                         }
+                        if let (TExprKind::IntLit(n), true) = (&tinner.kind, tinner.ty.is_u64()) {
+                            return Ok(TExpr { kind: TExprKind::IntLit(!n), ty: tinner.ty, span });
+                        }
                         Ok(narrow::unary(UnaryOp::BitNot, tinner, span))
                     }
                 }
             }
             ExprKind::Binary { op, lhs, rhs } => self.check_binary(*op, lhs, rhs, span),
+            // A decimal number that needs a `u64`.
+            ExprKind::Cast { expr: inner, .. } if matches!(inner.kind, ExprKind::IntLit(_)) && is_written(expr, &self.module.source) => {
+                let kind = self.check_expr(inner)?.kind;
+                Ok(TExpr { kind, ty: Type::Narrow(Narrow::U64), span })
+            }
             ExprKind::Cast { expr: inner, target_ty } => {
                 let tinner = self.check_expr(inner)?;
                 let resolved = resolve_type(
@@ -192,6 +201,7 @@ impl<'a> FnChecker<'a> {
             ExprKind::ArrayLit { elems } => self.check_array(elems, None, span),
             ExprKind::NewStruct { module: mod_alias, name, fields, is_heap, .. } => {
                 self.check_generic_struct(expr, None)?;
+                self.note_captures(name, fields);
                 if *is_heap {
                     self.check_new_struct(mod_alias, name, fields, span)
                 } else {
@@ -261,6 +271,9 @@ impl<'a> FnChecker<'a> {
             (ExprKind::ArrayLit { elems }, Some(Type::Slice(elem))) => {
                 return self.check_array(elems, Some(elem), expr.span);
             }
+            (ExprKind::ArrayLit { elems }, Some(ty)) if self.array_layout(ty).is_some() => {
+                return self.check_array_value(elems, ty, expr.span);
+            }
             _ => {}
         }
         if let Some(expected_ty @ Type::Enum(key, _)) = expected {
@@ -310,7 +323,7 @@ impl<'a> FnChecker<'a> {
     }
 
     /// `[a, b, c]`. The first element gives the type if the context does not.
-    fn check_array(&mut self, elems: &[Expr], expected: Option<&Type>, span: Span) -> Result<TExpr, CompileError> {
+    pub(super) fn check_array(&mut self, elems: &[Expr], expected: Option<&Type>, span: Span) -> Result<TExpr, CompileError> {
         if elems.is_empty() && expected.is_none() {
             return Err(self
                 .err("E0301", span, "cannot infer element type of empty array literal '[]'")
@@ -531,6 +544,8 @@ impl<'a> FnChecker<'a> {
         match name {
             "__qed_hash" => self.check_hash(args, span),
             "__qed_eq" => self.check_key_equality(args, span),
+            "__qed_is_text" => self.check_is_text(args, span),
+            "__qed_text" => self.check_key_text(args, span),
             "__qed_clone" => {
                 if args.len() != 1 {
                     return Err(self.err("E0318", span, "__qed_clone expects 1 argument"));
@@ -613,6 +628,11 @@ impl<'a> FnChecker<'a> {
                     ),
                 )
                 .with_hint("wrap it in a small non-owning function or call it directly"));
+        }
+        if sig.has_place {
+            return Err(self
+                .err("E0301", span, format!("function '{}' gets the place of its call and cannot be used as a function value", sig.display_name))
+                .with_hint("wrap it in a function that calls it"));
         }
         if sig.variadic {
             return Err(self
@@ -797,6 +817,10 @@ impl<'a> FnChecker<'a> {
             };
         }
 
+        if self.array_layout(&tbase.ty).is_some() {
+            return self.array_property(tbase, field, span);
+        }
+
         // 5. Struct field access
         let (offset, field_ty) = self.lookup_struct_field(&tbase.ty, field, span)?;
         Ok(TExpr {
@@ -858,6 +882,15 @@ impl<'a> FnChecker<'a> {
         let want = compares.then(|| tlhs.ty.clone());
         let mut trhs = self.check_expr_expected(rhs, want.as_ref())?;
         self.fit_operands(&mut tlhs, &mut trhs)?;
+        if let (TExprKind::IntLit(a), TExprKind::IntLit(b), true) = (&tlhs.kind, &trhs.kind, tlhs.ty.is_u64() && trhs.ty.is_u64()) {
+            let source = &self.module.source;
+            if is_written(lhs, source) && is_written(rhs, source) {
+                if let Some(result) = fold_u64(op, *a, *b) {
+                    let n = result.map_err(|text| self.err("E0301", span, text).with_hint(WRAPS))?;
+                    return Ok(TExpr { kind: TExprKind::IntLit(n), ty: tlhs.ty, span });
+                }
+            }
+        }
         if is_equality {
             // `circle == shape` as well as `shape == circle`.
             tlhs = self.to_interface(tlhs, &trhs.ty);
@@ -949,6 +982,9 @@ impl<'a> FnChecker<'a> {
                     });
                 }
                 Type::Bool
+            }
+            BinOp::UDiv | BinOp::UMod | BinOp::UShr | BinOp::ULt | BinOp::ULte | BinOp::UGt | BinOp::UGte => {
+                unreachable!("no program writes these")
             }
             BinOp::And | BinOp::Or => {
                 if tlhs.ty != Type::Bool || trhs.ty != Type::Bool {
@@ -1149,12 +1185,15 @@ impl<'a> FnChecker<'a> {
             }
         }
         if module.is_none()
-            && matches!(name, "__qed_hash" | "__qed_eq" | "__qed_clone" | "__qed_offset" | "__qed_address")
+            && matches!(
+                name,
+                "__qed_hash" | "__qed_eq" | "__qed_is_text" | "__qed_text" | "__qed_clone" | "__qed_offset" | "__qed_address"
+            )
         {
             return self.check_map_intrinsic(name, args, span);
         }
-        if let Some((newline, stderr)) = self.print_builtin(name).filter(|_| module.is_none()) {
-            return self.check_print(newline, stderr, args, span);
+        if let Some((newline, to)) = self.print_builtin(name).filter(|_| module.is_none()) {
+            return self.check_print(newline, to, args, span);
         }
 
         if module.is_none() && name == "free" {

@@ -61,7 +61,8 @@ fn main() { for n in [0, 5, 6, 3] { println(name(n as Color)); } }
     let run = Command::new(env!("CARGO_BIN_EXE_qedc")).arg("run").arg(&path).output().unwrap();
     let out = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
     assert!(!run.status.success() && out.starts_with("other\ngreen\nother\n"), "{out}");
-    assert!(out.contains("not one of its variants"), "{out}");
+    assert_eq!(out, "other\ngreen\nother\n");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("not one of its variants"), "{run:?}");
 }
 
 #[test]
@@ -83,6 +84,30 @@ fn wrong_patterns_are_errors() {
         assert_eq!(err.code, code, "{body}: {err}");
         assert!(err.message.contains(text), "{body}: {err}");
     }
+}
+
+/// Ends with a sign or an operator were not checked, so those arms never ran.
+#[test]
+fn an_empty_range_of_any_numbers_is_an_error() {
+    let verify = |ty: &str, pattern: &str| {
+        let dir = TestDir(temp_test_dir("empty_ranges"));
+        let path = dir.0.join("main.qed");
+        fs::write(&path, format!("const LO: {ty} = 5;\nconst HI: {ty} = 3;\n\
+fn main() {{ let x: {ty} = 5; println(match (x, 1) {{ ({pattern}, _) => 1, _ => 2 }}, match x {{ {pattern} => 1, _ => 2 }}); }}")).unwrap();
+        qed::verify_file(&path, VerifyMode::Hybrid, true).map(drop)
+    };
+    for ty in ["int", "i8", "i32"] {
+        for pattern in ["-5..-7", "-5..-5", "-1..=-2", "(0-3)..-4", "LO..HI", "LO..5", "5..3"] {
+            let error = verify(ty, pattern).expect_err(pattern);
+            assert!(error.code == "E0319" && error.message.contains("range is empty"), "{ty} {pattern}: {error}");
+        }
+        for pattern in ["-5..=-5", "-7..-5", "HI..LO", "LO..=5"] {
+            verify(ty, pattern).unwrap_or_else(|error| panic!("{ty} {pattern}: {error}"));
+        }
+    }
+    let error = verify("u64", "18446744073709551615..9223372036854775808").unwrap_err();
+    assert!(error.message.contains("range is empty"), "{error}");
+    verify("u64", "5..18446744073709551615").unwrap();
 }
 
 /// A pattern of `Option`, `Result` or another enum on a value that is always

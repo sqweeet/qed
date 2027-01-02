@@ -10,7 +10,7 @@ use super::super::summary::param_of;
 use super::super::types::{add_types, TyId, ANY};
 use super::super::value::{Held, Loan, Reach, Root, Val};
 use super::place::{Place, Trusted};
-use super::Analyzer;
+use super::{Analyzer, Operand};
 
 /// The arguments of a call as the caller sees them.
 pub(super) struct Args<'c> {
@@ -141,14 +141,14 @@ impl Analyzer<'_> {
     /// that its own releases end them, so they wait among the operands until
     /// the releases are done. Returns their number.
     pub(super) fn await_copies(&mut self, copies: &[Held]) -> usize {
-        let wait = |entry: &Held| Rc::new(Val { held: vec![entry.clone()], ..Val::none() });
+        let wait = |entry: &Held| Operand::new(Val { held: vec![entry.clone()], ..Val::none() }, None);
         self.pending.extend(copies.iter().map(wait));
         self.pending.len() - copies.len()
     }
 
     /// The same borrows after the releases.
     pub(super) fn copies_from(&mut self, first: usize) -> Vec<Held> {
-        self.pending.split_off(first).into_iter().flat_map(|val| Rc::unwrap_or_clone(val).held).collect()
+        self.pending.split_off(first).into_iter().flat_map(|wait| Rc::unwrap_or_clone(wait.val).held).collect()
     }
 
     /// Where the memory of a release was, seen from the caller, and its types.

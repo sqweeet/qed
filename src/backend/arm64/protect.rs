@@ -119,6 +119,14 @@ impl Codegen {
         }
     }
 
+    /// `b.eq` reaches 1 MB, and a function with a large literal is longer.
+    fn far_if_equal(&mut self, target: &str) {
+        let next = self.next_label("cff_next");
+        self.ins(&format!("b.ne {next}"));
+        self.ins(&format!("b {target}"));
+        self.line(&format!("{next}:"));
+    }
+
     /// Emits a Control Flow Flattening state machine dispatcher and its shuffled blocks.
     pub(super) fn emit_state_machine(
         &mut self,
@@ -148,12 +156,12 @@ impl Codegen {
 
         self.emit_load_imm("x11", exit_id);
         self.ins("cmp x10, x11");
-        self.ins(&format!("b.eq {}", done_lbl));
+        self.far_if_equal(&done_lbl);
 
         for (blk, lbl) in blocks.iter().zip(blk_lbls.iter()) {
             self.emit_load_imm("x11", blk.state_id);
             self.ins("cmp x10, x11");
-            self.ins(&format!("b.eq {}", lbl));
+            self.far_if_equal(lbl);
         }
         self.ins(&format!("b {}", done_lbl));
 

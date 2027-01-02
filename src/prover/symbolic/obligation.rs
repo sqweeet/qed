@@ -9,7 +9,6 @@ use crate::prover::walk::each_expr;
 use crate::prover::VerifyMode;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::sema::names::is_written;
-use crate::syntax::ast::BinOp;
 use crate::syntax::reserved::is_made_up;
 
 use super::claim::Claim;
@@ -23,7 +22,7 @@ fn may_stop(cond: &TExpr) -> bool {
     let mut found = false;
     each_expr(cond, &mut |e| {
         found |= match &e.kind {
-            TExprKind::Binary { op: BinOp::Div | BinOp::Mod, rhs, .. } => {
+            TExprKind::Binary { op, rhs, .. } if op.divides() => {
                 e.ty.is_integer() && !matches!(rhs.kind, TExprKind::IntLit(divisor) if divisor != 0)
             }
             TExprKind::IndexLoad { is_slice, .. } => *is_slice,
@@ -145,7 +144,7 @@ impl<'a> FnVerifier<'a> {
         Ok(())
     }
 
-    fn refuted(&mut self, claim: &Claim, values: Vec<(String, i64)>, span: Span) -> CompileError {
+    fn refuted(&mut self, claim: &Claim, values: Vec<(String, i128)>, span: Span) -> CompileError {
         self.record(claim, span, ObligationStatus::Disproven, Some(values.clone()));
         let (message, hint) = claim.refuted(&self.func.name);
         self.error_of(claim, span, message).with_counterexample(values).with_hint(hint)
@@ -155,7 +154,7 @@ impl<'a> FnVerifier<'a> {
     /// be run here, the model has to be about its inputs alone, or the check
     /// has to fail each time the program gets there, whatever the values are.
     /// With `is_doubt` only a run that fails counts.
-    fn replay(&mut self, model: &Counterexample, state: &SymState, goal: &Form, site: Site, is_doubt: bool) -> Option<Vec<(String, i64)>> {
+    fn replay(&mut self, model: &Counterexample, state: &SymState, goal: &Form, site: Site, is_doubt: bool) -> Option<Vec<(String, i128)>> {
         let given = model.values.range(..self.inputs);
         let inputs: Inputs = given.map(|(&var, &value)| (self.solver.symbol(var).name.clone(), value)).collect();
         let shown = self.format_model(model, state);
@@ -284,7 +283,7 @@ impl<'a> FnVerifier<'a> {
         claim: &Claim,
         span: Span,
         status: ObligationStatus,
-        counterexample: Option<Vec<(String, i64)>>,
+        counterexample: Option<Vec<(String, i128)>>,
     ) {
         let (kind, description) = claim.title();
         self.record_as(kind, description, span, status, counterexample);
@@ -296,7 +295,7 @@ impl<'a> FnVerifier<'a> {
         description: &str,
         span: Span,
         status: ObligationStatus,
-        counterexample: Option<Vec<(String, i64)>>,
+        counterexample: Option<Vec<(String, i128)>>,
     ) {
         // The program does not contain these functions.
         if is_written(&self.func.name) && status == ObligationStatus::Proven {
@@ -320,7 +319,7 @@ impl<'a> FnVerifier<'a> {
         &self,
         model: &Counterexample,
         state: &SymState,
-    ) -> Vec<(String, i64)> {
+    ) -> Vec<(String, i128)> {
         let mut values = model.values.clone();
         for val in state.env.values() {
             let len = match val {
@@ -330,12 +329,12 @@ impl<'a> FnVerifier<'a> {
             };
             for &(var, _) in len.iter().flat_map(|e| &e.terms) {
                 let (lo, hi) = self.solver.symbol(var).range;
-                values.entry(var).or_insert(0i128.clamp(lo, hi) as i64);
+                values.entry(var).or_insert(0i128.clamp(lo, hi));
             }
         }
         // A name may stand for several values: what the caller passed is the one
         // to show, or else the last.
-        let mut shown: Vec<(bool, String, i64)> = Vec::new();
+        let mut shown: Vec<(bool, String, i128)> = Vec::new();
         for (var, value) in values {
             let name = &self.solver.symbol(var).name;
             match shown.iter_mut().find(|(_, other, _)| other == name) {
@@ -350,7 +349,7 @@ impl<'a> FnVerifier<'a> {
 }
 
 /// `i = 5 and n = 4`, for the few values a reader can take in.
-fn describe(values: &[(String, i64)]) -> Option<String> {
+fn describe(values: &[(String, i128)]) -> Option<String> {
     let shown: Vec<String> = values.iter().take(6).map(|(name, value)| format!("{name} = {value}")).collect();
     (!shown.is_empty()).then(|| shown.join(" and "))
 }

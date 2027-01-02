@@ -49,8 +49,31 @@ impl Codegen {
     }
 
     pub(super) fn emit_trap_with_message(&mut self, msg: &str) {
-        let full = format!("RUNTIME CONTRACT VIOLATION: {}\n", msg);
-        self.emit_print_cstr_literal(&full);
+        self.emit_failure(Some(&format!("RUNTIME CONTRACT VIOLATION: {msg}\n")));
+    }
+
+    /// Ends the program, or the work of an `attempt`. Without a text the
+    /// message is already out.
+    pub(super) fn emit_failure(&mut self, text: Option<&str>) {
+        if self.contained {
+            match text {
+                Some(text) => {
+                    let label = self.intern_string(text);
+                    self.ins(&format!("adrp x0, {label}@PAGE"));
+                    self.ins(&format!("add x0, x0, {label}@PAGEOFF"));
+                }
+                None => self.ins("mov x0, #0"),
+            }
+            self.ins("bl _qed_thread_fail");
+            return;
+        }
+        if let Some(text) = text {
+            let label = self.intern_string(text);
+            self.ins(&format!("adrp x0, {label}@PAGE"));
+            self.ins(&format!("add x0, x0, {label}@PAGEOFF"));
+            self.ins("bl _qed_rt_fail");
+            return;
+        }
         self.ins("mov x0, #1");
         self.ins("bl _exit");
     }
@@ -383,6 +406,10 @@ impl Codegen {
                                 self.ins(&format!("asr {}, {}, #{}", dst, lreg, imm));
                                 return Some(dst.to_string());
                             }
+                            BinOp::UShr if (0..64).contains(&imm) => {
+                                self.ins(&format!("lsr {}, {}, #{}", dst, lreg, imm));
+                                return Some(dst.to_string());
+                            }
                             BinOp::BitAnd if Self::is_arm64_bitmask_imm(imm) => {
                                 self.ins(&format!("and {}, {}, #{}", dst, lreg, imm));
                                 return Some(dst.to_string());
@@ -408,6 +435,7 @@ impl Codegen {
                             BinOp::BitXor => Some("eor"),
                             BinOp::Shl => Some("lsl"),
                             BinOp::Shr => Some("asr"),
+                            BinOp::UShr => Some("lsr"),
                             _ => None,
                         };
                         if let Some(m) = mnem {
@@ -663,6 +691,7 @@ impl Codegen {
                         | BinOp::BitXor
                         | BinOp::Shl
                         | BinOp::Shr
+                        | BinOp::UShr
                 );
                 if !op_ok || !self.can_resolve_int_atom_or_mul_shift(lhs) {
                     return false;
@@ -670,7 +699,7 @@ impl Codegen {
                 if let TExprKind::IntLit(imm) = rhs.kind {
                     let imm_ok = match op {
                         BinOp::Add | BinOp::Sub => (0..=4095).contains(&imm),
-                        BinOp::Shl | BinOp::Shr => (0..64).contains(&imm),
+                        BinOp::Shl | BinOp::Shr | BinOp::UShr => (0..64).contains(&imm),
                         BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
                             Self::is_arm64_bitmask_imm(imm)
                         }

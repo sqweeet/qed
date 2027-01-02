@@ -1,4 +1,5 @@
-//! Keys of `Map` and `Set`: `__qed_hash(key)` and `__qed_eq(a, b)`.
+//! Keys of `Map` and `Set`: `__qed_hash(key)`, `__qed_eq(a, b)`, and
+//! `__qed_is_text(key)` with `__qed_text(key)` for what only text keys need.
 //!
 //! For a struct and an enum with payloads the compiler writes the hash as a
 //! function in QED, like the comparison in `equal.rs`:
@@ -77,6 +78,24 @@ impl FnChecker<'_> {
         }
     }
 
+    /// Is the key a `str`? Only its type counts, nothing is evaluated.
+    pub(super) fn check_is_text(&mut self, args: &[Expr], span: Span) -> Result<TExpr, CompileError> {
+        let [arg] = args else { return Err(self.err("E0318", span, "__qed_is_text expects 1 argument")) };
+        let is_text = self.check_expr(arg)?.ty == Type::Str;
+        Ok(TExpr { kind: TExprKind::BoolLit(is_text), ty: Type::Bool, span })
+    }
+
+    /// The key as a `str`. In a branch that a key of another type never takes,
+    /// it is an empty text.
+    pub(super) fn check_key_text(&mut self, args: &[Expr], span: Span) -> Result<TExpr, CompileError> {
+        let [arg] = args else { return Err(self.err("E0318", span, "__qed_text expects 1 argument")) };
+        let key = self.check_expr(arg)?;
+        Ok(match key.ty {
+            Type::Str => key,
+            _ => TExpr { kind: TExprKind::StrLit(String::new()), ty: Type::Str, span },
+        })
+    }
+
     pub(super) fn check_key_equality(&mut self, args: &[Expr], span: Span) -> Result<TExpr, CompileError> {
         let [a, b] = args else { return Err(self.err("E0318", span, "__qed_eq expects 2 arguments")) };
         let a = self.check_expr(a)?;
@@ -136,6 +155,10 @@ impl FnChecker<'_> {
             }
             return format!("match value {{ {arms}}}");
         }
+        if let Some((elem, _)) = self.array_layout(ty) {
+            let part = part("value[i]".to_string(), &elem);
+            return format!("let h = 0; for i in 0..value.len {{ h = h * {SPREAD} + {part}; }} return __qed_hash(h);");
+        }
         let Type::Struct(Some(module), symbol) = ty else { unreachable!("only values with parts are hashed here") };
         let layout = &self.struct_layouts[&format!("{module}::{symbol}")];
         let mut body = "let h = 0; ".to_string();
@@ -177,6 +200,7 @@ impl FnChecker<'_> {
                 let def = self.enums.values().find(|def| def.canonical_key == *key)?;
                 def.payloads.iter().flatten().find_map(|payload| self.key_problem(payload))
             }
+            array if self.array_layout(array).is_some() => self.key_problem(&self.array_layout(array)?.0),
             Type::Struct(Some(module), symbol) => {
                 let layout = self.struct_layouts.get(&format!("{module}::{symbol}"))?;
                 layout.fields.iter().find_map(|(name, ty, _)| {

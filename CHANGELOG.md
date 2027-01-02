@@ -1,8 +1,133 @@
 # Changelog
 
+## 0.4 (Unreleased)
+
+All changes since 0.3.
+
+### Breaking changes
+
+**The messages of failed checks go to standard error**, no longer to standard output: contract violations, `ASSERTION FAILED`, division by zero, index and allocation errors, and the deadlock report. The texts and the exit code 1 stay the same. [Guide](GUIDE.md#built-in-functions)
+
+- A script that reads these messages from the output of a program has to read stderr, for example with `app 2>&1`.
+- What the program printed before the failure is written out first, also inside `attempt` and in threads. A terminal or a file that takes both streams has them in order. As before, a `Writer` of `std/io` loses what it did not `flush()`. This order now holds for the message of `panic` too, which could come before text that was printed earlier.
+- `qedc test` still shows everything on standard output, in order. What a test itself writes to stderr now comes there as well.
+- Each message is one write, so the messages of two threads do not mix, on Windows too. The same holds for `eprintln`, also the one of `std/io`.
+- Assembly from `qedc asm` that checks something at run time needs the C file from `qedc runtime`.
+
+**An empty range in a `match` is an error also if an end is negative or calculated** (`E0319`), such as `-5..-7` or `5..2 - 1`. Such an arm never ran. Swap the ends or remove the arm; `5..2` was an error before.
+
+**Arithmetic on written `u64` numbers has to fit** (`E0301`): `18446744073709551615 + 1` and `0 - 9223372036854775808` are errors. This concerns only programs for an earlier state of 0.4, where the first gave 0, as 0.3 has no `u64`. Variables, constants and numbers with `as u64` still wrap.
+
+**Some names inside of the standard library are gone or changed.** They were not meant for programs: `strlen` of `std.map` (`E0253`, use `s.len`), `find_hashed` of `Map`, `c_stderr` of `std.io` (use `eprint`), and `receive` of `std.thread`, which has one more parameter (use `channel.recv()`).
+
+### New features
+
+**Many TCP connections with few threads.** `Waiter<T>` of `std/tcp` keeps connections that wait, each with a value, and gives them back when they can go on, their deadline is over, or the waiter is closed. It uses `epoll`, `kqueue` or `WSAPoll`. `Conn` has `try_read` and `try_write_buf`, which never wait. [Guide](GUIDE.md#many-connections)
+
+`examples/server` uses it: idle and slow clients hold no worker, `--workers` is now twice the number of processors, and `--connections` limits the open connections. A handler that fails ends only its request, with the answer 500. The memory of the request is given back; what the handler itself had made stays allocated. If no worker can build its routes any more, `serve` gives `false` and the server ends with code 1.
+
+**TLS** for servers and clients: `std/tls` encrypts connections of `std/tcp` with OpenSSL 3 or later. Clients always check certificates and host names. Only programs that import the module need OpenSSL. `examples/server/tls.qed` is the example server with TLS. [Guide](GUIDE.md#tls)
+
+**Deadlocks end the program with a message** that names the places, instead of waiting forever: threads that wait for each other's Mutex or `join`, and programs in which every thread waits. If work inside of `attempt` takes part, only that work fails. There is no false alarm for threads that sleep, compute, read or run C code. [Guide](GUIDE.md#deadlocks)
+
+**`attempt` of `std/thread` contains a failure**, for example to one request of a server. A failed check or `panic` in the work gives an `Err`, and the program goes on. A Mutex that the work held is poisoned: `lock()` fails until `reset(value)`, and `is_poisoned()` asks. It takes the lock for a moment, so it waits while another thread holds it. Without `attempt` a failure ends the whole program as before. [Guide](GUIDE.md#work-that-may-fail)
+
+```qed
+match attempt(move fn() -> int { return answer(request); }) {
+    Ok(n) => { println(n); }
+    Err(why) => { println("failed:", why); }
+}
+```
+
+**`u64`** is a whole number from 0 to 18446744073709551615. It wraps, divides, compares, shifts right, prints, sorts and converts to and from `float` as `uint64_t` does in C, on every backend. [Guide](GUIDE.md#narrow-numbers)
+
+```qed
+fn hash(text: str) -> u64 {
+    let h: u64 = 14695981039346656037;
+    for i in 0..text.len { h = (h ^ text[i] as u64) * 1099511628211; }
+    return h;
+}
+
+fn main() {
+    let h = hash("qed");
+    println(h, h % 1024, f"{h:x}");     // 8128250867774843373 493 70cd591952fae9ed
+}
+```
+
+- It works in fields, arrays, enums, `match` ranges, `Map` keys, constants, `extern fn`, callbacks and `extern struct`.
+- `"18446744073709551615".parse_u64()` and `std.str.parse_u64` read it.
+- The prover knows its range. It leaves what it cannot decide above the largest `int` to a check at run time, and its counterexamples reach the upper half.
+- A struct, enum, function or variable of the program that is called `u64` keeps its meaning.
+
+**Inline arrays** in an `extern struct`: `data: u8[16];` is C's `uint8_t data[16]`. [Guide](GUIDE.md#inline-arrays)
+
+```qed
+extern struct Packet { kind: u8; data: u8[16]; }
+
+fn main() {
+    let p = Packet { kind: 1, data: [0; 16] };
+    p.data[3] = 7;
+    println(p.data.len, p.data[3], size_of<Packet>());     // 16 7 17
+}
+```
+
+- Indexes are checked. Elements are numbers or `extern struct`s of numbers, and `rows: Row[4]` with an array in `Row` works.
+- `[value; count]` repeats a value, in a slice too: `let zeros = [0; 8];`.
+
+### Changes
+
+- The C functions inside of `std/thread` can be called only by that module (`E0420`).
+- Fewer valid programs are refused with `E0406`. [Guide](GUIDE.md#linked-structures)
+  - Variables that walk a list or a tree stay usable while nodes below them are cut out: removing behind a cursor, `prev` and `cur` in a loop, inserting in order, and growing a trie. In nodes with a plain field for nodes of their own structure, such as `prev`, `before.next = move at.next;` in such a loop is still refused.
+  - `l.tail = n; l.head = move n;` is accepted: a plain field may point to a node that gets its owner a few statements later.
+  - A call of a captured closure that never changes counts as a call of this closure, not of every closure of its type.
+  - After `let n = move l.head; if n == null { return; }`, pointers such as `l.tail` stay usable on the path that returns.
+  - `a = a;` and `a[i] = a[i];` keep the value. Therefore `sort_by`, `sort_by_key` and `reverse` work on slices of an interface, such as `Shape[]`.
+- The message of a Mutex that is locked twice by one thread names the place: `this thread already holds the lock of the Mutex (main.qed:9)`.
+- A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
+- `-9223372036854775808` is the smallest `int`. It was the error `E0301`.
+- `Writer.unsigned(n)` of `std/json` and `StrBuf.append_u64(n)` write a `u64`.
+- Maps with text keys are faster. A lookup compares keys of up to 15 bytes without reading the copy the map owns. The map takes 16 more bytes per entry for that. Our benchmark `map_str` took 264 ms instead of 328 on an Intel Xeon, and 207 instead of 272 on an AMD EPYC. All times here are from [these tables](benchmarks/vs_go/README.md).
+- Trees, lists and other programs with many small objects are faster. A dropped struct of 16 to 64 bytes that other objects can hold gives its memory to the next `new` of that size, up to 1 MB for each size. Our benchmark `trees` took 970 ms instead of 1249 on the Xeon, and 601 instead of 996 on the EPYC. The memory it keeps can hold back more than that: a page returns to the system only when every object in it is free. A program that made 6 million objects of 32 bytes and dropped them in scattered order kept 184 MB, and 120 MB before this change. Programs with threads, sockets or C functions of their own, and builds with `-g`, `--no-opt`, `--safe` or `--backend asm` use only `malloc` and `free`.
+- `println` is about 6% slower than in 0.3: 95 ms instead of 89 for a million lines with two numbers. The cause is not known.
+- A null text, such as an element of `make str[2]`, is the empty text as a key of a Map or Set. It ended the program with a read of address 0.
+- Programs that use `std/math` or other functions of libm need no `-lm` on Linux any more.
+- A directory of the program that is named `std` is no longer trusted with its arrays and casts like the standard library. Only the directory that the compiler uses is.
+
+### Faster builds
+
+- `qedc run`, `qedc test` and the new `qedc build --quick` cut the C of a program into parts by module, compile them in parallel and keep the objects in the cache. After an edit only the changed parts are compiled again. Such a program behaves the same and may be up to about 7% slower than one from plain `qedc build`, which still compiles one text: measure with that. After an edit, examples/server builds in 784 ms with `--quick` and in 2656 ms without, and `json` of the benchmarks in 211 and 590 ms. The first build with an empty cache can take longer with `--quick`: 862 ms instead of 247 for `map_str`.
+- `qedc build` caches the object of the program, so a build without a change only links: 93 ms instead of 593 for `json`. A build after an edit is as slow as before without `--quick`. [Guide](GUIDE.md#native-files-and-the-object-cache)
+- The object cache notices more: a header that is replaced during the compile, a nearer header behind `%:include`, a comment or a spliced line, and what a header of an installed package looks for. It is off if the C compiler is a script, except for those of Nix. Every file has a checksum, so a damaged one is compiled again.
+- On macOS and Linux the cache is closed to other users: one that the group or others can write to is closed and emptied. The cache is limited to 2 GiB, may be deleted during a build, and survives files dated in the future, which made every build fail. [Guide](GUIDE.md#native-files-and-the-object-cache)
+- C code whose functions are named like those in the C of the program links with `run` as with `build`.
+- Temporary files of a killed build are removed by a later one.
+- Checking and proving takes about a fifth less time.
+
+### Fixes
+
+- A large literal of an `extern struct` with inline arrays no longer makes the C compiler run for minutes, also when a few of its numbers are only known at run time.
+- Apple ARM64: `--safe` builds functions with more than a megabyte of code. The linker reported `fixup value out of range`.
+- Windows, `--backend asm` and `--safe`: a function with more than a page of locals, such as an inline array of 512 `int`s, could end the program with an access violation.
+- `let x: u64 = -(-9223372036854775808);` works. The error named a number that is not the result.
+- A message about two types of the same name from different modules names the modules: `expects 'one.Pair', found 'two.Pair'`.
+- An import of several names that do not exist always reports the first one.
+
+### Known limits
+
+- **`Waiter`:** on Windows each round of waiting looks at every connection, so it slows down with their number.
+- **`std/tls`:** no client certificates, no ALPN, no TLS 1.3 session tickets, one certificate for each server. On macOS OpenSSL has to come from Homebrew.
+- **`Waiter` and `std/tls`:** the lookup of a host name in `connect` waits without a deadline, as in 0.3.
+- **Deadlocks:** a thread that waits in C code, for a connection or for input counts as running, so a wait for such a thread is not reported.
+- **Inline arrays** stand only in fields of an `extern struct`, have 1 to 4096 elements, and cannot hold `str`, `ptr` or `*T`.
+- **`u64`:** the prover does not reason about products and divisors that are not constants when a value may be above 9223372036854775807; such checks stay in the program.
+- The hash of Map and Set has no secret, as in 0.3. Somebody who chooses the keys can make a Map slow: 20,000 text keys made to collide took about 300 ms to insert on an Apple M5 Pro, and 20,000 other keys about 1 ms. The time grows with the square of the number of keys, and such keys are quick to make. Limit how many keys from outside go into one Map.
+- A program that uses `attempt` cannot give functions to its own C code (`E0423`), not inside an object either.
+- The limits of 0.3 below still hold, except these: deadlocks are found now, `attempt` keeps a failed check from ending the whole program, `std/tcp` has TLS and can wait for many connections, an `extern struct` can hold inline arrays, `sort_by` works on `Shape[]`, and a closure that never changes does not count as every closure of its type.
+
 ## 0.3 (Unreleased)
 
-All changes since version 0.2.0. Read [breaking changes](#breaking-changes) first if you have programs for 0.2.0: some of them keep compiling and print something else.
+All changes since version 0.2.0. Read [breaking changes](#breaking-changes-1) first if you have programs for 0.2.0: some of them keep compiling and print something else.
 
 ### New features
 

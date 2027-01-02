@@ -41,10 +41,10 @@ fn unfilled_memory_of_containers_holds_no_variants() {
 fn values_that_the_library_makes_from_a_ptr_can_be_anything() {
     let start = "let a = make int[4]; a[0] = 7;";
     for (name, code, main) in [
-        ("receive", "E0319", "if let Some(e) = thread.receive<E>(a.ptr as ptr, false) { println(n(e)); }"),
-        ("inside", "E0319", "if let Some(x) = thread.receive<Q>(a.ptr as ptr, false) { println(n(x.e)); }"),
+        ("receive", "E0319", "if let Some(e) = thread.receive<E>(a.ptr as ptr, false, \"here\") { println(n(e)); }"),
+        ("inside", "E0319", "if let Some(x) = thread.receive<Q>(a.ptr as ptr, false, \"here\") { println(n(x.e)); }"),
         ("behind", "E0319", "let out = thread.finish_job<int, E>(a.ptr as ptr); println(n(out.value));"),
-        ("function", "E0409", "if let Some(f) = thread.receive<fn(int) -> int>(a.ptr as ptr, false) { println(f(2)); }"),
+        ("function", "E0409", "if let Some(f) = thread.receive<fn(int) -> int>(a.ptr as ptr, false, \"here\") { println(f(2)); }"),
     ] {
         refuses(&format!("raw_{name}"), code, &format!("{HEAD}fn main() {{ {start} {main} }}\n"));
     }

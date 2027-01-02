@@ -2,6 +2,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::deps;
 use super::hash::Hash;
@@ -15,7 +16,7 @@ pub(super) struct Inputs {
     pub manifest: String,
     pub state: String,
     identities: Vec<Identity>,
-    folders: Vec<Option<std::time::SystemTime>>,
+    folders: Vec<Option<SystemTime>>,
     /// Where the compiler looks for headers, if it tells.
     pub search: Option<Vec<PathBuf>>,
 }
@@ -26,24 +27,38 @@ pub(super) struct Inputs {
 #[derive(PartialEq)]
 struct Identity {
     len: u64,
-    modified: Option<std::time::SystemTime>,
-    /// Device, inode and `ctime` on Unix. Windows has the time of creation.
-    more: [i64; 4],
+    modified: Option<SystemTime>,
+    /// `ctime`. Windows has the time of creation, or of the change if later.
+    changed: Option<SystemTime>,
+    /// Device and inode on Unix, the time of creation on Windows.
+    place: [u64; 2],
 }
 
 impl Identity {
     fn of(path: &Path) -> Option<Self> {
         let meta = fs::metadata(path).ok()?;
         #[cfg(unix)]
-        let more = {
+        let (changed, place) = (changed(&meta), {
             use std::os::unix::fs::MetadataExt;
-            [meta.dev() as i64, meta.ino() as i64, meta.ctime(), meta.ctime_nsec()]
+            [meta.dev(), meta.ino()]
+        });
+        #[cfg(not(unix))]
+        let (changed, place) = {
+            let created = meta.created().ok();
+            let since = created.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).unwrap_or_default();
+            (created.max(meta.modified().ok()), [since.as_secs(), since.subsec_nanos().into()])
         };
-        #[cfg(windows)]
-        let more = [std::os::windows::fs::MetadataExt::creation_time(&meta) as i64, 0, 0, 0];
-        #[cfg(not(any(unix, windows)))]
-        let more = [0; 4];
-        Some(Self { len: meta.len(), modified: meta.modified().ok(), more })
+        Some(Self { len: meta.len(), modified: meta.modified().ok(), changed, place })
+    }
+}
+
+impl Inputs {
+    /// Was everything here before `start`? For files of the system that says
+    /// as much as a look at them at that time.
+    pub fn are_older_than(&self, start: SystemTime) -> bool {
+        // Some file systems and kernels round the time of a change down.
+        let is_old = |time: SystemTime| start.duration_since(time).is_ok_and(|age| age > Duration::from_secs(3));
+        self.identities.iter().all(|file| file.changed.is_some_and(is_old)) && self.folders.iter().flatten().copied().all(is_old)
     }
 }
 
@@ -69,16 +84,22 @@ impl Inputs {
 /// that is swapped and swapped back during a compile shows it here only: a new
 /// file changes both times, a new name just `ctime`.
 #[cfg(unix)]
-fn renamed(dir: &Path) -> Option<std::time::SystemTime> {
-    use std::os::unix::fs::MetadataExt;
+fn renamed(dir: &Path) -> Option<SystemTime> {
     let meta = fs::metadata(dir).ok()?;
-    let changed = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(meta.ctime().try_into().ok()?, meta.ctime_nsec() as u32);
+    let changed = changed(&meta)?;
     (Some(changed) != meta.modified().ok()).then_some(changed)
+}
+
+#[cfg(unix)]
+fn changed(meta: &fs::Metadata) -> Option<SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let since = Duration::new(meta.ctime().try_into().ok()?, meta.ctime_nsec().try_into().ok()?);
+    UNIX_EPOCH.checked_add(since)
 }
 
 /// Windows keeps no such time.
 #[cfg(not(unix))]
-fn renamed(_: &Path) -> Option<std::time::SystemTime> {
+fn renamed(_: &Path) -> Option<SystemTime> {
     None
 }
 
@@ -184,7 +205,7 @@ fn line_safe(path: &Path) -> Option<&str> {
 pub(super) fn stamp(path: &Path) -> Option<Vec<u8>> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(path).ok()?;
-    let time = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some(format!("{} {} {:?}", meta.len(), time.as_nanos(), (meta.ctime(), meta.ctime_nsec())).into_bytes())
 }
 
@@ -195,4 +216,25 @@ pub(super) fn stamp(path: &Path) -> Option<Vec<u8>> {
     let mut content = Hash::new();
     content.add(&fs::read(path).ok()?);
     Some(content.hex().into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_or_folder_changed_around_the_start_is_not_older() {
+        let dir = std::env::temp_dir().join(format!("qed_inputs_{}", std::process::id()));
+        fs::create_dir_all(dir.join("inc")).unwrap();
+        let header = dir.join("inc/a.h");
+        fs::write(&header, "int a;\n").unwrap();
+        // The date says nothing: `cp -p` and packages bring old ones along.
+        fs::File::options().write(true).open(&header).unwrap().set_modified(UNIX_EPOCH).unwrap();
+        let inputs = describe(&[header], None, None, None).unwrap();
+        let now = SystemTime::now();
+        assert!(!inputs.are_older_than(now));
+        assert!(!inputs.are_older_than(now - Duration::from_secs(60)));
+        assert!(inputs.are_older_than(now + Duration::from_secs(60)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

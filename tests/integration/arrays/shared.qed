@@ -1,0 +1,54 @@
+import std/str;
+
+extern struct Cell { x: i16; tag: u8; }
+extern struct Row { id: u8; cells: Cell[3]; sum: i32; }
+extern struct Head { kind: u8; name: u8[7]; m: f32[2]; odd: u8[3]; n: int[2]; big: u64[2]; rows: Row[2]; d: float[1]; last: i8[5]; }
+extern struct Vec3 { at: f32[3]; }
+extern struct Large { bytes: u8[20]; n: int[2]; }
+
+extern fn layout(i: i32) -> int;
+extern fn distance(a: ptr, b: ptr) -> int;
+extern fn wrong(h: *Head) -> int;
+extern fn edit(h: *Head) -> void;
+
+fn cell(r: int, c: int) -> Cell { return Cell { x: (-300 * r - c) as i16, tag: (10 * r + c) as u8 }; }
+
+fn fill(h: *Head) {
+    h.kind = 9;
+    for i in 0..6 { h.name[i] = "header"[i]; }
+    for i in 0..h.m.len { h.m[i] = 0.5 + i as f32; }
+    for i in 0..h.odd.len { h.odd[i] = (200 + i) as u8; }
+    h.n = [-1000, -1001];
+    h.big = [18446744073709551615, 18446744073709551614];
+    for r in 0..h.rows.len {
+        h.rows[r].id = (50 + r) as u8;
+        h.rows[r].sum = (-70000 - r) as i32;
+        for c in 0..h.rows[r].cells.len {
+            h.rows[r].cells[c] = cell(r, c);
+        }
+    }
+    h.d[0] = 2.25;
+    for i in 0..5 { h.last[i] = (-100 - i) as i8; }
+}
+
+fn main() {
+    let v = make Head[2];
+    let h = v.ptr;
+    let start = h as ptr;
+    println(size_of<Head>() == layout(0), distance(start, h.name.ptr as ptr) == layout(1), distance(start, h.m.ptr as ptr) == layout(2),
+        distance(start, h.odd.ptr as ptr) == layout(3), distance(start, h.n.ptr as ptr) == layout(4),
+        distance(start, h.big.ptr as ptr) == layout(5), distance(start, h.rows.ptr as ptr) == layout(6),
+        distance(start, h.d.ptr as ptr) == layout(7), distance(start, h.last.ptr as ptr) == layout(8));
+    let row = h.rows[1].cells.ptr as ptr;
+    println(size_of<Row>() == layout(9), distance(h.rows.ptr as ptr, row) == layout(9) + layout(10), size_of<Cell>() == layout(12),
+        size_of<Vec3>() == layout(13), size_of<Large>() == layout(14));
+    fill(h);
+    v[1] = v[0];
+    println(wrong(v.ptr), v[0] == v[1]);
+    edit(v.ptr);
+    println(v[0]);
+    v[1].kind = 10;
+    v[1].rows[0].cells[1].x += 1;
+    let second = [v[1]];
+    println(wrong(second.ptr));
+}

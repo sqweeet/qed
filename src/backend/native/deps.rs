@@ -41,6 +41,15 @@ pub(super) fn parse_rule(rule: &str) -> Option<Vec<PathBuf>> {
 const UNTRACKED: &[&str] =
     &["__has_include", "__has_embed", ".incbin", ".include", "__DATE__", "__TIME__", "__TIMESTAMP__"];
 
+/// Does the C text read no other file? A name from the program cannot start a
+/// line with `#`.
+pub(super) fn stands_alone(text: &str) -> bool {
+    text.lines().filter_map(|line| line.trim_start().strip_prefix('#')).all(|directive| {
+        let name = directive.trim_start();
+        !["include", "embed", "import"].iter().any(|word| name.starts_with(word)) && !name.contains("__has_")
+    })
+}
+
 /// What the directives of a text ask for.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Includes {
@@ -109,7 +118,7 @@ pub(super) fn candidates(names: &BTreeSet<String>, search: &[PathBuf]) -> Vec<Pa
 }
 
 /// Where compilers, systems and package managers keep headers. They replace
-/// them as files, so size and time identify one. Projects live elsewhere.
+/// them as files, so `inputs::stamp` identifies one. Projects live elsewhere.
 const SYSTEM: &[&str] = &[
     "/usr/include", "/usr/lib", "/usr/local/include", "/usr/local/Cellar", "/usr/local/opt", "/Library/Developer",
     "/opt/homebrew", "/opt/local", "/nix/store", "/snap",
@@ -182,6 +191,14 @@ pub(super) fn local_override(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_that_reads_a_file_does_not_stand_alone() {
+        assert!(stands_alone("#define A 1\n#ifdef A\nchar *s = \"#include\";\n#line 3 \"a.qed\"\n"));
+        for text in ["#include <setjmp.h>", "int x;\n  # include \"a.h\"", "#include_next <a.h>", "#if __has_include(<a.h>)"] {
+            assert!(!stands_alone(text), "{text}");
+        }
+    }
 
     #[test]
     fn only_installed_headers_count_as_system() {

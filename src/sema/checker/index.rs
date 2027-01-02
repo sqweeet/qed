@@ -35,7 +35,7 @@ impl FnChecker<'_> {
             return self.container_call("at", vec![place, key], span);
         }
         let index = self.check_index_value(index)?;
-        if self.vec_layout(&place.ty).is_some() {
+        if self.vec_layout(&place.ty).is_some() || self.array_layout(&place.ty).is_some() {
             return self.container_call("get", vec![place, index], span);
         }
         if place.ty == Type::Str {
@@ -52,15 +52,17 @@ impl FnChecker<'_> {
         value: &Expr,
         span: Span,
     ) -> Result<TStmt, CompileError> {
-        let place = self.check_expr(base)?;
+        let mut place = self.check_expr(base)?;
+        self.reach_array(&mut place)?;
         if let Some(map) = self.map_layout(&place.ty) {
             let key = self.check_map_key(index, &map.key)?;
             return self.check_map_assign(place, key, (op, value), &map.value, span);
         }
         let index = self.check_index_value(index)?;
-        let vec = self.vec_layout(&place.ty);
-        let (elem_ty, is_slice) = match &vec {
-            Some(vec) => (vec.elem.clone(), false),
+        let array = self.array_layout(&place.ty).map(|(elem, _)| elem);
+        let by_call = self.vec_layout(&place.ty).map(|vec| vec.elem).or(array);
+        let (elem_ty, is_slice) = match &by_call {
+            Some(elem) => (elem.clone(), false),
             None => self.element_type(&place.ty, base.span)?,
         };
         let rhs = self.check_expr_expected(value, Some(&elem_ty))?;
@@ -69,13 +71,13 @@ impl FnChecker<'_> {
         let place = self.settle_indices(place, later || has_effects(&index), &mut setup);
         let index = self.settle_index(index, later, &mut setup);
         let (place, rhs) = self.settle_compound(place, op, rhs, &mut setup);
-        let current = match &vec {
+        let current = match &by_call {
             Some(_) => self.container_call("get", vec![place.clone(), index.clone()], span)?,
             None => load(place.clone(), index.clone(), elem_ty.clone(), is_slice, span),
         };
         let value = self.build_assign_value(current, &elem_ty, op, rhs, span)?;
         let value = self.settle_value(value, &place, &elem_ty, &mut setup);
-        let store = match vec {
+        let store = match by_call {
             Some(_) => TStmt::Expr(self.container_call("set", vec![place, index, value], span)?),
             None => TStmt::StoreIndex { base: place, index, elem_ty, is_slice, check_bounds: false, value, span },
         };
@@ -108,7 +110,14 @@ impl FnChecker<'_> {
 
     /// Calls a method of a `Vec` or a `Map`, which is the first argument.
     pub(super) fn container_call(&self, method: &str, args: Vec<TExpr>, span: Span) -> Result<TExpr, CompileError> {
-        let sig = match args[0].ty.pointee() {
+        self.container_method(&args[0].ty.clone(), method, args, span)
+    }
+
+    /// The same for a method that may not take the container itself.
+    pub(super) fn container_method(
+        &self, container: &Type, method: &str, args: Vec<TExpr>, span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let sig = match container.pointee() {
             Type::Struct(Some(module), name) => module[1..]
                 .parse::<usize>()
                 .ok()
@@ -143,6 +152,14 @@ impl FnChecker<'_> {
             _ => return Ok(false),
         };
         let Some(container) = args.first().map(|a| &a.ty) else { return Ok(false) };
+        if self.array_layout(container).is_some() {
+            if method != Some("get") {
+                return Ok(false);
+            }
+            let Some(element) = self.array_element(std::mem::take(args), span)? else { return Ok(false) };
+            *object = element;
+            return Ok(true);
+        }
         let (data, elem, check) = match (method, self.vec_layout(container), self.map_layout(container)) {
             (Some("get"), Some(vec), _) => (vec.data, vec.elem, "check_index"),
             (Some("at"), _, Some(map)) => (map.values, map.value, "position"),
@@ -180,7 +197,7 @@ impl FnChecker<'_> {
         let TExprKind::Call { callee_key, args, .. } = &e.kind else { return false };
         let Some(container) = args.first().map(|a| &a.ty) else { return false };
         match callee_key.rsplit("__").next() {
-            Some("get") => self.vec_layout(container).is_some(),
+            Some("get") => self.vec_layout(container).is_some() || self.array_layout(container).is_some(),
             Some("at") => self.map_layout(container).is_some(),
             _ => false,
         }
@@ -204,6 +221,11 @@ pub(super) fn is_check(index: &TExpr) -> bool {
 /// True if the index is the position of a key, which takes a search.
 pub(super) fn is_lookup(index: &TExpr) -> bool {
     is_own_call(index, "__position")
+}
+
+/// The address of an inline array. Its argument is the path to the array.
+pub(super) fn is_address(e: &TExpr) -> bool {
+    is_own_call(e, "__raw")
 }
 
 /// The program may have methods with these names too, and call them in an index.

@@ -8,8 +8,9 @@ use crate::syntax::ast::Type;
 use super::super::state::Except;
 use super::super::value::{Cause, Val};
 use super::super::walk::direct_local;
+use super::below::pointer_slot;
 use super::take::Taker;
-use super::{Analyzer, Res};
+use super::{Analyzer, Operand, Res};
 
 impl Analyzer<'_> {
     /// `words[i] = s` or `rows[i] = r`: the slice owns its elements, so it gets
@@ -23,9 +24,9 @@ impl Analyzer<'_> {
         span: Span,
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
-        self.pending.push(object.clone().into());
+        self.pending.push(Operand::new(object.clone(), pointer_slot(&base)));
         let given = self.take(value, val, Taker::Slice, out);
-        let object = self.pending.pop().expect("the slice");
+        let object = self.pending.pop().expect("the slice").val;
         let given = given?;
         self.check_alive(&object, span)?;
         let new = self.spill(given.expr, out);

@@ -39,6 +39,10 @@ impl Codegen {
                     (BinOp::Lte, true) | (BinOp::Gt, false) => Some("jle"),
                     (BinOp::Gt, true) | (BinOp::Lte, false) => Some("jg"),
                     (BinOp::Gte, true) | (BinOp::Lt, false) => Some("jge"),
+                    (BinOp::ULt, true) | (BinOp::UGte, false) => Some("jb"),
+                    (BinOp::ULte, true) | (BinOp::UGt, false) => Some("jbe"),
+                    (BinOp::UGt, true) | (BinOp::ULte, false) => Some("ja"),
+                    (BinOp::UGte, true) | (BinOp::ULt, false) => Some("jae"),
                     _ => None,
                 };
                 if let Some(jcc) = jcc {
@@ -249,6 +253,7 @@ impl Codegen {
                                 BinOp::BitXor => { self.ins(&format!("xor {}, {}", dst, imm)); return true; }
                                 BinOp::Shl if (0..64).contains(&imm) => { self.ins(&format!("shl {}, {}", dst, imm)); return true; }
                                 BinOp::Shr if (0..64).contains(&imm) => { self.ins(&format!("sar {}, {}", dst, imm)); return true; }
+                                BinOp::UShr if (0..64).contains(&imm) => { self.ins(&format!("shr {}, {}", dst, imm)); return true; }
                                 _ => {}
                             }
                         }
@@ -562,11 +567,8 @@ impl Codegen {
                 let ok_lbl = self.next_label("assert_ok");
                 self.emit_branch_if_true(cond, &ok_lbl, slot_types);
                 // `panic` has printed its message already.
-                if !location.is_empty() {
-                    self.emit_print_cstr_literal(&format!("ASSERTION FAILED ({location}): {message}\n"));
-                }
-                self.ins("mov ecx, 1");
-                self.emit_shadowed_call("exit");
+                let text = format!("ASSERTION FAILED ({location}): {message}\n");
+                self.emit_failure((!location.is_empty()).then_some(&text));
                 self.line(&format!("{}:", ok_lbl));
             }
             TStmt::Return {
@@ -900,6 +902,10 @@ impl Codegen {
             BinOp::Lte => "cmovle",
             BinOp::Gt => "cmovg",
             BinOp::Gte => "cmovge",
+            BinOp::ULt => "cmovb",
+            BinOp::ULte => "cmovbe",
+            BinOp::UGt => "cmova",
+            BinOp::UGte => "cmovae",
             _ => return None,
         };
         Some((lhs, rhs, cc))

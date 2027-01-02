@@ -3,6 +3,8 @@
 use super::backend_audit;
 use super::memory_audit::runs;
 
+#[path = "closures/captured.rs"]
+mod captured;
 #[path = "closures/inner.rs"]
 mod inner;
 #[path = "closures/rules.rs"]

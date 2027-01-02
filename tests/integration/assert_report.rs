@@ -45,8 +45,8 @@ fn an_assert_that_may_stop_the_program_is_counted() {
     // What the report says is what happens.
     let (code, out, log) = qedc(&dir.0, &["run", "main.qed", "--strict"]);
     assert_ne!(code, 0, "{out}{log}");
-    assert!(out.starts_with("4\n"), "{out}{log}");
-    assert!(format!("{out}{log}").contains("positive"), "{out}{log}");
+    assert_eq!(out.trim_end(), "4", "{log}");
+    assert!(log.contains("positive"), "{out}{log}");
 }
 
 #[test]

@@ -9,9 +9,11 @@ use super::super::state::Except;
 use super::super::value::{Cause, Loan, Owns, Pieces, Reach, Root, Val};
 use super::super::walk::direct_local;
 use super::chains::Given;
-use super::place::{same_place, with_object};
+use super::below::pointer_slot;
+use super::follow::Followers;
+use super::place::{same_element, same_place, with_object};
 use super::take::Taker;
-use super::{Analyzer, Res};
+use super::{Analyzer, Operand, Res};
 
 /// A place that does not own what is stored in it.
 #[derive(Clone, Copy, Default)]
@@ -45,6 +47,7 @@ impl Analyzer<'_> {
             };
         }
         let (source, at) = self.inner_field(base, offset).unwrap_or((base, offset));
+        let followers = if owned { self.followers(source, value)? } else { Followers::default() };
         // A struct stored by value is changed where it is.
         let inline = types.is_owner(&source.ty);
         let in_place = source.ty.is_value_aggregate(types.layouts);
@@ -83,7 +86,13 @@ impl Analyzer<'_> {
                 let own = self.own_loans(&object, value);
                 self.reset_behind(source, &object.val, at);
                 self.store_behind(&object.val, &source.ty, at, &val.val);
-                self.hold_in(&self.known_part(source, &object.val), Some(at), ty, &val.val, &own, span)?;
+                self.storing = self.early_store(&object.val, at, value);
+                let held = self.hold_in(&self.known_part(source, &object.val), Some(at), ty, &val.val, &own, span);
+                if let Some(early) = self.storing.take() {
+                    self.early_spans.insert(early, span);
+                    self.state.early.insert(early);
+                }
+                held?;
             }
             let (base, value) = (with_object(base, source, object.expr), val.expr);
             out.push(TStmt::StoreField { base, offset, field_ty: ty.clone(), value, span });
@@ -93,9 +102,10 @@ impl Analyzer<'_> {
 
         // Evaluate first, then free the old value, then store.
         let target = if inline { object.expr } else { self.reusable(object.expr, out) };
-        self.pending.push(object.val.into());
+        let above = self.owner_slot(source);
+        self.pending.push(Operand::new(object.val, pointer_slot(source)));
         let given = self.take(value, val, Taker::Field, out);
-        let object = self.pending.pop().expect("the object");
+        let object = self.pending.pop().expect("the object").val;
         let given = given?;
         let given_null = matches!(given.expr.kind, TExprKind::NullLit);
         self.check_alive(&object, span)?;
@@ -112,11 +122,12 @@ impl Analyzer<'_> {
             // Raw pointers may be stored back where they came from.
             out.push(when(compare(BinOp::Neq, address(old), address(new.clone())), drop, None));
         }
+        let load = field(source.clone(), offset, ty.clone());
         out.push(store_field(target.clone(), offset, new));
 
         let released = types.released_from(&target.ty, offset, ty);
         if self.overwrite(&object, (source, offset), &Given { value, val: &given.val }, span) {
-            let except = Except { slot: direct_local(&target), id: object.id };
+            let except = Except { slot: above.or(direct_local(&target)), id: object.id };
             self.release(&object, Some(offset), &released, Cause::Changed, span, except);
             self.lose(&object, (&target.ty, Some(offset)), ty, Cause::Changed, span);
             if !self.from_link((source, offset), &Given { value, val: &given.val }) {
@@ -135,7 +146,8 @@ impl Analyzer<'_> {
             self.learn_null(source, offset);
         }
         self.note_origin(&object, &given.val, ty);
-        self.hold_part(&object, (Some(offset), self.ctx.types.id(ty)), &given.val.held, span)
+        self.hold_part(&object, (Some(offset), self.ctx.types.id(ty)), &given.val.held, span)?;
+        self.follow(followers, load, span)
     }
 
     /// The object is a value struct. In a local, its pointers become part of
@@ -221,6 +233,15 @@ impl Analyzer<'_> {
         span: Span,
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
+        if is_slice && self.ctx.types.is_owned_element(elem_ty) && same_element(base, index, value) {
+            // `a[i] = a[i]` keeps the value. Reading it checks the index.
+            let object = self.operand(base, out)?;
+            self.note_write(&object.val, &base.ty, base.span)?;
+            let kept = self.operand(value, out)?;
+            self.check_alive(&kept.val, span)?;
+            out.push(TStmt::Expr(kept.expr));
+            return Ok(());
+        }
         let parts = self.sequence(&[base, index, value], out)?;
         let [buffer, at, val] = <[Res; 3]>::try_from(parts).expect("three operands");
         let buffer = self.keep_temp(buffer, out);
@@ -244,9 +265,9 @@ impl Analyzer<'_> {
         let val = if !self.ctx.types.tracks(elem_ty) {
             self.keep_temp(val, &mut setup)
         } else {
-            self.pending.push(object.clone().into());
+            self.pending.push(Operand::new(object.clone(), pointer_slot(base)));
             let stored = self.store_element(&object, elem_ty, is_slice, value, val, span, &mut setup);
-            let object = self.pending.pop().expect("the buffer");
+            let object = self.pending.pop().expect("the buffer").val;
             let stored = stored?;
             self.check_alive(&object, span)?;
             stored

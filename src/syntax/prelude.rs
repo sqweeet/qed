@@ -2,9 +2,10 @@
 //!
 //! `Some(x)` reads as `Option.Some(x)`, and a module that uses `Option` without
 //! an import gets one. A name that the module declares or imports is its own.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::Span;
+use crate::syntax::array;
 use crate::syntax::ast::{tuple_name, ImportDecl, ModuleAst, Type};
 use crate::syntax::number::Narrow;
 use crate::syntax::token::{Token, TokenKind};
@@ -35,6 +36,8 @@ pub(super) struct Prelude {
     used: BTreeMap<&'static str, Span>,
     /// Structs and enums of the module that are called like a number type.
     own_numbers: Vec<String>,
+    /// The lengths of its inline arrays.
+    arrays: BTreeSet<usize>,
 }
 
 impl Prelude {
@@ -70,7 +73,7 @@ impl Prelude {
                 _ => {}
             }
         }
-        Self { taken, used: BTreeMap::new(), own_numbers }
+        Self { taken, used: BTreeMap::new(), own_numbers, arrays: BTreeSet::new() }
     }
 
     /// The number type with this name, unless the module has a type of its
@@ -120,6 +123,12 @@ impl Prelude {
         }
     }
 
+    /// `T[16]` needs a struct of the module in `array.rs`.
+    pub fn need_array(&mut self, len: usize) -> String {
+        self.arrays.insert(len);
+        array::array_name(len)
+    }
+
     /// Takes over what the text between the braces of `f"{...}"` uses.
     pub fn merge(&mut self, inner: Self, span: Span) {
         for name in inner.used.into_keys() {
@@ -129,6 +138,15 @@ impl Prelude {
 
     /// Imports the names that the module uses and does not have.
     pub fn import(self, module: &mut ModuleAst) {
+        if !self.arrays.is_empty() {
+            module.imports.push(ImportDecl {
+                target: array::MODULE.to_string(),
+                is_string_path: false,
+                alias: None,
+                symbols: self.arrays.iter().map(|len| (array::array_name(*len), Span::dummy())).collect(),
+                span: Span::dummy(),
+            });
+        }
         let missing: Vec<_> = self.used.into_iter().filter(|(name, _)| !has(module, name)).collect();
         for (name, span) in missing {
             let target = NAMES.iter().find(|(known, _)| *known == name).map(|(_, target)| target.to_string());

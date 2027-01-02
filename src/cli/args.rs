@@ -15,6 +15,8 @@ pub struct ParsedArgs {
     pub safe: bool,
     pub safe_seed: Option<u64>,
     pub no_opt: bool,
+    /// Build in parts, as `run` and `test` do.
+    pub quick: bool,
     pub codegen: Codegen,
     pub debug: bool,
     /// Keep the runtime checks of proven facts.
@@ -38,6 +40,7 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
     let mut safe = false;
     let mut safe_seed = None;
     let mut no_opt = false;
+    let mut quick = false;
     let mut codegen = Codegen::Auto;
     let mut debug = false;
     let mut keep_checks = false;
@@ -56,6 +59,7 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
             "--json" => json = true,
             "--safe" => safe = true,
             "--no-opt" => no_opt = true,
+            "--quick" => quick = true,
             "-g" => debug = true,
             "--keep-checks" => keep_checks = true,
             "--filter" => {
@@ -155,6 +159,7 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
         safe,
         safe_seed,
         no_opt,
+        quick,
         codegen,
         debug,
         keep_checks,

@@ -416,3 +416,14 @@ pub(super) fn same_place(base: &TExpr, offset: usize, value: &TExpr) -> bool {
         _ => false,
     }
 }
+
+/// The same for `a[i]` if `a` is a local, and `i` a local or a number.
+pub(super) fn same_element(base: &TExpr, index: &TExpr, value: &TExpr) -> bool {
+    let TExprKind::IndexLoad { base: other, index: at, .. } = &value.kind else { return false };
+    let same = |a: &TExpr, b: &TExpr| match (&a.kind, &b.kind) {
+        (TExprKind::LoadLocal(a), TExprKind::LoadLocal(b)) => a == b,
+        (TExprKind::IntLit(a), TExprKind::IntLit(b)) => a == b,
+        _ => false,
+    };
+    matches!(base.kind, TExprKind::LoadLocal(_)) && same(base, other) && same(index, at)
+}

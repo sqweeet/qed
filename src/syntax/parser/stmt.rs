@@ -248,7 +248,7 @@ impl<'a> Parser<'a> {
         }
         let name = self.expect_ident("E0210", "expected variable name after 'let'")?;
         let ty = if self.eat(&TokenKind::Colon) {
-            Some(self.parse_type()?)
+            Some(self.parse_declared_type(false)?)
         } else {
             None
         };

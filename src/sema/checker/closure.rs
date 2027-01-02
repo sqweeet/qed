@@ -1,7 +1,7 @@
 //! Function values that use variables from around them: what they take, and
 //! what it means for these variables. The rest is in `sema/closures.rs`.
 use crate::diagnostics::{CompileError, Span};
-use crate::sema::closures::{call_name, closure_name, closure_type, Closure, Field, Source, Variable};
+use crate::sema::closures::{self, call_name, closure_name, closure_type, Closure, Field, Source, Variable, ENV};
 use crate::sema::infer::Place;
 use crate::sema::ir::*;
 use crate::syntax::ast::*;
@@ -38,7 +38,7 @@ impl FnChecker<'_> {
             let Some((_, ty)) = self.lookup_var(&capture.name) else { continue };
             if is_move {
                 fields.push(self.moved(&capture, ty));
-            } else if capture.shared || capture.touched && self.is_struct_value(&ty) {
+            } else if capture.shared || self.changes_value(&ty, capture.touched, capture.element_touched) {
                 self.share(&capture, ty, span)?;
                 shares = true;
             } else {
@@ -59,14 +59,19 @@ impl FnChecker<'_> {
         TExpr { kind: TExprKind::LoadLocal(slot), ty, span }
     }
 
+    /// A write to a part or an element changes the variable itself if that lies
+    /// inside of it.
+    fn changes_value(&self, ty: &Type, part: bool, element: bool) -> bool {
+        part && self.is_struct_value(ty) || element && self.holds_array(ty)
+    }
+
     fn moved(&self, capture: &Capture, ty: Type) -> Field {
-        let is_value = self.is_struct_value(&ty);
         let layout = self.value_layout(&ty);
         let is_owned = match &ty {
             Type::Str | Type::Slice(_) | Type::Pointer(_) => true,
             _ => layout.is_some_and(|l| !l.is_copyable),
         };
-        let in_place = capture.own_written || capture.own_touched && is_value;
+        let in_place = capture.own_written || self.changes_value(&ty, capture.own_touched, capture.own_element_touched);
         Field { name: capture.name.clone(), ty, is_owned, in_place }
     }
 
@@ -88,11 +93,50 @@ impl FnChecker<'_> {
         Ok(())
     }
 
-    /// `let f = <the closure written at this place>;`
+    /// `let f = <the closure written at this place>;`, or the copy of such an
+    /// `f` that a closure around this place took.
     pub(super) fn note_closure(&mut self, slot: usize, init: &Expr) {
-        if closure_name(&self.slot_types[slot]).is_some() {
-            let place = Place { module: self.module.id, function: self.function.clone(), start: init.span.start };
-            self.fixed.extend(self.generics.closures.fixed.get(&place).map(|name| (slot, name.clone())));
+        if closure_name(&self.slot_types[slot]).is_none() {
+            return;
+        }
+        let known = &self.generics.closures;
+        let name = match self.capture_of(init) {
+            Some(capture) => known.captured.get(&capture),
+            None => {
+                let place = Place { module: self.module.id, function: self.function.clone(), start: init.span.start };
+                known.fixed.get(&place)
+            }
+        };
+        self.fixed.extend(name.map(|name| (slot, name.clone())));
+    }
+
+    /// `env.f` for the struct with the captures of this function.
+    fn capture_of(&self, value: &Expr) -> Option<closures::Capture> {
+        let ExprKind::FieldAccess { base, field } = &value.kind else { return None };
+        let ExprKind::Var(name) = &base.kind else { return None };
+        let (_, Type::Pointer(env)) = self.lookup_var(name)? else { return None };
+        match *env {
+            Type::Struct(_, env) if env.starts_with(ENV) => {
+                Some(closures::Capture { module: self.module.id, env, field: field.clone() })
+            }
+            _ => None,
+        }
+    }
+
+    /// The struct with the captures of a closure is made here: which of them
+    /// are closures that never change?
+    pub(super) fn note_captures(&self, env: &str, fields: &[(String, Expr, Span)]) {
+        if !env.starts_with(ENV) {
+            return;
+        }
+        let known = &self.generics.closures;
+        for (field, value, _) in fields {
+            let ExprKind::Var(name) = &value.kind else { continue };
+            let Some(function) = self.lookup_var(name).and_then(|(slot, _)| self.fixed.get(&slot)) else { continue };
+            let capture = closures::Capture { module: self.module.id, env: env.to_string(), field: field.clone() };
+            if !known.captured.contains_key(&capture) {
+                known.found.borrow_mut().insert(capture, function.clone());
+            }
         }
     }
 

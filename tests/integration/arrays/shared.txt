@@ -1,0 +1,5 @@
+true true true true true true true true true
+true true true true true
+0 true
+Head { kind: 9, name: [102, 114, 111, 109, 32, 67, 0], m: [0.5, 1.5], odd: [200, 201, 202], n: [-1000, 41], big: [1, 18446744073709551614], rows: [Row { id: 50, cells: [Cell { x: 0, tag: 0 }, Cell { x: -1, tag: 1 }, Cell { x: -2, tag: 2 }], sum: -70000 }, Row { id: 51, cells: [Cell { x: -300, tag: 10 }, Cell { x: -301, tag: 11 }, Cell { x: -5, tag: 12 }], sum: -70001 }], d: [2.25], last: [-100, -101, -102, -103, 127] }
+2
