@@ -1,0 +1,287 @@
+// Liquid Glass — physically based Apple Liquid Glass showcase in QED + Metal.
+// Features Snell's law refraction, 5-band spectral chromatic dispersion, 4-level
+// Dual Kawase frosted blur, cubic smooth-min liquid fusion, adaptive luminance
+// vibrancy, dual Fresnel specular rims, jelly spring physics, and iOS 26 controls.
+import gpu;
+import state;
+import state {
+    SCENE_TAHOE, SCENE_STUDIO, SCENE_MIDNIGHT, SCENE_GRID,
+    MAT_CLEAR, MAT_REGULAR, MAT_DARK, MAT_TINTED,
+    TAB_LENS, TAB_MERGE, TAB_OPTICS, TAB_MEDIA
+};
+import ui { handle_mouse, panel_rect, slider_rect, toggle_rect, tab_bar_rect };
+import render;
+import std.bytes;
+import std.str as text;
+import std.time;
+
+fn frame_rate(frames: int, ms: int) -> int {
+    if ms <= 0 { return 0; }
+    return (frames * 1000 + ms / 2) / ms;
+}
+
+// Write an RGBA byte buffer as a binary P6 PPM image (no external deps).
+fn write_ppm(path: str, width: int, height: int, rgba: u8[]) -> bool
+    requires width > 0 && width <= 8192 && height > 0 && height <= 8192
+{
+    let total = width * height;
+    if total <= 0 || total > 67108864 || rgba.len != total * 4 { return false; }
+    let header = f"P6\n{width} {height}\n255\n";
+    let hdr_bytes = bytes.from_str(header);
+    if hdr_bytes.len < 0 || hdr_bytes.len > 64 { return false; }
+    let out = make u8[hdr_bytes.len + total * 3];
+    for i in 0..hdr_bytes.len {
+        out[i] = hdr_bytes[i];
+    }
+    let off = hdr_bytes.len;
+    for p in 0..total {
+        let s = p * 4;
+        let d = off + p * 3;
+        out[d] = rgba[s];
+        out[d + 1] = rgba[s + 1];
+        out[d + 2] = rgba[s + 2];
+    }
+    return bytes.write_file(path, out);
+}
+
+fn render_shot(path: str, scene_id: int, mat_id: int, tab_id: int, merge_pose: bool) -> int {
+    let d = gpu.device();
+    defer d.close();
+    if !d.ok() { println(d.error()); return 1; }
+    let r = render.create(d);
+    if !d.ok() { println(d.error()); return 1; }
+
+    let w = 1280;
+    let h = 800;
+    let surface = d.offscreen(w, h);
+    let app = state.create();
+    app.set_scene(scene_id);
+    app.set_material(mat_id);
+    app.set_tab(tab_id);
+    if merge_pose { app.pose_merge(); }
+    for step in 0..45 {
+        app.step(0.016);
+    }
+
+    if !r.submit(d, surface, app) {
+        println(d.error());
+        return 1;
+    }
+    let pixels = make u8[w * h * 4];
+    if !d.read_pixels(surface, pixels) {
+        println(d.error());
+        return 1;
+    }
+    if !write_ppm(path, w, h, pixels) {
+        println(f"failed to write {path}");
+        return 1;
+    }
+    println(f"Saved {w}x{h} screenshot to {path}");
+    return 0;
+}
+
+fn run_window(limit: int, scene_id: int, mat_id: int, tab_id: int, merge_pose: bool) -> int {
+    let d = gpu.device();
+    defer d.close();
+    if !d.ok() { println(d.error()); return 1; }
+    let r = render.create(d);
+    if !d.ok() { println(d.error()); return 1; }
+
+    let app = state.create();
+    app.set_scene(scene_id);
+    app.set_material(mat_id);
+    app.set_tab(tab_id);
+    if merge_pose { app.pose_merge(); }
+
+    let window = d.window("QED  /  Liquid Glass", 1280, 800);
+    let start = time.monotonic_ms();
+    let previous = start;
+    let sample = start;
+    let frames = 0;
+    let last = 0;
+
+    while d.poll(window) {
+        handle_mouse(app, d.input);
+        let now = time.monotonic_ms();
+        let dt = (now - previous) as float * 0.001;
+        previous = now;
+        app.step(dt);
+        if !r.submit(d, window, app) { break; }
+        frames += 1;
+        let span = now - sample;
+        if span >= 1000 {
+            let fps = frame_rate(frames - last, span);
+            let title = f"QED  /  Liquid Glass     ·     {fps} FPS";
+            if !d.set_title(window, title) { break; }
+            sample = now;
+            last = frames;
+        }
+        if limit > 0 && frames >= limit { break; }
+    }
+    if !d.wait() { println(d.error()); return 1; }
+    if limit > 0 {
+        let elapsed = time.monotonic_ms() - start;
+        let fps = frame_rate(frames, elapsed);
+        println(f"{frames} frames, {elapsed} ms, {fps} FPS");
+    }
+    return 0;
+}
+
+fn main(argc: int, argv: *str) -> int {
+    let limit = 0;
+    let shot = "";
+    let scene_id = SCENE_TAHOE;
+    let mat_id = MAT_REGULAR;
+    let tab_id = TAB_LENS;
+    let merge_pose = false;
+
+    let i = 1;
+    while i < argc {
+        let arg = argv[i];
+        if arg == "--frames" && i + 1 < argc {
+            limit = text.to_int(argv[i + 1]);
+            i += 2;
+        } else if arg == "--shot" && i + 1 < argc {
+            shot = argv[i + 1];
+            i += 2;
+        } else if arg == "--scene" && i + 1 < argc {
+            let s = argv[i + 1];
+            if s == "studio" { scene_id = SCENE_STUDIO; }
+            else if s == "midnight" { scene_id = SCENE_MIDNIGHT; }
+            else if s == "grid" { scene_id = SCENE_GRID; }
+            else { scene_id = SCENE_TAHOE; }
+            i += 2;
+        } else if arg == "--material" && i + 1 < argc {
+            let m = argv[i + 1];
+            if m == "clear" { mat_id = MAT_CLEAR; }
+            else if m == "dark" { mat_id = MAT_DARK; }
+            else if m == "tinted" { mat_id = MAT_TINTED; }
+            else { mat_id = MAT_REGULAR; }
+            i += 2;
+        } else if arg == "--tab" && i + 1 < argc {
+            let t = argv[i + 1];
+            if t == "merge" { tab_id = TAB_MERGE; }
+            else if t == "optics" { tab_id = TAB_OPTICS; }
+            else if t == "media" { tab_id = TAB_MEDIA; }
+            else { tab_id = TAB_LENS; }
+            i += 2;
+        } else if arg == "--merge" {
+            merge_pose = true;
+            i += 1;
+        } else {
+            println("Usage: liquid_glass [--frames N] [--shot FILE.ppm] [--scene tahoe|studio|midnight|grid] [--material clear|regular|dark|tinted] [--tab lens|merge|optics|media] [--merge]");
+            return 2;
+        }
+    }
+
+    if shot.len > 0 {
+        return render_shot(shot, scene_id, mat_id, tab_id, merge_pose);
+    }
+    return run_window(limit, scene_id, mat_id, tab_id, merge_pose);
+}
+
+test "interactive physics, dragging, toggles, sliders, and tab bar" {
+    let app = state.create();
+    let m = new gpu.WindowInput {
+        x: 0.5, y: 0.5, width: 1280, height: 800,
+        inside: true, down: false, pressed: false
+    };
+
+    // Click top-left scene pill (Studio = segment 1)
+    m.x = (26.0 + 6.0 + 1.5 * 82.0) / 1280.0;
+    m.y = 1.0 - 45.0 / 800.0;
+    m.pressed = true;
+    handle_mouse(app, m);
+    assert(app.scene == SCENE_STUDIO, "scene switches to Studio");
+
+    // Click top-right material pill (Clear = segment 0)
+    m.x = (1280.0 - 476.0 + 6.0 + 0.5 * 81.0) / 1280.0;
+    handle_mouse(app, m);
+    assert(app.material == MAT_CLEAR && app.optics.blur < 0.2, "material switches to Clear");
+
+    // Toggle Liquid Merge off and back on
+    let panel = panel_rect(app);
+    let tr = toggle_rect(panel, 0);
+    m.x = (tr.x + tr.w * 0.5) / 1280.0;
+    m.y = 1.0 - (tr.y + tr.h * 0.5) / 800.0;
+    handle_mouse(app, m);
+    assert(!app.merge_on, "liquid merge toggled off");
+    handle_mouse(app, m);
+    assert(app.merge_on, "liquid merge toggled back on");
+
+    // Drag Refraction slider to 80%
+    let sr = slider_rect(panel, 0);
+    m.x = (sr.x + sr.w * 0.8) / 1280.0;
+    m.y = 1.0 - (sr.y + sr.h * 0.5) / 800.0;
+    m.down = true;
+    handle_mouse(app, m);
+    assert(app.optics.ior > 1.75, "refraction slider adjusts IOR");
+
+    // Click Merge tab on floating bottom Tab Bar
+    let tabs = tab_bar_rect(app);
+    m.x = (tabs.x + 8.0 + 1.5 * 90.0) / 1280.0;
+    m.y = 1.0 - (tabs.y + tabs.h * 0.5) / 800.0;
+    m.pressed = true;
+    m.down = false;
+    handle_mouse(app, m);
+    assert(app.tab == TAB_MERGE, "bottom tab bar switches to Merge lab");
+
+    // Drag hero orb and verify spring velocity + jelly deformation respond
+    app.set_tab(TAB_LENS);
+    assert(app.bodies.len >= 2, "hero bodies initialized");
+    let ox = app.bodies[1].x;
+    let oy = app.bodies[1].y;
+    m.x = ox / 1280.0;
+    m.y = 1.0 - oy / 800.0;
+    m.pressed = true;
+    m.down = true;
+    handle_mouse(app, m);
+    m.pressed = false;
+    m.x = (ox - 120.0) / 1280.0;
+    handle_mouse(app, m);
+    for k in 0..8 { app.step(0.016); }
+    assert(app.bodies.len >= 2 && app.bodies[1].x < ox - 10.0, "hero orb tracks drag spring");
+    assert(app.bodies[1].press > 0.1, "hero orb inflates while held");
+}
+
+test "offscreen Metal optical pipeline renders Liquid Glass with refraction and specular rims" {
+    let d = gpu.device();
+    defer d.close();
+    let r = render.create(d);
+    assert(d.ok(), "metal pipelines compile cleanly");
+
+    let w = 640;
+    let h = 400;
+    let surface = d.offscreen(w, h);
+    let app = state.create();
+    app.pose_merge();
+    for k in 0..10 { app.step(0.016); }
+
+    let pixels = make u8[w * h * 4];
+    assert(r.submit(d, surface, app) && d.read_pixels(surface, pixels), "offscreen glass render");
+
+    let bright = 0;
+    let vivid = 0;
+    let panel_pixels = 0;
+    for i in 0..(w * h) {
+        let rr = pixels[4 * i] as int;
+        let gg = pixels[4 * i + 1] as int;
+        let bb = pixels[4 * i + 2] as int;
+        if rr > 215 && gg > 215 && bb > 215 { bright += 1; }
+        if (bb > rr + 55) || (rr > bb + 55) { vivid += 1; }
+        if i % w > 480 && gg > 70 { panel_pixels += 1; }
+    }
+    assert(bright > 400, "specular Fresnel rims and SF Pro typography visible");
+    assert(vivid > 5000, "vibrant Tahoe optical refraction visible");
+    assert(panel_pixels > 4000, "right-side Liquid Optics control center visible");
+
+    // Verify all 4 scenes and materials render cleanly without GPU errors
+    for sc in 0..4 {
+        app.set_scene(sc);
+        app.set_material(sc);
+        app.set_tab(sc);
+        app.step(0.016);
+        assert(r.submit(d, surface, app), "scene/material/tab render");
+    }
+    assert(d.wait() && d.ok(), "GPU queue completes cleanly across all modes");
+}

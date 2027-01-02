@@ -1,0 +1,122 @@
+// Damped harmonic springs and volume-preserving jelly deformation for Liquid Glass.
+import std.math;
+
+struct Spring1 {
+    value: float;
+    vel: float;
+    target: float;
+}
+
+struct Body2 {
+    x: float;
+    y: float;
+    vx: float;
+    vy: float;
+    tx: float;
+    ty: float;
+    // Volume-preserving squash & stretch along (x, y) and press inflation.
+    sx: float;
+    sy: float;
+    svx: float;
+    svy: float;
+    press: float;
+    press_v: float;
+}
+
+fn spring1(v: float) -> Spring1 {
+    return Spring1 { value: v, vel: 0.0, target: v };
+}
+
+fn step_spring1(s: Spring1, stiffness: float, damping: float, dt: float) -> Spring1 {
+    let a = (s.target - s.value) * stiffness - s.vel * damping;
+    let nv = s.vel + a * dt;
+    let nx = s.value + nv * dt;
+    return Spring1 { value: nx, vel: nv, target: s.target };
+}
+
+fn body2(x: float, y: float) -> Body2 {
+    return Body2 {
+        x: x, y: y, vx: 0.0, vy: 0.0, tx: x, ty: y,
+        sx: 1.0, sy: 1.0, svx: 0.0, svy: 0.0,
+        press: 0.0, press_v: 0.0
+    };
+}
+
+// Integrate a spring-tethered liquid glass droplet with velocity-driven
+// volume-preserving squash & stretch and soft boundary reflection.
+fn step_body(b: Body2, grabbed: bool, stiffness: float, damping: float,
+             min_x: float, max_x: float, min_y: float, max_y: float, dt: float) -> Body2 {
+    let nx = b.x;
+    let ny = b.y;
+    let vx = b.vx;
+    let vy = b.vy;
+
+    if grabbed {
+        // Tight elastic follow so dragging feels snappy with crisp jelly lag.
+        let ax = (b.tx - nx) * 520.0 - vx * 34.0;
+        let ay = (b.ty - ny) * 520.0 - vy * 34.0;
+        vx += ax * dt;
+        vy += ay * dt;
+        nx += vx * dt;
+        ny += vy * dt;
+    } else if stiffness > 0.0 {
+        let ax = (b.tx - nx) * stiffness - vx * damping;
+        let ay = (b.ty - ny) * stiffness - vy * damping;
+        vx += ax * dt;
+        vy += ay * dt;
+        nx += vx * dt;
+        ny += vy * dt;
+    } else {
+        // Free-gliding inertial motion with silky viscous friction.
+        let drag = math.exp(-damping * dt);
+        vx *= drag;
+        vy *= drag;
+        nx += vx * dt;
+        ny += vy * dt;
+        b.tx = nx;
+        b.ty = ny;
+    }
+
+    // Soft elastic rebound against viewport margins so flung glass bounces cleanly.
+    if nx < min_x {
+        nx = min_x;
+        if vx < 0.0 { vx = -vx * 0.55; }
+        b.tx = math.max_f(b.tx, min_x);
+    }
+    if nx > max_x {
+        nx = max_x;
+        if vx > 0.0 { vx = -vx * 0.55; }
+        b.tx = math.min_f(b.tx, max_x);
+    }
+    if ny < min_y {
+        ny = min_y;
+        if vy < 0.0 { vy = -vy * 0.55; }
+        b.ty = math.max_f(b.ty, min_y);
+    }
+    if ny > max_y {
+        ny = max_y;
+        if vy > 0.0 { vy = -vy * 0.55; }
+        b.ty = math.min_f(b.ty, max_y);
+    }
+
+    // Velocity-induced volume-preserving jelly squash & stretch.
+    let speed_x = math.fabs(vx);
+    let speed_y = math.fabs(vy);
+    let target_sx = math.clamp_f(1.0 + (speed_x - speed_y * 0.65) * 0.00018, 0.84, 1.22);
+    let target_sy = math.clamp_f(1.0 / target_sx, 0.84, 1.22);
+    let svx = b.svx + ((target_sx - b.sx) * 260.0 - b.svx * 18.0) * dt;
+    let svy = b.svy + ((target_sy - b.sy) * 260.0 - b.svy * 18.0) * dt;
+    let sx = math.clamp_f(b.sx + svx * dt, 0.80, 1.26);
+    let sy = math.clamp_f(b.sy + svy * dt, 0.80, 1.26);
+
+    let p_target = 0.0;
+    if grabbed { p_target = 1.0; }
+    let pv = b.press_v + ((p_target - b.press) * 320.0 - b.press_v * 22.0) * dt;
+    let press = math.clamp_f(b.press + pv * dt, -0.1, 1.25);
+
+    return Body2 {
+        x: nx, y: ny, vx: vx, vy: vy, tx: b.tx, ty: b.ty,
+        sx: sx, sy: sy, svx: svx, svy: svy,
+        press: press, press_v: pv
+    };
+}

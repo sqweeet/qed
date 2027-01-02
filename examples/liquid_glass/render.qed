@@ -1,0 +1,778 @@
+// Metal pipeline setup, multi-pass Dual Kawase blur pyramid, and UI/Glass buffer packing.
+import gpu;
+import state {
+    App, DROPLETS,
+    SCENE_TAHOE, SCENE_STUDIO, SCENE_MIDNIGHT, SCENE_GRID,
+    MAT_CLEAR, MAT_REGULAR, MAT_DARK, MAT_TINTED,
+    TAB_LENS, TAB_MERGE, TAB_OPTICS, TAB_MEDIA
+};
+import ui {
+    Rect, scene_bar_rect, mat_bar_rect, inspector_btn_cx, reset_btn_cx, top_btn_cy,
+    panel_rect, tab_bar_rect, media_card_rect, toggle_rect, slider_rect,
+    scrubber_rect, volume_rect, body_half_w, body_half_h, body_radius, body_visible,
+    slider_value
+};
+import std.fs;
+import std.math;
+
+extern "lg_font" fn load_font(dst: ptr, count: int) -> int;
+
+// Background + 4-level Dual Kawase blur pyramid (stored as half4 -> 2 floats/pixel).
+const BG_W = 960;
+const BG_H = 600;
+const L1_W = 480;
+const L1_H = 300;
+const L2_W = 240;
+const L2_H = 150;
+const L3_W = 120;
+const L3_H = 75;
+const L4_W = 60;
+const L4_H = 38;
+
+const ATLAS_SLOTS = 256;
+const ATLAS_SIZE = 256 * 4097;
+
+const UNIFORM_FLOATS = 64;
+const MAX_SHAPES = 32;
+const SHAPE_STRIDE = 16;
+const MAX_QUADS = 2048;
+const QUAD_STRIDE = 12;
+const MAX_BG_GLYPHS = 256;
+const BG_GLYPH_STRIDE = 8;
+
+// Glass shape kinds (matched in glass.metal)
+const KIND_DROPLET = 0.0;
+const KIND_PANEL = 1.0;
+const KIND_BAR = 2.0;
+const KIND_TAB_BUBBLE = 3.0;
+const KIND_PILL_SEL = 4.0;
+const KIND_SLIDER_THUMB = 5.0;
+const KIND_TOGGLE_THUMB = 6.0;
+
+// Merge groups
+const GROUP_LIQUID = 1.0;
+const GROUP_UI_BASE = 2.0;
+const GROUP_ELEVATED = 3.0;
+
+// Foreground quad types
+const QUAD_SCREEN = 0.0;
+const QUAD_GLYPH = 1.0;
+const QUAD_ICON = 2.0;
+const QUAD_RECT = 3.0;
+
+// Vector SDF icon IDs (matched in glass.metal)
+const ICON_SLIDERS = 1.0;
+const ICON_RESET = 2.0;
+const ICON_LOUPE = 3.0;
+const ICON_DROPLETS = 4.0;
+const ICON_PRISM = 5.0;
+const ICON_MUSIC = 6.0;
+const ICON_PLAY = 7.0;
+const ICON_PAUSE = 8.0;
+const ICON_PREV = 9.0;
+const ICON_NEXT = 10.0;
+const ICON_VOLUME = 11.0;
+
+struct ShapeCmd {
+    cx: float; cy: float; hw: float; hh: float;
+    radius: float; bevel: float; dome: float; group: float;
+    kind: float; extra0: float; extra1: float; press: float;
+}
+
+struct QuadCmd {
+    kind: float; cx: float; cy: float; w: float; h: float;
+    r: float; g: float; b: float; a: float;
+    p0: float; p1: float; p2: float;
+}
+
+struct Renderer {
+    bg_pass: gpu.ComputePipeline;
+    down1: gpu.ComputePipeline;
+    down2: gpu.ComputePipeline;
+    down3: gpu.ComputePipeline;
+    down4: gpu.ComputePipeline;
+    composite: gpu.RenderPipeline;
+    buffers: gpu.Buffer[];
+
+    uniforms: float[];
+    shapes: float[];
+    quads: float[];
+    bg_glyphs: float[];
+    own widths: *float;
+
+    shape_count: int;
+    quad_count: int;
+    bg_glyph_count: int;
+}
+
+fn create(d: *gpu.Device) -> *Renderer {
+    let path = "examples/liquid_glass/glass.metal";
+    if !fs.exists(path) { path = "glass.metal"; }
+    let lib = d.shader_file(path);
+
+    let bg_pass = d.compute(lib, "render_bg");
+    let down1 = d.compute(lib, "blur_down1");
+    let down2 = d.compute(lib, "blur_down2");
+    let down3 = d.compute(lib, "blur_down3");
+    let down4 = d.compute(lib, "blur_down4");
+    let composite = d.render_alpha(lib, "vs_main", "fs_main");
+
+    let atlas = make float[ATLAS_SIZE];
+    assert(load_font(atlas.ptr as ptr, atlas.len) != 0, "failed to load SF Pro font atlas");
+    let widths = new float[ATLAS_SLOTS];
+    for i in 0..ATLAS_SLOTS { widths[i] = atlas[i]; }
+
+    let uniforms = make float[UNIFORM_FLOATS];
+    let shapes = make float[MAX_SHAPES * SHAPE_STRIDE];
+    let quads = make float[MAX_QUADS * QUAD_STRIDE];
+    let bg_glyphs = make float[MAX_BG_GLYPHS * BG_GLYPH_STRIDE];
+
+    let buffers = [
+        d.zeros(UNIFORM_FLOATS),
+        d.zeros(MAX_SHAPES * SHAPE_STRIDE),
+        d.zeros(MAX_QUADS * QUAD_STRIDE),
+        d.buffer(atlas),
+        d.zeros(MAX_BG_GLYPHS * BG_GLYPH_STRIDE),
+        d.zeros(BG_W * BG_H * 2),
+        d.zeros(L1_W * L1_H * 2),
+        d.zeros(L2_W * L2_H * 2),
+        d.zeros(L3_W * L3_H * 2),
+        d.zeros(L4_W * L4_H * 2)
+    ];
+
+    return new Renderer {
+        bg_pass: bg_pass, down1: down1, down2: down2, down3: down3, down4: down4,
+        composite: composite, buffers: buffers,
+        uniforms: uniforms, shapes: shapes, quads: quads, bg_glyphs: bg_glyphs,
+        widths: widths,
+        shape_count: 0, quad_count: 0, bg_glyph_count: 0
+    };
+}
+
+fn glyph_slot(code: int, bold: bool) -> int {
+    if code == 183 { // Middle dot '·' (U+00B7)
+        if bold { return 191; }
+        return 95;
+    }
+    if code >= 32 && code < 127 {
+        if bold { return 96 + (code - 32); }
+        return code - 32;
+    }
+    if code >= 1040 && code < 1104 {
+        return 192 + (code - 1040);
+    }
+    return 31; // '?'
+}
+
+fn format_pct(v: float) -> str {
+    let pct = (v * 100.0 + 0.5) as int;
+    return f"{pct}%";
+}
+
+fn format_ior(v: float) -> str {
+    let n = (v * 100.0 + 0.5) as int;
+    let whole = n / 100;
+    let frac = n % 100;
+    let pad = "";
+    if frac < 10 { pad = "0"; }
+    return f"{whole}.{pad}{frac}";
+}
+
+fn format_px(v: float) -> str {
+    let n = (v + 0.5) as int;
+    return f"{n} pt";
+}
+
+fn format_time(t: float) -> str {
+    let total = (t * 224.0) as int;
+    let m = total / 60;
+    let s = total % 60;
+    let p = "";
+    if s < 10 { p = "0"; }
+    return f"{m}:{p}{s}";
+}
+
+impl Renderer {
+    fn measure_text(self, label: str, size: float, bold: bool) -> float {
+        let p = label as *u8;
+        let j = 0;
+        let total = 0.0;
+        while j < label.len {
+            let b0 = p[j] as int;
+            j += 1;
+            let code = b0;
+            if b0 >= 128 && j < label.len {
+                code = (b0 & 31) * 64 + (p[j] as int & 63);
+                j += 1;
+            }
+            let slot = glyph_slot(code, bold);
+            total += self.widths[slot] * size;
+        }
+        return total;
+    }
+
+    fn push_shape(self, cmd: ShapeCmd) {
+        let i = self.shape_count;
+        if i < 0 || i >= MAX_SHAPES { return; }
+        let s = self.shapes;
+        if s.len != MAX_SHAPES * SHAPE_STRIDE { return; }
+        let o = i * SHAPE_STRIDE;
+        s[o] = cmd.cx;
+        s[o + 1] = cmd.cy;
+        s[o + 2] = cmd.hw;
+        s[o + 3] = cmd.hh;
+        s[o + 4] = cmd.radius;
+        s[o + 5] = cmd.bevel;
+        s[o + 6] = cmd.dome;
+        s[o + 7] = cmd.group;
+        s[o + 8] = cmd.kind;
+        s[o + 9] = cmd.extra0;
+        s[o + 10] = cmd.extra1;
+        s[o + 11] = cmd.press;
+        s[o + 12] = 0.0;
+        s[o + 13] = 0.0;
+        s[o + 14] = 0.0;
+        s[o + 15] = 0.0;
+        self.shape_count = i + 1;
+    }
+
+    fn push_quad(self, cmd: QuadCmd) {
+        let i = self.quad_count;
+        if i < 0 || i >= MAX_QUADS { return; }
+        let q = self.quads;
+        if q.len != MAX_QUADS * QUAD_STRIDE { return; }
+        let o = i * QUAD_STRIDE;
+        q[o] = cmd.cx;
+        q[o + 1] = cmd.cy;
+        q[o + 2] = cmd.w;
+        q[o + 3] = cmd.h;
+        q[o + 4] = cmd.kind;
+        q[o + 5] = cmd.r;
+        q[o + 6] = cmd.g;
+        q[o + 7] = cmd.b;
+        q[o + 8] = cmd.a;
+        q[o + 9] = cmd.p0;
+        q[o + 10] = cmd.p1;
+        q[o + 11] = cmd.p2;
+        self.quad_count = i + 1;
+    }
+
+    fn push_text(self, label: str, x: float, y: float, size: float, bold: bool,
+                 r: float, g: float, b: float, alpha: float) {
+        let p = label as *u8;
+        let j = 0;
+        let left = x;
+        let factor = size / 44.0;
+        while j < label.len {
+            let b0 = p[j] as int;
+            j += 1;
+            let code = b0;
+            if b0 >= 128 && j < label.len {
+                code = (b0 & 31) * 64 + (p[j] as int & 63);
+                j += 1;
+            }
+            let slot = glyph_slot(code, bold);
+            if code != 32 {
+                self.push_quad(QuadCmd {
+                    kind: QUAD_GLYPH,
+                    cx: left + 26.0 * factor, cy: y + 17.0 * factor,
+                    w: 64.0 * factor, h: 64.0 * factor,
+                    r: r, g: g, b: b, a: alpha, p0: slot as float, p1: 0.0, p2: 0.0
+                });
+            }
+            left += self.widths[slot] * size;
+        }
+    }
+
+    fn push_text_centered(self, label: str, cx: float, y: float, size: float, bold: bool,
+                          r: float, g: float, b: float, alpha: float) {
+        let w = self.measure_text(label, size, bold);
+        self.push_text(label, cx - w * 0.5, y, size, bold, r, g, b, alpha);
+    }
+
+    fn push_text_right(self, label: str, right_x: float, y: float, size: float, bold: bool,
+                       r: float, g: float, b: float, alpha: float) {
+        let w = self.measure_text(label, size, bold);
+        self.push_text(label, right_x - w, y, size, bold, r, g, b, alpha);
+    }
+
+    fn push_bg_text(self, label: str, x: float, y: float, size: float, bold: bool,
+                    r: float, g: float, b: float, alpha: float) {
+        let p = label as *u8;
+        let j = 0;
+        let left = x;
+        let factor = size / 44.0;
+        let bg = self.bg_glyphs;
+        if bg.len != MAX_BG_GLYPHS * BG_GLYPH_STRIDE { return; }
+        while j < label.len {
+            let b0 = p[j] as int;
+            j += 1;
+            let code = b0;
+            if b0 >= 128 && j < label.len {
+                code = (b0 & 31) * 64 + (p[j] as int & 63);
+                j += 1;
+            }
+            let slot = glyph_slot(code, bold);
+            if code != 32 {
+                let idx = self.bg_glyph_count;
+                if idx >= 0 && idx < MAX_BG_GLYPHS {
+                    let o = idx * BG_GLYPH_STRIDE;
+                    bg[o] = left - 6.0 * factor;
+                    bg[o + 1] = y - 15.0 * factor;
+                    bg[o + 2] = 64.0 * factor;
+                    bg[o + 3] = slot as float;
+                    bg[o + 4] = r;
+                    bg[o + 5] = g;
+                    bg[o + 6] = b;
+                    bg[o + 7] = alpha;
+                    self.bg_glyph_count = idx + 1;
+                }
+            }
+            left += self.widths[slot] * size;
+        }
+    }
+
+    fn push_bg_text_centered(self, label: str, cx: float, y: float, size: float, bold: bool,
+                             r: float, g: float, b: float, alpha: float) {
+        let w = self.measure_text(label, size, bold);
+        self.push_bg_text(label, cx - w * 0.5, y, size, bold, r, g, b, alpha);
+    }
+
+    fn pack_background_text(self, a: *App) {
+        self.bg_glyph_count = 0;
+        let cx = a.stage_cx();
+        let tr = 1.0;
+        let tg = 1.0;
+        let tb = 1.0;
+        let sub_a = 0.78;
+        if a.scene == SCENE_STUDIO {
+            tr = 0.08;
+            tg = 0.10;
+            tb = 0.15;
+            sub_a = 0.64;
+        }
+
+        // Giant iOS 26 / macOS Tahoe style Lock-Screen typography behind the glass
+        // so dragging the Liquid Glass lens refracts & magnifies real crisp SF Pro glyphs!
+        self.push_bg_text_centered("09:41", cx, 108.0, 124.0, true, tr, tg, tb, 0.96);
+        self.push_bg_text_centered("Liquid Glass", cx, 246.0, 50.0, true, tr, tg, tb, 0.94);
+
+        if a.scene == SCENE_GRID {
+            self.push_bg_text_centered("SNELL REFRACTION  ·  5-BAND DISPERSION  ·  QED METAL",
+                                       cx, 308.0, 15.5, false, tr, tg, tb, sub_a);
+        } else if a.tab == TAB_MEDIA {
+            self.push_bg_text_centered("Spatial Audio  ·  Adaptive Glass Surface",
+                                       cx, 306.0, 17.0, false, tr, tg, tb, sub_a);
+        } else {
+            self.push_bg_text_centered("Drag glass lenses to refract, stretch, and merge",
+                                       cx, 308.0, 18.0, false, tr, tg, tb, sub_a);
+        }
+
+        // Lower crisp editorial specimen line behind the floating glass pills
+        if a.tab != TAB_MEDIA {
+            let live_spec = f"IOR {format_ior(a.optics.ior)}  ·  Blur {format_pct(a.optics.blur)}  ·  Cubic Smooth-Min";
+            self.push_bg_text_centered("QED  ·  Physically Based Optical Material",
+                                       cx, 548.0, 22.0, false, tr, tg, tb, 0.88);
+            self.push_bg_text_centered(live_spec,
+                                       cx, 584.0, 15.0, false, tr, tg, tb, sub_a * 0.90);
+        }
+    }
+
+    fn pack_scene(self, a: *App) {
+        self.shape_count = 0;
+        self.quad_count = 0;
+
+        // First quad is always the full-viewport Liquid Glass optical pass.
+        self.push_quad(QuadCmd {
+            kind: QUAD_SCREEN, cx: a.width * 0.5, cy: a.height * 0.5, w: a.width, h: a.height,
+            r: 1.0, g: 1.0, b: 1.0, a: 1.0, p0: 0.0, p1: 0.0, p2: 0.0
+        });
+
+        self.pack_background_text(a);
+
+        // Adaptive foreground ink for glass labels
+        let dark_ink = a.scene == SCENE_STUDIO && a.material != MAT_DARK && a.material != MAT_TINTED;
+        let ir = 0.99;
+        let ig = 0.995;
+        let ib = 1.00;
+        let mr = 0.88;
+        let mg = 0.92;
+        let mb = 0.98;
+        if dark_ink {
+            ir = 0.08;
+            ig = 0.10;
+            ib = 0.16;
+            mr = 0.25;
+            mg = 0.30;
+            mb = 0.40;
+        }
+
+        let sc_bar = scene_bar_rect();
+        let mat_bar = mat_bar_rect(a.width);
+        let tabs = tab_bar_rect(a);
+        let panel = panel_rect(a);
+        let mc = media_card_rect(a);
+
+        // ------------------------------------------------------------
+        // LAYER A (GROUP_LIQUID = 1.0): Freely draggable & merging glass droplets
+        // ------------------------------------------------------------
+        let bodies = a.bodies;
+        if bodies.len == DROPLETS {
+            for idx in 0..DROPLETS {
+                if !body_visible(a, idx) { continue; }
+                let b = bodies[idx];
+                let inflate = 1.0 + b.press * 0.065;
+                let hw = body_half_w(a, idx) * b.sx * inflate;
+                let hh = body_half_h(a, idx) * b.sy * inflate;
+                let rad = math.min_f(body_radius(a, idx) * inflate, math.min_f(hw, hh));
+                let dome = 0.42;
+                if idx >= 1 { dome = 0.72; } // Convex optical loupe dome on circular orbs
+                if idx == 0 && a.tab == TAB_OPTICS { dome = 0.56; }
+                let bevel = 1.0;
+                if idx == 0 { bevel = 1.05; }
+                self.push_shape(ShapeCmd {
+                    cx: b.x, cy: b.y, hw: hw, hh: hh,
+                    radius: rad, bevel: bevel, dome: dome, group: GROUP_LIQUID,
+                    kind: KIND_DROPLET, extra0: idx as float, extra1: 0.0, press: b.press
+                });
+            }
+        }
+
+        // ------------------------------------------------------------
+        // LAYER A (GROUP_UI_BASE = 2.0): Floating Apple UI Glass surfaces
+        // ------------------------------------------------------------
+        // Top-left Scene Bar
+        self.push_shape(ShapeCmd {
+            cx: sc_bar.x + sc_bar.w * 0.5, cy: sc_bar.y + sc_bar.h * 0.5,
+            hw: sc_bar.w * 0.5, hh: sc_bar.h * 0.5, radius: 23.0, bevel: 0.72, dome: 0.08,
+            group: GROUP_UI_BASE, kind: KIND_BAR, extra0: 0.0, extra1: 0.0, press: 0.0
+        });
+        // Top-right Material Bar
+        self.push_shape(ShapeCmd {
+            cx: mat_bar.x + mat_bar.w * 0.5, cy: mat_bar.y + mat_bar.h * 0.5,
+            hw: mat_bar.w * 0.5, hh: mat_bar.h * 0.5, radius: 23.0, bevel: 0.72, dome: 0.08,
+            group: GROUP_UI_BASE, kind: KIND_BAR, extra0: 0.0, extra1: 0.0, press: 0.0
+        });
+        // Top-right Inspector & Reset glass circles
+        self.push_shape(ShapeCmd {
+            cx: inspector_btn_cx(a.width), cy: top_btn_cy(), hw: 23.0, hh: 23.0,
+            radius: 23.0, bevel: 0.85, dome: 0.35, group: GROUP_UI_BASE,
+            kind: KIND_BAR, extra0: 0.0, extra1: 0.0, press: 0.0
+        });
+        self.push_shape(ShapeCmd {
+            cx: reset_btn_cx(a.width), cy: top_btn_cy(), hw: 23.0, hh: 23.0,
+            radius: 23.0, bevel: 0.85, dome: 0.35, group: GROUP_UI_BASE,
+            kind: KIND_BAR, extra0: 0.0, extra1: 0.0, press: 0.0
+        });
+        // Bottom Floating iOS 26 Tab Bar
+        self.push_shape(ShapeCmd {
+            cx: tabs.x + tabs.w * 0.5, cy: tabs.y + tabs.h * 0.5,
+            hw: tabs.w * 0.5, hh: tabs.h * 0.5, radius: 34.0, bevel: 0.82, dome: 0.12,
+            group: GROUP_UI_BASE, kind: KIND_BAR, extra0: 1.0, extra1: 0.0, press: 0.0
+        });
+
+        // Right-side Control Center Card
+        if a.inspector_anim.value > 0.01 {
+            self.push_shape(ShapeCmd {
+                cx: panel.x + panel.w * 0.5, cy: panel.y + panel.h * 0.5,
+                hw: panel.w * 0.5, hh: panel.h * 0.5, radius: 34.0, bevel: 0.78, dome: 0.04,
+                group: GROUP_UI_BASE, kind: KIND_PANEL, extra0: 1.0, extra1: 0.0, press: 0.0
+            });
+        }
+
+        // Media Player Card (Tab 3)
+        if a.tab == TAB_MEDIA {
+            self.push_shape(ShapeCmd {
+                cx: mc.x + mc.w * 0.5, cy: mc.y + mc.h * 0.5,
+                hw: mc.w * 0.5, hh: mc.h * 0.5, radius: 36.0, bevel: 0.80, dome: 0.06,
+                group: GROUP_UI_BASE, kind: KIND_PANEL, extra0: 2.0, extra1: 0.0, press: 0.0
+            });
+        }
+
+        // ------------------------------------------------------------
+        // LAYER B (GROUP_ELEVATED = 3.0): Elevated refractive micro-glass controls
+        // ------------------------------------------------------------
+        // Top-left Scene active selection pill
+        let sc_cx = sc_bar.x + 6.0 + (a.scene_x.value + 0.5) * 82.0;
+        let sc_stretch = math.clamp_f(math.fabs(a.scene_x.vel) * 1.4, 0.0, 12.0);
+        self.push_shape(ShapeCmd {
+            cx: sc_cx, cy: sc_bar.y + sc_bar.h * 0.5,
+            hw: 39.0 + sc_stretch * 0.5, hh: 18.0, radius: 18.0, bevel: 0.8, dome: 0.25,
+            group: GROUP_ELEVATED, kind: KIND_PILL_SEL, extra0: 0.0, extra1: 0.0, press: 0.0
+        });
+
+        // Top-right Material active selection pill
+        let mat_cx = mat_bar.x + 6.0 + (a.mat_x.value + 0.5) * 81.0;
+        let mat_stretch = math.clamp_f(math.fabs(a.mat_x.vel) * 1.4, 0.0, 12.0);
+        self.push_shape(ShapeCmd {
+            cx: mat_cx, cy: mat_bar.y + mat_bar.h * 0.5,
+            hw: 38.5 + mat_stretch * 0.5, hh: 18.0, radius: 18.0, bevel: 0.8, dome: 0.25,
+            group: GROUP_ELEVATED, kind: KIND_PILL_SEL, extra0: 0.0, extra1: 0.0, press: 0.0
+        });
+
+        // Bottom Tab Bar elevated magnifying Liquid Glass bubble!
+        let tb_cx = tabs.x + 8.0 + (a.tab_x.value + 0.5) * 90.0;
+        let tb_vel = math.fabs(a.tab_x.vel);
+        let tb_lift = math.clamp_f(a.tab_lift.value + tb_vel * 0.08, 0.0, 1.2);
+        let tb_hw = 43.0 + math.clamp_f(tb_vel * 3.0, 0.0, 14.0) + tb_lift * 6.0;
+        let tb_hh = 28.0 + tb_lift * 4.5;
+        self.push_shape(ShapeCmd {
+            cx: tb_cx, cy: tabs.y + tabs.h * 0.5, hw: tb_hw, hh: tb_hh, radius: tb_hh,
+            bevel: 1.0, dome: 0.68, group: GROUP_ELEVATED, kind: KIND_TAB_BUBBLE,
+            extra0: tb_lift, extra1: 0.0, press: tb_lift
+        });
+
+        // Control Center elevated Toggle & Slider Liquid Glass thumbs
+        if a.inspector_anim.value > 0.01 {
+            for r in 0..3 {
+                let tr = toggle_rect(panel, r);
+                let val = a.toggle_merge.value;
+                let vel = a.toggle_merge.vel;
+                if r == 1 { val = a.toggle_disp.value; vel = a.toggle_disp.vel; }
+                else if r == 2 { val = a.toggle_motion.value; vel = a.toggle_motion.vel; }
+                let t_clamped = math.clamp_f(val, 0.0, 1.0);
+                let motion = math.clamp_f(math.fabs(vel) * 0.16, 0.0, 1.0);
+                let thumb_x = tr.x + 15.0 + t_clamped * (tr.w - 30.0);
+                let thumb_hw = 12.5 + motion * 6.5;
+                let thumb_hh = 12.0 + motion * 2.5;
+                self.push_shape(ShapeCmd {
+                    cx: thumb_x, cy: tr.y + tr.h * 0.5, hw: thumb_hw, hh: thumb_hh,
+                    radius: thumb_hh, bevel: 0.95, dome: 0.65, group: GROUP_ELEVATED,
+                    kind: KIND_TOGGLE_THUMB, extra0: t_clamped, extra1: motion, press: motion
+                });
+            }
+
+            let sp = a.slider_press;
+            if sp.len == 5 {
+                for s in 0..5 {
+                    let sr = slider_rect(panel, s);
+                    let v = slider_value(a, s);
+                    let pr = sp[s];
+                    let thumb_x = sr.x + v * sr.w;
+                    let thumb_hw = 15.0 + pr * 8.0;
+                    let thumb_hh = 10.5 + pr * 4.5;
+                    self.push_shape(ShapeCmd {
+                        cx: thumb_x, cy: sr.y + sr.h * 0.5, hw: thumb_hw, hh: thumb_hh,
+                        radius: thumb_hh, bevel: 0.95, dome: 0.72, group: GROUP_ELEVATED,
+                        kind: KIND_SLIDER_THUMB, extra0: s as float, extra1: v, press: pr
+                    });
+                }
+            }
+        }
+
+        // Media Card elevated scrubber & volume glass thumbs
+        if a.tab == TAB_MEDIA {
+            let sc = scrubber_rect(mc);
+            let sp_v = math.clamp_f(a.scrub_press.value, 0.0, 1.2);
+            self.push_shape(ShapeCmd {
+                cx: sc.x + a.scrubber * sc.w, cy: sc.y + sc.h * 0.5,
+                hw: 13.0 + sp_v * 7.0, hh: 9.5 + sp_v * 4.0, radius: 9.5 + sp_v * 4.0,
+                bevel: 0.95, dome: 0.70, group: GROUP_ELEVATED,
+                kind: KIND_SLIDER_THUMB, extra0: 5.0, extra1: a.scrubber, press: sp_v
+            });
+
+            let vl = volume_rect(mc);
+            let vp_v = math.clamp_f(a.vol_press.value, 0.0, 1.2);
+            self.push_shape(ShapeCmd {
+                cx: vl.x + a.volume * vl.w, cy: vl.y + vl.h * 0.5,
+                hw: 13.0 + vp_v * 7.0, hh: 9.5 + vp_v * 4.0, radius: 9.5 + vp_v * 4.0,
+                bevel: 0.95, dome: 0.70, group: GROUP_ELEVATED,
+                kind: KIND_SLIDER_THUMB, extra0: 6.0, extra1: a.volume, press: vp_v
+            });
+        }
+
+        // ------------------------------------------------------------
+        // FOREGROUND LABELS & CRISP VECTOR ICONS (drawn cleanly on top in 1 pass)
+        // ------------------------------------------------------------
+        // Top-left Scene labels
+        let sc_names = ["Tahoe", "Studio", "Midnight", "Grid"];
+        for i in 0..4 {
+            let cx = sc_bar.x + 6.0 + (i as float + 0.5) * 82.0;
+            let active = i == a.scene;
+            let al = 0.72;
+            if active { al = 0.98; }
+            self.push_text_centered(sc_names[i], cx, sc_bar.y + 15.0, 14.0, active, ir, ig, ib, al);
+        }
+
+        // Top-right Material labels
+        let mat_names = ["Clear", "Regular", "Dark", "Tinted"];
+        for i in 0..4 {
+            let cx = mat_bar.x + 6.0 + (i as float + 0.5) * 81.0;
+            let active = i == a.material;
+            let al = 0.72;
+            if active { al = 0.98; }
+            self.push_text_centered(mat_names[i], cx, mat_bar.y + 15.0, 14.0, active, ir, ig, ib, al);
+        }
+
+        // Top-right circle icons (Sliders + Reset)
+        let insp_al = 0.74;
+        if a.inspector_open { insp_al = 1.0; }
+        self.push_quad(QuadCmd {
+            kind: QUAD_ICON, cx: inspector_btn_cx(a.width), cy: top_btn_cy(), w: 22.0, h: 22.0,
+            r: ir, g: ig, b: ib, a: insp_al, p0: ICON_SLIDERS, p1: 0.0, p2: 0.0
+        });
+        self.push_quad(QuadCmd {
+            kind: QUAD_ICON, cx: reset_btn_cx(a.width), cy: top_btn_cy(), w: 22.0, h: 22.0,
+            r: ir, g: ig, b: ib, a: 0.88, p0: ICON_RESET, p1: 0.0, p2: 0.0
+        });
+
+        // Bottom Tab Bar labels (icons themselves are rendered INSIDE glass.metal so the
+        // sliding glass bubble physically magnifies & refracts them as it glides over!)
+        let tab_names = ["Lens", "Merge", "Optics", "Media"];
+        for i in 0..4 {
+            let cx = tabs.x + 8.0 + (i as float + 0.5) * 90.0;
+            let active = i == a.tab;
+            let al = 0.72;
+            if active { al = 1.0; }
+            self.push_text_centered(tab_names[i], cx, tabs.y + 44.0, 12.0, active, ir, ig, ib, al);
+        }
+
+        // Control Center Card typography
+        if a.inspector_anim.value > 0.05 {
+            let ca = math.clamp_f(a.inspector_anim.value, 0.0, 1.0);
+            self.push_text("Liquid Optics", panel.x + 24.0, panel.y + 24.0, 19.0, true, ir, ig, ib, 0.96 * ca);
+            let badge = "Regular";
+            if a.material == MAT_CLEAR { badge = "Clear"; }
+            else if a.material == MAT_DARK { badge = "Dark"; }
+            else if a.material == MAT_TINTED { badge = "Tinted"; }
+            self.push_text_right(badge, panel.x + panel.w - 24.0, panel.y + 28.0, 13.0, false, mr, mg, mb, 0.88 * ca);
+
+            // Toggle row labels
+            let toggle_labels = ["Liquid Merge", "Chromatic Prism", "Live Motion"];
+            for r in 0..3 {
+                let ry = panel.y + 84.0 + (r as float) * 48.0;
+                self.push_text(toggle_labels[r], panel.x + 24.0, ry, 15.0, false, ir, ig, ib, 0.92 * ca);
+            }
+
+            // Slider labels & live numeric readouts
+            let sl_labels = ["Refraction", "Frost Blur", "Dispersion", "Bevel Depth", "Merge Radius"];
+            let sl_vals = [
+                format_ior(a.optics.ior),
+                format_pct(a.optics.blur),
+                format_pct(a.optics.dispersion),
+                format_pct(a.optics.bevel),
+                format_px(a.optics.merge_k)
+            ];
+            for s in 0..5 {
+                let sy = panel.y + 239.0 + (s as float) * 62.0;
+                self.push_text(sl_labels[s], panel.x + 24.0, sy, 14.0, false, ir, ig, ib, 0.90 * ca);
+                self.push_text_right(sl_vals[s], panel.x + panel.w - 24.0, sy, 13.0, false, mr, mg, mb, 0.92 * ca);
+            }
+        }
+
+        // Media Card foreground text & transport icons (Tab 3)
+        if a.tab == TAB_MEDIA {
+            self.push_text("Tahoe Reflections", mc.x + 110.0, mc.y + 38.0, 19.0, true, ir, ig, ib, 0.96);
+            self.push_text("QED Spatial Optics  ·  Lossless", mc.x + 110.0, mc.y + 64.0, 13.5, false, mr, mg, mb, 0.86);
+            self.push_text(format_time(a.scrubber), mc.x + 24.0, mc.y + 150.0, 11.5, false, mr, mg, mb, 0.84);
+            self.push_text_right("3:44", mc.x + mc.w - 24.0, mc.y + 150.0, 11.5, false, mr, mg, mb, 0.84);
+
+            let play_icon = ICON_PLAY;
+            if a.playing { play_icon = ICON_PAUSE; }
+            self.push_quad(QuadCmd {
+                kind: QUAD_ICON, cx: mc.x + mc.w * 0.5 - 66.0, cy: mc.y + 180.0, w: 24.0, h: 24.0,
+                r: ir, g: ig, b: ib, a: 0.88, p0: ICON_PREV, p1: 0.0, p2: 0.0
+            });
+            self.push_quad(QuadCmd {
+                kind: QUAD_ICON, cx: mc.x + mc.w * 0.5, cy: mc.y + 180.0, w: 28.0, h: 28.0,
+                r: ir, g: ig, b: ib, a: 0.98, p0: play_icon, p1: 0.0, p2: 0.0
+            });
+            self.push_quad(QuadCmd {
+                kind: QUAD_ICON, cx: mc.x + mc.w * 0.5 + 66.0, cy: mc.y + 180.0, w: 24.0, h: 24.0,
+                r: ir, g: ig, b: ib, a: 0.88, p0: ICON_NEXT, p1: 0.0, p2: 0.0
+            });
+            self.push_quad(QuadCmd {
+                kind: QUAD_ICON, cx: mc.x + 34.0, cy: mc.y + 226.0, w: 20.0, h: 20.0,
+                r: ir, g: ig, b: ib, a: 0.82, p0: ICON_VOLUME, p1: 0.0, p2: 0.0
+            });
+        }
+
+        // Pack Uniforms (64 floats = 16 float4s, exact layout matched in glass.metal)
+        let u = self.uniforms;
+        if u.len != UNIFORM_FLOATS { return; }
+        // [0..3]: viewport (width, height, time, stage_cx)
+        u[0] = a.width;
+        u[1] = a.height;
+        u[2] = a.time;
+        u[3] = a.stage_cx();
+        // [4..7]: mouse & light (mx, my, light_x, light_y)
+        u[4] = a.mx;
+        u[5] = a.my;
+        u[6] = a.light_x;
+        u[7] = a.light_y;
+        // [8..11]: optics0 (ior, blur, dispersion_effective, bevel)
+        let disp_eff = 0.0;
+        if a.dispersion_on { disp_eff = a.optics.dispersion; }
+        let merge_eff = 0.0;
+        if a.merge_on { merge_eff = a.optics.merge_k; }
+        u[8] = a.optics.ior;
+        u[9] = a.optics.blur;
+        u[10] = disp_eff;
+        u[11] = a.optics.bevel;
+        // [12..15]: optics1 (merge_k, scene, material, tab)
+        u[12] = merge_eff;
+        u[13] = a.scene as float;
+        u[14] = a.material as float;
+        u[15] = a.tab as float;
+        // [16..19]: counts & ripple (shape_count, bg_glyph_count, ripple_x, ripple_y)
+        u[16] = self.shape_count as float;
+        u[17] = self.bg_glyph_count as float;
+        u[18] = a.ripple_x;
+        u[19] = a.ripple_y;
+        // [20..23]: ripple_t, inspector_anim, tab_x, play_anim
+        u[20] = a.ripple_t;
+        u[21] = a.inspector_anim.value;
+        u[22] = a.tab_x.value;
+        u[23] = a.play_anim.value;
+        // [24..27]: tab_bar rect (x, y, w, h)
+        u[24] = tabs.x;
+        u[25] = tabs.y;
+        u[26] = tabs.w;
+        u[27] = tabs.h;
+        // [28..31]: panel rect (x, y, w, h)
+        u[28] = panel.x;
+        u[29] = panel.y;
+        u[30] = panel.w;
+        u[31] = panel.h;
+        // [32..35]: media card rect (x, y, w, h)
+        u[32] = mc.x;
+        u[33] = mc.y;
+        u[34] = mc.w;
+        u[35] = mc.h;
+        // [36..39]: toggles (merge, disp, motion, scrubber)
+        u[36] = a.toggle_merge.value;
+        u[37] = a.toggle_disp.value;
+        u[38] = a.toggle_motion.value;
+        u[39] = a.scrubber;
+        // [40..43]: slider values 0..3
+        u[40] = slider_value(a, 0);
+        u[41] = slider_value(a, 1);
+        u[42] = slider_value(a, 2);
+        u[43] = slider_value(a, 3);
+        // [44..47]: slider value 4, volume, dark_ink, reserved
+        u[44] = slider_value(a, 4);
+        u[45] = a.volume;
+        u[46] = (dark_ink as int) as float;
+        u[47] = 0.0;
+    }
+
+    fn submit(self, d: *gpu.Device, surface: gpu.Surface, a: *App) -> bool {
+        self.pack_scene(a);
+        let b = self.buffers;
+        if b.len != 10 { return false; }
+        if !d.write(b[0], self.uniforms) { return false; }
+        if !d.write(b[1], self.shapes) { return false; }
+        if !d.write(b[2], self.quads) { return false; }
+        if !d.write(b[4], self.bg_glyphs) { return false; }
+
+        // Multi-pass GPU optical background + 4-level Dual Kawase frosted blur pyramid
+        if !d.dispatch(self.bg_pass, b, BG_W * BG_H) { return false; }
+        if !d.dispatch(self.down1, b, L1_W * L1_H) { return false; }
+        if !d.dispatch(self.down2, b, L2_W * L2_H) { return false; }
+        if !d.dispatch(self.down3, b, L3_W * L3_H) { return false; }
+        if !d.dispatch(self.down4, b, L4_W * L4_H) { return false; }
+
+        // Single composite pass: full-Retina physical Liquid Glass + crisp SF Pro UI
+        return d.draw(surface, self.composite, b, self.quad_count * 6);
+    }
+}

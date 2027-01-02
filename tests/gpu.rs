@@ -11,6 +11,7 @@ fn gpu_examples_and_tests_verify_in_strict_mode() {
         ("examples/gpu/main.qed", true),
         ("examples/gpu/binary.qed", true),
         ("examples/evolution/main.qed", true),
+        ("examples/liquid_glass/main.qed", true),
         ("examples/terminal/main.qed", true),
         ("packages/gpu/tests.qed", false),
     ] {
@@ -93,6 +94,7 @@ fn gpu_package_links_and_runs_without_a_window() {
         "packages/gpu/tests.qed",
         "examples/gpu/binary.qed",
         "examples/evolution/main.qed",
+        "examples/liquid_glass/main.qed",
     ] {
         let tests = run("test", file);
         assert!(

@@ -1,0 +1,380 @@
+// Application state, optical presets, scenes, tabs, and interactive widgets.
+import physics { Spring1, Body2, spring1, step_spring1, body2, step_body };
+import std.math;
+
+// Wallpapers / Background scenes
+const SCENE_TAHOE = 0;
+const SCENE_STUDIO = 1;
+const SCENE_MIDNIGHT = 2;
+const SCENE_GRID = 3;
+
+// Apple Liquid Glass material variants
+const MAT_CLEAR = 0;
+const MAT_REGULAR = 1;
+const MAT_DARK = 2;
+const MAT_TINTED = 3;
+
+// Bottom iOS 26 Tab Bar modes
+const TAB_LENS = 0;
+const TAB_MERGE = 1;
+const TAB_OPTICS = 2;
+const TAB_MEDIA = 3;
+
+// Interactive drag targets
+const DRAG_NONE = 0;
+const DRAG_PILL = 1;
+const DRAG_ORB = 2;
+const DRAG_DROP2 = 3;
+const DRAG_DROP3 = 4;
+const DRAG_DROP4 = 5;
+const DRAG_TAB = 6;
+const DRAG_SLIDER0 = 10;
+const DRAG_SLIDER1 = 11;
+const DRAG_SLIDER2 = 12;
+const DRAG_SLIDER3 = 13;
+const DRAG_SLIDER4 = 14;
+const DRAG_SCRUBBER = 15;
+const DRAG_VOLUME = 16;
+
+const VIRTUAL_H = 800.0;
+const DROPLETS = 5;
+
+struct Optics {
+    ior: float;         // Index of refraction (1.05 .. 2.00)
+    blur: float;        // Frosted blur intensity (0.0 .. 1.0)
+    dispersion: float;  // Spectral chromatic dispersion (0.0 .. 1.0)
+    bevel: float;       // Edge curvature thickness (0.15 .. 1.0)
+    merge_k: float;     // Smooth-min liquid fusion radius in points (0 .. 64)
+}
+
+struct App {
+    width: float;
+    height: float;
+    time: float;
+    scene: int;
+    material: int;
+    tab: int;
+
+    optics: Optics;
+    merge_on: bool;
+    dispersion_on: bool;
+    motion_on: bool;
+    inspector_open: bool;
+    playing: bool;
+
+    // Animated UI springs
+    tab_x: Spring1;
+    tab_lift: Spring1;
+    scene_x: Spring1;
+    mat_x: Spring1;
+    inspector_anim: Spring1;
+    toggle_merge: Spring1;
+    toggle_disp: Spring1;
+    toggle_motion: Spring1;
+    play_anim: Spring1;
+
+    // Slider press springs (0..1 -> transforms thumb into magnifying liquid droplet)
+    slider_press: float[];
+    slider_press_v: float[];
+    scrubber: float;
+    volume: float;
+    scrub_press: Spring1;
+    vol_press: Spring1;
+
+    // Freely draggable Liquid Glass bodies (0 = hero pill, 1 = hero orb, 2..4 = merge lab orbs)
+    bodies: Body2[];
+
+    // Pointer & interaction state
+    mx: float;
+    my: float;
+    light_x: float;
+    light_y: float;
+    inside: bool;
+    drag: int;
+    drag_ox: float;
+    drag_oy: float;
+    hover_id: int;
+
+    // Ripple effect on touch/click
+    ripple_x: float;
+    ripple_y: float;
+    ripple_t: float;
+}
+
+fn preset_optics(mat: int) -> Optics {
+    if mat == MAT_CLEAR {
+        return Optics { ior: 1.56, blur: 0.10, dispersion: 0.72, bevel: 0.78, merge_k: 36.0 };
+    }
+    if mat == MAT_DARK {
+        return Optics { ior: 1.46, blur: 0.60, dispersion: 0.45, bevel: 0.62, merge_k: 34.0 };
+    }
+    if mat == MAT_TINTED {
+        return Optics { ior: 1.50, blur: 0.48, dispersion: 0.58, bevel: 0.68, merge_k: 36.0 };
+    }
+    // MAT_REGULAR: balanced Apple Liquid Glass
+    return Optics { ior: 1.52, blur: 0.42, dispersion: 0.55, bevel: 0.70, merge_k: 36.0 };
+}
+
+fn create() -> *App {
+    let w = 1280.0;
+    let h = VIRTUAL_H;
+    let bodies = make Body2[DROPLETS];
+    bodies[0] = body2(402.0, 424.0); // Hero Liquid Glass Pill
+    bodies[1] = body2(600.0, 452.0); // Hero Liquid Glass Orb / Loupe
+    bodies[2] = body2(345.0, 315.0);
+    bodies[3] = body2(540.0, 330.0);
+    bodies[4] = body2(465.0, 520.0);
+
+    let sp = make float[5];
+    let spv = make float[5];
+
+    return new App {
+        width: w, height: h, time: 0.0,
+        scene: SCENE_TAHOE, material: MAT_REGULAR, tab: TAB_LENS,
+        optics: preset_optics(MAT_REGULAR),
+        merge_on: true, dispersion_on: true, motion_on: true,
+        inspector_open: true, playing: true,
+        tab_x: spring1(0.0), tab_lift: spring1(0.0),
+        scene_x: spring1(0.0), mat_x: spring1(1.0),
+        inspector_anim: spring1(1.0),
+        toggle_merge: spring1(1.0), toggle_disp: spring1(1.0), toggle_motion: spring1(1.0),
+        play_anim: spring1(1.0),
+        slider_press: sp, slider_press_v: spv,
+        scrubber: 0.38, volume: 0.72,
+        scrub_press: spring1(0.0), vol_press: spring1(0.0),
+        bodies: bodies,
+        mx: w * 0.5, my: h * 0.5, light_x: 0.5, light_y: 0.5,
+        inside: false, drag: DRAG_NONE, drag_ox: 0.0, drag_oy: 0.0, hover_id: -1,
+        ripple_x: 390.0, ripple_y: 392.0, ripple_t: -10.0
+    };
+}
+
+impl App {
+    fn set_material(self, mat: int) {
+        self.material = math.clamp_i(mat, 0, 3);
+        self.optics = preset_optics(self.material);
+        self.mat_x.target = self.material as float;
+    }
+
+    fn set_scene(self, sc: int) {
+        self.scene = math.clamp_i(sc, 0, 3);
+        self.scene_x.target = self.scene as float;
+    }
+
+    fn set_tab(self, t: int) {
+        let clamped = math.clamp_i(t, 0, 3);
+        let changed = clamped != self.tab;
+        self.tab = clamped;
+        self.tab_x.target = clamped as float;
+        if changed {
+            self.tab_lift.vel += 6.5;
+            if clamped == TAB_OPTICS {
+                self.inspector_open = true;
+            }
+            if clamped == TAB_MEDIA {
+                let cx = self.stage_cx();
+                let bodies = self.bodies;
+                if bodies.len == DROPLETS {
+                    bodies[1].tx = cx + 286.0;
+                    bodies[1].ty = 300.0;
+                    bodies[1].x = cx + 286.0;
+                    bodies[1].y = 300.0;
+                }
+            }
+            if clamped == TAB_MERGE {
+                let cx = self.stage_cx();
+                let bodies = self.bodies;
+                if bodies.len == DROPLETS {
+                    bodies[0].tx = cx - 92.0;
+                    bodies[0].ty = 390.0;
+                    bodies[1].tx = cx + 82.0;
+                    bodies[1].ty = 415.0;
+                    bodies[2].tx = cx - 10.0;
+                    bodies[2].ty = 278.0;
+                    bodies[3].tx = cx + 115.0;
+                    bodies[3].ty = 305.0;
+                    bodies[4].tx = cx - 15.0;
+                    bodies[4].ty = 512.0;
+                }
+            }
+        }
+    }
+
+    fn reset(self) {
+        self.set_material(MAT_REGULAR);
+        self.merge_on = true;
+        self.dispersion_on = true;
+        self.motion_on = true;
+        let cx = self.stage_cx();
+        let bodies = self.bodies;
+        if bodies.len == DROPLETS {
+            bodies[0] = body2(cx - 72.0, 424.0);
+            bodies[1] = body2(cx + 126.0, 452.0);
+            bodies[2] = body2(cx - 125.0, 315.0);
+            bodies[3] = body2(cx + 95.0, 325.0);
+            bodies[4] = body2(cx - 10.0, 520.0);
+        }
+        self.scrubber = 0.38;
+        self.volume = 0.72;
+        self.ripple_x = cx;
+        self.ripple_y = 400.0;
+        self.ripple_t = self.time;
+    }
+
+    fn stage_cx(self) -> float {
+        if self.inspector_open {
+            return (self.width - 332.0) * 0.5;
+        }
+        return self.width * 0.5;
+    }
+
+    fn trigger_ripple(self, x: float, y: float) {
+        self.ripple_x = x;
+        self.ripple_y = y;
+        self.ripple_t = self.time;
+    }
+
+    // Bring hero pill and orb right into liquid-merge range (great for demo/screenshots).
+    fn pose_merge(self) {
+        let cx = self.stage_cx();
+        let bodies = self.bodies;
+        if bodies.len == DROPLETS {
+            bodies[0] = body2(cx - 46.0, 428.0);
+            bodies[1] = body2(cx + 94.0, 438.0);
+            bodies[0].vx = 240.0;
+            bodies[0].sx = 1.07;
+            bodies[0].sy = 0.94;
+        }
+    }
+
+    fn step(self, dt_in: float) {
+        let dt = math.clamp_f(dt_in, 0.001, 0.033);
+        if self.motion_on {
+            self.time += dt;
+        } else {
+            self.time += dt * 0.0;
+        }
+
+        // Smooth ambient light direction tracking pointer (like subtle iPhone tilt).
+        let lx = 0.5;
+        let ly = 0.5;
+        if self.inside {
+            lx = math.clamp_f(self.mx / math.max_f(self.width, 1.0), 0.0, 1.0);
+            ly = math.clamp_f(self.my / math.max_f(self.height, 1.0), 0.0, 1.0);
+        }
+        let blend = 1.0 - math.exp(-dt * 6.0);
+        self.light_x += (lx - self.light_x) * blend;
+        self.light_y += (ly - self.light_y) * blend;
+
+        // UI Springs
+        self.tab_x = step_spring1(self.tab_x, 340.0, 26.0, dt);
+        self.tab_lift.target = 0.0;
+        if self.drag == DRAG_TAB { self.tab_lift.target = 1.0; }
+        self.tab_lift = step_spring1(self.tab_lift, 320.0, 22.0, dt);
+
+        self.scene_x = step_spring1(self.scene_x, 360.0, 28.0, dt);
+        self.mat_x = step_spring1(self.mat_x, 360.0, 28.0, dt);
+
+        self.inspector_anim.target = 0.0;
+        if self.inspector_open { self.inspector_anim.target = 1.0; }
+        self.inspector_anim = step_spring1(self.inspector_anim, 260.0, 24.0, dt);
+
+        self.toggle_merge.target = 0.0;
+        if self.merge_on { self.toggle_merge.target = 1.0; }
+        self.toggle_merge = step_spring1(self.toggle_merge, 380.0, 26.0, dt);
+
+        self.toggle_disp.target = 0.0;
+        if self.dispersion_on { self.toggle_disp.target = 1.0; }
+        self.toggle_disp = step_spring1(self.toggle_disp, 380.0, 26.0, dt);
+
+        self.toggle_motion.target = 0.0;
+        if self.motion_on { self.toggle_motion.target = 1.0; }
+        self.toggle_motion = step_spring1(self.toggle_motion, 380.0, 26.0, dt);
+
+        self.play_anim.target = 0.0;
+        if self.playing { self.play_anim.target = 1.0; }
+        self.play_anim = step_spring1(self.play_anim, 340.0, 24.0, dt);
+
+        // Slider thumb droplet press springs
+        let sp = self.slider_press;
+        let spv = self.slider_press_v;
+        if sp.len == 5 && spv.len == 5 {
+            for i in 0..5 {
+                let target = 0.0;
+                if self.drag == DRAG_SLIDER0 + i { target = 1.0; }
+                let a = (target - sp[i]) * 360.0 - spv[i] * 24.0;
+                spv[i] += a * dt;
+                sp[i] = math.clamp_f(sp[i] + spv[i] * dt, 0.0, 1.25);
+            }
+        }
+
+        self.scrub_press.target = 0.0;
+        if self.drag == DRAG_SCRUBBER { self.scrub_press.target = 1.0; }
+        self.scrub_press = step_spring1(self.scrub_press, 360.0, 24.0, dt);
+
+        self.vol_press.target = 0.0;
+        if self.drag == DRAG_VOLUME { self.vol_press.target = 1.0; }
+        self.vol_press = step_spring1(self.vol_press, 360.0, 24.0, dt);
+
+        if self.playing && self.drag != DRAG_SCRUBBER && self.motion_on {
+            self.scrubber += dt * 0.018;
+            if self.scrubber > 1.0 { self.scrubber -= 1.0; }
+        }
+
+        // Droplet physics
+        let bodies = self.bodies;
+        let max_x = self.width - 72.0;
+        if self.inspector_open {
+            max_x = math.max_f(260.0, self.width - 365.0);
+        }
+
+        // In Merge Lab tab, gently orbit droplets 2..4 around the center unless grabbed.
+        if self.tab == TAB_MERGE && bodies.len == DROPLETS {
+            let cx = self.stage_cx();
+            let cy = 395.0;
+            for k in 2..DROPLETS {
+                let ang = self.time * (0.55 + (k as float - 2.0) * 0.22) + (k as float) * 2.094;
+                let rx = 128.0 + 36.0 * math.sin(self.time * 0.8 + k as float);
+                let ry = 94.0 + 24.0 * math.cos(self.time * 0.65 + k as float);
+                let b = bodies[k];
+                b.tx = cx + math.cos(ang) * rx;
+                b.ty = cy + math.sin(ang) * ry;
+                // Gentle magnetic attraction toward the grabbed hero orb!
+                if self.drag == DRAG_ORB || self.drag == DRAG_PILL {
+                    let lead = bodies[0];
+                    if self.drag == DRAG_ORB { lead = bodies[1]; }
+                    let dx = lead.x - b.x;
+                    let dy = lead.y - b.y;
+                    let d = math.sqrt(dx * dx + dy * dy);
+                    if d > 1.0 && d < 220.0 {
+                        let pull = (1.0 - d / 220.0) * 68.0;
+                        b.tx += dx / d * pull;
+                        b.ty += dy / d * pull;
+                    }
+                }
+                bodies[k] = b;
+            }
+        }
+
+        if bodies.len == DROPLETS {
+            for i in 0..DROPLETS {
+                let grabbed = (i == 0 && self.drag == DRAG_PILL)
+                    || (i == 1 && self.drag == DRAG_ORB)
+                    || (i == 2 && self.drag == DRAG_DROP2)
+                    || (i == 3 && self.drag == DRAG_DROP3)
+                    || (i == 4 && self.drag == DRAG_DROP4);
+                let stiff = 0.0;
+                let damp = 3.2;
+                if i >= 2 && self.tab == TAB_MERGE {
+                    stiff = 26.0;
+                    damp = 5.5;
+                }
+                let pad_x = 84.0;
+                if i == 0 { pad_x = 124.0; }
+                let hi_x = math.max_f(pad_x + 10.0, max_x - (pad_x - 72.0));
+                bodies[i] = step_body(bodies[i], grabbed, stiff, damp,
+                                      pad_x, hi_x, 128.0, 650.0, dt);
+            }
+        }
+    }
+}

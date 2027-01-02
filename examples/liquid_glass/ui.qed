@@ -1,0 +1,351 @@
+// Responsive layout geometry, hit-testing, and pointer interactions.
+import gpu;
+import state {
+    App, DROPLETS, VIRTUAL_H,
+    TAB_LENS, TAB_MERGE, TAB_OPTICS, TAB_MEDIA,
+    DRAG_NONE, DRAG_PILL, DRAG_ORB, DRAG_DROP2, DRAG_DROP3, DRAG_DROP4,
+    DRAG_TAB, DRAG_SLIDER0, DRAG_SLIDER1, DRAG_SLIDER2, DRAG_SLIDER3, DRAG_SLIDER4,
+    DRAG_SCRUBBER, DRAG_VOLUME
+};
+import std.math;
+
+struct Rect {
+    x: float;
+    y: float;
+    w: float;
+    h: float;
+}
+
+// Top-left wallpaper scene switcher pill
+fn scene_bar_rect() -> Rect {
+    return Rect { x: 26.0, y: 22.0, w: 340.0, h: 46.0 };
+}
+
+// Top-right material switcher pill
+fn mat_bar_rect(width: float) -> Rect {
+    return Rect { x: width - 476.0, y: 22.0, w: 336.0, h: 46.0 };
+}
+
+// Top-right circular buttons: inspector toggle & reset
+fn inspector_btn_cx(width: float) -> float { return width - 105.0; }
+fn reset_btn_cx(width: float) -> float { return width - 49.0; }
+fn top_btn_cy() -> float { return 45.0; }
+
+// Right-side macOS Tahoe / iOS 26 Control Center card
+fn panel_rect(a: *App) -> Rect {
+    let slide = (1.0 - a.inspector_anim.value) * 356.0;
+    return Rect { x: a.width - 332.0 + slide, y: 112.0, w: 306.0, h: 564.0 };
+}
+
+// Bottom floating iOS 26 Tab Bar
+fn tab_bar_rect(a: *App) -> Rect {
+    let w = 376.0;
+    let h = 68.0;
+    let cx = a.width * 0.5;
+    if a.inspector_open {
+        let max_cx = a.width - 332.0 - 208.0;
+        if cx > max_cx { cx = max_cx; }
+    }
+    if cx < 206.0 { cx = 206.0; }
+    return Rect { x: cx - w * 0.5, y: 706.0, w: w, h: h };
+}
+
+// Media player floating Liquid Glass card (Tab 3)
+fn media_card_rect(a: *App) -> Rect {
+    let cx = a.stage_cx();
+    let w = 428.0;
+    let h = 264.0;
+    return Rect { x: cx - w * 0.5, y: 344.0, w: w, h: h };
+}
+
+// Control Center toggle switch rectangle (row 0..2)
+fn toggle_rect(panel: Rect, row: int) -> Rect {
+    return Rect {
+        x: panel.x + 226.0,
+        y: panel.y + 78.0 + (row as float) * 48.0,
+        w: 56.0,
+        h: 30.0
+    };
+}
+
+// Control Center slider track rectangle (idx 0..4)
+fn slider_rect(panel: Rect, idx: int) -> Rect {
+    return Rect {
+        x: panel.x + 24.0,
+        y: panel.y + 266.0 + (idx as float) * 62.0,
+        w: 258.0,
+        h: 8.0
+    };
+}
+
+// Media scrubber & volume tracks
+fn scrubber_rect(card: Rect) -> Rect {
+    return Rect { x: card.x + 24.0, y: card.y + 136.0, w: card.w - 48.0, h: 8.0 };
+}
+
+fn volume_rect(card: Rect) -> Rect {
+    return Rect { x: card.x + 58.0, y: card.y + 222.0, w: card.w - 92.0, h: 8.0 };
+}
+
+// Half-sizes of draggable glass bodies by tab
+fn body_half_w(a: *App, idx: int) -> float {
+    if idx == 0 {
+        if a.tab == TAB_OPTICS { return 126.0; }
+        if a.tab == TAB_MERGE { return 76.0; }
+        return 108.0;
+    }
+    if idx == 1 {
+        if a.tab == TAB_OPTICS { return 62.0; }
+        return 56.0;
+    }
+    if idx == 2 { return 46.0; }
+    if idx == 3 { return 38.0; }
+    return 42.0;
+}
+
+fn body_half_h(a: *App, idx: int) -> float {
+    if idx == 0 {
+        if a.tab == TAB_OPTICS { return 86.0; }
+        if a.tab == TAB_MERGE { return 54.0; }
+        return 52.0;
+    }
+    return body_half_w(a, idx);
+}
+
+fn body_radius(a: *App, idx: int) -> float {
+    if idx == 0 {
+        if a.tab == TAB_OPTICS { return 52.0; }
+        return body_half_h(a, idx);
+    }
+    return body_half_w(a, idx);
+}
+
+fn body_visible(a: *App, idx: int) -> bool {
+    if idx == 0 { return a.tab != TAB_MEDIA; }
+    if idx == 1 { return true; }
+    return a.tab == TAB_MERGE;
+}
+
+fn slider_value(a: *App, idx: int) -> float {
+    if idx == 0 { return math.clamp_f((a.optics.ior - 1.05) / 0.95, 0.0, 1.0); }
+    if idx == 1 { return math.clamp_f(a.optics.blur, 0.0, 1.0); }
+    if idx == 2 { return math.clamp_f(a.optics.dispersion, 0.0, 1.0); }
+    if idx == 3 { return math.clamp_f((a.optics.bevel - 0.15) / 0.85, 0.0, 1.0); }
+    return math.clamp_f(a.optics.merge_k / 64.0, 0.0, 1.0);
+}
+
+fn set_slider_value(a: *App, idx: int, t_in: float) {
+    let t = math.clamp_f(t_in, 0.0, 1.0);
+    if idx == 0 { a.optics.ior = 1.05 + t * 0.95; }
+    else if idx == 1 { a.optics.blur = t; }
+    else if idx == 2 { a.optics.dispersion = t; }
+    else if idx == 3 { a.optics.bevel = 0.15 + t * 0.85; }
+    else if idx == 4 { a.optics.merge_k = t * 64.0; }
+}
+
+fn in_rect(x: float, y: float, r: Rect, pad: float) -> bool {
+    return x >= r.x - pad && x <= r.x + r.w + pad
+        && y >= r.y - pad && y <= r.y + r.h + pad;
+}
+
+fn in_circle(x: float, y: float, cx: float, cy: float, radius: float) -> bool {
+    let dx = x - cx;
+    let dy = y - cy;
+    return dx * dx + dy * dy <= radius * radius;
+}
+
+// Process pointer input from gpu.WindowInput (normalized lower-left coordinates).
+fn handle_mouse(a: *App, m: *gpu.WindowInput) {
+    if m.width > 0 && m.height > 0 {
+        let aspect = (m.width as float) / (m.height as float);
+        a.width = math.clamp_f(VIRTUAL_H * aspect, 960.0, 2200.0);
+        a.height = VIRTUAL_H;
+    }
+
+    a.inside = m.inside;
+    if m.inside {
+        a.mx = m.x * a.width;
+        a.my = (1.0 - m.y) * a.height;
+    }
+
+    if !m.down && !m.pressed {
+        a.drag = DRAG_NONE;
+    }
+
+    let x = a.mx;
+    let y = a.my;
+    let panel = panel_rect(a);
+    let tabs = tab_bar_rect(a);
+    let sc_bar = scene_bar_rect();
+    let mat_bar = mat_bar_rect(a.width);
+
+    if m.pressed && m.inside {
+        a.drag = DRAG_NONE;
+
+        // 1. Top-left scene switcher
+        if in_rect(x, y, sc_bar, 2.0) {
+            let idx = math.clamp_i(((x - sc_bar.x - 6.0) / 82.0) as int, 0, 3);
+            a.set_scene(idx);
+            a.trigger_ripple(x, y);
+            return;
+        }
+
+        // 2. Top-right material switcher
+        if in_rect(x, y, mat_bar, 2.0) {
+            let idx = math.clamp_i(((x - mat_bar.x - 6.0) / 81.0) as int, 0, 3);
+            a.set_material(idx);
+            a.trigger_ripple(x, y);
+            return;
+        }
+
+        // 3. Top-right circular glass buttons
+        if in_circle(x, y, inspector_btn_cx(a.width), top_btn_cy(), 24.0) {
+            a.inspector_open = !a.inspector_open;
+            a.trigger_ripple(x, y);
+            return;
+        }
+        if in_circle(x, y, reset_btn_cx(a.width), top_btn_cy(), 24.0) {
+            a.reset();
+            return;
+        }
+
+        // 4. Bottom floating iOS 26 Tab Bar (click or drag-scrub!)
+        if in_rect(x, y, tabs, 4.0) {
+            let idx = math.clamp_i(((x - tabs.x - 8.0) / 90.0) as int, 0, 3);
+            a.set_tab(idx);
+            a.drag = DRAG_TAB;
+            a.trigger_ripple(x, y);
+            return;
+        }
+
+        // 5. Right-side Control Center Card
+        if a.inspector_open && in_rect(x, y, panel, 0.0) {
+            for r in 0..3 {
+                let tr = toggle_rect(panel, r);
+                if in_rect(x, y, tr, 10.0) {
+                    if r == 0 { a.merge_on = !a.merge_on; }
+                    else if r == 1 { a.dispersion_on = !a.dispersion_on; }
+                    else { a.motion_on = !a.motion_on; }
+                    a.trigger_ripple(tr.x + tr.w * 0.5, tr.y + tr.h * 0.5);
+                    return;
+                }
+            }
+            for s in 0..5 {
+                let sr = slider_rect(panel, s);
+                if in_rect(x, y, sr, 18.0) {
+                    let t = (x - sr.x) / sr.w;
+                    set_slider_value(a, s, t);
+                    a.drag = DRAG_SLIDER0 + s;
+                    return;
+                }
+            }
+            return;
+        }
+
+        // 6. Draggable Liquid Glass bodies (check top-most orb first so you can peel it off!)
+        let bodies = a.bodies;
+        if bodies.len == DROPLETS {
+            // Check orb (1), satellites (2..4), then hero pill (0)
+            for pass in 0..DROPLETS {
+                let idx = 1;
+                if pass == 0 { idx = 1; }
+                else if pass == 1 { idx = 0; }
+                else { idx = pass; }
+                if !body_visible(a, idx) { continue; }
+                let b = bodies[idx];
+                let hw = body_half_w(a, idx) * b.sx;
+                let hh = body_half_h(a, idx) * b.sy;
+                if math.fabs(x - b.x) <= hw + 10.0 && math.fabs(y - b.y) <= hh + 10.0 {
+                    a.drag = DRAG_PILL + idx;
+                    a.drag_ox = b.x - x;
+                    a.drag_oy = b.y - y;
+                    a.trigger_ripple(x, y);
+                    return;
+                }
+            }
+        }
+
+        // 7. Media Player Card interactive controls (Tab 3)
+        if a.tab == TAB_MEDIA {
+            let mc = media_card_rect(a);
+            if in_rect(x, y, mc, 0.0) {
+                let sc = scrubber_rect(mc);
+                if in_rect(x, y, sc, 16.0) {
+                    a.scrubber = math.clamp_f((x - sc.x) / sc.w, 0.0, 1.0);
+                    a.drag = DRAG_SCRUBBER;
+                    return;
+                }
+                let vl = volume_rect(mc);
+                if in_rect(x, y, vl, 16.0) {
+                    a.volume = math.clamp_f((x - vl.x) / vl.w, 0.0, 1.0);
+                    a.drag = DRAG_VOLUME;
+                    return;
+                }
+                if in_circle(x, y, mc.x + mc.w * 0.5, mc.y + 180.0, 26.0) {
+                    a.playing = !a.playing;
+                    a.trigger_ripple(mc.x + mc.w * 0.5, mc.y + 180.0);
+                    return;
+                }
+                if in_circle(x, y, mc.x + mc.w * 0.5 - 66.0, mc.y + 180.0, 22.0) {
+                    a.scrubber = math.max_f(0.0, a.scrubber - 0.12);
+                    a.trigger_ripple(x, y);
+                    return;
+                }
+                if in_circle(x, y, mc.x + mc.w * 0.5 + 66.0, mc.y + 180.0, 22.0) {
+                    a.scrubber = math.min_f(1.0, a.scrubber + 0.12);
+                    a.trigger_ripple(x, y);
+                    return;
+                }
+                return;
+            }
+        }
+
+        // Clicking open background glides the nearest hero glass droplet smoothly over!
+        if a.tab != TAB_MEDIA && bodies.len == DROPLETS {
+            let target_idx = 0;
+            let d0 = (x - bodies[0].x) * (x - bodies[0].x) + (y - bodies[0].y) * (y - bodies[0].y);
+            let d1 = (x - bodies[1].x) * (x - bodies[1].x) + (y - bodies[1].y) * (y - bodies[1].y);
+            if d1 < d0 { target_idx = 1; }
+            a.drag = DRAG_PILL + target_idx;
+            a.drag_ox = 0.0;
+            a.drag_oy = 0.0;
+            a.trigger_ripple(x, y);
+        }
+    }
+
+    // Continuous drag updates
+    if m.down && m.inside && a.drag != DRAG_NONE {
+        if a.drag >= DRAG_PILL && a.drag <= DRAG_DROP4 {
+            let idx = a.drag - DRAG_PILL;
+            let bodies = a.bodies;
+            if idx >= 0 && idx < bodies.len {
+                let b = bodies[idx];
+                b.tx = x + a.drag_ox;
+                b.ty = y + a.drag_oy;
+                bodies[idx] = b;
+            }
+        } else if a.drag == DRAG_TAB {
+            let f = math.clamp_f((x - tabs.x - 8.0) / 90.0 - 0.5, 0.0, 3.0);
+            a.tab_x.target = f;
+            let snap = math.clamp_i((f + 0.5) as int, 0, 3);
+            if snap != a.tab { a.tab = snap; }
+        } else if a.drag >= DRAG_SLIDER0 && a.drag <= DRAG_SLIDER4 {
+            let s = a.drag - DRAG_SLIDER0;
+            let sr = slider_rect(panel, s);
+            set_slider_value(a, s, (x - sr.x) / sr.w);
+        } else if a.drag == DRAG_SCRUBBER {
+            let mc = media_card_rect(a);
+            let sc = scrubber_rect(mc);
+            a.scrubber = math.clamp_f((x - sc.x) / sc.w, 0.0, 1.0);
+        } else if a.drag == DRAG_VOLUME {
+            let mc = media_card_rect(a);
+            let vl = volume_rect(mc);
+            a.volume = math.clamp_f((x - vl.x) / vl.w, 0.0, 1.0);
+        }
+    }
+
+    // Snap tab spring cleanly to nearest integer tab on release
+    if !m.down && a.drag == DRAG_NONE {
+        a.tab_x.target = a.tab as float;
+    }
+}
