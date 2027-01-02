@@ -148,7 +148,7 @@ impl<'a> Machine<'a> {
         }
         self.enter(func, args)?;
         for req in &func.requires {
-            if !self.test(&req.expr)? {
+            if !self.contract(req)? {
                 return Err(Stop::Trapped);
             }
         }

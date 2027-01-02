@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::prover::walk::{each_stmt, parts, run_exprs};
 use crate::syntax::ast::Type;
 
-use super::ir::{CheckedProgram, StructLayout, TExpr, TExprKind, TFunction, TStmt};
+use super::border::{holds_function, Border};
+use super::ir::{CheckedProgram, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 
 /// A variable of a module: a field of the static object `sym`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -86,16 +87,22 @@ impl Uses {
     }
 }
 
-/// A C function that may call functions of the program, except for those of
-/// `std/thread`.
+/// How C can get a function of the program, except in `std/thread`: the name of
+/// the C function that takes one. It is empty if a function gets there only in
+/// an object that C knows as `ptr`.
 pub fn calls_back(program: &CheckedProgram) -> Option<&str> {
     let threads = thread_module(program);
+    let border = Border::of_program(program, threads);
+    if !border.calls_back() {
+        return None;
+    }
     let outside = |key: &str| key.split_once("::").map(|(module, _)| module) != threads;
-    let mut found: Vec<&str> = program.func_registry.iter().filter(|(key, f)| f.is_extern && outside(key)).filter(|(_, f)| {
-        f.param_types.iter().chain([&f.return_type]).any(|ty| holds_function(ty, &program.struct_layouts))
-    }).map(|(_, f)| f.display_name.as_str()).collect();
-    found.sort_unstable();
-    found.first().copied()
+    let takes = |key: &str, f: &TFuncRef| {
+        let types = f.param_types.iter().chain([&f.return_type]).chain(border.passed(key));
+        types.into_iter().any(|ty| holds_function(ty, &program.struct_layouts))
+    };
+    let externs = program.func_registry.iter().filter(|(key, f)| f.is_extern && outside(key));
+    Some(externs.filter(|(key, f)| takes(key, f)).map(|(_, f)| f.display_name.as_str()).min().unwrap_or_default())
 }
 
 /// The module `std/thread`, if the program uses it: `m3`.
@@ -107,28 +114,6 @@ fn add(used: &mut Used, place: Place, access: Access) {
     let entry = used.entry(place).or_default();
     entry.reads |= access.reads;
     entry.writes |= access.writes;
-}
-
-/// Can C reach a function through a value of this type?
-fn holds_function(ty: &Type, layouts: &HashMap<String, StructLayout>) -> bool {
-    let mut work = vec![ty];
-    let mut seen = HashSet::new();
-    while let Some(ty) = work.pop() {
-        let key = match ty {
-            Type::Fn { .. } => return true,
-            Type::Pointer(inner) | Type::Slice(inner) => {
-                work.push(inner);
-                continue;
-            }
-            Type::Struct(Some(module), name) => format!("{module}::{name}"),
-            Type::Enum(key, _) => key.clone(),
-            _ => continue,
-        };
-        let Some(layout) = layouts.get(&key).filter(|_| seen.insert(key)) else { continue };
-        work.extend(layout.fields.iter().map(|(_, ty, _)| ty));
-        work.extend(layout.enum_variants.iter().filter_map(|(_, payload)| payload.as_ref()));
-    }
-    false
 }
 
 /// What a function does itself.

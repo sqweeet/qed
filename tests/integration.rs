@@ -3807,13 +3807,12 @@ fn main() {
         dir.join("call_rhs.qed"),
         r#"
 fn side(p: *int) -> bool {
-    p[0] += 1;
-    return false;
+    return p[0] > 0;
 }
 fn main() {
     let p = new int[1];
     prove(true && side(p));
-    println(p[0]);
+    println(p[0] + 1);
 }
 "#,
     )
@@ -5391,6 +5390,12 @@ mod type_calls;
 mod map_index;
 #[path = "integration/match_patterns.rs"]
 mod match_patterns;
+#[path = "integration/nested_enums.rs"]
+mod nested_enums;
+#[path = "integration/pattern_names.rs"]
+mod pattern_names;
+#[path = "integration/const_patterns.rs"]
+mod const_patterns;
 #[path = "integration/enum_fields.rs"]
 mod enum_fields;
 #[path = "integration/enum_methods.rs"]
@@ -5434,6 +5439,8 @@ mod prover_patterns;
 mod prover_control;
 #[path = "integration/prover_enums.rs"]
 mod prover_enums;
+#[path = "integration/enum_containers.rs"]
+mod enum_containers;
 #[path = "integration/prover_replay.rs"]
 mod prover_replay;
 #[path = "integration/natural_fields.rs"]
@@ -5480,11 +5487,27 @@ mod unsigned;
 mod cstruct;
 #[path = "integration/arrays.rs"]
 mod arrays;
+#[path = "integration/border.rs"]
+mod border;
 #[path = "integration/nested_contracts.rs"]
 mod nested_contracts;
+#[path = "integration/entry_values.rs"]
+mod entry_values;
+#[path = "integration/pure_contracts.rs"]
+mod pure_contracts;
+#[path = "integration/self_values.rs"]
+mod self_values;
+#[path = "integration/value_receivers.rs"]
+mod value_receivers;
+#[path = "integration/pure_foreign.rs"]
+mod pure_foreign;
+#[path = "integration/contract_operations.rs"]
+mod contract_operations;
 #[path = "integration/nested_targets.rs"]
 mod nested_targets;
 #[path = "integration/given_operands.rs"]
 mod given_operands;
 #[path = "integration/panic.rs"]
 mod panic;
+#[path = "integration/empty_values.rs"]
+mod empty_values;

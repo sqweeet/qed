@@ -155,7 +155,7 @@ fn safe_mode_clears_whole_slices() {
 }
 
 /// Runs with the C backend, the only one that passes a struct by value.
-fn check_by_value(name: &str, source: &str, c: &str, expected: &str) {
+pub(crate) fn check_by_value(name: &str, source: &str, c: &str, expected: &str) {
     let dir = temp_test_dir(name);
     write(&dir, &[("main.qed", source), ("native.c", c)]);
     for (mode, mut opts) in modes().into_iter().filter(|(mode, _)| mode.starts_with('c')) {

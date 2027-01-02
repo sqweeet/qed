@@ -194,7 +194,7 @@ impl<'a> CGen<'a> {
         let mut packed = Vec::new();
         for (i, (_, slot, ty)) in f.params.iter().enumerate() {
             let name = self.slot_names[*slot].clone();
-            params.push(match declared.map(|types| &types[i]).filter(|ty| is_narrow(ty)) {
+            params.push(match declared.map(|types| &types[i]).filter(|ty| is_narrow(ty, self.layouts)) {
                 Some(narrow) => {
                     let c = if *narrow == Type::Bool { "u8".to_string() } else { self.ctype(&as_c(narrow)) };
                     packed.push(format!("QCLEAR({name}c); i64 {name} = {name}c;"));

@@ -144,7 +144,7 @@ impl Interfaces {
                     other.methods.iter_mut().map(move |method| (method, params))
                 });
                 let Some((method, params)) = found.into_iter().find(|(m, _)| m.name == wanted.name) else {
-                    missing.push(format!("`{}`", signature(wanted)));
+                    missing.push(format!("`{}`", signature(wanted, SELF_TYPE)));
                     continue;
                 };
                 check_signature(source, wanted, module, method, decl, &name, params)?;
@@ -198,13 +198,16 @@ fn check_target(module: &LoadedModule, imp: &ImplDecl) -> Result<bool, CompileEr
 }
 
 /// `fn scale(self, by: float) -> bool`
-fn signature(method: &FunctionDecl) -> String {
+/// `self` has its type only if that is not a pointer to `owner`.
+fn signature(method: &FunctionDecl, owner: &str) -> String {
     let params: Vec<String> = method
         .params
         .iter()
         .map(|p| {
             let own = if p.is_owned { "own " } else { "" };
-            if p.name == "self" { format!("{own}self") } else { format!("{own}{}: {}", p.name, p.ty) }
+            let usual = |ty: &Type| matches!(ty, Type::Struct(_, name) | Type::Generic(_, name, _) if name == owner);
+            let short = p.name == "self" && matches!(&p.ty, Type::Pointer(ty) if usual(ty));
+            if short { format!("{own}self") } else { format!("{own}{}: {}", p.name, p.ty) }
         })
         .collect();
     let returns = if method.return_type == Type::Void { String::new() } else { format!(" -> {}", method.return_type) };
@@ -241,7 +244,7 @@ fn check_signature(
     }
     let message = format!("'{owner}.{}' does not fit the interface '{}'", method.name, decl.name);
     Err(error(module, "E0326", method.span, message)
-        .with_hint(format!("the interface wants `{}`, found `{}`", signature(wanted), signature(method))))
+        .with_hint(format!("the interface wants `{}`, found `{}`", signature(wanted, SELF_TYPE), signature(method, owner))))
 }
 
 /// The type with the number of its module in every name, except for `free`.

@@ -8,7 +8,7 @@ use crate::syntax::ast::Type;
 
 use super::super::build::{not_null, null, store, when};
 use super::super::types::ANY;
-use super::super::value::{Held, Loan, Owns, Reach, Root, Val, BEYOND};
+use super::super::value::{add_pieces, Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::super::walk::direct_local;
 use super::store::Holder;
 use super::take::Taker;
@@ -129,6 +129,9 @@ impl Analyzer<'_> {
             None => (into, Root::Holder),
         };
         into.known &= known;
+        if part.is_owned() {
+            add_pieces(&mut into.pieces, &part.pieces);
+        }
         for mut entry in ties {
             if let Some(loan) = entry.loan.as_mut().filter(|l| l.root == place) {
                 loan.root = Root::Holder;

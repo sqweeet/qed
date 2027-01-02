@@ -12,7 +12,7 @@ use super::super::state::{Ending, Fate};
 use super::super::summary::{param_of, Summary};
 use super::super::types::{TyId, UNKNOWN};
 use super::super::value::{Loan, Reach, Root, Val};
-use super::super::walk::direct_field;
+use super::super::walk::{direct_field, direct_local};
 use super::borrow::Released;
 use super::mapping::Args;
 use super::place::Trusted;
@@ -85,11 +85,14 @@ impl Analyzer<'_> {
         }
         for (at, types) in self.released_places(&clash.by, types, args) {
             let doubt = match at.root {
-                Root::Param(param) => self.doubt_of(Release { param, via: !at.reach.is_tied(), field: at.field }),
+                Root::Param(param) => self.doubt_of(Release { param, via: !at.reach.is_tied(), field: at.field, chain: clash.by.chain }),
                 _ => 0,
             };
             let mut nodes = self.trusted_nodes(&at);
             nodes.extend(self.nodes_of(&clash.by, args.sources[clash.by.param]));
+            if clash.by.chain {
+                nodes.clear();
+            }
             if clash.nodes {
                 nodes.push(clash.used.ty);
             }
@@ -116,11 +119,10 @@ impl Analyzer<'_> {
 
     /// The one object of the caller that this argument surely is: what a plain
     /// field of a parameter has led to all the time.
-    fn same_object(&self, args: &Args, index: usize) -> Option<Loan> {
-        let val = &args.vals[index];
+    pub(super) fn same_object(&self, source: &TExpr, val: &Val) -> Option<Loan> {
         let loan = val.single_loan().filter(|_| !val.is_owned())?;
         let is_exact = matches!(loan.root, Root::Param(_)) && loan.reach == Reach::Via && loan.field.is_some();
-        let ty = self.ctx.types.id(&args.sources[index].ty);
+        let ty = self.ctx.types.id(&source.ty);
         // `w.items[i]` and `w.part.a` have the field of `items` and `part`, but
         // that field leads to several objects.
         let field = self.type_of(loan.root).and_then(|root| self.ctx.types.pointee(root)).and_then(|layout| {
@@ -128,7 +130,8 @@ impl Analyzer<'_> {
         });
         // `w.next.peer` has the field `next` too, whatever types these have. So
         // only a field that is read straight from the parameter counts.
-        let is_direct = direct_field(args.sources[index]).is_some_and(|(slot, offset)| {
+        let named = || self.field_names.get(&direct_local(source)?).copied();
+        let is_direct = direct_field(source).or_else(named).is_some_and(|(slot, offset)| {
             loan.field == Some(offset) && self.exact_root(&self.state.slot(slot)) == Some(loan.root)
         });
         let is_exact = is_exact && is_direct && field == Some(ty);
@@ -138,8 +141,8 @@ impl Analyzer<'_> {
     /// A release that `release_at` is about to number comes from this call.
     pub(super) fn note_releaser(&mut self, at: &Loan, release: &Release, types: &[TyId], args: &Args) {
         let Root::Param(param) = at.root else { return };
-        let doubt = self.doubt_of(Release { param, via: !at.reach.is_tied(), field: at.field });
-        let object = self.same_object(args, release.param);
+        let doubt = self.doubt_of(Release { param, via: !at.reach.is_tied(), field: at.field, chain: false });
+        let object = self.same_object(args.sources[release.param], &args.vals[release.param]);
         let known = self.releasers.entry(doubt).or_default();
         match object {
             Some(object) => {
@@ -157,7 +160,7 @@ impl Analyzer<'_> {
     /// `loan` here. True if only earlier calls with the same object may have
     /// ended it: the caller looks into that object then.
     pub(super) fn only_same_object(&mut self, read: &Loan, loan: &Loan, args: &Args) -> bool {
-        let Some(object) = param_of(read).and_then(|index| self.same_object(args, index)) else { return false };
+        let Some(object) = param_of(read).and_then(|index| self.same_object(args.sources[index], &args.vals[index])) else { return false };
         let mut calls: Vec<(Loan, Release, Vec<TyId>)> = Vec::new();
         for doubt in self.state.released.iter().filter(|doubt| self.may_end(**doubt, loan)) {
             let Some(known) = self.releasers.get(doubt).filter(|r| !r.unknown) else { return false };

@@ -40,7 +40,7 @@ impl Analyzer<'_> {
     }
 
     /// The source text of a place, as far as it can be told.
-    fn place_name(&self, expr: &TExpr) -> Option<String> {
+    pub(super) fn place_name(&self, expr: &TExpr) -> Option<String> {
         match &expr.kind {
             TExprKind::LoadLocal(slot) if !self.is_hidden(*slot) => {
                 Some(self.slots.names[*slot].clone())

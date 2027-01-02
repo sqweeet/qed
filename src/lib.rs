@@ -155,9 +155,13 @@ fn check_program(
 ) -> Result<(CheckedProgram, VerificationReport), CompileError> {
     let mut checked = sema::check_program(program, require_main)?;
     let memory = MemoryConfig { zeroize: protect_cfg.enabled };
-    let mut report = threads::check(&checked)
+    let mut report = sema::border::check(&checked)
+        .and_then(|()| threads::check(&checked))
         .and_then(|()| prover::verify_program(&mut checked, mode, keep_checks))
-        .and_then(|report| memory::analyze_and_lower(&mut checked, &memory).map(|_| report))
+        .and_then(|report| {
+            let unchecked_frees = memory::analyze_and_lower(&mut checked, &memory)?;
+            Ok(VerificationReport { unchecked_frees, ..report })
+        })
         .map_err(|error| checked.names.fix(error))?;
     report.tests = checked.tests.iter().map(|test| prover::TestCase {
         name: test.test_title.as_ref().unwrap_or(&test.name).clone(),

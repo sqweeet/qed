@@ -99,7 +99,7 @@ impl CGen<'_> {
         // Reading the whole register and masking it is right for all of them.
         let ret = match f.return_type {
             _ if f.ret_is_i32 => "int".into(),
-            ref ty if is_narrow(ty) => "unsigned".into(),
+            ref ty if is_narrow(ty, self.layouts) => "unsigned".into(),
             _ => self.ctype(&f.return_type),
         };
         let types: Vec<Type> = f.param_types.iter().map(as_c).collect();

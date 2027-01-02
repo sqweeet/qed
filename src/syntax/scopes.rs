@@ -207,7 +207,9 @@ impl<'v, V: Visitor> Walker<'v, V> {
             }
             Stmt::Match { scrutinee, arms, .. } => {
                 self.expr(scrutinee);
-                arms.iter_mut().for_each(|arm| self.arm(arm));
+                // A name compares with a number, but it names a tuple or the value next to `Some(_)`.
+                let names_whole = scrutinee.is_tuple_literal() || arms.iter().any(|arm| arm.pattern.takes_apart());
+                arms.iter_mut().for_each(|arm| self.arm(arm, names_whole));
             }
             Stmt::While { cond, invariants, body, .. } => {
                 self.visitor.enter_loop();
@@ -282,20 +284,33 @@ impl<'v, V: Visitor> Walker<'v, V> {
         self.visitor.leave_loop();
     }
 
-    fn arm(&mut self, arm: &mut MatchArm) {
+    fn arm(&mut self, arm: &mut MatchArm, names_whole: bool) {
         let mut names = Vec::new();
-        for pattern in arm.pattern.exprs_mut() {
-            match &mut pattern.kind {
-                ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
-                    names.extend(args.iter().filter_map(|arg| match &arg.kind {
-                        ExprKind::Var(name) => Some((name.clone(), arg.span, Origin::Header)),
-                        _ => None,
-                    }));
-                }
-                _ => self.expr(pattern),
-            }
-        }
+        self.pattern(&mut arm.pattern, names_whole, &mut names);
         self.headed(&names, &mut arm.body);
+    }
+
+    /// Collects the names that a pattern gives. A constant looks the same: the
+    /// types tell them apart later, and refuse a constant that a variable hides.
+    fn pattern(&mut self, pattern: &mut MatchPattern, is_name: bool, names: &mut Vec<(String, Span, Origin)>) {
+        let MatchPattern::Any(parts) = pattern else { return };
+        for PatternPart { value, end, inner, .. } in parts {
+            match inner {
+                Some(Inner::Tuple(inner)) => inner.iter_mut().for_each(|p| self.pattern(p, true, names)),
+                Some(Inner::Payload(inner)) => self.pattern(inner, true, names),
+                None => match &mut value.kind {
+                    ExprKind::Var(name) if is_name && end.is_none() => names.push((name.clone(), value.span, Origin::Header)),
+                    ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
+                        names.extend(args.iter().filter_map(|arg| match &arg.kind {
+                            ExprKind::Var(name) => Some((name.clone(), arg.span, Origin::Header)),
+                            _ => None,
+                        }));
+                    }
+                    _ => self.expr(value),
+                },
+            }
+            end.iter_mut().for_each(|end| self.expr(end));
+        }
     }
 
     fn name(&mut self, expr: &mut Expr) {

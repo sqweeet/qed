@@ -90,7 +90,7 @@ let i = indices[1] as int;                       // an index is an int
 ### Compound Types
 
 - **Raw pointers (`*T`):** e.g. `*int`, `*float`, `*u8`, `*str`, `*MyStruct`. Allocated with `new T[n]` (zero-initialized via `calloc`). Indexing `p[i]` steps by the size of the element: 1 byte for `*u8` and `*i8`, 2 for `*i16` and `*u16`, 4 for `*i32`, `*u32` and `*f32`, the size of the struct for `*MyStruct`, and 8 for everything else, such as `*int` and `*u64`. There are no runtime bounds checks on raw pointers. Where the allocation is visible in the same function (`let p = new T[n]`), the prover checks accesses like those of a slice and rejects a definite violation (`E0405`); all others are counted as `unchecked raw accesses` in reports.
-- **Safe slices (`T[]`):** e.g. `int[]`, `float[]`, `u8[]`. Length-tracked heap buffers created with `[a, b, c]` or `make T[n]`. `make T[h][w]` makes `h` rows of `w` elements each, `make T[h][w][d]` one level more, and `make T[][n]` makes `n` empty rows.
+- **Safe slices (`T[]`):** e.g. `int[]`, `float[]`, `u8[]`. Length-tracked heap buffers created with `[a, b, c]` or `make T[n]`. `make T[h][w]` makes `h` rows of `w` elements each, `make T[h][w][d]` one level more, and `make T[][n]` makes `n` empty rows. The elements of `make T[n]` and `new T[n]` are zero. For an enum such as `enum C { R = 1, G }` that is none of the variants: it prints as `C(?)`, and a `match` without `_` stops there. Elements that are functions or values of an interface are [empty](#empty-values). Fill the elements before you use them.
   - `arr.len` → `int` (always `>= 0`)
   - `arr.ptr` → `*T` (direct pointer for C FFI)
   - `arr[i]` is bounds-checked (`0 <= i < arr.len`), proven statically when possible.
@@ -149,12 +149,13 @@ What happens to a variable that the function uses:
 | changed, in the closure or after it was made | shared: both see every change | the closure gets its own copy and keeps it between the calls |
 
 - `move fn` is for a closure that leaves the function: `let n = 0; return move fn() -> int { n += 1; return n; };` counts its calls.
-- A shared variable behaves like a field: it lives on the heap as long as the function around it runs, and `move x` leaves an empty value in it. The counter of a `for` loop can be copied, but not changed by a closure (`E0309`): every round has its own.
+- A shared variable behaves like a field: it lives on the heap as long as the function around it runs, and `move x` leaves an empty value in it if `x` owns its value; `move` of a borrowed value gives a borrow and leaves the place as it is. The counter of a `for` loop can be copied, but not changed by a closure (`E0309`): every round has its own.
 - A closure has one owner, like a string. It can be stored in a field, `Vec`, `Option` or `Map` value, returned, and replaced; its captures are freed with it. It cannot be compared or be a key (`E0301`), or be cloned (`E0317`). A closure that was moved away stops the program when it is called.
 - A `fn(T) -> R`, named or not, fits where a `closure(T) -> R` is expected. The other way round is an error (`E0301`): a plain function pointer has no place for the captures. So C callbacks take only functions without captures.
 - A variable whose first function uses no variables is a plain function pointer. Give it the type if it gets a closure later: `let f: closure() -> int = fn() -> int => 1; f = fn() -> int => s.len;`.
 - `let fact = fn(n: int) -> int { if n < 2 { return 1; } return n * fact(n - 1); };` may call itself.
 - A closure costs one allocation when it is made, if it uses variables. A call selects the function by the kind of the closure and calls it directly; a function without captures stays a plain pointer.
+- A closure that you pass on counts as called any number of times, also never. A borrow that it stores in an object around it ends like one that you store yourself: after `[1].each(fn(i: int) { b.p = b.a; }); b.a = null;`, reading `b.p` is `E0406`. If the closure captured several objects of the same type, the borrow may be in, and from, each of them.
 - The prover forgets what the function of a closure may write and keeps everything else. It does not know what a closure returns, so check the result with `if` or `assert` before you rely on it.
 
 ### Explicit Casts (`as`)
@@ -289,7 +290,7 @@ let kind = match c {
 
 - Missing an enum variant without a wildcard `_ => { ... }` arm is a compile error (`E0319`).
 - An arm takes several values with `|` and, for whole numbers, a range: `1..5` without the end, `1..=5` with it. A bitwise or in a pattern needs parentheses: `(1 | 2)`. Variants with payloads can share an arm that does not name them: `Shape.Circle(_) | Shape.Dot`.
-- **Tuples and nested patterns:** `(0, _)`, `Some((name, 1))`, `Deep((Some(s), n))`. A name binds the part, unless it is a constant. The arms together have to take every value; the error names one that is missing (`E0319`). `match (a, b) { ... }` compares two values at once and takes neither of them.
+- **Tuples and nested patterns:** `(0, _)`, `Some((name, 1))`, `Deep((Some(s), n))`. A name binds the part, unless it is a constant: `Some(LIMIT)` and `(LIMIT, _)` compare with `const LIMIT`, and `Some(config.LIMIT)` with one of another module. A local variable of the same name is an error there. (`let (a, b) = t;` without `else` only gives names.) The arms together have to take every value; the error names one that is missing (`E0319`). `match (a, b) { ... }` compares two values at once and takes neither of them. An enum inside of a pattern can hold a number that is no variant, as [described below](#automatic-safety-obligations): a `match` in which no arm takes such a value stops the program there, or is `E0319` under `--strict`. A `_` in the place of the enum takes it.
 
 ```qed
 let text = match (x % 3, x % 5) { (0, 0) => "FizzBuzz", (0, _) => "Fizz", (_, 0) => "Buzz", _ => f"{x}" };
@@ -445,7 +446,7 @@ Valid signatures for the entry module's `main`:
 - `panic("message");` — prints `PANIC (file:line): message` to standard error, writes out everything printed so far and ends the program with code 1, from any thread. Nothing after it runs, also no `defer`, so no value is needed there: a function may end with it, and so may a branch of `if` or `match` that gives a value, and `let ... else`. Takes one `str`; use `f"..."` for other values. The prover treats the code after it as unreachable, so `if i >= xs.len { panic("index"); }` proves the bound for the rest. Anything of your own with this name takes precedence.
 - `assert(cond, "message");` — aborts with an error message if `cond` is false (used in runtime checks and `test` blocks).
 - `prove(cond);` / `prove(cond, "message");` — compile-time formal proof obligation.
-- `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free. The verification does not cover a pointer from a plain field, such as `free(w.e)`: see "Not detected yet" under [Borrowed Values](#borrowed-values).
+- `free(p);` — optional manual deallocation of a heap pointer, slice, or `*Struct` (statically verified against double-free and use-after-free). For a struct owner it recursively drops every `own` field with the same drop path as RAII, frees the owner once, and nulls the slot so branches/defer/auto-cleanup cannot double-free. The verification does not cover a pointer from a plain field, such as `free(w.e)`. The report counts these places, see "Counted, not checked" under [Borrowed Values](#borrowed-values).
 
 ---
 
@@ -476,6 +477,7 @@ let d = a.add(b).len_sq(); // method chaining works directly
 
 - All fields must be specified in `new Struct { ... }`.
 - Inside `impl`, `self` without a type annotation automatically has type `*StructName`.
+- `self: StructName` takes a copy, as every parameter of that type does: `p.bump()` with a pointer `p` gets what `let v = p[0]` gives and leaves `*p` as it is. Parts that the struct owns still belong to the original, so `own self: StructName` is refused for such a struct called through a pointer (`E0406`). Methods of an interface take `self` without a type. Any other type of `self` is an error at the call (`E0301`).
 - A method without `self` belongs to the type itself: `fn origin() -> *Vec2 { ... }` is called as `Vec2.origin()`. Enums can have them too, `Color.parse("red")`; generic types cannot be called this way. A method may have the name `new`: `Queue.new()`.
 - Use `own self` if a method consumes/takes ownership of the receiver. Such a method needs a struct created with `new`; a struct stored by value has no owner to give away (`E0406`).
 - A method called on a struct stored by value gets its address. If the method returns or stores `self`, that is a borrow of the variable, object or buffer that holds the struct.
@@ -569,7 +571,7 @@ shapes.push(new Circle { tag: "c", r: 1 });
 - **Bounds:** `fn f<T: Shape + Named>(x: T)`, also on structs and enums. They are checked where the type arguments are known (`E0326`). As with every generic function, the body is checked for each type it is used with, so a method outside of the bound is found only then. In a bound a generic type works too: `impl<T> Shape for Box<T> { ... }`.
 - **`Self`** is the type that has the interface: `fn before(self, other: *Self) -> bool;`. Such an interface can only be a bound (`E0327`).
 - **Values:** `Shape` is a type for variables, parameters, fields, `Vec<Shape>`, `Shape[]`, `Map<str, Shape>`, `Option<Shape>` and tuples. `let s: Shape = circle;`, a field, an element and an `own` parameter take the object; dropping the value drops the object. An ordinary parameter borrows it: after `show(circle)` you still have `circle`. If the function keeps the value, declare the parameter `own`. A field of this type is always `own`.
-- A value is never `null` or empty, use `Option<Shape>`. It is written without `*`. Printing shows the object, `clone()` copies it, `==` tells if both are the same object (enums compare their content). There is no way back to the concrete type: declare a method for what you need.
+- A value is never `null`, and there is no way to write an empty one: use `Option<Shape>`. Only memory that nobody has filled, such as `make Shape[n]`, holds [empty values](#empty-values). It is written without `*`. Printing shows the object, `clone()` copies it, `==` tells if both are the same object (enums compare their content). There is no way back to the concrete type: declare a method for what you need.
 - **How it works:** a value of an interface is not a pointer with a table of methods, as in Go. The compiler makes an enum of all types in the program that have the interface (16 bytes: a number and the object), and a call selects the method by the number. So the prover and the memory checks see every call. The costs: all types have to be known at compile time, and **a generic type works only through a bound**: `let s: Shape = new Box<int> { ... };` is `E0301`. Put it into a plain struct that has the interface. An enum that has an interface cannot hold a value of the same interface directly, only in a struct behind a pointer.
 - **Contracts:** each implementation is checked against `requires` and `ensures` of the interface, and gets them as its own. It may add an `ensures`, but not a `requires` (`E0326`). Whoever calls through `Shape` knows only the contract of the interface. It can use the parameters, `result`, literals and operators, but not `self`, constants or calls (`E0327`).
 
@@ -657,6 +659,7 @@ fn work() -> int {
   ```
 - **`move a.b`:** takes the value out of an `own` field and leaves `null` there (an empty slice for `T[]`). An enum field gets its first variant without a payload, such as `None`, or else its first variant with a number, set to zero; if every variant holds memory, the move is an error. A plain field gives `E0321`: it has no ownership to give away. So does an enum of numbers without a variant equal to 0, because no variant could stay there.
 - **Returning an owned local:** `return buf;` automatically moves ownership to the caller (no drop inside the returning function).
+- **`move` of a borrowed value** has no owner to move: it gives a borrow and leaves the place as it is.
 - **Temporaries and unused results** are freed too: the operands of `a + b` and `f"..."`, the result of a call that nobody stores, an argument built inside a call.
 - **Order:** operands, arguments and elements are evaluated from left to right. An argument that a later argument of the same call releases is an error (`E0406`).
 - **Paths may differ:** a variable that holds an owned value on one path and a literal or a borrow on another is freed exactly when it owns the value. This costs one hidden slot, and only for such variables.
@@ -690,7 +693,26 @@ rename(x, x); // E0406: 'rename' may release 'x' and use it after that
 - **A list whose nodes lead to other objects through plain fields.** `fn walk(w: *N) { if w == null { return; } update(w.peer); walk(w.next); }` is refused if `update` prints the plain field `n.text` and then replaces a string of another object, as in `n.c.s = n.c.s + "1";`: the `text` of a later node may be that string. Declare the field as `own text: str`, so that every node has its own copy.
 - **An object without an owner that gets a borrow while other pointers may lead to it.** `new W { e: new E { ... } }` with a plain field `e` creates an `E` that nobody owns. After `b.e = w.e;`, the statement `w.e.text = c.s;` is refused, also if `c` lives long enough: `b` would lead to the string of `c`, and the compiler does not follow the change to `b`. A module variable, or a closure that stores such a pointer (`fn() { b.e = w.e; }`), counts as such another way to the object if its type allows it. Give the object its text first and share it afterwards, or declare `own text: str`.
 
-**Not detected yet.** A plain field does not own what it points to, but its pointer can still be handed to an owner: `free(w.e)`, an `own` parameter, an `own` field, or a tuple or enum that takes it. The object is gone when that owner ends, and the compiler does not notice that other copies of the pointer still lead there. `b.e = w.e; free(w.e); println(b.e.n);` and, with `fn eat(own e: *E)`, `eat(w.e); println(w.e.n);` compile, are reported as `Q.E.D.` and read freed memory; `eat(w.e); eat(w.e);` frees twice. `free(w.e)` sets only this one field to `null`, so reading `w.e.n` after it crashes. Declare the field `own`, or set every copy to `null` in the next statement.
+**Not found.** The compiler accepts these programs, although they read freed memory:
+
+- **A pointer into a list that a closure or another function stores, if it gets the list through a field.** After `let f = fn() { l.tail = l.head.next; }; f();`, the statement `l.head.next = null;` frees the node and `println(l.tail.v);` is accepted. The same holds for a function that writes `e.list.tail = e.list.head.next;` for its parameter `e`: the caller learns that a pointer was stored, but not in which field. Store such pointers outside of closures, where the list is a variable or the parameter itself, as in a method of the list, or reset them when you cut the list.
+
+- **A pointer in a node that stays, to a node behind it.** `list.head.near = list.head.next; list.head.next = null; println(list.head.near.val);`. Set `near` again when you cut the list.
+- **A node that a `Vec` in another node owns.** `tree.last = tree.kids.get(0); tree.kids.clear(); println(tree.last.val);`, also after `pop` and `remove`. Reset the pointer, or read it from the `Vec` again.
+- **An object taken from a slice of pointers.** `let v = [new_box(), new_box()]; let b = v[0]; b.p = b.a; b.a = null; println(b.p.v);`, also in `for b in v`. With a `Vec` it is `E0406`.
+
+They can be `Q.E.D.` under `--strict`.
+
+**Counted, not checked.** A plain field does not own what it points to, but its pointer can still be handed to an owner: `free(w.e)`, an `own` parameter, an `own` field, a tuple, or an enum that itself goes to an owner. The object is gone when that owner ends, and the compiler does not notice that other copies of the pointer still lead there. `b.e = w.e; free(w.e); println(b.e.n);` and, with `fn eat(own e: *E)`, `eat(w.e); println(w.e.n);` compile and read freed memory; `eat(w.e); eat(w.e);` frees twice. `free(w.e)` sets only this one field to `null`, so reading `w.e.n` after it crashes. Declare the field `own`, or set every copy to `null` in the next statement.
+
+The report counts every such place in the program, also the correct ones, and `Q.E.D.` never covers them. `qedc verify` lists them:
+
+```text
+  [UNCHECKED] main: plain pointer 'w.e' is freed [main.qed:8]
+Summary: 0 proven, 0 runtime-checked, 0 disproven, 1 unchecked free of a plain pointer — Q.E.D.
+```
+
+A pointer that C returned counts too when you free it. A generic function counts once, however many types it is used with. With `--json` the places are in `unchecked_frees`. The standard library is left out: it frees such pointers only right after its own C code returned them. Without this line in the report, nothing in the program frees a pointer whose owner the compiler does not know.
 
 ### Struct Field Ownership (`own` vs Raw `*T`)
 
@@ -707,7 +729,7 @@ struct Holder {
   2. Automatically freed whenever overwritten (`h.raw = new_ptr;`, with an `old != new` self-assignment guard).
 - **Plain `field: *T` (without `own`)** is a **non-owning raw pointer** and is NOT freed when the struct drops.
 - Storing an owned local into an `own` field (`h.raw = tmp;`) moves ownership out of `tmp`. A plain field that receives a local borrows it if the local is used later (`let v = View { s: name }; println(name);`), otherwise the value moves there. Storing a borrow where it may outlive its owner is `E0406`.
-- **Borrows in plain fields are followed**, also when the object borrows from itself, moves to another owner or passes through a call. Reading such a field after its owner released the value is `E0406`. Give it a new value or `null` first:
+- **Borrows in plain fields are followed**, also when the object borrows from itself, moves to another owner or passes through a call, and when a function moves the pointer from one of its arguments to another one. Reading such a field after its owner released the value is `E0406`. Give it a new value or `null` first:
   ```qed
   lexer.word = lexer.text;  // `word: str` borrows from `own text: str`
   lexer.text = next;        // frees the old text
@@ -737,7 +759,7 @@ let first = rows.remove(0);        // `first` owns the row now
 
 - **Every other value is a copy that shares the memory.** After `let r = rows[0];`, in `for r in rows` and in a parameter `r: Row`, plain fields are copied, and strings, slices and pointers still belong to the original. A copy is a borrow: when the original frees or gives away one of these parts, using the copy is `E0406`.
 - **A copy must not replace or give away what it shares** (`E0406`). Write to the original (`rows[i].city = ...`), or take the parameter as `own r: Row` or `r: *Row`. Changing a plain field of a copy only changes the copy.
-- **`move` takes a struct out of its place**: `move r`, `move pair.a`, `move rows[i]` for a slice. An emptied field or element holds `null`, empty slices and zeros. Elements of a `Vec` leave with `remove`, `swap_remove` or `pop`, those of a `Map` with `take(key)`.
+- **`move` takes a struct out of its place**: `move r`, `move pair.a`, `move rows[i]` for a slice. An emptied field or element holds `null`, empty slices and zeros, and a function in it is [empty](#empty-values). Elements of a `Vec` leave with `remove`, `swap_remove` or `pop`, those of a `Map` with `take(key)`.
 - A field of such a type is always owned, with or without `own`.
 - A variable has to own its struct on every path or on none. `let b = a; if c { b = load(2); }` is an error: use `move a`.
 - A `Vec` or a `Map` itself is not stored by value. Keep it behind a pointer: `own items: *Vec<T>`.
@@ -788,11 +810,19 @@ impl Stack {
 }
 ```
 
-Nodes may also point at each other through plain fields (`tail`, `prev`, `parent`). Set these pointers to `null` or to another node when you free the chain they lead into: after `list.head = null;`, reading `list.tail` is `E0406`. The compiler does not tell the nodes of one chain apart. To replace a borrow in the plain field of a node, set and reset it through one variable: `let n = list.head; n.tag = name; n.tag = "";`.
+Nodes may also point at each other through plain fields (`tail`, `prev`, `parent`). Set these pointers to `null` or to another node when you free the chain they lead into: after `list.head = null;`, reading `list.tail` is `E0406`. The same holds when a node loses the ones behind it, as in `list.head.next = null;`, also if another function does it or if a variable took the nodes with `move` and freed them.
+
+A plain pointer that lies in a node which stays, and nodes that a `Vec` in another node owns, are [not checked yet](#borrowed-values). Set these pointers again yourself.
+
+The compiler does not tell the nodes of one chain apart, so it asks what happened to the `own` link:
+
+- The link was `null` before. Nothing is freed, and all pointers stay right. Say so with a test if the compiler cannot know it: `let last = list.tail; if last.next == null { last.next = new Node { ... }; }`. Without the test, `list.tail` cannot be read after the store. `list.tail.next = new Node { ... }; list.tail = list.tail.next;` needs no test, because `list.tail` gets a new value.
+- The old nodes were moved out and are still there, as when a node is inserted or removed or a list is reversed. All pointers stay right.
+- Otherwise nodes are freed, and every plain pointer that may lead to one of them must get a new value before it is read. In a tree this includes pointers into the other branches: after `tree.root.left = null;`, set `tree.last` again, even if it was on the right. To replace a borrow in the plain field of a node, set and reset it through one variable: `let n = list.head; n.tag = name; n.tag = "";`.
 
 The elements of a `Vec` are not told apart either. Before you remove elements that others point at, reset the field in all of them with a loop that has no `break` and skips nothing: `for a in actors { a.target = null; }`.
 
-There is one case the compiler does not check. If you take single nodes out of a chain (`let n = move list.head; list.head = move n.next;`) and free them, it does not know which of these plain pointers led to `n`, and trusts them. Reset them yourself, as in `if list.head == null { list.tail = null; }`.
+There is one case the compiler does not check. If you take a node out of a chain and keep the rest (`let n = move list.head; list.head = move n.next;`), it does not know which of these plain pointers led to `n`, and trusts them when `n` is freed. The same holds for several nodes that are skipped at once behind a node: `let r = move c.next.next; c.next = r;`. Skipping several nodes at the start of the list is checked: after `let r = move cursor.next; list.head = r;`, set `list.tail` again. Only `list.head = move list.head.next;`, also with `let n = list.head;` before it, counts as taking out one node. Reset the pointers yourself, as in `if list.head == null { list.tail = null; }`. A node with two `own` links to other nodes may take a whole branch along, so after such a removal the plain pointers must be set again.
 
 ### `Vec<T>` Bounds & Ownership
 
@@ -862,9 +892,31 @@ fn clamp(x: int, lo: int, hi: int) -> int
 ```
 
 - `requires <bool>` — preconditions verified at every call site (`E0402`).
-- `ensures <bool>` — postconditions verified on every exit, after the deferred statements (`result` binds the return value, `E0401`). Functions without a result are checked at their end too. A parameter in `ensures` means the value the caller passed, even if the body assigns the parameter.
+- `ensures <bool>` — postconditions verified on every exit, after the deferred statements (`result` binds the return value, `E0401`). Functions without a result are checked at their end too. A parameter in `ensures` means the value the caller passed, even if the body assigns the parameter or changes a struct, enum or tuple in place. That value is a copy of the fields: memory behind a pointer or a slice is read at the exit. If the body has released or moved a part of such a parameter, `ensures` cannot use the whole of it (`E0406`), even if the part got a new value; a number in it, like `p.x` or `p.name.len`, always works.
 - `invariant <bool>` — loop invariants checked on entry (base case) and preserved across loop body (inductive step, `E0403`).
 - `prove(<bool>);` — inline compile-time assertion (`E0400`).
+
+### Contracts Have No Side Effects
+
+A proven contract does not run, one that is left runs once, and an `invariant` runs again and again. All of them have to leave the same program behind, so `requires`, `ensures`, `invariant` and `prove` may only read what was there before (`E0411`):
+
+```qed
+struct Box { own xs: int[]; }
+fn cut(b: *Box) -> bool { b.xs = [1]; return true; }
+fn first(b: *Box) -> int requires cut(b) { return 1; }
+// error[E0411]: the 'requires' in 'first' has a side effect: 'cut' changes the field 'Box.xs' at main.qed:2
+```
+
+- Refused are writes to fields, elements and variables of modules, `free`, `move` out of a field, giving a value to an `own` parameter, printing, files, locks, random numbers, and C functions that may do any of this. It does not matter how many calls lead there, or whether the call goes through a method, an interface, a function value or a closure. The contracts of the called functions follow the same rule.
+- A contract may change what it creates itself: strings, a local `Vec` or `Map`, a sorted copy. Recursion and the reading functions of `std` work too.
+- `assert(cond, "msg")` always runs, so it may have effects. Inside a function that a contract calls it may not.
+- A method that changes a struct changes the object that holds it: `prove(b.p.up())` is refused also when `p` is stored in `b` by value. On a copy it is allowed: `let c = b.p; return c.up();`.
+- Of your own `extern` functions a contract may call only those of `libm` that take and return nothing but numbers, such as `extern fn sqrt(x: float) -> float`. The compiler cannot see what other C code does, whatever its name. If you declare one C function twice, the declaration that says less about it counts for both.
+- The names in `libm` and the C functions that `std` declares are trusted. If you link a C function of your own under such a name, such as `sqrt` or `access`, it must not change anything that QED can see.
+- A contract may not call a function value that C may have put there. That is so for every value of a function type if C gets a pointer to a place with such a value, also as `ptr` or behind `...`, or if the program casts such a pointer to another type or back: after `log_c(s as ptr)` a contract cannot call `s.check`. Let the contract call a function by its name, or call the value first and use its result.
+- Some functions of `std` that look like reading are refused too: a `json.Document` remembers the last array item, so `item`, `find` and everything that takes a path (`text`, `integer`, `has`) change it (`member` and `text_at` do not), `os.args()` builds its list anew, and `fs.read_file` opens a file. Call them first and use the result.
+- A proven contract does not run, so it also does not stop the program where a function it calls would: at a `panic`, a failed `assert`, an `unwrap()` of nothing or an endless loop. The prover concludes nothing from the end of such a function. If the stop matters, use `assert`, or call the function before.
+- To check the result of a call with an effect, make the call first: `let ok = cut(b); prove(ok);`.
 
 ### Automatic Safety Obligations
 
@@ -874,16 +926,38 @@ Even without writing contracts, the prover automatically checks:
 - **Slice bounds (`E0405`):** `0 <= i && i < arr.len` on `arr[i]`, `0 <= start && start <= end && end <= arr.len` on `arr[start..end]`.
 - **Non-negative allocation size (`E0405`):** `n >= 0` on `make T[n]` and `new T[n]`.
 - **Raw pointer bounds (`E0405`):** `0 <= i && i < n` on `p[i]` after `let p = new T[n]` in the same function (also through a cast, `arr.ptr` or `s as *u8`). The rest is not an obligation: a raw pointer carries no length, so there is nothing to prove or to check at run time. Reports count these places (`22 proven, 0 runtime-checked, 0 disproven, 3 unchecked raw accesses — Q.E.D.`, JSON `unchecked_raw_accesses`), once per instantiation of a generic function. `Q.E.D.` never covers them; use slices where you can.
-- **Enum values (`E0314`, `E0319`):** `n as Mode` has to be a variant of `Mode`, so that a `match` without `_` can rely on it. In hybrid mode an unproven cast is checked by the `match`es on that enum. The same check stays, and is an error under `--strict`, for an enum whose storage can be filled without a cast: by `make Mode[n]` if no variant is `0`, by an `extern fn`, or through a pointer cast. The same goes for a place that `move` emptied if no variant is `0`, the parameters of a function that C calls, an unproven cast in a contract, and elements read through `v.data` of a `Vec`. A `_` arm needs no proof. For every other enum the prover knows that a value is one of the variants: with `enum E { A = 5, B = 9 }`, `e as int` is 5 or 9, and `table[color as int]` needs no check if the table has an element for each color.
+- **Enum values (`E0314`, `E0319`):** `n as Mode` has to be a variant of `Mode`, so that a `match` without `_` can rely on it. In hybrid mode an unproven cast is checked by the `match`es on that enum. The same check stays, and is an error under `--strict`, for an enum whose storage can be filled without a cast: by `make Mode[n]` if no variant is `0`, by C code (in any of the ways [below](#what-the-prover-knows-about-memory)), or through a pointer cast. The same goes for a place that `move` emptied if no variant is `0`, the parameters of a function that C calls, an unproven cast in a contract, and elements read through `v.data` of a `Vec`. A `_` arm needs no proof. All of this holds for enums inside of tuples and payloads too (`Some(Mode.Fast)`): such a value never gets into the arm of another variant. Only the tag of an enum with payloads is taken at its word: after a pointer cast to such an enum, as after any cast to a pointer of another type, it is up to you that the memory really holds one. For every other enum the prover knows that a value is one of the variants: with `enum E { A = 5, B = 9 }`, `e as int` is 5 or 9, and `table[color as int]` needs no check if the table has an element for each color.
 - **Null pointer dereference (`E0409`):** indexing or accessing fields on a statically known `null` pointer.
+- **Empty values (`E0409`):** a call of a function value, or a use of an interface value, where nothing may have been stored. See [below](#empty-values).
+
+### Empty Values
+
+A function value and a value of an interface are never `null`, and you cannot write an empty one. Memory that nobody has filled holds zeros all the same:
+
+```qed
+let fs = make fn(int) -> int[2];
+fs[0] = double;
+println(fs[0](4));    // 8
+println(fs[1](4));    // RUNTIME CONTRACT VIOLATION: this function value is empty at main.qed:4: nothing was stored there yet
+```
+
+- **Where they come from:** `make T[n]` and `new T[n]`, also inside of structs and tuples and in generic functions; a struct that `move` emptied; `v.data` of a `Vec` and `m.keys` or `m.vals` of a `Map`; memory that C code fills or returns; pointer casts. `[a, b]`, `Vec`, `Map`, sorting, `map`, `filter` and threads never hand one out, and a module variable cannot be read before it has its first value (`E0320`).
+- **What happens:** a call of the function, a method of the interface, `==` and `clone()` stop the program with a message. Reading, copying and dropping an empty value does nothing wrong. `println` shows `Shape(?)`, and `0x0` for a function.
+- **Under `--strict`** each such use needs a proof (`E0409`), and the hint names the place that makes the empty value. The prover follows function values in variables but does not remember which elements of a slice you have filled, so strict programs use a list `[f, g]`, a `Vec`, or `make Option<Shape>[n]`, whose elements start as `None`. For an interface, one source in the program is enough: its methods are checked as a whole, even where you call none of them.
+- **Objects that C keeps:** a callback often gets your object back as a `ptr`: `let app = raw as *App;`. Nobody can prove that C has left it alone, so a function or an interface value in it is checked while the program runs, and `--strict` accepts the program but counts the check like an `assert`: `OK (asserts remain)`, not `Q.E.D.` An `extern fn` that takes or returns a `*App`, and a cast to `*App` from memory that was never one, need the proof.
+- **Costs:** a program that has no such place for a type gets no checks for it.
+- An enum with payloads and no variant `0`, such as `enum E { N = 1, A(int) }`, behaves like any enum that may hold a number of no variant: a `match` without `_` stops there and is `E0319` under `--strict`.
+- An empty function that you pass to C is a null pointer there, as `null` is.
+
+All of this holds inside `requires`, `ensures`, `invariant` and `prove` too: `ensures 64 / x == 64 / x` needs `x != 0` (`E0404`), and a call in a contract needs the `requires` of its function (`E0402`). `&&` and `||` skip their right side, so `x != 0 && 64 / x > 1` is fine. If something in a contract is not proven, the whole contract stays as a runtime check.
 
 ### What the Prover Knows About Memory
 
 - Facts about struct fields survive until some code may write the field: through any pointer that can refer to the same object, in a callee, in a loop, or in a `defer`. Copies of value structs are independent. After `move a.b` the field is known to be `null`, or a slice without elements.
 - `s.len` of a string is a stable, non-negative value until bytes may be written through a `*u8`.
 - A pointer that is also used with another type (`s as *int`, or `*T` passed as `ptr`) may change every field of the types involved.
-- An `extern fn` may write whatever its pointer parameters lead to. One without pointer parameters is assumed to leave the memory of the program alone, unless some `extern fn` takes a callback.
-- A typed pointer that C returns, passes to a callback or writes into memory may lead inside of any object C has seen: after `extern fn inside(r: *R) -> *u8;`, a write through any `*u8` forgets the fields of `R`. C code is trusted in two things: a `*T` leads to a whole `T` (or an array of them), and C does not follow the pointers inside of an object that it only gets as `ptr`.
+- An `extern fn` may write whatever its arguments lead to: through pointers, arrays, the fields of structs and a `ptr`, also behind `...`, and also if it is called through a variable, a parameter or a field. A call through a function value may run C code if an `extern fn` of that type is used as a value, or if C may have stored a function there. An `extern fn` that gets no pointer is assumed to leave the memory of the program alone, unless C has got a function of the program: as an argument, behind `...`, or in an object. That function may then run during any call of C code.
+- A typed pointer that C returns, passes to a callback or writes into memory may lead inside of any object C has seen: after `extern fn inside(r: *R) -> *u8;`, a write through any `*u8` forgets the fields of `R`. C code is trusted in one thing: a `*T` leads to a whole `T`, or to an array of them. The C functions that `std` declares are trusted to do what they say. A function that your program declares is not trusted because of its name, even if it is called `free`.
 - `place = value` runs the indices inside of `place` first, left to right, then `value`, then the calls that lead to the object. If one of them replaces a pointer or slice that leads to the place, the store and its bounds check use the new one.
 - `slice[index]` and call arguments are read left to right. If the index or a later argument may replace a slice or string that was read before it (`p.buf[p.grow()]`, `sum(p.buf, p.grow())`), its length is unknown and `--strict` rejects the proof. Put the result of the call in a local variable first.
 - A method works on the struct itself, not on a copy, also when the receiver is a value struct in a local variable, a field or an element (`v.set(1)`, `h.p.set(1)`, `a[i].set(1)`).
@@ -893,7 +967,7 @@ Even without writing contracts, the prover automatically checks:
 
 - **Hybrid mode (default):**
   - `Proven` → zero runtime overhead.
-  - `Disproven` (with concrete counterexample) → **compile error**. The compiler runs the function on the values before it reports them, so the check really fails for them. A state that no input leads to is not a counterexample: a value that a loop, a call or a write through another pointer left unknown makes the obligation `Unknown`. If the function cannot be run here (it calls C code), it is an error only if the check fails for every value.
+  - `Disproven` (with concrete counterexample) → **compile error**. The compiler runs the function on the values before it reports them, so the check really fails for them. A state that no input leads to is not a counterexample: a value that a loop, a call or a write through another pointer left unknown makes the obligation `Unknown`. If the function cannot be run here (it calls C code), it is an error only if the check fails for every value. A `match` that C code may give a number without a variant is an error only if a run shows such a number.
   - `Unknown` (e.g. the contents of slices, floats, products of three unknowns) → emits a fast runtime check. The work for one function has a fixed limit, counted in steps and not in time, so no program keeps the compiler busy forever and each machine gives the same verdicts. Checks beyond it are `Unknown`; split a very large function if you hit it.
 - **Strict mode (`--strict`):** every obligation must be `Proven` statically; any `Unknown` obligation fails compilation with an explanation.
 - **`strict fn`:** the same rule for one function or method and the closures in it, in every mode: `strict fn at(a: int[], i: int) -> int requires 0 <= i && i < a.len { ... }`. Callers in the default mode still get a runtime check of a `requires` that they do not prove. `strict` is an ordinary name everywhere else.
@@ -1081,6 +1155,7 @@ fn ascending(a: ptr, b: ptr) -> int {
 
 - Where a callback has `i32`, the QED function may use `i32` or `int`.
 - For a callback with `i32`, `u8`, `bool`, enum or other narrow parameters, pass the function by its name, also behind `...`. C leaves the upper bits of such parameters undefined and the compiler adds an adapter that clears them. Other callbacks may also come from a variable.
+- A function can also reach C in memory: in a field, an array or a `Vec`, passed as `*T`, as `ptr` or behind `...`. There is no adapter for it, so one with narrow or enum parameters is an error there (`E0301`). Use `int` or `ptr` for its parameters. Narrow results are fine.
 - `null` is a valid argument for a callback parameter. Slices, functions and ordinary structs cannot be parameters of a callback; an `extern struct` can, by value with the C backend and by pointer with every backend.
 - A callback may run on another thread. The compiler checks threads that `std/thread` starts, not those that C code starts: a callback that C calls from another thread needs its own protection.
 
@@ -1512,7 +1587,10 @@ The C backend works with clang and gcc. It uses `clang` on macOS, `cc` on Linux 
 
 `.c`, `.m`, `.mm`, `.cc`, `.cpp` and `.cxx` files, and the C parts of the standard library, are compiled with `-O2` in parallel. Other files (`.o`, `.a`, `.s`) go to the linker. Objects are cached in the user's cache directory: `~/Library/Caches/qed` on macOS, `$XDG_CACHE_HOME/qed` or `~/.cache/qed` on Linux, `%LOCALAPPDATA%\qed\cache` on Windows. `QED_CACHE_DIR` selects another place.
 
-An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time. A file whose result depends on more than that (headers named by macros or tested with `__has_include`, `.incbin` data, `__DATE__` and `__TIME__`) is compiled every time, and so is everything while a variable like `CPATH` changes the search path. Objects unused for 30 days are removed. The directory can be deleted at any time.
+An object is reused only if the compiler, its flags and the content of the source and of every included header are unchanged. System headers are compared by size and time, on Windows by content. A file whose result depends on more than that (headers named by macros or tested with `__has_include`, `.incbin` data, `__DATE__` and `__TIME__`) is compiled every time. So is one that reaches two different files with the same text: compilers disagree on whether `#pragma once` skips the second. That also holds for headers of installed packages: C++ libraries such as fmt, simdjson and Abseil use `__has_include`, OpenSSL, SQLite, zstd and libuv do not. Everything is compiled every time while a variable like `CPATH` changes the search path, if clang uses a configuration file, and if `clang`, `cc` or `gcc` is a script, because it may take options from anywhere. If a file changes while the compiler reads it, the object is used for this build but not kept. Objects unused for 30 days are removed. The directory can be deleted between builds.
+
+- **Damage:** every object in the cache ends with its length and a checksum. One that does not match is compiled again. The checksum finds accidents, not a forgery.
+- **Other users:** whoever can write to the cache decides what your programs do. On macOS and Linux the directory is made for you alone. If the group or others can write to it, `qedc` closes it and starts with an empty one. It does not use a directory that belongs to another user, or an open one that `QED_CACHE_DIR` names and that holds other files too: it says so once (`warning: this build does not use the object cache: ...`) and compiles everything. Access lists (`ls -le` on macOS) are not looked at. On Windows `%LOCALAPPDATA%` is closed to other users by its access rights and `qedc` checks nothing more: if you set `QED_CACHE_DIR`, choose a directory that only you can write to.
 
 ---
 
@@ -1523,5 +1601,5 @@ An object is reused only if the compiler, its flags and the content of the sourc
 | `E01xx` | Lexer | Invalid token, unterminated string/comment, bad numeric literal |
 | `E02xx` | Parser, Imports & Packages | `E0200`–`E0229` syntax errors (`E0229`: format string); `E0231` a branch of a value gives none; `E0232` a tuple with one member or more than eight; `E0233` wrong declaration of an interface; `E0234` a name that belongs to the compiler; `E0235` an inline array in the wrong place or with a wrong length; `E0250` module not found; `E0252` duplicate import alias/symbol; `E0253` missing selectively imported symbol; `E0260`–`E0263` `qed.toml` / dependency / scaffold errors |
 | `E03xx` | Type Checker & Sema | `E0300` duplicate declaration; `E0301` type mismatch; `E0303` invalid `main` signature; `E0304` missing `main`; `E0305` missing return; `E0307` unknown type/module; `E0309` undefined var/const; `E0313` unknown field, or a write to a field that belongs to the standard library; `E0314` invalid cast; `E0319` non-exhaustive enum `match`; `E0320` non-constant `const`; `E0321` `move` of something that has no ownership, or inside a contract; `E0322` generic instantiation error; `E0323` C variadic function declared without `...`; `E0324` `?` on or in something that is not a matching `Result` or `Option`; `E0325` a `Result` that nobody looks at; `E0326` a type does not have an interface, or a method does not fit it; `E0327` an interface used as something it is not, or a contract in it that names more than the parameters; `E0328` an `extern struct` passed by value in an assembly backend |
-| `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it; `E0420` value that cannot cross to another thread; `E0421` module variable used in a thread; `E0422` parallel loop that changes what it shares, or a thread that returns a part of its argument; `E0423` `attempt` in a program that gives functions to C |
+| `E04xx` | Formal Prover & Memory | `E0400` `prove` failed; `E0401` `ensures` failed; `E0402` `requires` failed; `E0403` `invariant` failed; `E0404` division/modulo by zero; `E0405` slice out-of-bounds or negative alloc length; `E0406` use-after-free / use-after-move / escaping borrow / dangling alias; `E0407` double-free / alias-free / arena-free; `E0408` arena pointer escape; `E0409` null pointer dereference; `E0410` container changed inside a loop over it; `E0411` contract with a side effect; `E0420` value that cannot cross to another thread; `E0421` module variable used in a thread; `E0422` parallel loop that changes what it shares, or a thread that returns a part of its argument; `E0423` `attempt` in a program that gives functions to C |
 | `E05xx` | Assembler & Linker | C compiler/linker failure (`clang` / `cc` / `gcc`) |
