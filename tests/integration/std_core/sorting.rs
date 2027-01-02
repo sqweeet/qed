@@ -182,3 +182,27 @@ fn main() -> int {
 "#;
     assert_eq!(run_std_checked("sort_nan", src), "-inf inf 2 true\n-inf -2 -0 0 1.5 inf nan nan nan 4\n0\n");
 }
+
+#[test]
+fn test_sort_slices_of_interface_values() {
+    let src = r#"
+import std.sort;
+interface Shape { fn area(self) -> int; }
+struct Sq { a: int; }
+struct Named { own name: str; a: int; }
+impl Shape for Sq { fn area(self) -> int { return self.a; } }
+impl Shape for Named { fn area(self) -> int { return self.a; } }
+fn show(v: Shape[]) { for s in v { print(s.area(), ""); } println(""); }
+fn main() {
+    let v = make Shape[3];
+    v[0] = new Sq { a: 3 }; v[1] = new Named { name: f"n{1}", a: 1 }; v[2] = new Sq { a: 2 };
+    v.sort_by(fn(a: Shape, b: Shape) -> int { return a.area() - b.area(); });
+    show(v);
+    v.reverse();
+    show(v);
+    v.sort_by_key(fn(s: Shape) -> int { return s.area(); });
+    show(v);
+}
+"#;
+    crate::backend_audit::check_all("std_sort_interfaces", src, "1 2 3 \n3 2 1 \n1 2 3 \n");
+}

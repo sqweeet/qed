@@ -198,3 +198,56 @@ fn a_copy_and_a_way_back_are_not_above() {
         rejected(&format!("cursor_part_{index}"), &format!("{PARTS}{program}"), "E0406", &[]);
     }
 }
+
+const TIED: &str = "
+struct N { v: int; own next: *N; prev: *N; o: *N; }
+struct L { own head: *N; tail: *N; }
+fn n(v: int) -> *N { return new N { v: v, next: null, prev: null, o: null }; }
+fn mk(k: int) -> *L { let l = new L { head: null, tail: null }; let i = k; while i > 0 { let x = n(i); x.next = move l.head; if x.next != null { x.next.prev = x; } l.head = x; i -= 1; } return l; }
+fn pair(own a: *N, own b: *N) -> *N { a.prev = b; a.next = b; return a; }
+";
+
+/// A plain field of a node may point to another node below it. A cut there
+/// must not count as one that spares what the node itself can read.
+#[test]
+fn a_plain_field_below_the_cut() {
+    let cases = [
+        "fn main() { let l = mk(1); let x = n(7); let y = n(8); x.prev = y; x.next = y; l.head = x; l.head.next = null; println(l.head.prev.v); }",
+        "fn main() { let l = mk(4); let a = move l.head; l.head = move a.next; a.next = null; let b = l.head; let c = move b.next; b.next = a; b.next.next = c; b.next = null; println(b.prev.v); }",
+        "fn main() { let l = mk(1); l.head = pair(n(1), n(2)); l.head.next = null; println(l.head.prev.v); }",
+        "fn main() { let l = mk(3); let c = l.head; c.o = c.next.next; let d = c.next; d.next = null; println(c.o.v); }",
+        "fn main() { let l = mk(3); let a = move l.head; let b = move a.next; b.o = a; a.next = move b.next; b.next = move a; l.head = move b; l.head.next = null; println(l.head.o.v); }",
+    ];
+    for (index, program) in cases.iter().enumerate() {
+        rejected(&format!("cursor_tied_{index}"), &format!("{TIED}{program}"), "E0406", &[]);
+    }
+}
+
+/// `v[i] = v[i];` releases nothing. Another index may be another element.
+#[test]
+fn an_element_stored_where_it_is() {
+    let show = r#"
+fn keep(v: str[], i: int) { v[i] = v[i]; }
+fn main() { let v = [f"a{1}", f"b{2}"]; keep(v, 1); v[0] = v[0]; println(v[0], v[1]); let m = [[1], [2, 3]]; m[1] = m[1]; println(m[1].len); }
+"#;
+    check_all("element_same", show, "a1 b2\n2\n");
+    let borrow = r#"fn main() { let v = [f"a{1}", f"b{2}"]; let i = 0; let j = 1; let s = v[0]; v[i] = v[j]; println(s); }"#;
+    rejected("element_other", borrow, "E0406", &[]);
+}
+
+/// The object that a closure changes has no statement of its own to point at.
+#[test]
+fn the_message_names_the_cut_in_a_closure() {
+    let src = "struct N { val: int; own next: *N; o: *N; }
+struct L { own head: *N; tail: *N; }
+fn n(v: int, own next: *N) -> *N { return new N { val: v, next: next, o: null }; }
+fn mk() -> *L { let l = new L { head: n(1, n(2, n(3, null))), tail: null }; l.tail = l.head.next.next; return l; }
+fn main() {
+    let l = mk();
+    let c = fn() {
+        if l.tail != null { l.tail.o = l.tail.next; l.tail.o = null; l.tail.next = null; }
+    };
+    c(); println(l.head.val);
+}";
+    rejected("cursor_closure_place", src, "E0406", &[":8:"]);
+}

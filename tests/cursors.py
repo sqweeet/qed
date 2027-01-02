@@ -13,6 +13,10 @@ the rest is tried again. What is accepted runs under tests/ownership_guard.c
 with and without overwriting freed memory, must print the same text both times,
 and must free everything exactly once. The second kind of program stores a
 pointer to an object before the object gets its owner.
+
+In half of the programs the nodes have a plain pointer `up` as well. Such a
+pointer may lead to what was freed, so a variable ends there if the program cuts
+something more than one step below it.
 """
 import argparse
 import collections
@@ -53,10 +57,22 @@ fn walk(h: *N, k: int) {
     show(prev);
 }
 '''
+FOLLOWER = 'if cur.v % k == 0 && prev != null { prev.a = move cur.a; cur = prev.a; } else { prev = cur; cur = cur.a; }'
+SINGLE = 'prev = cur; if cur.a != null && cur.a.v % k == 0 { let gone = move cur.a; cur.a = move gone.a; } cur = cur.a;'
+assert FOLLOWER in PRELUDE
 FIRST = PRELUDE.count('\n') + 1
 END = 'reached the end'
 NAMES = ['p', 'q', 'r', 's']
 COPIES = ['c', 'd']
+
+
+def shape(source, has_up):
+    """Nodes with `up`, or without this field and everything that uses it."""
+    if has_up:
+        return source.replace(FOLLOWER, SINGLE).replace('show(prev);', 'show(null);')
+    source = source.replace(' up: *N;', '').replace(' up: null,', '')
+    source = re.sub(r'[\w.]+\.up = [\w.]+;', '', source)
+    return re.sub(r'\.up\b', '.a', source)
 
 
 class Program:
@@ -156,7 +172,7 @@ class Program:
 
     def render(self):
         body = '\n'.join(f'    {line}' for line, _ in self.lines)
-        return f'{PRELUDE}fn main() {{\n{body}\n    println("{END}");\n}}\n'
+        return shape(f'{PRELUDE}fn main() {{\n{body}\n    println("{END}");\n}}\n', self.has_up)
 
 
 class EarlyProgram(Program):
@@ -212,7 +228,7 @@ class EarlyProgram(Program):
         body = '\n'.join(f'    {line}' for line, _ in self.lines)
         main = 'let l = new L { a: mk(3, 3), b: null, at: null, note: "" }; let k = new L { a: mk(4, 2), b: null, at: null, note: "" }; let w = new W { at: l };'
         ends = f'show(l.at); show(k.at); println(l.note, k.note); println("{END}");'
-        return f'{PRELUDE}fn early(l: *L, q: *L, x: *N, w: *W) {{\n{body}\n}}\nfn main() {{ {main} {self.calls} {ends} }}\n'
+        return shape(f'{PRELUDE}fn early(l: *L, q: *L, x: *N, w: *W) {{\n{body}\n}}\nfn main() {{ {main} {self.calls} {ends} }}\n', self.has_up)
 
 
 def accepted(qedc, program, entry, binary, flags, codes):
@@ -240,6 +256,7 @@ def accepted(qedc, program, entry, binary, flags, codes):
 
 def check(qedc, guard, folder, seed, codes, kind=Program):
     program = kind(random.Random(seed))
+    program.has_up = seed % 2 == 0
     entry, binary = folder / f'c{seed}.qed', folder / f'c{seed}'
     source = accepted(qedc, program, entry, binary, MODES[seed % len(MODES)], codes)
     if source is None:
