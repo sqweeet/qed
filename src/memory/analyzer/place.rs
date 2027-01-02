@@ -4,6 +4,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
+use super::super::release::Release;
 use super::super::spot::Fresh;
 use super::super::types::{TyId, ANY, HIDDEN, UNKNOWN};
 use super::super::value::{may_match, Held, Loan, Owns, Reach, Root, Val, BEYOND};
@@ -194,10 +195,21 @@ impl Analyzer<'_> {
                 found.add_loan(Loan::new(object.root, Reach::Inside, id, None));
             }
         } else if let Some(unknown) = self.unknown_pointer(object, offset, id) {
-            found.add_loan(unknown);
+            // Of a local with nothing but known pointers, all of them are found.
+            if found.loans.is_empty() || !self.is_nowhere(&unknown) {
+                found.add_loan(unknown);
+            }
         }
+        // A node that is still there does not point to those that are gone.
+        let chain = match (object.root, object.field) {
+            (Root::Param(param), Some(field)) if object.reach.is_tied() => {
+                let release = Release { param, via: false, field: Some(field), chain: true };
+                (object.reach != Reach::Whole).then_some(release)
+            }
+            _ => None,
+        };
         for loan in found.loans {
-            self.read_unknown(loan, out);
+            self.read_unknown(loan, chain, out);
         }
         if out.dead.is_none() {
             out.dead = found.dead;
@@ -254,6 +266,10 @@ impl Analyzer<'_> {
                 let place = Place { offset: Some(part), ..place };
                 known |= self.load_entries(&holder.held, object.root, place, id, trusted, out);
             }
+        }
+        let lost = offset.and_then(|at| self.state.ownerless.lost(&self.place_of(object, at)?));
+        if out.dead.is_none() {
+            out.dead = lost.cloned();
         }
         let own = self.holder_root(object.root);
         if own != object.root {
@@ -399,4 +415,15 @@ pub(super) fn same_place(base: &TExpr, offset: usize, value: &TExpr) -> bool {
         (TExprKind::LoadLocal(slot), Some((other, at))) => *slot == other && at == offset,
         _ => false,
     }
+}
+
+/// The same for `a[i]` if `a` is a local, and `i` a local or a number.
+pub(super) fn same_element(base: &TExpr, index: &TExpr, value: &TExpr) -> bool {
+    let TExprKind::IndexLoad { base: other, index: at, .. } = &value.kind else { return false };
+    let same = |a: &TExpr, b: &TExpr| match (&a.kind, &b.kind) {
+        (TExprKind::LoadLocal(a), TExprKind::LoadLocal(b)) => a == b,
+        (TExprKind::IntLit(a), TExprKind::IntLit(b)) => a == b,
+        _ => false,
+    };
+    matches!(base.kind, TExprKind::LoadLocal(_)) && same(base, other) && same(index, at)
 }

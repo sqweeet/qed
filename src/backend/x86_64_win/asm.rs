@@ -274,12 +274,13 @@ impl Codegen {
                         | BinOp::BitXor
                         | BinOp::Shl
                         | BinOp::Shr
+                        | BinOp::UShr
                 );
                 if !op_ok {
                     return false;
                 }
                 let rhs_ok = match op {
-                    BinOp::Shl | BinOp::Shr => matches!(rhs.kind, TExprKind::IntLit(v) if (0..64).contains(&v)),
+                    BinOp::Shl | BinOp::Shr | BinOp::UShr => matches!(rhs.kind, TExprKind::IntLit(v) if (0..64).contains(&v)),
                     _ => Self::is_simple_int_atom(rhs),
                 };
                 if !rhs_ok {
@@ -357,6 +358,7 @@ impl Codegen {
                             BinOp::BitXor => { self.ins(&format!("xor {}, {}", dst, imm)); return Some(dst.to_string()); }
                             BinOp::Shl if (0..64).contains(&imm) => { self.ins(&format!("shl {}, {}", dst, imm)); return Some(dst.to_string()); }
                             BinOp::Shr if (0..64).contains(&imm) => { self.ins(&format!("sar {}, {}", dst, imm)); return Some(dst.to_string()); }
+                            BinOp::UShr if (0..64).contains(&imm) => { self.ins(&format!("shr {}, {}", dst, imm)); return Some(dst.to_string()); }
                             _ => {}
                         }
                     }
@@ -553,8 +555,29 @@ impl Codegen {
     }
 
     pub(super) fn emit_trap_with_message(&mut self, msg: &str) {
-        let full = format!("RUNTIME CONTRACT VIOLATION: {}\n", msg);
-        self.emit_print_cstr_literal(&full);
+        self.emit_failure(Some(&format!("RUNTIME CONTRACT VIOLATION: {msg}\n")));
+    }
+
+    /// Ends the program, or the work of an `attempt`. Without a text the
+    /// message is already out.
+    pub(super) fn emit_failure(&mut self, text: Option<&str>) {
+        if self.contained {
+            match text {
+                Some(text) => {
+                    let label = self.intern_string(text);
+                    self.ins(&format!("lea rcx, [rip + {label}]"));
+                }
+                None => self.ins("xor ecx, ecx"),
+            }
+            self.emit_shadowed_call("qed_thread_fail");
+            return;
+        }
+        if let Some(text) = text {
+            let label = self.intern_string(text);
+            self.ins(&format!("lea rcx, [rip + {label}]"));
+            self.emit_shadowed_call("qed_rt_fail");
+            return;
+        }
         self.ins("mov ecx, 1");
         self.emit_shadowed_call("exit");
     }

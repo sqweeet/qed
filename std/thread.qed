@@ -9,6 +9,7 @@
 // A handle ends by calling its `release`, which then frees the object.
 
 import std.option { Option };
+import std.result { Result };
 import std.vec { Vec };
 
 extern "qed_thread_cpus" fn c_cpus() -> int ensures result >= 1;
@@ -18,12 +19,20 @@ extern "qed_thread_free" fn c_free(object: ptr);
 extern "qed_thread_new" fn c_thread() -> ptr;
 extern "qed_thread_start" fn c_start(core: ptr, entry: fn(ptr) -> void, job: ptr);
 extern "qed_thread_finish" fn c_finish(core: ptr, result: ptr) -> bool;
-extern "qed_thread_join" fn c_join(core: ptr) -> ptr;
+extern "qed_thread_join" fn c_join(core: ptr, at: str) -> ptr;
 extern "qed_thread_detach" fn c_detach(core: ptr) -> ptr;
+
+extern "qed_attempt" fn c_attempt(entry: fn(ptr) -> void, job: ptr) -> ptr;
+extern "qed_attempt_job" fn c_attempt_job(run: ptr) -> ptr;
+extern "qed_attempt_done" fn c_attempt_done(run: ptr, result: ptr);
+extern "qed_attempt_reason" fn c_attempt_reason() -> *u8;
 
 extern "qed_mutex_new" fn c_mutex() -> ptr;
 extern "qed_mutex_place" fn c_mutex_place(core: ptr) -> ptr;
-extern "qed_mutex_lock" fn c_lock(core: ptr) -> ptr;
+extern "qed_mutex_lock" fn c_lock(core: ptr, at: str) -> ptr;
+extern "qed_mutex_reset" fn c_mutex_reset(core: ptr, at: str) -> bool;
+extern "qed_mutex_healed" fn c_mutex_healed(core: ptr);
+extern "qed_mutex_poisoned" fn c_mutex_poisoned(core: ptr, at: str) -> bool;
 extern "qed_mutex_unlock" fn c_unlock(core: ptr);
 extern "qed_mutex_leave" fn c_mutex_leave(core: ptr) -> bool;
 extern "qed_mutex_free" fn c_mutex_free(core: ptr);
@@ -38,16 +47,16 @@ extern "qed_atomic_replace" fn c_replace(core: ptr, old: int, value: int) -> boo
 
 extern "qed_channel_new" fn c_channel(cap: int) -> ptr;
 extern "qed_channel_place" fn c_channel_place(core: ptr) -> ptr;
-extern "qed_channel_put" fn c_put(core: ptr) -> int;
+extern "qed_channel_put" fn c_put(core: ptr, at: str) -> int;
 extern "qed_channel_filled" fn c_filled(core: ptr);
-extern "qed_channel_take" fn c_take(core: ptr, wait: bool) -> int;
+extern "qed_channel_take" fn c_take(core: ptr, wait: bool, at: str) -> int;
 extern "qed_channel_emptied" fn c_emptied(core: ptr);
 extern "qed_channel_close" fn c_close(core: ptr);
 extern "qed_channel_len" fn c_len(core: ptr) -> int ensures result >= 0;
 extern "qed_channel_leave" fn c_channel_leave(core: ptr) -> bool;
 extern "qed_channel_free" fn c_channel_free(core: ptr);
 
-extern "qed_parallel_run" fn c_parallel(entry: fn(ptr) -> void, job: ptr, count: int);
+extern "qed_parallel_run" fn c_parallel(entry: fn(ptr) -> void, job: ptr, count: int, at: str);
 extern "qed_parallel_job" fn c_job(run: ptr) -> ptr;
 extern "qed_parallel_next" fn c_next(run: ptr) -> int;
 extern "qed_parallel_end" fn c_end(run: ptr, start: int) -> int;
@@ -134,10 +143,10 @@ fn release_thread<R>(raw: ptr) {
 }
 
 impl<R> Thread<R> {
-    fn join(own self) -> R {
+    fn join(own self, at: str = __qed_place) -> R {
         let core = self.core;
         self.core = null;
-        let out = c_join(core);
+        let out = c_join(core, at);
         let value = taken<R>((out as *R)[0]);
         c_free(out);
         return value;
@@ -194,11 +203,49 @@ fn release_task(raw: ptr) {
 }
 
 impl Task {
-    fn join(own self) {
+    fn join(own self, at: str = __qed_place) {
         let core = self.core;
         self.core = null;
-        c_join(core);
+        c_join(core, at);
     }
+}
+
+// ---- Work that may fail ----
+
+struct Attempt<R> {
+    own work: closure() -> R;
+}
+
+// Runs `work()` on this thread. A failed check or `panic` in it does not end
+// the program: the message is printed as always, and the result is an `Err`
+// with a short reason. What the work owned stays allocated then, and a Mutex
+// that it held is poisoned.
+fn attempt<R>(own work: closure() -> R) -> Result<R, str> {
+    let job = make *Attempt<R>[1];
+    job[0] = new Attempt<R> { work: work };
+    let out = c_attempt(fn(run: ptr) { run_attempt<R>(run); }, job[0] as ptr);
+    if out == null {
+        return Result.Err(adopt_text(c_attempt_reason()));
+    }
+    let value = taken<R>((out as *R)[0]);
+    c_free(out);
+    return Result.Ok(value);
+}
+
+fn run_attempt<R>(run: ptr) {
+    let out = make *Outcome<R>[1];
+    out[0] = finish_attempt<R>(c_attempt_job(run));
+    c_attempt_done(run, out[0] as ptr);
+}
+
+fn finish_attempt<R>(raw: ptr) -> *Outcome<R> {
+    let job = taken<*Attempt<R>>(raw as *Attempt<R>);
+    return new Outcome<R> { value: job.work() };
+}
+
+// Makes memory from C an owned string.
+fn adopt_text(own p: *u8) -> str {
+    return p as str;
 }
 
 // ---- Mutex ----
@@ -243,8 +290,27 @@ fn release_mutex<T>(raw: ptr) {
 
 impl<T> Mutex<T> {
     // Waits until no other thread holds the lock.
-    fn lock(self) -> *Guard<T> {
-        return taken<*Guard<T>>((c_lock(self.core) as **Guard<T>)[0]);
+    fn lock(self, at: str = __qed_place) -> *Guard<T> {
+        return taken<*Guard<T>>((c_lock(self.core, at) as **Guard<T>)[0]);
+    }
+
+    // Did the work that held the lock fail? Then `lock` fails as well.
+    fn is_poisoned(self, at: str = __qed_place) -> bool {
+        return c_mutex_poisoned(self.core, at);
+    }
+
+    // Puts a new value in, also after a failure. A half changed value is never
+    // looked at again, not even to free it.
+    fn reset(self, own value: T, at: str = __qed_place) {
+        let place = c_mutex_place(self.core) as **Guard<T>;
+        if c_mutex_reset(self.core, at) {
+            place[0] = new Guard<T> { value: value, core: self.core, release: fn(raw: ptr) { release_guard<T>(raw); } };
+            c_mutex_healed(self.core);
+            let guard = taken<*Guard<T>>(place[0]);
+        } else {
+            let guard = taken<*Guard<T>>(place[0]);
+            guard.value = value;
+        }
     }
 
     // A second handle for the same value.
@@ -326,11 +392,11 @@ fn release_channel<T>(raw: ptr) {
     let core = (raw as *Channel<T>).core;
     if c_channel_leave(core) {
         let data = (c_channel_place(core) as **T)[0];
-        let at = c_take(core, false);
+        let at = c_take(core, false, "");
         while at >= 0 {
             end_message<T>(taken<T>(data[at]));
             c_emptied(core);
-            at = c_take(core, false);
+            at = c_take(core, false, "");
         }
         c_free(data as ptr);
         c_channel_free(core);
@@ -341,8 +407,8 @@ fn release_channel<T>(raw: ptr) {
 fn end_message<T>(own value: T) {
 }
 
-fn receive<T>(core: ptr, wait: bool) -> Option<T> {
-    let at = c_take(core, wait);
+fn receive<T>(core: ptr, wait: bool, place: str) -> Option<T> {
+    let at = c_take(core, wait, place);
     if at < 0 {
         return Option.None;
     }
@@ -353,8 +419,8 @@ fn receive<T>(core: ptr, wait: bool) -> Option<T> {
 
 impl<T> Channel<T> {
     // Waits for room. False if the channel is closed; the value ends then.
-    fn send(self, own value: T) -> bool {
-        let at = c_put(self.core);
+    fn send(self, own value: T, place: str = __qed_place) -> bool {
+        let at = c_put(self.core, place);
         if at < 0 {
             return false;
         }
@@ -365,13 +431,13 @@ impl<T> Channel<T> {
     }
 
     // Waits for a value. `None` once the channel is closed and empty.
-    fn recv(self) -> Option<T> {
-        return receive<T>(self.core, true);
+    fn recv(self, place: str = __qed_place) -> Option<T> {
+        return receive<T>(self.core, true, place);
     }
 
     // `None` if no value is there right now.
     fn try_recv(self) -> Option<T> {
-        return receive<T>(self.core, false);
+        return receive<T>(self.core, false, "");
     }
 
     // No more values. Those already sent can still be received.
@@ -407,12 +473,12 @@ struct Mapping<S, R> {
 
 // Calls `body(shared, i)` for every i from 0 to `count` on all processors and
 // waits for the end. `body` may read `shared`, but not change it.
-fn parallel_for<S>(count: int, shared: S, body: closure(S, int) -> void) {
+fn parallel_for<S>(count: int, shared: S, body: closure(S, int) -> void, at: str = __qed_place) {
     // As a `ptr`, only the cell itself is freed.
     let hold = new S[1] as ptr;
     (hold as *S)[0] = lent<S>(shared);
     let job = new Loop<S> { shared: hold, body: body };
-    c_parallel(fn(run: ptr) { run_loop<S>(run); }, job as ptr, count);
+    c_parallel(fn(run: ptr) { run_loop<S>(run); }, job as ptr, count, at);
 }
 
 fn run_loop<S>(run: ptr) {
@@ -429,7 +495,7 @@ fn run_loop<S>(run: ptr) {
 }
 
 // The results of `body(shared, i)` for every i from 0 to `count`, in order.
-fn parallel_map<S, R>(count: int, shared: S, body: closure(S, int) -> R) -> *Vec<R> {
+fn parallel_map<S, R>(count: int, shared: S, body: closure(S, int) -> R, at: str = __qed_place) -> *Vec<R> {
     let room = 1;
     if count > room {
         room = count;
@@ -439,7 +505,7 @@ fn parallel_map<S, R>(count: int, shared: S, body: closure(S, int) -> R) -> *Vec
     let hold = new S[1] as ptr;
     (hold as *S)[0] = lent<S>(shared);
     let job = new Mapping<S, R> { shared: hold, body: body, out: out };
-    c_parallel(fn(run: ptr) { run_mapping<S, R>(run); }, job as ptr, count);
+    c_parallel(fn(run: ptr) { run_mapping<S, R>(run); }, job as ptr, count, at);
     let len = room;
     if count < 1 {
         len = 0;

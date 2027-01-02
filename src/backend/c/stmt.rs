@@ -3,6 +3,7 @@ use crate::sema::effects::has_effects;
 use crate::sema::ir::{TContract, TExpr, TStmt};
 use crate::syntax::ast::Type;
 
+use super::pool;
 use super::value::Val;
 use super::CGen;
 
@@ -130,7 +131,7 @@ impl CGen<'_> {
                 let c = self.expr(cond);
                 if location.is_empty() {
                     // `panic` has printed its message already.
-                    self.line(&format!("if (!QLIKELY({})) exit(1);", c.s));
+                    self.line(&format!("if (!QLIKELY({})) qed_die(0);", c.s));
                 } else {
                     self.trap_unless(&c.s, &format!("ASSERTION FAILED ({location}): {message}"));
                 }
@@ -186,7 +187,11 @@ impl CGen<'_> {
             }
             TStmt::DropPtr { slot, .. } => {
                 let name = &self.slot_names[*slot];
-                self.line(&format!("free({name}); {name} = 0;"));
+                let release = match self.pooled.size(&self.slot_types[*slot], self.layouts) {
+                    Some(size) => pool::give(name, size),
+                    None => format!("free({name});"),
+                };
+                self.line(&format!("{release} {name} = 0;"));
             }
             TStmt::DropSlice { slot, .. } => {
                 let n = &self.slot_names[*slot];

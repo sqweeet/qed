@@ -1,11 +1,11 @@
 //! Direct, indirect and foreign calls.
-use std::fmt::Write;
-
 use crate::sema::effects::has_effects;
+use crate::sema::externs::{as_c, is_narrow};
 use crate::sema::ir::{TExpr, TFuncRef};
 use crate::syntax::ast::{Narrow, Type};
 
 use super::names::{c_string, func_name};
+use super::units::Item;
 use super::value::Val;
 use super::CGen;
 
@@ -45,7 +45,7 @@ impl CGen<'_> {
         let name = match sig.filter(|f| f.is_extern) {
             Some(f) => {
                 for (v, ty) in vals.iter_mut().zip(&f.param_types) {
-                    if *ty == Type::Narrow(Narrow::I32) {
+                    if as_c(ty) == Type::Narrow(Narrow::I32) {
                         *v = format!("(int){v}");
                     }
                 }
@@ -98,10 +98,11 @@ impl CGen<'_> {
         // Reading the whole register and masking it is right for all of them.
         let ret = match f.return_type {
             _ if f.ret_is_i32 => "int".into(),
-            Type::Bool | Type::U8 | Type::Narrow(_) => "unsigned".into(),
+            ref ty if is_narrow(ty, self.layouts) => "unsigned".into(),
             _ => self.ctype(&f.return_type),
         };
-        let mut params = self.param_list(&f.param_types);
+        let types: Vec<Type> = f.param_types.iter().map(as_c).collect();
+        let mut params = self.param_list(&types);
         if f.variadic {
             params += ", ...";
         }
@@ -110,7 +111,7 @@ impl CGen<'_> {
         };
         if doubles(1) && LIBM1.contains(&sym) || doubles(2) && LIBM2.contains(&sym) {
             if self.externs.insert(sym.into(), sym.into()).is_none() {
-                writeln!(self.extern_decls, "double {sym}({params});").unwrap();
+                self.extern_decls.push(Item::new(&[sym], format!("double {sym}({params});\n")));
             }
             return sym.to_string();
         }
@@ -118,13 +119,24 @@ impl CGen<'_> {
         if let Some(name) = self.externs.get(&key) {
             return name.clone();
         }
-        let name = format!("x{}{}", self.externs.len(), &func_name(sym)[1..]);
+        // The number depends on the declaration alone, so an edit elsewhere in
+        // the program leaves the text of a unit as it was.
+        let mut number = super::units::number(&key);
+        let taken = |name: &String| self.externs.values().any(|other| other == name);
+        let name = loop {
+            let name = format!("x{number}{}", &func_name(sym)[1..]);
+            if !taken(&name) {
+                break name;
+            }
+            number = number.wrapping_add(1);
+        };
         if let Some((_, _, _, body)) = KNOWN.iter().find(|k| (k.0, k.1, k.2) == (sym, ret.as_str(), params.as_str())) {
-            writeln!(self.extern_decls, "static inline {ret} {name}{body}").unwrap();
+            self.extern_decls.push(Item::new(&[&name], format!("static inline {ret} {name}{body}\n")));
             self.externs.insert(key, name.clone());
             return name;
         }
-        writeln!(self.extern_decls, "extern {ret} {name}({params}) QSYM({});", c_string(sym)).unwrap();
+        let text = format!("extern {ret} {name}({params}) QSYM({});\n", c_string(sym));
+        self.extern_decls.push(Item::new(&[&name], text));
         self.externs.insert(key, name.clone());
         name
     }

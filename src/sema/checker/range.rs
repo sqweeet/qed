@@ -40,6 +40,7 @@ impl FnChecker<'_> {
             Type::Slice(elem) => Some((**elem).clone()),
             other => match self.vec_layout(other) {
                 Some(vec) => Some(vec.elem),
+                None if self.array_layout(other).is_some() => self.array_layout(other).map(|(elem, _)| elem),
                 None => return Err(self.err("E0315", span, format!("a range needs a slice, a Vec or a str, found '{ty}'"))),
             },
         };

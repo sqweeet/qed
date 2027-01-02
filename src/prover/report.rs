@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use crate::diagnostics::escape_json;
+use crate::memory::UncheckedFree;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObligationStatus {
@@ -22,7 +23,7 @@ pub struct ProofObligation {
     pub file: String,
     pub line: usize,
     pub status: ObligationStatus,
-    pub counterexample: Option<Vec<(String, i64)>>,
+    pub counterexample: Option<Vec<(String, i128)>>,
     /// The part of an unproven goal that does not follow from what is known.
     pub missing: Option<String>,
 }
@@ -34,6 +35,8 @@ pub struct VerificationReport {
     /// function, position in the source, and whether it writes. Nothing checks
     /// them, so the report has to say how many there are.
     pub raw_accesses: HashSet<(String, usize, usize, bool)>,
+    /// Plain pointers that are freed or get an owner, one entry per place.
+    pub unchecked_frees: Vec<UncheckedFree>,
     /// The tests of the program, in the order they run.
     pub tests: Vec<TestCase>,
     /// The file and line of a question, see `prover::facts_at`, and what is
@@ -54,6 +57,7 @@ impl VerificationReport {
         Self {
             obligations: Vec::new(),
             raw_accesses: HashSet::new(),
+            unchecked_frees: Vec::new(),
             tests: Vec::new(),
             asked: None,
             facts: Vec::new(),
@@ -139,12 +143,17 @@ impl VerificationReport {
             .count()
     }
 
-    /// The number of unchecked accesses for the end of a summary, if any.
+    /// The number of unchecked places for the end of a summary, if any.
     pub fn unchecked_note(&self) -> String {
-        match self.raw_accesses.len() {
+        let accesses = match self.raw_accesses.len() {
             0 => String::new(),
             1 => ", 1 unchecked raw access".into(),
             n => format!(", {n} unchecked raw accesses"),
+        };
+        match self.unchecked_frees.len() {
+            0 => accesses,
+            1 => accesses + ", 1 unchecked free of a plain pointer",
+            n => format!("{accesses}, {n} unchecked frees of plain pointers"),
         }
     }
 
@@ -169,6 +178,14 @@ impl VerificationReport {
             if let Some(missing) = &o.missing {
                 out.push_str(&format!("             not known here: {missing}\n"));
             }
+        }
+        for place in &self.unchecked_frees {
+            let what = if place.freed { "is freed" } else { "gets an owner that frees it" };
+            let name = place.pointer.as_ref().map(|name| format!(" '{name}'")).unwrap_or_default();
+            out.push_str(&format!(
+                "  [UNCHECKED] {}: plain pointer{name} {what} [{}:{}]\n",
+                place.function, place.file, place.line
+            ));
         }
         out.push_str(&format!(
             "Summary: {} proven, {}, {} disproven{} — {}{}\n",
@@ -220,8 +237,18 @@ impl VerificationReport {
                 )
             })
             .collect();
+        let frees = self.unchecked_frees.iter().map(|place| {
+            format!(
+                "{{\"function\":\"{}\",\"pointer\":\"{}\",\"file\":\"{}\",\"line\":{}}}",
+                escape_json(&place.function),
+                escape_json(place.pointer.as_deref().unwrap_or_default()),
+                escape_json(&place.file),
+                place.line
+            )
+        });
+        let frees: Vec<String> = frees.collect();
         format!(
-            "{{\"ok\":{},\"proven\":{},\"runtime_checked\":{},\"asserts\":{},\"library_checks\":{},\"disproven\":{},\"unchecked_raw_accesses\":{},\"obligations\":[{}]}}",
+            "{{\"ok\":{},\"proven\":{},\"runtime_checked\":{},\"asserts\":{},\"library_checks\":{},\"disproven\":{},\"unchecked_raw_accesses\":{},\"unchecked_frees\":[{}],\"obligations\":[{}]}}",
             self.disproven_count() == 0,
             self.proven_count(),
             self.runtime_count() + self.assert_count(),
@@ -229,6 +256,7 @@ impl VerificationReport {
             self.library_check_count(),
             self.disproven_count(),
             self.raw_accesses.len(),
+            frees.join(","),
             items.join(",")
         )
     }

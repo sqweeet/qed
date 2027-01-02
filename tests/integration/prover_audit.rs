@@ -40,10 +40,10 @@ pub(super) fn traps(name: &str, source: &str, before: &str) {
     fs::write(dir.0.join("main.qed"), source).unwrap();
     for enabled in [false, true] {
         let opts = BuildOptions { opt: OptConfig { enabled }, ..Default::default() };
-        let (code, out) = compile_and_run(&dir.0, "main.qed", opts);
-        let (printed, _) = out.split_once("RUNTIME CONTRACT VIOLATION").unwrap_or((&out, ""));
+        let (code, out, err) = compile_and_watch(&dir.0, "main.qed", opts);
         assert_ne!(code, 0, "{name}, opt={enabled}: {out}");
-        assert_eq!(printed, before, "{name}, opt={enabled}");
+        assert!(err.starts_with("RUNTIME CONTRACT VIOLATION"), "{name}, opt={enabled}: {err}");
+        assert_eq!(out, before, "{name}, opt={enabled}");
     }
 }
 

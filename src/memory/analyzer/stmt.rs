@@ -39,6 +39,14 @@ impl<'a> Analyzer<'a> {
     ) -> Result<(), CompileError> {
         let mark = self.temps_mark();
         self.check_wait(stmt);
+        self.settle_pieces();
+        if let TStmt::StoreLocal { span, .. }
+        | TStmt::StoreField { span, .. }
+        | TStmt::StoreIndex { span, .. }
+        | TStmt::Expr(TExpr { span, .. }) = stmt
+        {
+            self.now = if span.end == 0 { self.now } else { *span };
+        }
         match stmt {
             TStmt::StoreLocal { slot, value, span } => self.store_local(*slot, value, *span, out)?,
             TStmt::StoreField { base, offset, field_ty, value, span } => {
@@ -56,7 +64,7 @@ impl<'a> Analyzer<'a> {
                     out.push(TStmt::Expr(res.expr));
                 }
             }
-            TStmt::Prove { cond, raw_text, message, runtime_failure, span, emit_runtime_check } => {
+            TStmt::Prove { cond, raw_text, message, runtime_failure, relies_on, span, emit_runtime_check } => {
                 let cond = if *emit_runtime_check {
                     self.operand(cond, out)?.expr
                 } else {
@@ -69,6 +77,7 @@ impl<'a> Analyzer<'a> {
                     raw_text: raw_text.clone(),
                     message: message.clone(),
                     runtime_failure: runtime_failure.clone(),
+                    relies_on: relies_on.clone(),
                     span: *span,
                     emit_runtime_check: *emit_runtime_check,
                 });
@@ -132,8 +141,14 @@ impl<'a> Analyzer<'a> {
     ) -> Result<(), CompileError> {
         let (if_so, if_not) = (self.null_fields(cond, true), self.null_fields(cond, false));
         let source = cond;
+        let nulls = (self.nulls_if(cond, true), self.nulls_if(cond, false));
+        let slots = (self.null_slots(cond, true), self.null_slots(cond, false));
         let cond = self.condition(cond, out)?;
         let mut before = self.state.clone();
+        before.learn_null_slots(&slots.1);
+        self.state.learn_null_slots(&slots.0);
+        before.learn_nulls(nulls.1);
+        self.state.learn_nulls(nulls.0);
         self.state.absent.extend(null_local(source, true));
         before.absent.extend(null_local(source, false));
         before.empty.extend(if_not);
@@ -162,6 +177,8 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let first = !self.declared.contains_key(&slot);
+        self.state.nulls.retain(|(root, _)| *root != slot);
+        self.state.names.retain(|(name, (root, _))| *name != slot && *root != slot);
         if first && matches!(value.kind, TExprKind::Move { slot: from } if from == slot) {
             // The checker marks here where a slot begins that branches fill.
             self.declare(slot);
@@ -242,6 +259,7 @@ impl<'a> Analyzer<'a> {
         let above = self.state.above.assigned(slot, self.given(value));
         self.state.set(slot, val);
         self.state.above = above;
+        self.note_name(slot, value);
         Ok(())
     }
 
@@ -308,7 +326,7 @@ impl<'a> Analyzer<'a> {
         let other = whole.is_other_payload(types.id(field_ty));
         let held = if other { Vec::new() } else { whole.held.clone() };
         let val = if whole.owns == Owns::Yes || is_text {
-            Val { held, known: whole.known && !whole.raw, ..Val::owned() }
+            Val { held, known: whole.known && !whole.raw, pieces: whole.pieces.clone(), ..Val::owned() }
         } else {
             // The inner enum owns its strings and borrows its pointers as well.
             let loans = if other { Vec::new() } else { whole.loans.clone() };

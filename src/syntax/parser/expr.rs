@@ -230,6 +230,12 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Ok(Expr { kind: ExprKind::IntLit(v), span: tok.span })
             }
+            TokenKind::BigInt(v) => {
+                self.advance();
+                let bits = Expr { kind: ExprKind::IntLit(v as i64), span: tok.span };
+                let kind = ExprKind::Cast { expr: Box::new(bits), target_ty: Type::Narrow(Narrow::U64) };
+                Ok(Expr { kind, span: tok.span })
+            }
             TokenKind::Float(v) => {
                 self.advance();
                 Ok(Expr { kind: ExprKind::FloatLit(v), span: tok.span })
@@ -319,6 +325,10 @@ impl<'a> Parser<'a> {
         if !self.check(&TokenKind::RBracket) {
             loop {
                 elems.push(self.parse_expr()?);
+                if elems.len() == 1 && self.eat(&TokenKind::Semicolon) {
+                    elems = self.parse_repeated(elems.remove(0), span)?;
+                    break;
+                }
                 if !self.eat(&TokenKind::Comma) || self.check(&TokenKind::RBracket) {
                     break;
                 }

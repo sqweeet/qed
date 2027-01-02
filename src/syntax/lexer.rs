@@ -401,13 +401,13 @@ impl<'a> Lexer<'a> {
             })?;
             Ok(TokenKind::Float(val))
         } else {
-            let val = clean.parse::<i64>().map_err(|_| {
+            let val = clean.parse::<u64>().map_err(|_| {
                 CompileError::with_span(
                     "E0107", self.file, self.src, Span::new(start, self.pos, line, col),
                     format!("integer literal '{}' out of 64-bit range", raw),
                 )
             })?;
-            Ok(TokenKind::Int(val))
+            Ok(i64::try_from(val).map_or(TokenKind::BigInt(val), TokenKind::Int))
         }
     }
 

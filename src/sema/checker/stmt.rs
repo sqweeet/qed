@@ -39,6 +39,7 @@ impl<'a> FnChecker<'a> {
                     raw_text: raw_text.clone(),
                     message: message.clone(),
                     runtime_failure: failure.clone(),
+                    relies_on: Vec::new(),
                     span: *span,
                     emit_runtime_check: false,
                 })
@@ -650,6 +651,9 @@ impl<'a> FnChecker<'a> {
 
         if self.map_layout(&titer.ty).is_some() {
             return self.check_for_map((index, var), iter, invariants, body, span);
+        }
+        if let Some((_, len)) = self.array_layout(&titer.ty) {
+            return self.check_for_array((index, var), iter, len, invariants, body, span);
         }
         let vec = self.vec_layout(&titer.ty);
         let (kind, elem_ty) = match (&titer.ty, vec) {

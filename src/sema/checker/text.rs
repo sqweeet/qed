@@ -8,10 +8,10 @@ use crate::syntax::loader::Library;
 use super::typecall::call;
 use super::FnChecker;
 
-const METHODS: [&str; 26] = [
+const METHODS: [&str; 27] = [
     "bytes", "compare", "contains", "count", "ends_with", "equals", "find", "find_from", "is_empty", "lines", "lower",
-    "parse_float", "parse_int", "repeat", "replace", "rfind", "slice", "split", "starts_with", "to_float", "to_int",
-    "trim", "trim_end", "trim_start", "upper", "words",
+    "parse_float", "parse_int", "parse_u64", "repeat", "replace", "rfind", "slice", "split", "starts_with", "to_float",
+    "to_int", "trim", "trim_end", "trim_start", "upper", "words",
 ];
 
 impl<'a> FnChecker<'a> {

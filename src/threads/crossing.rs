@@ -7,6 +7,7 @@ use crate::sema::ir::{StructLayout, TExpr};
 use crate::syntax::ast::Type;
 
 use super::closures::{result_of, variants};
+use super::failures::ATTEMPT;
 use super::{error, Entry, Threads};
 
 pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
@@ -21,16 +22,21 @@ pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
                 closure(threads, entry, arg(0))?;
                 result(arg(0), "the result of the thread, ")?;
             }
+            ATTEMPT => {
+                closure(threads, entry, arg(0))?;
+                result(arg(0), "the result of the work, ")?;
+            }
             "spawn_with" | "start_with" => {
                 sendable(threads, entry, &arg(1).ty, "")?;
                 result(arg(0), "the result of the thread, ")?;
             }
             "Channel.send" => sendable(threads, entry, &arg(1).ty, "")?,
+            "Waiter.park_read" | "Waiter.park_write" => sendable(threads, entry, &arg(2).ty, "")?,
             "new_mutex" => sendable(threads, entry, &arg(0).ty, "")?,
             "parallel_map" => result(arg(2), "the result of the loop, ")?,
             // Every call has to be recognized, or its checks would be missing.
             name if !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') || name.is_empty() => {
-                let message = format!("'{name}' of 'std.thread' cannot be checked");
+                let message = format!("'{name}' cannot be checked for threads");
                 return Err(error(entry.func, "E0420", entry.span, message, "use simpler type arguments"));
             }
             _ => {}
@@ -43,7 +49,8 @@ pub(super) fn check(threads: &Threads) -> Result<(), CompileError> {
 fn closure(threads: &Threads, entry: &Entry, arg: &TExpr) -> Result<(), CompileError> {
     let mut payloads = variants(threads, arg).into_iter().filter_map(|(_, payload)| payload);
     let Some(problem) = payloads.find_map(|ty| problem(threads, ty, true, &mut Vec::new())) else { return Ok(()) };
-    let message = format!("this closure cannot run in another thread: {problem}");
+    let place = if entry.name == ATTEMPT { "in `attempt`" } else { "in another thread" };
+    let message = format!("this closure cannot run {place}: {problem}");
     Err(error(entry.func, "E0420", entry.span, message,
         "write `move fn` and let it take values that own all their parts, or handles such as `*Mutex<T>`, `*Channel<T>` and `*AtomicInt`; `clone()` them first if you need them later"))
 }
@@ -51,7 +58,8 @@ fn closure(threads: &Threads, entry: &Entry, arg: &TExpr) -> Result<(), CompileE
 fn sendable(threads: &Threads, entry: &Entry, ty: &Type, what: &str) -> Result<(), CompileError> {
     let mut seen = Vec::new();
     let Some(problem) = problem(threads, ty, true, &mut seen) else { return Ok(()) };
-    let message = format!("{what}'{ty}' cannot cross to another thread: {problem}");
+    let place = if entry.name == ATTEMPT { "leave `attempt`" } else { "cross to another thread" };
+    let message = format!("{what}'{ty}' cannot {place}: {problem}");
     Err(error(entry.func, "E0420", entry.span, message, "send values that own all their parts: `own` fields, numbers, a `Vec`, or handles such as `*Mutex<T>`, `*Channel<T>` and `*AtomicInt`"))
 }
 

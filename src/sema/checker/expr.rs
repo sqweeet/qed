@@ -6,6 +6,7 @@ use crate::sema::ir::*;
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
 use crate::syntax::ast::*;
 
+use super::index::load;
 use super::narrow;
 use super::typecall::call;
 use super::FnChecker;
@@ -47,11 +48,18 @@ impl<'a> FnChecker<'a> {
                     UnaryOp::Neg => {
                         let signed = matches!(tinner.ty.int_range(), Some((min, _)) if min < 0);
                         if !signed && !tinner.ty.is_float() {
-                            return Err(self.err(
+                            let error = self.err(
                                 "E0301",
                                 span,
                                 format!("unary '-' requires a signed number, found '{}'", tinner.ty),
-                            ));
+                            );
+                            // A decimal above the largest `int` is a `u64`.
+                            return Err(match &tinner.kind {
+                                TExprKind::IntLit(i64::MIN) => {
+                                    error.with_hint("write the smallest 'int' as `-9223372036854775807 - 1`")
+                                }
+                                _ => error,
+                            });
                         }
                         Ok(narrow::unary(UnaryOp::Neg, tinner, span))
                     }
@@ -261,6 +269,9 @@ impl<'a> FnChecker<'a> {
             (ExprKind::ArrayLit { elems }, Some(Type::Slice(elem))) => {
                 return self.check_array(elems, Some(elem), expr.span);
             }
+            (ExprKind::ArrayLit { elems }, Some(ty)) if self.array_layout(ty).is_some() => {
+                return self.check_array_value(elems, ty, expr.span);
+            }
             _ => {}
         }
         if let Some(expected_ty @ Type::Enum(key, _)) = expected {
@@ -310,7 +321,7 @@ impl<'a> FnChecker<'a> {
     }
 
     /// `[a, b, c]`. The first element gives the type if the context does not.
-    fn check_array(&mut self, elems: &[Expr], expected: Option<&Type>, span: Span) -> Result<TExpr, CompileError> {
+    pub(super) fn check_array(&mut self, elems: &[Expr], expected: Option<&Type>, span: Span) -> Result<TExpr, CompileError> {
         if elems.is_empty() && expected.is_none() {
             return Err(self
                 .err("E0301", span, "cannot infer element type of empty array literal '[]'")
@@ -531,6 +542,8 @@ impl<'a> FnChecker<'a> {
         match name {
             "__qed_hash" => self.check_hash(args, span),
             "__qed_eq" => self.check_key_equality(args, span),
+            "__qed_is_text" => self.check_is_text(args, span),
+            "__qed_text" => self.check_key_text(args, span),
             "__qed_clone" => {
                 if args.len() != 1 {
                     return Err(self.err("E0318", span, "__qed_clone expects 1 argument"));
@@ -613,6 +626,11 @@ impl<'a> FnChecker<'a> {
                     ),
                 )
                 .with_hint("wrap it in a small non-owning function or call it directly"));
+        }
+        if sig.has_place {
+            return Err(self
+                .err("E0301", span, format!("function '{}' gets the place of its call and cannot be used as a function value", sig.display_name))
+                .with_hint("wrap it in a function that calls it"));
         }
         if sig.variadic {
             return Err(self
@@ -797,6 +815,10 @@ impl<'a> FnChecker<'a> {
             };
         }
 
+        if self.array_layout(&tbase.ty).is_some() {
+            return self.array_property(tbase, field, span);
+        }
+
         // 5. Struct field access
         let (offset, field_ty) = self.lookup_struct_field(&tbase.ty, field, span)?;
         Ok(TExpr {
@@ -949,6 +971,9 @@ impl<'a> FnChecker<'a> {
                     });
                 }
                 Type::Bool
+            }
+            BinOp::UDiv | BinOp::UMod | BinOp::UShr | BinOp::ULt | BinOp::ULte | BinOp::UGt | BinOp::UGte => {
+                unreachable!("no program writes these")
             }
             BinOp::And | BinOp::Or => {
                 if tlhs.ty != Type::Bool || trhs.ty != Type::Bool {
@@ -1149,12 +1174,15 @@ impl<'a> FnChecker<'a> {
             }
         }
         if module.is_none()
-            && matches!(name, "__qed_hash" | "__qed_eq" | "__qed_clone" | "__qed_offset" | "__qed_address")
+            && matches!(
+                name,
+                "__qed_hash" | "__qed_eq" | "__qed_is_text" | "__qed_text" | "__qed_clone" | "__qed_offset" | "__qed_address"
+            )
         {
             return self.check_map_intrinsic(name, args, span);
         }
-        if let Some((newline, stderr)) = self.print_builtin(name).filter(|_| module.is_none()) {
-            return self.check_print(newline, stderr, args, span);
+        if let Some((newline, to)) = self.print_builtin(name).filter(|_| module.is_none()) {
+            return self.check_print(newline, to, args, span);
         }
 
         if module.is_none() && name == "free" {
@@ -1353,8 +1381,39 @@ impl<'a> FnChecker<'a> {
                 .err("E0317", span, format!("'{struct_name}.{name}' has no 'self' and is not called on a value"))
                 .with_hint(format!("write `{struct_name}.{name}(...)`")));
         }
-        let args = self.check_args(&format!("{struct_name}.{name}"), sig, Some(tbase), args, span)?;
+        let owned = sig.param_owned.first().copied().unwrap_or(false);
+        let object = self.receiver(tbase, (&sig.params[0].1, owned), &format!("{struct_name}.{name}"), span)?;
+        let args = self.check_args(&format!("{struct_name}.{name}"), sig, Some(object), args, span)?;
         Ok(call(sig, args, span))
+    }
+
+    /// The object of a call as the method takes it. `self: P` gets a copy of
+    /// what a `*P` leads to, like `p[0]`. A `P` serves for `*P` too: it is
+    /// passed by its address.
+    fn receiver(
+        &self, object: TExpr, (wanted, owned): (&Type, bool), method: &str, span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let whole = match &object.ty {
+            Type::Pointer(inner) => inner.as_ref(),
+            ty => ty,
+        };
+        if wanted == whole && wanted != &object.ty {
+            if owned && self.has_one_owner(whole) {
+                let message = format!("'{method}' takes the parts of the struct with `own self: {wanted}`, but they belong to the object behind the '{}'", object.ty);
+                return Err(self
+                    .err("E0406", span, message)
+                    .with_hint("write `own self` without a type: the method then takes the whole object"));
+            }
+            // `buffers.rs` tells this from a written `p[0]` by the equal spans.
+            let first = TExpr { kind: TExprKind::IntLit(0), ty: Type::Int, span };
+            return Ok(load(object, first, wanted.clone(), false, span));
+        }
+        if wanted == whole || matches!(wanted, Type::Pointer(inner) if **inner == *whole) {
+            return Ok(object);
+        }
+        Err(self
+            .err("E0301", span, format!("'{method}' takes a '{wanted}' as 'self' and cannot be called on a '{}'", object.ty))
+            .with_hint("write `self` without a type"))
     }
 }
 

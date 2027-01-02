@@ -56,12 +56,23 @@ impl FnChecker<'_> {
                 let def = self.enums.values().find(|def| def.canonical_key == *key).expect("a checked enum");
                 let name = self.source_name(key);
                 let mut body = String::new();
+                let any = |((variant, _), payload): (&(String, i64), &Option<Type>)| {
+                    format!("{name}.{variant}{}", if payload.is_some() { "(_)" } else { "" })
+                };
                 for ((variant, _), payload) in def.variants.iter().zip(&def.payloads) {
                     let (bind, other, result) = match payload {
                         Some(_) => ("(x)", "(y)", "x == y"),
                         None => ("", "", "true"),
                     };
-                    let rest = if def.variants.len() > 1 { "_ => { return false; }" } else { "" };
+                    let rest = match def.variants.len() {
+                        1 => String::new(),
+                        // Names them all, so an empty value does not pass for another variant.
+                        _ if def.can_be_empty() => {
+                            let others = def.variants.iter().zip(&def.payloads).filter(|((other, _), _)| other != variant);
+                            format!("{} => {{ return false; }}", others.map(any).collect::<Vec<_>>().join(" | "))
+                        }
+                        _ => "_ => { return false; }".to_string(),
+                    };
                     write!(
                         body,
                         "{name}.{variant}{bind} => {{ match b {{ {name}.{variant}{other} => {{ return {result}; }} {rest} }} }} "
@@ -69,6 +80,9 @@ impl FnChecker<'_> {
                     .unwrap();
                 }
                 format!("match a {{ {body}}}")
+            }
+            array if self.array_layout(array).is_some() => {
+                "for i in 0..a.len { if a[i] != b[i] { return false; } } return true;".to_string()
             }
             Type::Struct(Some(module), symbol) => {
                 if self.has_equals(module, symbol, ty) {

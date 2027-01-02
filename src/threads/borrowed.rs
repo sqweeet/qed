@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use crate::diagnostics::Span;
 use crate::prover::walk::{each_expr, each_stmt, own_exprs, parts};
 use crate::sema::ir::{TExpr, TExprKind, TFunction, TStmt};
+use crate::syntax::array::array_len;
 use crate::syntax::ast::Type;
 
 use super::{module, Threads};
@@ -148,7 +149,9 @@ impl<'t, 'a> Borrows<'t, 'a> {
             TExprKind::CallIndirect { callee, args } => {
                 let given = self.given(args, marks);
                 let targets = self.threads.targets(&callee.ty).to_vec();
-                given.contains(&true) && targets.into_iter().any(|f| self.uses(f, &given).result.is_some())
+                given.contains(&true)
+                    && (self.threads.foreign.contains(&callee.ty)
+                        || targets.into_iter().any(|f| self.uses(f, &given).result.is_some()))
             }
             // An owner, as an `own` field, gets its own copy of a string.
             TExprKind::ArrayLit { elem_ty: Type::Str, arena_slot: None, .. } => false,
@@ -257,8 +260,12 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 if module(callee_key) == self.threads.home {
                     return None;
                 }
+                let is_array = callee_key
+                    .split("::__impl_").nth(1).is_some_and(|name| array_len(name).is_some());
                 let callee = self.threads.functions.get(callee_key.as_str()).copied()?;
-                self.uses(callee, &given).change
+                let change = self.uses(callee, &given).change?;
+                // `h.data[i] = x`: the program did not write the function.
+                if is_array { here("changes") } else { Some(change) }
             }
             TExprKind::CallIndirect { callee, args } => {
                 let given = self.given(args, marks);
@@ -268,6 +275,10 @@ impl<'t, 'a> Borrows<'t, 'a> {
                 let targets = self.threads.targets(&callee.ty).to_vec();
                 if targets.is_empty() {
                     return here("gives a function value access to");
+                }
+                let mut objects = given.iter().zip(args).filter(|(given, arg)| **given && arg.ty != Type::Str);
+                if self.threads.foreign.contains(&callee.ty) && objects.next().is_some() {
+                    return here("gives C code access to");
                 }
                 targets.into_iter().find_map(|f| self.uses(f, &given).change)
             }

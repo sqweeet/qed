@@ -241,8 +241,8 @@ fn main() { parallel_for(3000, 0, say); }
 fn bad(v: int, i: int) { println(1 / (i - 50)); }
 fn main() { parallel_for(1000, 0, bad); println("never"); }
 "#)).unwrap();
-    let (code, out) = compile_and_run(&dir.0, "trap.qed", BuildOptions::default());
-    assert!(code == 1 && !out.contains("never"), "{code} {out}");
+    let (code, out, err) = compile_and_watch(&dir.0, "trap.qed", BuildOptions::default());
+    assert!(code == 1 && err.contains("division by zero") && !out.contains("never"), "{code} {out}{err}");
 }
 
 #[test]
@@ -433,4 +433,29 @@ fn main() {
     println(text, s.lock().value.len);
 }
 "#, "9 18\nab 2\n");
+}
+
+/// The first lock of a thread asks who holds the lock and who the thread is.
+/// macOS may answer the second with the value of a thread that has just ended.
+#[test]
+fn a_new_thread_is_not_taken_for_one_that_ended() {
+    runs("thread_identity", r#"
+struct Sum { n: int; done: int; }
+struct Job { own sum: *Mutex<*Sum>; }
+fn main() {
+    // A few more items than threads: some threads end while others start.
+    let items = cpu_count() + cpu_count() / 3 + 1;
+    let ok = true;
+    for round in 0..1000 {
+        let job = new Job { sum: new_mutex(new Sum { n: 0, done: 0 }) };
+        parallel_for(items, job, fn(j: *Job, i: int) {
+            let g = j.sum.lock();
+            for k in 0..300 { g.value.n += (k ^ i) % 3; }
+            g.value.done += 1;
+        });
+        if job.sum.lock().value.done != items { ok = false; }
+    }
+    println(ok);
+}
+"#, "true\n");
 }

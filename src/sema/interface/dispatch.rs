@@ -18,6 +18,9 @@ use super::Member;
 const OBJECT: &str = "__object ";
 /// The variant of an interface that no type has. Nothing converts to it.
 pub(in crate::sema) const NOBODY: &str = "__qed_nobody";
+/// The number of the first variant. Memory that nobody has filled is zero, so
+/// a value in it is of no type instead of the first one.
+const FIRST: i64 = 1;
 
 pub(super) fn values(decl: &InterfaceDecl, members: &[Member]) -> (EnumDecl, ImplDecl) {
     let mut variants: Vec<EnumVariant> = members
@@ -34,6 +37,7 @@ pub(super) fn values(decl: &InterfaceDecl, members: &[Member]) -> (EnumDecl, Imp
         // program can make this value.
         variants.push(EnumVariant { name: NOBODY.to_string(), value: None, payload: Some(Type::Int), span: decl.span });
     }
+    variants[0].value = Some(FIRST);
     let methods = decl.methods.iter().map(|method| {
         let stmts = if has_members { vec![select(decl, method, &variants)] } else { vec![forever(method.span)] };
         FunctionDecl { body: Block { stmts, span: method.span }, params: params(decl, method), ..method.clone() }

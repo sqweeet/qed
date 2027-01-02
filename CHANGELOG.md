@@ -1,8 +1,115 @@
 # Changelog
 
+## 0.4 (Unreleased)
+
+All changes since 0.3.
+
+### Breaking changes
+
+**The messages of failed checks go to standard error**, no longer to standard output: contract violations, `ASSERTION FAILED`, division by zero, index and allocation errors, and the deadlock report. The texts and the exit code 1 stay the same. [Guide](GUIDE.md#built-in-functions)
+
+- A script that reads these messages from the output of a program has to read stderr, for example with `app 2>&1`.
+- What the program printed before the failure is written out first, also inside `attempt` and in threads. A terminal or a file that takes both streams has them in order. As before, a `Writer` of `std/io` loses what it did not `flush()`. This order now holds for the message of `panic` too, which could come before text that was printed earlier.
+- `qedc test` still shows everything on standard output, in order. What a test itself writes to stderr now comes there as well.
+- Each message is one write, so the messages of two threads do not mix, on Windows too. The same holds for `eprintln`, also the one of `std/io`.
+- Assembly from `qedc asm` that checks something at run time needs the C file from `qedc runtime`.
+
+### New features
+
+**Many TCP connections with few threads.** `Waiter<T>` of `std/tcp` keeps connections that wait, each with a value, and gives them back when they can go on, their deadline is over, or the waiter is closed. It uses `epoll`, `kqueue` or `WSAPoll`. `Conn` has `try_read` and `try_write_buf`, which never wait. [Guide](GUIDE.md#many-connections)
+
+`examples/server` uses it: idle and slow clients hold no worker, `--workers` is now twice the number of processors, and `--connections` limits the open connections. A handler that fails ends only its request, with the answer 500. The memory of the request is given back; what the handler itself had made stays allocated. If no worker can build its routes any more, `serve` gives `false` and the server ends with code 1.
+
+**TLS** for servers and clients: `std/tls` encrypts connections of `std/tcp` with OpenSSL 3 or later. Clients always check certificates and host names. Only programs that import the module need OpenSSL. `examples/server/tls.qed` is the example server with TLS. [Guide](GUIDE.md#tls)
+
+**Deadlocks end the program with a message** that names the places, instead of waiting forever: threads that wait for each other's Mutex or `join`, and programs in which every thread waits. If work inside of `attempt` takes part, only that work fails. There is no false alarm for threads that sleep, compute, read or run C code. [Guide](GUIDE.md#deadlocks)
+
+**`attempt` of `std/thread` contains a failure**, for example to one request of a server. A failed check or `panic` in the work gives an `Err`, and the program goes on. A Mutex that the work held is poisoned: `lock()` fails until `reset(value)`, and `is_poisoned()` asks. Without `attempt` a failure ends the whole program as before. [Guide](GUIDE.md#work-that-may-fail)
+
+```qed
+match attempt(move fn() -> int { return answer(request); }) {
+    Ok(n) => { println(n); }
+    Err(why) => { println("failed:", why); }
+}
+```
+
+**`u64`** is a whole number from 0 to 18446744073709551615. It wraps, divides, compares, shifts right, prints, sorts and converts to and from `float` as `uint64_t` does in C, on every backend. [Guide](GUIDE.md#narrow-numbers)
+
+```qed
+fn hash(text: str) -> u64 {
+    let h: u64 = 14695981039346656037;
+    for i in 0..text.len { h = (h ^ text[i] as u64) * 1099511628211; }
+    return h;
+}
+
+fn main() {
+    let h = hash("qed");
+    println(h, h % 1024, f"{h:x}");     // 8128250867774843373 493 70cd591952fae9ed
+}
+```
+
+- It works in fields, arrays, enums, `match` ranges, `Map` keys, constants, `extern fn`, callbacks and `extern struct`.
+- `"18446744073709551615".parse_u64()` and `std.str.parse_u64` read it.
+- The prover knows its range. It leaves what it cannot decide above the largest `int` to a check at run time, and its counterexamples reach the upper half.
+- A struct, enum, function or variable of the program that is called `u64` keeps its meaning.
+
+**Inline arrays** in an `extern struct`: `data: u8[16];` is C's `uint8_t data[16]`. [Guide](GUIDE.md#inline-arrays)
+
+```qed
+extern struct Packet { kind: u8; data: u8[16]; }
+
+fn main() {
+    let p = Packet { kind: 1, data: [0; 16] };
+    p.data[3] = 7;
+    println(p.data.len, p.data[3], size_of<Packet>());     // 16 7 17
+}
+```
+
+- Indexes are checked. Elements are numbers or `extern struct`s of numbers, and `rows: Row[4]` with an array in `Row` works.
+- `[value; count]` repeats a value, in a slice too: `let zeros = [0; 8];`.
+
+### Changes
+
+- The C functions inside of `std/thread` can be called only by that module (`E0420`).
+- Fewer valid programs are refused with `E0406`. [Guide](GUIDE.md#linked-structures)
+  - Variables that walk a list or a tree stay usable while nodes below them are cut out: removing behind a cursor, `prev` and `cur` in a loop, inserting in order, and growing a trie. In nodes with a plain field for nodes of their own structure, such as `prev`, `before.next = move at.next;` in such a loop is still refused.
+  - `l.tail = n; l.head = move n;` is accepted: a plain field may point to a node that gets its owner a few statements later.
+  - A call of a captured closure that never changes counts as a call of this closure, not of every closure of its type.
+  - After `let n = move l.head; if n == null { return; }`, pointers such as `l.tail` stay usable on the path that returns.
+  - `a = a;` and `a[i] = a[i];` keep the value. Therefore `sort_by`, `sort_by_key` and `reverse` work on slices of an interface, such as `Shape[]`.
+- The message of a Mutex that is locked twice by one thread names the place: `this thread already holds the lock of the Mutex (main.qed:9)`.
+- Maps with text keys are faster. A lookup compares keys of up to 15 bytes without reading the copy the map owns. The map takes 16 more bytes per entry for that.
+- Trees, lists and other programs with many small objects are faster. A dropped struct of 16 to 64 bytes that other objects can hold gives its memory to the next `new` of that size, up to 1 MB for each size. The memory it keeps can hold back more than that: a page returns to the system only when every object in it is free. A program that made 6 million objects of 32 bytes and dropped them in scattered order kept 184 MB, and 120 MB before this change. Programs with threads, sockets or C functions of their own, and builds with `-g`, `--no-opt`, `--safe` or `--backend asm` use only `malloc` and `free`.
+- A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
+- A null text, such as an element of `make str[2]`, is the empty text as a key of a Map or Set. It ended the program with a read of address 0.
+- Programs that use `std/math` or other functions of libm need no `-lm` on Linux any more.
+- A directory of the program that is named `std` is no longer trusted with its arrays and casts like the standard library. Only the directory that the compiler uses is.
+
+### Faster builds
+
+- `qedc run`, `qedc test` and the new `qedc build --quick` cut the C of a program into parts by module, compile them in parallel and keep the objects in the cache. After an edit only the changed parts are compiled again. Such a program behaves the same and may be up to about 7% slower than one from plain `qedc build`, which still compiles one text: measure with that.
+- `qedc build` caches the object of the program, so a build without a change only links. [Guide](GUIDE.md#native-files-and-the-object-cache)
+- The object cache notices more: a header that is replaced during the compile, a nearer header behind `%:include`, a comment or a spliced line, and what a header of an installed package looks for. It is off if the C compiler is a script, except for those of Nix. Every file has a checksum, so a damaged one is compiled again.
+- On macOS and Linux the cache is closed to other users: one that the group or others can write to is closed and emptied. The cache is limited to 2 GiB, may be deleted during a build, and survives files dated in the future, which made every build fail. [Guide](GUIDE.md#native-files-and-the-object-cache)
+- C code whose functions are named like those in the C of the program links with `run` as with `build`.
+- Temporary files of a killed build are removed by a later one.
+- Checking and proving takes about a fifth less time.
+
+### Known limits
+
+- **`Waiter`:** on Windows each round of waiting looks at every connection, so it slows down with their number.
+- **`std/tls`:** no client certificates, no ALPN, no TLS 1.3 session tickets, one certificate for each server. On macOS OpenSSL has to come from Homebrew.
+- **`Waiter` and `std/tls`:** the lookup of a host name in `connect` waits without a deadline, as in 0.3.
+- **Deadlocks:** a thread that waits in C code, for a connection or for input counts as running, so a wait for such a thread is not reported.
+- **Inline arrays** stand only in fields of an `extern struct`, have 1 to 4096 elements, and cannot hold `str`, `ptr` or `*T`.
+- **`u64`:** the prover does not reason about products and divisors that are not constants when a value may be above 9223372036854775807; such checks stay in the program.
+- The hash of Map and Set has no secret, as in 0.3. Somebody who chooses the keys can make a Map slow: 20,000 text keys made to collide took about 300 ms to insert on an Apple M5 Pro, and 20,000 other keys about 1 ms. The time grows with the square of the number of keys, and such keys are quick to make. Limit how many keys from outside go into one Map.
+- A program that uses `attempt` cannot give functions to its own C code (`E0423`), not inside an object either.
+- The limits of 0.3 below still hold, except these: deadlocks are found now, `attempt` keeps a failed check from ending the whole program, `std/tcp` has TLS and can wait for many connections, an `extern struct` can hold inline arrays, `sort_by` works on `Shape[]`, and a closure that never changes does not count as every closure of its type.
+
 ## 0.3 (Unreleased)
 
-All changes since version 0.2.0. Read [breaking changes](#breaking-changes) first if you have programs for 0.2.0: some of them keep compiling and print something else.
+All changes since version 0.2.0. Read [breaking changes](#breaking-changes-1) first if you have programs for 0.2.0: some of them keep compiling and print something else.
 
 ### New features
 
@@ -172,6 +279,7 @@ fn main() {
 **C and native code**
 
 - `build`, `run` and `test` compile through C at `-O3`. `--backend asm` selects the generator of qedc, `-g` adds debug data, and compiled C files are cached. [Guide](GUIDE.md#code-generation)
+- The object cache compiles a damaged object again, does not keep an object whose source or header changed during the compile, notices a change in a header that `#pragma once` skipped, and is closed to other users. It is off if the C compiler is a script. [Guide](GUIDE.md#native-files-and-the-object-cache)
 - Functions that nothing calls are left out of the program, memory that is filled right away is not cleared first, and the C compiler knows which slices cannot overlap because of their element types. Printing a float is faster.
 - `extern fn` can take a variable number of arguments (`...`), and C can call QED functions. [Guide](GUIDE.md#11-c-interoperability-ffi)
 
@@ -198,11 +306,6 @@ fn main() {
 - Memory: enums that hold memory leaked when they lay in an ordinary slice.
 - Memory: some uses of freed memory were accepted. They are listed under breaking changes.
 - Memory: deep trees whose nodes lead through several types overflowed the stack when they were freed.
-- Memory: a closure could not call another closure of the same type, kept in a variable around it, in the statement that replaces a string the other one reads (`E0406`).
-- Memory: loops that insert or remove nodes through a variable that walks the list or tree, as in `at.next = move at.next.next;`, `prev.next = move cur.next;` or `node.kids.insert(k, trie())`, were rejected with `E0406`. [Guide](GUIDE.md#linked-structures)
-- Memory: `self.tail = n; self.head = move n;`, which stores a pointer to a node before the node gets its owner, was rejected with `E0406`, so a doubly linked list could not be written the usual way. [Guide](GUIDE.md#linked-structures)
-- Memory: after `let n = move l.head; if n == null { return; }`, pointers such as `l.tail` counted as pointers to freed memory on the path that returns (`E0406`).
-- Memory: `a = a;` with a variable that owns memory was rejected with `E0406`.
 - Memory: valid programs were rejected with `E0406` when they passed on the error of a `Result<*T, E>`, took one entry out of a container and went on using the others, or moved an owned variable into a call whose later argument contains `?`, `if` or `match`.
 - Memory: a write into a nested struct was lost when its value needed temporaries: after `d.c.tag = s[0..1][0].tag % 2;`, `d.c.tag` had its old value, although `prove(d.c.tag < 2)` was proven.
 - Prover: a contract that calls a function with its own `requires` checked the inner one with the arguments of the outer call. `requires get(q, i + 5) == 1` could run `get` with an index that it forbids, and a valid call could stop with a violation. Contracts more than three calls deep were not checked. Now every level is, also if a contract calls its own function. A loop `invariant` with such a call could crash the compiler.
@@ -215,11 +318,27 @@ fn main() {
 - Pattern errors name both types: `let Ok(text) = f()` for a function that returns `str` said "undefined variable".
 - Prover: a typed pointer from C may lead inside a known object. Proofs that ignored this were wrong.
 - `b[f()] += 5` and `a[f()].x += 5` called `f` twice.
-- Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`.
+- `match` with an enum inside of a tuple or a payload, such as `Ok(C.R)`: a number that is no variant (from C, a pointer cast, or zeroed memory if no variant is 0) went into the last arm if that arm had another variant, such as `Err(e)`, and its payload was read with the wrong type. `--strict` accepted it. The program stops there now, and `--strict` reports `E0319`.
+- `make fn(int) -> int[2]` and `make Shape[2]` hold values that nobody has stored. `--strict` accepted a call of such a function, which ended in a memory fault, and an empty value of an interface counted as one of the first type that has it. The same goes for functions in structs and tuples, behind `move`, in unfilled memory of a `Vec` or a `Map`, from C and behind a pointer cast. Such a use stops the program with a message now, and `--strict` reports `E0409`. An object that C only keeps as a `ptr` for a callback is checked too, and `--strict` counts that check like an `assert`. Programs that cannot have an empty value get no checks. [Guide](GUIDE.md#empty-values)
+- An enum with payloads and no variant `0`, such as `enum E { N = 1, A(int), B(str) }`: a zeroed value went into the last arm, and its payload was read with the wrong type.
+- `match`: a `_` arm after arms for all variants of an enum inside of a pattern was rejected as unreachable, although it takes the numbers that are no variants.
+- Prover: a `match` without `_` counted as proven for enums that C passes to a callback, that `move` had emptied, or that were read from unfilled memory of a `Vec`, a `Map` or a `Set` (`m.vals[i]`). The same goes for a value that a function of `std.thread` makes from a `ptr` of the program.
+- Prover: `--strict` refused a `match` without `_` on an enum without a variant `0` if the program sorted such values or sent them through a `Mutex` or a `Channel`.
 - `--safe` cleared only a part of a freed slice whose elements are not 8 bytes wide.
 - `--safe`: two threads that used the same string literal for the first time at once could read garbage.
+- macOS: `lock()` could stop the program with "this thread already holds the lock of the Mutex" although it did not, when one thread ended while another took its first lock.
 - Type inference now finds the same enum type that the program writes out.
 - Function values work in shared libraries and in `test` blocks.
+- Apple ARM64: a callback with `extern struct`s by value got wrong numbers in the `i32`, `u8`, `bool` and other narrow parameters behind them once the arguments reached the stack.
+- Apple ARM64: a C function called through a variable got wrong numbers in the `i32` parameters behind `extern struct`s by value once the arguments reached the stack.
+- An enum that C returned or passed to a callback had garbage in its upper half: `next() == Col.Red` was `false` for a C function that returned `RED`, which is -1. It is a C `int` now, see [breaking changes](#programs-that-behave-differently).
+- A method with `self: P` called through a `*P` gets a copy of the struct. The C backend stopped with `E0502`.
+- A method of `P` whose `self` has another type, such as `self: *Q`, could read memory behind the object. Calling it is an error now (`E0301`).
+- Prover: the fields of `p[0]` are those of `p`, so after `let v = p[0]` it knows `v.x`.
+- `--strict` accepted programs that read outside of an array after C code had changed an index or an enum. The prover did not see writes by a C function that was called through a variable, a parameter or a field, that got the object behind `...` or inside of another object as `ptr`, or that called a function of the program from there. `let f = fill; f(p); println([10, 20][p.x]);` counted as proven. The checks for freed memory and for shared memory in threads had the same gap where a C function and a QED function have the same type.
+- A callback behind `...` got garbage in its `u8`, `bool`, `i32` and enum parameters if it also takes an `extern struct` by value.
+- `i < 0 || i >= v.len` is understood after a call that may have changed `v`.
+- A struct, enum, `Option` or tuple parameter that `ensures` uses as a whole (`g(p)`, `p.area()`, `result == p`) means the value that the caller passed, as the guide says. After a change in the body it was the changed one: true claims stopped the program or were refused with a wrong counterexample, and false ones passed. `--strict` counted some false claims as proven: with `p.s = "xyz" + "q"; return p.s.len;`, `ensures result == p.s.len` was Q.E.D. for a caller that passed a string of 2 bytes. If the body has released or moved a part of the parameter, a claim about the whole is an error (`E0406`). A length like `p.s.len` always works.
 
 ### Breaking changes
 
@@ -233,6 +352,22 @@ These programs still compile. Check them for the following places.
 4. `println(a, f())` calls `f` before it writes anything. Output of `f` came after `a`.
 5. A struct that is passed by value is copied before later arguments run, so `two(p, p.bump())` gets the old `p`. The order for `get(c).v += f(c)` is now: first `f(c)`, then `get(c)` and the read of `v`.
 6. Casts from `float` to `int` saturate, and NaN gives 0. On x86, NaN and too large numbers gave the smallest `int`.
+7. An enum in the signature of an `extern fn` or a callback is an `int` of C with 32 bits. It was passed as 64 bits, which was wrong for C enums. If your C function declares `int64_t` there, write `int` in QED and cast.
+8. A constant in the place of a payload is compared. `Some(K)` with `const K = 5;` took every `Some` and gave the payload the name `K`. It takes only `Some(5)` now, like `5` or `(K, _)`. Use a name that is no constant to get the payload:
+
+   ```qed
+   import std.option { Option };
+   const LIMIT = 5;
+   fn main() {
+       let o: Option<int> = Option.Some(4);
+       match o {
+           Option.Some(LIMIT) => { println("the limit"); }   // 0.2.0 came here, and LIMIT was 4
+           _ => { println("another number"); }               // now
+       }
+   }
+   ```
+
+   A match with only `Some(LIMIT)` and `None` is an error now (`E0319`), and so is a constant of another type (`E0301`).
 
 #### Programs that do not compile any more
 
@@ -255,6 +390,8 @@ These programs still compile. Check them for the following places.
 
 3. More uses of freed memory, double frees and values that outlive their `arena` are found (`E0406`, `E0407`, `E0408`). Examples are an element read through `v.data` after `v.clear()`, `[r, r]` with an owned `r`, and an object that is freed while another variable still points into it. `a[0] = b[0]` with two pointers to structs that own memory is refused too, because both would own the same text. It ended with a double free. Copy the fields instead, as in `a.name = b.name;`. The compiler also follows a string that is borrowed by an object without an owner, as in `new W { e: new E { text: c.s } }` with a plain field `e`: `b.e = w.e; c.s = "new"; println(b.e.text);` read freed memory in every version before this one. Give `E` its own copy, `own text: str`, or read it before the owner changes.
 
+   Lists and trees: a plain pointer to a node (`list.tail`, `tree.last`) can no longer be read after the nodes it may lead to were freed. `list.head.next = null; println(list.tail.val);` read freed memory, and so did the same store in another function, through a plain pointer (`box.list.head = null;`), or after `let r = move list.head;` when `r` was freed. `let r = move cursor.next; list.head = r;` frees all nodes up to the cursor, which counts too. Set the pointer again first. Appending, inserting, removing and reversing are not affected. If you append through a variable, test it: `if last.next == null { last.next = n; }`. [Guide](GUIDE.md#struct-field-ownership-own-vs-raw-t)
+
 4. A `Result` that nothing looks at is an error (`E0325`). Write `let _ = f();` to ignore it.
 
 5. A C function with variable arguments needs `...` in its declaration (`E0323`): `extern fn printf(fmt: str, ...) -> i32;`.
@@ -263,11 +400,30 @@ These programs still compile. Check them for the following places.
 
 7. Assigning to a field of a temporary copy is an error (`E0301`): `p().x = 5;` had no effect.
 
-8. More false claims are found: a counterexample, an index outside of `new T[n]`, or a wrong invariant that 0.2.0 left to a runtime check is an error now. Under `--strict`, some claims are no longer proven (`E0400`, `E0401`, `E0405`) because 0.2.0 ignored a second pointer to the same object. This includes a field after a write through another typed pointer, in a program where C functions take or return typed pointers. Check the value again with `if`, or read it before the write.
+8. More false claims are found: a counterexample, an index outside of `new T[n]`, or a wrong invariant that 0.2.0 left to a runtime check is an error now. Under `--strict`, some claims are no longer proven (`E0400`, `E0401`, `E0405`) because 0.2.0 ignored a second pointer to the same object. This includes a field after a write through another typed pointer, in a program where C functions take or return typed pointers. Check the value again with `if`, or read it before the write. It also includes everything that a C function can reach through `...`, through a `ptr`, through a struct by value, or when it is called through a variable (`E0319`, `E0402`, `E0405`).
 
-9. Under `--strict`, a cast to an enum needs a proof that the number is a variant (`E0314`, `E0319`).
+9. Under `--strict`, a cast to an enum needs a proof that the number is a variant (`E0314`, `E0319`). A `match` with an enum inside of a pattern needs a `_` if the enum may hold a number that is no variant. A use of a function or an interface value from `make T[n]`, `new T[n]` or other memory with zeros is refused (`E0409`), also if the program fills the elements first: use a list `[f, g]`, a `Vec` or `Option<Shape>`.
 
-10. Names that begin with `__qed_` or `__impl_`, and `__Tuple2` or `__m0` with any number, belong to the compiler (`E0234`). Rename them. Other names may begin with `__`.
+10. `requires`, `ensures`, `invariant` and `prove` cannot have side effects (`E0411`). A function they call, directly or through others, may not write to memory it did not create, free it or give it away, print, or call C code that may do so. Of your own `extern` functions only those of `libm` on numbers are allowed there, whatever the name of the others, and no function value that C may have written. The prover ignored such writes: it proved false claims, dropped checks and let programs print freed memory. Make the call before the contract and name its result there, or use `assert`, which always runs. [Guide](GUIDE.md#contracts-have-no-side-effects)
+
+    ```qed
+    fn pay(a: *Account, n: int) -> bool { a.sum -= n; return a.sum >= 0; }
+
+    let ok = pay(a, 5);   // before: prove(pay(a, 5));
+    prove(ok);
+    ```
+
+11. A contract proves what it computes itself, though not that the functions it calls come to their end: a proven one does not run, so a `panic` in such a function does not stop the program. `ensures 64 / x == 64 / x` was proven also for `x == 0`; now `--strict` refuses it (`E0404`), and without it the check stays in the program. The same holds for indexes and lengths (`E0405`), `null` (`E0409`), casts to an enum (`E0314`) and the `requires` of a call in a contract (`E0402`). Guard them: `x != 0 && 64 / x > 1`.
+
+12. Names that begin with `__qed_` or `__impl_`, and `__Tuple2` or `__m0` with any number, belong to the compiler (`E0234`). Rename them. Other names may begin with `__`.
+
+13. Enums and C, all `E0301`: an enum with a variant outside of 32 bits in the signature of an `extern fn` or a callback, a callback with enum parameters that is anything but a function name or a closure, and, behind `...`, a function with narrow or enum parameters that is anything but a function name or a closure.
+
+14. C code cannot get a function with narrow or enum parameters in memory (`E0301`): in a field of a struct, in an array or in a `Vec`, also as `ptr` or behind `...`. C leaves the upper bits of such arguments undefined, so the function read wrong numbers. Use `int` or `ptr` for its parameters, or pass the function by its name as an argument. Behind `...`, a function cannot take slices, functions, ordinary structs or enums with payloads.
+
+   ```qed
+   struct Events { key: fn(int) -> void; }   // before: fn(u8) -> void
+   ```
 
 `sort_by` and `sort_vec_by` take a `closure(T, T) -> int` now. Plain functions still fit. Tools that read the output of `qedc` should use `--json`: the text of the reports has changed, and `runtime_checked` now includes `asserts`. The checks inside the standard library are in `library_checks`.
 
@@ -276,15 +432,22 @@ How this was checked: the compilers of 0.2.0 and 0.3 were given 1,987 programs t
 ### Known limits
 
 - **Interfaces:** a generic type can have an interface only as a bound, not as a value. The `impl` stands in the module of the type. There is no conversion back to the concrete type. A caller knows only the contract of the interface.
+- **Sorting interface values:** `sort_by` on a slice `Shape[]` is `E0406` inside of `sort.qed`. Use a `Vec<Shape>` and `sort.sort_vec_by(v, ...)`.
 - **Tuples:** `<` and `sort()` are not defined for them. C functions cannot take them.
-- **Closures:** they cannot be compared or cloned, and C callbacks take only functions without captures. The prover does not know what a closure returns. A closure from a parameter, a field, a container or a variable that is assigned again counts as every closure of its type: calling it in the statement that replaces a string which one of these replaces, as in `s = s + f"{r()}";`, is `E0406`. Call it before: `let n = r(); s = s + f"{n}";`. [Guide](GUIDE.md#borrowed-values)
+- **Closures:** they cannot be compared or cloned, and C callbacks take only functions without captures. The prover does not know what a closure returns. If a closure reads a string, it cannot be called in the statement that replaces this string inside another closure of the same type: with `let r = fn() -> int { return s.len; };`, the statement `s = s + f"{r()}";` there is `E0406`. Call it before: `let n = r(); s = s + f"{n}";`. Outside of a closure the statement compiles. [Guide](GUIDE.md#borrowed-values)
 - **Threads:** two threads that wait for each other are not detected. A failed check in any thread ends the whole program. The prover knows only the type of a value that comes from `lock()`, `load()` or `recv()`.
 - **TCP:** no TLS and no waiting for many connections at once: a server needs a thread for each open connection. The timeout of `connect` does not cover the name lookup.
 - **`extern struct`:** no inline arrays, unions, bit fields or packed structs. Passing one by value needs the C backend; `--safe` and `--backend asm` report `E0328`.
 - **Borrow rules:** some valid programs are refused, mostly recursion over a list whose nodes also lead to other objects through plain fields, and a borrow that is stored in an object without an owner after a second pointer to it was made. [Guide](GUIDE.md#borrowed-values)
-- **Use after free that is not detected:** a pointer from a plain field can be given to an owner, by `free(w.e)`, an `own` parameter, an `own` field, or a tuple or enum that takes it. The compiler does not notice that other copies of this pointer lead to freed memory after that. `b.e = w.e; free(w.e); println(b.e.n);` compiles, is reported as `Q.E.D.` and reads freed memory, and so does `eat(w.e); println(w.e.n);` with `fn eat(own e: *E)`. Giving the same field to two owners frees it twice. Declare the field `own`, or set every copy to `null` right after it. [Guide](GUIDE.md#borrowed-values)
+- **Nodes taken out of a list:** if one node is taken out and freed while the rest stays (`let n = move list.head; list.head = move n.next;`), the compiler does not notice that `list.tail` led to this node. Reset it yourself: `if list.head == null { list.tail = null; }`.
+- **Use after free that is not detected, also as Q.E.D. under `--strict`:** set such a pointer again, or to `null`, before you read it. [Guide](GUIDE.md#borrowed-values)
+  - A plain pointer in a node that stays, to a node behind it that is freed: `list.head.near = list.head.next; list.head.next = null; println(list.head.near.val);`.
+  - A pointer into a list that a closure stores, or a function that gets the list through a field: after `let f = fn() { l.tail = l.head.next; }; f();`, `l.head.next = null; println(l.tail.v);`. The same with `e.list.tail = e.list.head.next;` for a parameter `e`.
+  - An object taken from a slice of pointers: `let v = [new_box(), new_box()]; let b = v[0]; b.p = b.a; b.a = null; println(b.p.v);`, also in `for b in v`. A `Vec` is not affected.
+  - A node owned by a `Vec` in another node: `tree.last = tree.kids.get(0); tree.kids.clear(); println(tree.last.val);`, also after `pop` and `remove`.
+- **Use after free that is only counted:** a pointer from a plain field can be given to an owner, by `free(w.e)`, an `own` parameter, an `own` field, a tuple, or an enum that itself goes to an owner. The compiler does not notice that other copies of this pointer lead to freed memory after that. `b.e = w.e; free(w.e); println(b.e.n);` compiles and reads freed memory, and so does `eat(w.e); println(w.e.n);` with `fn eat(own e: *E)`. Giving the same field to two owners frees it twice. The report counts all such places (`1 unchecked free of a plain pointer`) and `qedc verify` lists them. Declare the field `own`, or set every copy to `null` right after it. [Guide](GUIDE.md#borrowed-values)
 - **Memory that stays allocated until the program ends:** what plain fields and variables of a module hold, and the old contents of an object that a generic function replaces through a pointer, as in `fn put<T>(a: *T, x: T) { a[0] = x; }`. `panic` ends the program without running `defer`.
 - **Raw memory:** the compiler trusts `ptr` and C code. The report counts the raw accesses that nothing checks.
 - **`arena`:** an array inside it does not free heap values that a nested block puts into it. They stay allocated until the program ends. Build such arrays outside of the `arena`, or use a `Vec`. The same happens to the old contents of a copy `a[..]` in which the program stores values of the `arena`, as in `let w = a[..]; w[0] = User { ... };`.
-- **`--strict`:** `assert` stays a runtime check; the report counts it. A range with a `step` contains such a check for ends close to the largest or smallest `int`, and so does every closure that uses variables around it, for the case that it was moved away. That check counts for the program only if the program itself calls such a closure, and for the standard library in `xs.map(f)`. Raw pointer accesses that are not proven are only counted.
+- **`--strict`:** `assert` stays a runtime check; the report counts it. A range with a `step` contains such a check for ends close to the largest or smallest `int`, and so does every closure that uses variables around it, for the case that it was moved away. That check counts for the program only if the program itself calls such a closure, and for the standard library in `xs.map(f)`. Raw pointer accesses that are not proven, and frees of plain pointers, are only counted.
 - **`f32`:** the prover treats its values as unknown.

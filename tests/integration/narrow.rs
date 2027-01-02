@@ -23,6 +23,12 @@ pub(crate) fn lines(text: &str) -> String {
 }
 
 #[test]
+fn an_enum_is_an_int_for_c() {
+    check_c("narrow_c_enums", include_str!("narrow/c_enums.qed"), include_str!("narrow/c_enums.c"),
+        &lines(include_str!("narrow/c_enums.txt")));
+}
+
+#[test]
 fn narrow_numbers_behave_the_same_in_every_backend() {
     check_all("narrow_numbers", include_str!("narrow/numbers.qed"), &lines(include_str!("narrow/numbers.txt")));
 }

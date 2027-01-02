@@ -54,6 +54,10 @@ impl Codegen {
                     (BinOp::Lte, true) | (BinOp::Gt, false) => Some("le"),
                     (BinOp::Gt, true) | (BinOp::Lte, false) => Some("gt"),
                     (BinOp::Gte, true) | (BinOp::Lt, false) => Some("ge"),
+                    (BinOp::ULt, true) | (BinOp::UGte, false) => Some("lo"),
+                    (BinOp::ULte, true) | (BinOp::UGt, false) => Some("ls"),
+                    (BinOp::UGt, true) | (BinOp::ULte, false) => Some("hi"),
+                    (BinOp::UGte, true) | (BinOp::ULt, false) => Some("hs"),
                     _ => None,
                 };
                 if let Some(cc) = cc {
@@ -261,6 +265,10 @@ impl Codegen {
                                 self.ins(&format!("asr {}, {}, #{}", dst, dst, imm));
                                 return true;
                             }
+                            BinOp::UShr if (0..64).contains(&imm) => {
+                                self.ins(&format!("lsr {}, {}, #{}", dst, dst, imm));
+                                return true;
+                            }
                             BinOp::BitAnd if Self::is_arm64_bitmask_imm(imm) => {
                                 self.ins(&format!("and {}, {}, #{}", dst, dst, imm));
                                 return true;
@@ -285,6 +293,7 @@ impl Codegen {
                         BinOp::BitXor => Some("eor"),
                         BinOp::Shl => Some("lsl"),
                         BinOp::Shr => Some("asr"),
+                        BinOp::UShr => Some("lsr"),
                         _ => None,
                     };
                     if let Some(m) = mnem {
@@ -603,11 +612,8 @@ impl Codegen {
                 let ok_lbl = self.next_label("assert_ok");
                 self.emit_branch_if_true(cond, &ok_lbl, slot_types);
                 // `panic` has printed its message already.
-                if !location.is_empty() {
-                    self.emit_print_cstr_literal(&format!("ASSERTION FAILED ({location}): {message}\n"));
-                }
-                self.ins("mov x0, #1");
-                self.ins("bl _exit");
+                let text = format!("ASSERTION FAILED ({location}): {message}\n");
+                self.emit_failure((!location.is_empty()).then_some(&text));
                 self.line(&format!("{}:", ok_lbl));
             }
             TStmt::Return {
@@ -934,6 +940,10 @@ impl Codegen {
             BinOp::Lte => "le",
             BinOp::Gt => "gt",
             BinOp::Gte => "ge",
+            BinOp::ULt => "lo",
+            BinOp::ULte => "ls",
+            BinOp::UGt => "hi",
+            BinOp::UGte => "hs",
             _ => return None,
         };
         Some((lhs, rhs, cc))

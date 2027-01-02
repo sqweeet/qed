@@ -39,6 +39,11 @@ impl Analyzer<'_> {
     pub(super) fn early_store(&self, object: &Val, offset: usize, value: &TExpr) -> Option<Early> {
         let slot = self.owning_pointer(value)?;
         let root = self.exact_root(object).filter(|root| *root != Root::Slot(slot))?;
+        // A node that gets the local as its next one: see `chains.rs`, nobody
+        // follows pointers from a node to those behind it.
+        if self.type_of(root).is_none_or(|ty| self.ctx.types.is_link(self.ctx.types.id(ty))) {
+            return None;
+        }
         let val = self.state.slot(slot);
         let borrows = |h: &Held| match h.loan.map(|l| l.root) {
             // Another local, which may end while the object lives on.

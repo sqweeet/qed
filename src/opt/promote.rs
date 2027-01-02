@@ -203,7 +203,7 @@ impl Plan<'_> {
             }
             TExprKind::Unary { expr, .. } => self.expr(expr, eager)?,
             TExprKind::Binary { op, lhs, rhs, check_div_zero: false }
-                if !matches!(op, BinOp::Div | BinOp::Mod) =>
+                if !op.divides() =>
             {
                 self.expr(lhs, eager)?;
                 self.expr(rhs, eager && !matches!(op, BinOp::And | BinOp::Or))?;

@@ -134,6 +134,11 @@ impl<'a> Analyzer<'a> {
         let mut after = self.state.clone();
         if let Some(cond) = parts.cond {
             after.empty.extend(self.null_fields(cond, false));
+            after.learn_nulls(self.nulls_if(cond, false));
+            after.learn_null_slots(&self.null_slots(cond, false));
+            let runs = (self.nulls_if(cond, true), self.null_slots(cond, true));
+            self.state.learn_nulls(runs.0);
+            self.state.learn_null_slots(&runs.1);
         }
         if cond.as_ref().is_none_or(|c| matches!(c.kind, TExprKind::BoolLit(true))) {
             after.live = false;

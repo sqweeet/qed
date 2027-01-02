@@ -8,7 +8,7 @@ use crate::syntax::ast::Type;
 
 use super::super::build::{not_null, null, store, when};
 use super::super::types::ANY;
-use super::super::value::{Held, Loan, Owns, Reach, Root, Val, BEYOND};
+use super::super::value::{add_pieces, Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::super::walk::direct_local;
 use super::store::Holder;
 use super::take::Taker;
@@ -129,6 +129,9 @@ impl Analyzer<'_> {
             None => (into, Root::Holder),
         };
         into.known &= known;
+        if part.is_owned() {
+            add_pieces(&mut into.pieces, &part.pieces);
+        }
         for mut entry in ties {
             if let Some(loan) = entry.loan.as_mut().filter(|l| l.root == place) {
                 loan.root = Root::Holder;
@@ -164,6 +167,12 @@ impl Analyzer<'_> {
         let types = self.ctx.types;
         let inline = types.is_aggregate(&whole.ty);
         let is_enum = types.is_data_enum(&whole.ty);
+        let is_number = |e: &TExpr| matches!(e.kind, TExprKind::IntLit(_) | TExprKind::FloatLit(_)) && e.ty.is_numeric();
+        if inline && !is_enum && field_inits.iter().all(|(_, _, e)| is_number(e)) {
+            // `[0; 4096]`: nothing to follow, and the general way compares all
+            // operands with each other.
+            return Ok(Res { expr: whole.clone(), val: Val::none() });
+        }
         let borrows = is_environment(struct_key);
         let arena_slot = self.arena_slot();
         let owned: &[(usize, Type)] =

@@ -74,6 +74,7 @@ impl FnChecker<'_> {
             Type::Pointer(object) => {
                 format!("if value == null {{ return \"null\"; }} {DEEP} {}", self.show_struct(object))
             }
+            array if self.array_layout(array).is_some() => format!("{DEEP} {}", elements("true")),
             object => self.show_struct(object),
         }
     }
@@ -99,6 +100,10 @@ impl FnChecker<'_> {
                 None => format!("{name}.{variant} => {{ return \"{variant}\"; }} "),
             };
             body.push_str(&arm);
+        }
+        if def.can_be_empty() {
+            // The prover takes this arm away where no value is empty.
+            write!(body, "_ => {{ return \"{name}(?)\"; }} ").unwrap();
         }
         format!("{deep} match value {{ {body}}}")
     }

@@ -45,6 +45,7 @@ pub fn emit_x86_64_linux(program: &CheckedProgram, test_mode: bool, opt_enabled:
         current_return_type: Type::Void,
         loop_stack: Vec::new(),
         uses_fmt_str: false,
+        contained: super::contains_failures(program),
         uses_arena: false,
         layouts: program.struct_layouts.clone(),
         call_sigs: call_sigs(program),
@@ -107,6 +108,8 @@ pub(super) struct Codegen {
     pub(super) current_return_type: Type,
     pub(super) loop_stack: Vec<(String, String)>,
     pub(super) uses_fmt_str: bool,
+    /// See `contains_failures`.
+    pub(super) contained: bool,
     pub(super) uses_arena: bool,
     pub(super) layouts: HashMap<String, StructLayout>,
     call_sigs: HashMap<String, CallSig>,
@@ -245,6 +248,10 @@ impl Codegen {
             BinOp::Lte => "jg",
             BinOp::Gt => "jle",
             BinOp::Gte => "jl",
+            BinOp::ULt => "jae",
+            BinOp::ULte => "ja",
+            BinOp::UGt => "jbe",
+            BinOp::UGte => "jb",
             _ => return false,
         };
         let TExprKind::LoadLocal(lslot) = lhs.kind else {

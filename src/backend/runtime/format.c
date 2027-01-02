@@ -135,6 +135,7 @@ static void put_quoted(Text *t, const char *s) {
 static void put_value(Text *t, char kind, Value v, int precision) {
     switch (kind) {
     case 'i': put_int(t, v.i); break;
+    case 'U': put_unsigned(t, (u64)v.i, 10); break;
     case 'f': case 'F': put_float(t, v.f, precision, kind == 'F'); break;
     case 'b': put(t, v.i ? "true" : "false", v.i ? 4 : 5); break;
     case 's': if (v.p) put(t, v.p, strlen(v.p)); break;
@@ -212,12 +213,15 @@ static void expand(Text *t, const char *f, const Value *v) {
     }
 }
 
-/* One write per call keeps lines whole and in order with C printf. */
-void qed_rt_print(const char *f, const Value *v, i64 to_stderr) {
+/* One write per call keeps lines whole and in order with C printf. `to` is a
+ * `Stream` of the compiler: 0 stdout, 1 stderr, 2 the message of a panic. */
+void qed_rt_print(const char *f, const Value *v, i64 to) {
     Text t;
     start(&t);
     expand(&t, f, v);
-    fwrite(t.p, 1, t.n, to_stderr ? stderr : stdout);
+    if (to == 2) fflush(stdout);
+    if (to) qed_say_text(t.p, t.n);
+    else fwrite(t.p, 1, t.n, stdout);
     if (t.p != t.small) free(t.p);
 }
 
@@ -230,4 +234,9 @@ char *qed_rt_format(const char *f, const Value *v, void **slot) {
     memcpy(s, t.p, t.n);
     if (t.p != t.small) free(t.p);
     return s;
+}
+
+/* A check of assembly failed. */
+__attribute__((noreturn)) void qed_rt_fail(const char *m) {
+    qed_die(m);
 }

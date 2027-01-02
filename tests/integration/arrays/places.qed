@@ -1,0 +1,79 @@
+// Inline arrays in closures, lists, maps, tuples, generic structs and module variables.
+import std/map { new_map };
+
+extern struct Point { x: i32; y: i32; }
+extern struct Row { v: i32[2]; }
+extern struct Grid { n: int[3]; rows: Row[2]; ps: Point[2]; }
+extern struct Three<T> { a: T[3]; }
+
+impl Row { fn up(self) { self.v[0] += 1; } }
+
+let shared: Grid = grid();
+
+fn grid() -> Grid { return Grid { n: [1, 2, 3], rows: [Row { v: [0; 2] }; 2], ps: [Point { x: 1, y: 2 }; 2] }; }
+fn say(text: str, i: int) -> int { print(text, ""); return i; }
+
+fn counter() -> closure() -> int {
+    let g = grid();
+    return move fn() -> int { g.n[1] += 1; g.rows[1].up(); g.rows[0].v[1] += 1; return g.n[1] * 100 + g.rows[1].v[0] as int * 10 + g.rows[0].v[1] as int; };
+}
+
+fn closures() {
+    let a = grid();
+    let change = fn(i: int) { a.n[i] = 50; a.rows[1].v[0] += 2; let p = a.n.ptr; p[2] = 80; };
+    change(1);
+    println(a);
+    let first = fn() -> int => a.n[0];
+    a.n[0] = 77;
+    println(first());
+    let nested = fn() { for i in 0..3 { a.rows[1].v[1] = i as i32; } a.rows[1].up(); };
+    nested();
+    println(a.rows);
+    let b = grid();
+    let p = b.n.ptr;
+    let look = fn() -> int => b.n[0];
+    p[0] = 9;
+    println(look());
+    let count = counter();
+    count();
+    println(count());
+}
+
+fn main() {
+    closures();
+    let list = new_vec<Grid>();
+    list.push(grid());
+    list[0].n[1] = 77;
+    list[0].ps[1].y = 70;
+    list[say("a", 0)].ps[say("b", 1)].x += say("c", 5) as i32;
+    list[say("d", 0)].n[say("e", 2)] = say("f", 8);
+    println();
+    println(list[0]);
+    let slice = make Grid[2];
+    slice[1].n[2] = 6;
+    slice[1].ps[0].x -= 6;
+    println(slice[1]);
+
+    let m = new_map<Row, int>();
+    let key = Row { v: [1, 2] };
+    m[key] = 4;
+    key.v[1] = 3;
+    print(m.contains(key), "");
+    key.v[1] = 2;
+    println(m[key], m.len);
+
+    let pair = (key, 3);
+    pair.0.v[0] = 8;
+    println(pair, key.v[0]);
+    println(Three<f32> { a: [1.5; 3] }, Three<u64> { a: [18446744073709551615, 1, 2] }, size_of<Three<f32>>());
+    shared.n[1] = 5;
+    shared.ps[0].y = 6;
+    println(shared);
+
+    // The loop goes over a copy, as it does for every value.
+    for i, x in key.v { key.v[1] = 40; print(i, x, ""); }
+    println(key.v);
+    let text = key.v[..];
+    text[0] = 5;
+    println(text, key.v, [7; 4], key.v == [1, 40]);
+}

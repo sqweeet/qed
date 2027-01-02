@@ -19,11 +19,14 @@ pub(crate) struct Capture {
     pub shared: bool,
     /// The same for a part of it, which matters for a struct by value.
     pub touched: bool,
+    /// The same for an element behind it, which matters for an inline array.
+    pub element_touched: bool,
     /// It is the variable of a `for` loop that changes in the body.
     pub in_loop: bool,
     /// A `move` function changes its own copy (or a part of it).
     pub own_written: bool,
     pub own_touched: bool,
+    pub own_element_touched: bool,
 }
 
 /// The captures of the function values that stand in no other one, by the
@@ -38,13 +41,21 @@ struct Declared {
     outside: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    Whole,
+    Part,
+    Element,
+}
+
 struct Event {
     at: usize,
     id: usize,
-    is_write: bool,
+    change: Change,
     /// Inside of a function value.
     inner: bool,
-    in_defer: bool,
+    /// In a `defer`, or through an address.
+    any_time: bool,
     /// The step of the loop that declared the variable.
     own_step: bool,
 }
@@ -77,13 +88,13 @@ impl Collector {
         self.now
     }
 
-    fn event(&mut self, id: Option<usize>, is_write: bool) {
+    fn event(&mut self, id: Option<usize>, change: Change, any_time: bool) {
         let at = self.tick();
         let Some(id) = id else { return };
         // The loop declares its variable right before it begins.
         let own = |d: &Declared| d.origin == Origin::Loop && self.steps.last() == Some(&(d.at + 1));
         let own_step = self.depth == 0 && self.declared.get(&id).is_some_and(own);
-        self.events.push(Event { at, id, is_write, inner: self.depth > 0, in_defer: self.defers > 0, own_step });
+        self.events.push(Event { at, id, change, inner: self.depth > 0, any_time: any_time || self.defers > 0, own_step });
     }
 
     /// Can the event come after the function value was made?
@@ -92,25 +103,27 @@ impl Collector {
             let inside = |at| start <= at && at <= end;
             inside(event.at) && inside(made) && declared.at < start && declared.origin != Origin::Loop
         };
-        event.inner || event.in_defer || event.at > made || self.loops.iter().any(around)
+        event.inner || event.any_time || event.at > made || self.loops.iter().any(around)
     }
 
     fn capture(&self, function: &Function, (name, outer, inner): &(String, usize, usize)) -> Option<Capture> {
         let declared = self.declared.get(outer)?;
         let made: Vec<_> = self.functions.iter().filter(|f| !f.is_move && f.uses.iter().any(|(_, id, _)| id == outer)).collect();
-        let changes = |is_write: bool| {
-            let mut events = self.events.iter().filter(|e| e.id == *outer && e.is_write == is_write && !e.own_step);
+        let changes = |change: Change| {
+            let mut events = self.events.iter().filter(|e| e.id == *outer && e.change == change && !e.own_step);
             !function.is_move && events.any(|e| made.iter().any(|f| self.is_later(e, f.at, declared)))
         };
-        let own = |is_write: bool| function.is_move && self.events.iter().any(|e| e.id == *inner && e.is_write == is_write);
+        let own = |change: Change| function.is_move && self.events.iter().any(|e| e.id == *inner && e.change == change);
         Some(Capture {
             name: name.clone(),
             declared: declared.start,
-            shared: changes(true),
-            touched: changes(false),
+            shared: changes(Change::Whole),
+            touched: changes(Change::Part),
+            element_touched: changes(Change::Element),
             in_loop: matches!(declared.origin, Origin::Loop | Origin::Counter),
-            own_written: own(true),
-            own_touched: own(false),
+            own_written: own(Change::Whole),
+            own_touched: own(Change::Part),
+            own_element_touched: own(Change::Element),
         })
     }
 }
@@ -122,11 +135,15 @@ impl Visitor for Collector {
     }
 
     fn write(&mut self, id: Option<usize>, _: &mut AssignTarget) {
-        self.event(id, true);
+        self.event(id, Change::Whole, false);
     }
 
     fn touch(&mut self, id: Option<usize>, _: &str) {
-        self.event(id, false);
+        self.event(id, Change::Part, false);
+    }
+
+    fn touch_element(&mut self, id: Option<usize>, any_time: bool) {
+        self.event(id, Change::Element, any_time);
     }
 
     fn capture(&mut self, name: &str, outer: usize, inner: usize, _: usize) {

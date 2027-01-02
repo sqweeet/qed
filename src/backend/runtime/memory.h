@@ -5,9 +5,18 @@ typedef struct { void *p; i64 n; } Sl; /* slice header */
 
 #define QLIKELY(c) __builtin_expect(!!(c), 1)
 
+#ifdef QED_CONTAINED
+/* The program can go on after the work that failed, see std/thread `attempt`. */
+__attribute__((noreturn)) void qed_thread_fail(const char *m);
+#endif
+/* `m` is NULL if the message is already out. */
 static __attribute__((noinline, cold, noreturn)) void qed_die(const char *m) {
-    printf("%s", m);
+#ifdef QED_CONTAINED
+    qed_thread_fail(m);
+#else
+    if (m) qed_say(m);
     exit(1);
+#endif
 }
 static inline void *qed_calloc(u64 n, u64 size) {
     void *p = calloc(n, size);

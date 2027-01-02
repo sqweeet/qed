@@ -21,7 +21,7 @@ jobs:
   native:
     name: Native (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -35,19 +35,23 @@ jobs:
       - name: Set up stable Rust
         run: rustup toolchain install stable --profile minimal --no-self-update
 
-      - name: Install libcurl headers
+      - name: Install libcurl and OpenSSL headers
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev
 
-      - name: Install MinGW-w64 GCC and libcurl
+      - name: Install OpenSSL headers
+        if: runner.os == 'macOS'
+        run: test -d /opt/homebrew/opt/openssl@3/include || brew install openssl@3
+
+      - name: Install MinGW-w64 GCC, libcurl and OpenSSL
         if: runner.os == 'Windows'
         id: msys2
         uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         with:
           msystem: UCRT64
-          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-curl
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-openssl
 
       - name: Use the same MinGW toolchain for linking and runtime DLLs
         if: runner.os == 'Windows'
@@ -85,10 +89,10 @@ jobs:
         run: ./target/release/qedc test examples/verified/main.qed --strict
 
       - name: Test C interop
-        run: ./target/release/qedc run examples/c_ffi/main.qed examples/c_ffi/native.c -lm --strict
+        run: ./target/release/qedc run examples/c_ffi/main.qed examples/c_ffi/native.c --strict
 
       - name: Train the XOR network
-        run: ./target/release/qedc run examples/neural_net/xor_net.qed -lm
+        run: ./target/release/qedc run examples/neural_net/xor_net.qed
 
       - name: Package native compiler and standard library
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/package.py

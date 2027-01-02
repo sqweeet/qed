@@ -1,6 +1,10 @@
-//! Integer types narrower than `int`. A value of such a type always lies in
-//! its range: every operation computes in 64 bits, as `int` does, and keeps
-//! the lowest bits of the result.
+//! Integer types next to `int` and `u8`. A value of a type with less than 64
+//! bits always lies in its range: every operation computes in 64 bits, as
+//! `int` does, and keeps the lowest bits of the result.
+//!
+//! The compiler holds every integer in an `i64`. For a `u64` those are the same
+//! 64 bits, so numbers from 2^63 on look negative there. `Type::number` gives
+//! the value that is meant.
 
 use super::ast::Type;
 
@@ -14,11 +18,14 @@ pub enum Narrow {
     U16,
     I32,
     U32,
+    /// As wide as `int`. Division, remainder, shifts to the right, comparisons
+    /// and conversions from and to floats differ, see `sema/unsigned.rs`.
+    U64,
 }
 
 impl Narrow {
     /// The types with a name of their own.
-    pub const ALL: [Narrow; 5] = [Self::I8, Self::I16, Self::U16, Self::I32, Self::U32];
+    pub const ALL: [Narrow; 6] = [Self::I8, Self::I16, Self::U16, Self::I32, Self::U32, Self::U64];
 
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|n| n.name() == name)
@@ -32,6 +39,7 @@ impl Narrow {
             Self::U16 => "u16",
             Self::I32 => "i32",
             Self::U32 => "u32",
+            Self::U64 => "u64",
         }
     }
 
@@ -40,6 +48,7 @@ impl Narrow {
             Self::I8 | Self::U8 => 1,
             Self::I16 | Self::U16 => 2,
             Self::I32 | Self::U32 => 4,
+            Self::U64 => 8,
         }
     }
 
@@ -47,11 +56,11 @@ impl Narrow {
         matches!(self, Self::I8 | Self::I16 | Self::I32)
     }
 
-    pub fn min(self) -> i64 {
+    pub fn min(self) -> i128 {
         if self.is_signed() { -(1 << (self.bytes() * 8 - 1)) } else { 0 }
     }
 
-    pub fn max(self) -> i64 {
+    pub fn max(self) -> i128 {
         (1 << (self.bytes() * 8 - usize::from(self.is_signed()))) - 1
     }
 
@@ -64,6 +73,7 @@ impl Narrow {
             Self::U16 => i64::from(v as u16),
             Self::I32 => i64::from(v as i32),
             Self::U32 => i64::from(v as u32),
+            Self::U64 => v,
         }
     }
 
@@ -73,6 +83,7 @@ impl Narrow {
             Self::I8 | Self::U8 => Type::U8,
             Self::I16 | Self::U16 => Type::Narrow(Self::U16),
             Self::I32 | Self::U32 => Type::Narrow(Self::U32),
+            Self::U64 => Type::Narrow(Self::U64),
         }
     }
 }

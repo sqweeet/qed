@@ -21,7 +21,9 @@ impl FnChecker<'_> {
         let params = &sig.params[object.is_some() as usize..];
         let what = if object.is_some() { "method" } else { "function" };
         let defaults = sig.defaults.get().map_or(&[][..], Vec::as_slice);
-        self.check_arg_count(&format!("{what} '{name}'"), args.len(), params.len(), defaults.len(), sig.variadic, span)?;
+        let place = sig.has_place as usize;
+        let (most, optional) = (params.len() - place, defaults.len() - place);
+        self.check_arg_count(&format!("{what} '{name}'"), args.len(), most, optional, sig.variadic, span)?;
         let mut values: Vec<TExpr> = object.into_iter().collect();
         for (i, (arg, (_, declared))) in args.iter().zip(params).enumerate() {
             let expected = sig.value_type(declared);

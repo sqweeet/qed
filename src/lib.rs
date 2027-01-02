@@ -36,6 +36,9 @@ pub struct BuildOptions {
     pub debug: bool,
     /// Leave the runtime checks of proven facts in the program as well.
     pub keep_checks: bool,
+    /// Compile the C of each module on its own. An edit then compiles only what
+    /// it changed, and the program may be a few percent slower.
+    pub quick: bool,
 }
 
 fn load_project_for_entry(entry_path: &Path) -> Result<pkg::ResolvedProject, CompileError> {
@@ -142,7 +145,7 @@ pub fn compile_to_c(entry_path: &Path, opts: &BuildOptions) -> Result<(String, V
     on_compiler_stack(|| {
         let project = load_project_for_entry(entry_path)?;
         let program = syntax::loader::load_program_with_project(entry_path, &project)?;
-        emit_c(&program, opts)
+        with_c(&program, opts, |checked, files, pooled| backend::c::emit_c(checked, opts.test_mode, files, pooled))
     })
 }
 
@@ -155,18 +158,28 @@ fn check_program(
 ) -> Result<(CheckedProgram, VerificationReport), CompileError> {
     let mut checked = sema::check_program(program, require_main)?;
     let memory = MemoryConfig { zeroize: protect_cfg.enabled };
-    let mut report = threads::check(&checked)
+    let mut report = sema::border::check(&checked)
+        .and_then(|()| threads::check(&checked))
         .and_then(|()| prover::verify_program(&mut checked, mode, keep_checks))
-        .and_then(|report| memory::analyze_and_lower(&mut checked, &memory).map(|_| report))
+        .and_then(|report| {
+            let unchecked_frees = memory::analyze_and_lower(&mut checked, &memory)?;
+            Ok(VerificationReport { unchecked_frees, ..report })
+        })
         .map_err(|error| checked.names.fix(error))?;
     report.tests = checked.tests.iter().map(|test| prover::TestCase {
         name: test.test_title.as_ref().unwrap_or(&test.name).clone(),
         file: test.file.clone(),
         line: test.span.line,
     }).collect();
-    backend::adapters::add_adapters(&mut checked);
-    backend::clayout::pack_fields(&mut checked);
     Ok((checked, report))
+}
+
+/// What every backend expects at the border to C.
+fn meet_c(checked: &mut CheckedProgram) {
+    backend::adapters::add_adapters(checked);
+    backend::clayout::pack_fields(checked);
+    sema::unsigned::lower(&mut checked.functions);
+    sema::unsigned::lower(&mut checked.tests);
 }
 
 fn emit_asm(
@@ -180,6 +193,7 @@ fn emit_asm(
 ) -> Result<(String, VerificationReport), CompileError> {
     let (mut checked, report) = check_program(program, mode, !test_mode, keep_checks, protect_cfg)?;
     backend::clayout::reject_by_value(&mut checked).map_err(|error| checked.names.fix(error))?;
+    meet_c(&mut checked);
     opt::optimize_program(&mut checked, opt_cfg);
     backend::widen::widen_numbers(&mut checked);
     protect::apply_protection(&mut checked, protect_cfg);
@@ -191,17 +205,21 @@ fn emit_asm(
     Ok((asm, report))
 }
 
-fn emit_c(
+fn with_c<T>(
     program: &syntax::loader::Program,
     opts: &BuildOptions,
-) -> Result<(String, VerificationReport), CompileError> {
+    emit: impl FnOnce(&CheckedProgram, Option<Vec<&Path>>, backend::c::Pooled) -> T,
+) -> Result<(T, VerificationReport), CompileError> {
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
     let (mut checked, report) = check_program(program, mode, !opts.test_mode, opts.keep_checks, &opts.protect)?;
+    // Looks at the casts of the program, without those that the next steps add.
+    let pooled = backend::c::Pooled::find(&checked, opts.opt.enabled && !opts.debug && !program.native.may_run_threads());
+    meet_c(&mut checked);
     if opts.opt.enabled {
         opt::optimize_for_c(&mut checked);
     }
     let files = opts.debug.then(|| program.modules.iter().map(|m| m.path.as_path()).collect());
-    Ok((backend::c::emit_c(&checked, opts.test_mode, files), report))
+    Ok((emit(&checked, files, pooled), report))
 }
 
 pub fn compile_to_binary(
@@ -216,18 +234,27 @@ pub fn compile_to_binary(
     if opts.debug && !use_c {
         return Err(usage("-g needs the C backend: it cannot be combined with --safe, --backend asm or another target".into()));
     }
-    let (code, report, modules, project) = on_compiler_stack(|| {
+    let (code, report, modules, project, compiler) = on_compiler_stack(|| {
         let project = load_project_for_entry(entry_path)?;
         let program = syntax::loader::load_program_with_project(entry_path, &project)?;
         backend::output::check_paths(&program, &project, output_bin, opts)?;
+        let compiler = backend::native::identify(target);
         let (code, report) = if use_c {
-            let (text, report) = emit_c(&program, opts)?;
-            (Generated::C(text), report)
+            with_c(&program, opts, |checked, files, pooled| {
+                // One text for debuggers and for people who read the assembly.
+                if opts.debug || opts.keep_asm_path.is_some() {
+                    Generated::C(backend::c::emit_c(checked, opts.test_mode, files, pooled))
+                } else if !opts.quick {
+                    Generated::Units(vec![backend::c::emit_c(checked, opts.test_mode, files, pooled)])
+                } else {
+                    Generated::Units(backend::c::emit_units(checked, opts.test_mode, pooled))
+                }
+            })?
         } else {
             let (text, report) = emit_asm(&program, target, mode, opts.test_mode, opts.keep_checks, &opts.opt, &opts.protect)?;
             (Generated::Assembly(text), report)
         };
-        Ok((code, report, program.native, project))
+        Ok((code, report, program.native, project, compiler))
     })?;
 
     let mut extra_files = opts.extra_c_files.clone();
@@ -239,7 +266,7 @@ pub fn compile_to_binary(
     let mut link_flags = opts.link_flags.clone();
     link_flags.extend(project.dep_link_flags.iter().cloned());
 
-    backend::link::link_binary(&LinkJob {
+    backend::link::link_with(&LinkJob {
         entry: entry_path,
         code: &code,
         target,
@@ -251,6 +278,6 @@ pub fn compile_to_binary(
         debug: opts.debug,
         optimize: opts.opt.enabled,
         modules,
-    })?;
+    }, compiler)?;
     Ok(report)
 }

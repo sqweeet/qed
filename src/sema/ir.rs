@@ -68,6 +68,14 @@ pub struct EnumDef {
     pub is_interface: bool,
 }
 
+impl EnumDef {
+    /// Zeroed memory holds none of its variants, although one of them would
+    /// say what the payload is.
+    pub fn can_be_empty(&self) -> bool {
+        self.is_data && self.variants.iter().all(|(_, tag)| *tag != 0)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ConstVal {
     Int(i64),
@@ -232,7 +240,12 @@ pub struct CheckedProgram {
     pub statics: Vec<Static>,
     /// True when the program resolved the canonical std/net module anywhere.
     pub uses_std_net: bool,
+    /// The program declares C functions of its own, outside of `std`.
+    pub has_own_c: bool,
     pub raw_arrays: RawArrays,
+    /// Functions that only C calls, by symbol, with the parameter types C
+    /// declares. `backend::adapters` makes them.
+    pub callbacks: HashMap<String, Vec<Type>>,
     pub names: super::names::Names,
 }
 
@@ -326,6 +339,9 @@ pub enum TStmt {
         /// verification this is the last arm of an exhaustive `match`, or the
         /// ends of a range `a[start..end]`.
         runtime_failure: Option<String>,
+        /// The check of the last arm of a `match`: it can fail only if all enums
+        /// of one of these groups hold numbers that are no variants.
+        relies_on: Vec<Vec<Type>>,
         span: Span,
         emit_runtime_check: bool,
     },
@@ -457,6 +473,15 @@ impl TExpr {
     }
 }
 
+/// Where a text goes. The numbers are known to `qed_rt_print`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    Out = 0,
+    Err = 1,
+    /// stderr, after everything that was printed so far.
+    Failure = 2,
+}
+
 #[derive(Debug, Clone)]
 pub enum TExprKind {
     IntLit(i64),
@@ -497,7 +522,7 @@ pub enum TExprKind {
     },
     BuiltinPrint {
         newline: bool,
-        stderr: bool,
+        to: Stream,
         args: Vec<TExpr>,
     },
     BuiltinFree {

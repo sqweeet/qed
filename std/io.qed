@@ -14,7 +14,7 @@ extern fn strlen(s: str) -> int ensures result >= 0 && result < 9223372036854775
 extern fn memcpy(dst: ptr, src: ptr, n: int) -> ptr;
 extern "qed_io_stdin" fn c_stdin() -> ptr;
 extern "qed_io_stdout" fn c_stdout() -> ptr;
-extern "qed_io_stderr" fn c_stderr() -> ptr;
+extern "qed_io_eprint" fn c_eprint(s: str, line: int);
 extern "qed_io_line" fn c_line(file: ptr) -> ptr;
 extern "qed_io_line_part" fn c_line_part(file: ptr, most: int) -> ptr;
 extern "qed_io_binary_stdin" fn c_binary_stdin();
@@ -91,12 +91,11 @@ fn flush() -> bool {
 
 // Text to standard error. Format numbers with f"...".
 fn eprint(s: str) {
-    fwrite(s as ptr, 1, strlen(s), c_stderr());
+    c_eprint(s, 0);
 }
 
 fn eprintln(s: str) {
-    eprint(s);
-    fwrite("\n" as ptr, 1, 1, c_stderr());
+    c_eprint(s, 1);
 }
 
 // --- Files and streams piece by piece ---

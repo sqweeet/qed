@@ -1,3 +1,4 @@
+pub mod array;
 pub mod ast;
 pub(crate) mod captures;
 pub mod lexer;

@@ -12,6 +12,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::prover::conversions;
+use crate::sema::border::Border;
 use crate::sema::ir::{CheckedProgram, TFunction};
 use crate::syntax::ast::Type;
 use crate::syntax::number::Narrow;
@@ -45,7 +46,7 @@ pub(super) fn element_types<'a>(
 ) -> &'static str {
     let mut hidden = false;
     let mut slices = Slices { program, known: HashMap::new() };
-    conversions(functions, &program.func_registry, &mut |from, to| {
+    conversions(functions, &program.func_registry, &mut |from, to, _| {
         let same = from == to || *from == Type::Null || matches!(to, Type::Pointer(e) if **e == *from);
         hidden = hidden || !same && (slices.behind(from) || slices.behind(to));
     });
@@ -54,9 +55,10 @@ pub(super) fn element_types<'a>(
 
 /// C code could do the same as such a cast.
 fn calls_c_with_slices(program: &CheckedProgram, slices: &mut Slices) -> bool {
-    program.func_registry.values().filter(|f| f.is_extern).any(|f| {
+    let border = Border::of_program(program, None);
+    program.func_registry.iter().filter(|(_, f)| f.is_extern).any(|(key, f)| {
         slices.behind(&f.return_type)
-            || f.param_types.iter().any(|ty| match ty {
+            || f.param_types.iter().chain(border.passed(key)).any(|ty| match ty {
                 // C may read and fill numbers. Rows are pointers to it.
                 Type::Slice(elem) => slices.behind(elem),
                 _ => slices.behind(ty),
@@ -118,6 +120,7 @@ pub(super) fn element(ty: &Type) -> &'static str {
             Narrow::U16 => "eu16",
             Narrow::I32 => "ei32",
             Narrow::U32 => "eu32",
+            Narrow::U64 => "eint",
         },
         Type::Slice(_) => "erow",
         Type::Str | Type::Ptr | Type::Pointer(_) | Type::Fn { .. } | Type::Null => "eptr",

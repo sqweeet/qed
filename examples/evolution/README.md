@@ -36,7 +36,7 @@ The chart shows the two population counts over the last minute on a shared scale
 ## Checks
 
 ```sh
-qedc test tests/evolution.qed -lm --strict       # portable model tests
+qedc test tests/evolution.qed --strict           # portable model tests
 qedc verify examples/evolution/main.qed --strict
 qedc test examples/evolution/main.qed --strict   # input and Metal readback
 ```

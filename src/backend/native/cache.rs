@@ -4,61 +4,55 @@
 //! object was built from. The object is named by the manifest plus the state
 //! of those files, so a changed file leads to another name and an old object
 //! is never picked up. Anything the manifest cannot describe is not cached.
-use std::collections::hash_map::DefaultHasher;
-use std::fs;
-use std::hash::Hasher;
+//!
+//! Generated C includes nothing: its text, the compiler and the flags name the
+//! object directly.
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread::JoinHandle;
+use std::time::SystemTime;
 
 use super::super::embedded::Unit;
-use super::super::output::Staged;
 use super::super::toolchain::Toolchain;
+use super::super::workdir;
+use super::compiler::Compiler;
 use super::deps;
+use super::hash::Hash;
+use super::in_parallel;
+use super::inputs::{self, Inputs};
+use super::store::Store;
 
-/// Variables that add search paths or options behind our back.
-const UNTRACKED: &[&str] = &[
-    "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH",
-    "COMPILER_PATH", "GCC_EXEC_PREFIX", "CCC_OVERRIDE_OPTIONS", "CCC_ADD_ARGS",
-];
-/// Tools started through Apple's `xcrun`, such as make and python3, set CPATH
-/// to this. It is where the compiler looks first anyway.
-const DEFAULT_CPATH: &str = "/usr/local/include";
-const TRACKED: &[&str] = &["CPATH", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "DEVELOPER_DIR", "TOOLCHAINS", "SOURCE_DATE_EPOCH"];
-const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
+/// Part of every name. Change it with the meaning or the form of the files.
+const FORMAT: &[u8] = b"3";
 
 pub(super) struct Cache {
-    dir: PathBuf,
-    compiler: Hash,
-    toolchain: Option<String>,
+    store: Store,
+    compiler: Compiler,
 }
 
+/// The object of a C file.
 pub(super) struct Entry<'a> {
     cache: &'a Cache,
     key: String,
+    /// The file if it is a text of the compiler itself.
+    own: Option<&'a Path>,
 }
 
-/// Two independently seeded 64-bit hashes.
-#[derive(Clone)]
-struct Hash(DefaultHasher, DefaultHasher);
+/// What is known of the inputs when the compiler starts.
+pub(super) enum Before {
+    Seen(Inputs),
+    /// Text of the compiler itself reads files of the system only. Their age
+    /// tells afterwards that they were the same, without a call that lists them.
+    /// Not on Windows, where a new file can carry the times of the old one.
+    Since(SystemTime),
+}
 
-impl Hash {
-    fn new() -> Self {
-        let mut second = DefaultHasher::new();
-        second.write(b"qed");
-        Self(DefaultHasher::new(), second)
-    }
+/// Files for the cache, with their names.
+pub(super) struct Finished(Vec<(String, Vec<u8>)>);
 
-    /// The length separates neighbouring fields.
-    fn add(&mut self, bytes: &[u8]) {
-        for h in [&mut self.0, &mut self.1] {
-            h.write_u64(bytes.len() as u64);
-            h.write(bytes);
-        }
-    }
-
-    fn hex(&self) -> String {
-        format!("{:016x}{:016x}", self.0.finish(), self.1.finish())
-    }
+/// The object of a generated text.
+pub(super) struct Text<'a> {
+    cache: &'a Cache,
+    name: String,
 }
 
 /// `QED_CACHE_DIR`, or the platform's directory for data that may be deleted.
@@ -77,170 +71,162 @@ fn directory() -> Option<PathBuf> {
 }
 
 impl Cache {
-    pub fn open(cc: &Toolchain) -> Option<Self> {
-        let changes_paths = |name: &&str| {
-            std::env::var_os(name).is_some_and(|v| *name != "CPATH" || v != DEFAULT_CPATH)
-        };
-        if UNTRACKED.iter().any(|name| changes_paths(&name)) {
-            return None;
-        }
-        let dir = directory()?.join("objects");
-        fs::create_dir_all(&dir).ok()?;
-        // Not `canonicalize`: on Windows it returns `\\?\C:\...`, and gcc takes
-        // the question mark for a file name pattern.
-        let dir = std::path::absolute(dir).ok()?;
-        let mut compiler = Hash::new();
-        compiler.add(env!("CARGO_PKG_VERSION").as_bytes());
-        // `clang` may be a front that picks a toolchain; the version text
-        // names what it picked, the file catches a rebuild of the same version.
-        let version = std::process::Command::new(cc.program()).arg("--version").output().ok()?;
-        if !version.status.success() {
-            return None;
-        }
-        compiler.add(&version.stdout);
-        let program = find_program(cc.program())?;
-        compiler.add(&file_stamp(&program)?);
-        for name in TRACKED {
-            compiler.add(std::env::var_os(name).unwrap_or_default().as_encoded_bytes());
-        }
-        let toolchain = if cfg!(windows) { deps::windows_toolchain(&program) } else { None };
-        Some(Self { dir, compiler, toolchain })
+    pub fn open(compiler: Option<Compiler>) -> Option<Self> {
+        let store = Store::open(&directory()?)?;
+        let mut compiler = compiler?;
+        compiler.key.add(FORMAT);
+        Some(Self { store, compiler })
     }
 
-    /// Keeps embedded C under a fixed path, so its objects can be cached too.
-    pub fn unit(&self, unit: &Unit) -> Option<PathBuf> {
-        let mut hash = Hash::new();
-        hash.add(unit.source.as_bytes());
-        let path = self.dir.join(format!("{}-{}.c", unit.name, hash.hex()));
-        if fs::read(&path).is_ok_and(|text| text == unit.source.as_bytes()) {
-            touch(&path);
-            return Some(path);
-        }
-        Staged::new(&self.dir, "c", unit.source.as_bytes()).ok()?.publish(&path).ok()?;
-        Some(path)
+    fn key(&self, flags: Vec<&str>) -> Hash {
+        let mut hash = self.compiler.key.clone();
+        flags.iter().for_each(|flag| hash.add(flag.as_bytes()));
+        hash
     }
 
-    pub fn entry(&self, cc: &Toolchain, source: &Path) -> Entry<'_> {
-        let mut hash = self.compiler.clone();
-        for flag in cc.native_flags() {
-            hash.add(flag.as_bytes());
-        }
+    pub fn file(&self, cc: &Toolchain, source: &Path) -> Entry<'_> {
+        let mut hash = self.key(cc.native_flags());
         // `__FILE__` and debug data hold the path as it was given.
         hash.add(source.as_os_str().as_encoded_bytes());
         let absolute = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
         hash.add(absolute.as_os_str().as_encoded_bytes());
-        Entry { cache: self, key: hash.hex() }
+        Entry { cache: self, key: hash.hex(), own: None }
     }
 
-    fn add_file(&self, state: &mut Hash, path: &Path, content: Option<Vec<u8>>) -> Option<()> {
-        state.add(path.as_os_str().as_encoded_bytes());
-        if deps::is_system(path, self.toolchain.as_deref()) {
-            state.add(&file_stamp(path)?);
-        } else {
-            state.add(&content.or_else(|| fs::read(path).ok())?);
-        }
-        Some(())
+    /// C inside qedc: the text stands in for the path, which is another one
+    /// in each build.
+    pub fn unit<'a>(&'a self, cc: &Toolchain, unit: &Unit, path: &'a Path) -> Entry<'a> {
+        let mut hash = self.key(cc.native_flags());
+        hash.add(unit.name.as_bytes());
+        hash.add(unit.source.as_bytes());
+        Entry { cache: self, key: hash.hex(), own: Some(path) }
     }
 
-    /// Drops what no build has used for a month.
-    fn evict(&self) {
-        let Ok(files) = fs::read_dir(&self.dir) else { return };
-        for file in files.flatten() {
-            let old = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > MAX_AGE));
-            if old {
-                let _ = fs::remove_file(file.path());
-            }
+    pub fn generated(&self, cc: &Toolchain, text: &str) -> Text<'_> {
+        let mut hash = self.key(cc.common_flags().into_iter().chain(cc.generated_flags()).collect());
+        hash.add(text.as_bytes());
+        Text { cache: self, name: format!("{}.o", hash.hex()) }
+    }
+
+    /// Files the objects of this build, if one compiler has made all of them:
+    /// they carry its name from the beginning of the build.
+    fn keep(&self, objects: Vec<Finished>, jobs: usize) {
+        if !objects.is_empty() && self.compiler.is_unchanged() {
+            in_parallel(objects.len(), jobs, |i| {
+                // Without it the next build compiles again. The manifest comes
+                // last and names an object that is there.
+                objects[i].0.iter().all(|(name, content)| self.store.put(name, content).is_some());
+            });
         }
     }
+
+    fn headers(&self) -> Option<&str> {
+        self.compiler.headers.as_deref()
+    }
+}
+
+impl Text<'_> {
+    pub fn lookup(&self) -> Option<Vec<u8>> {
+        self.cache.store.get(&self.name)
+    }
+
+    pub fn finish(self, object: &Path) -> Option<Finished> {
+        Some(Finished(vec![(self.name, std::fs::read(object).ok()?)]))
+    }
+}
+
+/// A file name for a generated text.
+pub(super) fn name_of(text: &str) -> String {
+    let mut hash = Hash::new();
+    hash.add(text.as_bytes());
+    hash.hex()
 }
 
 impl Entry<'_> {
-    fn manifest(&self) -> PathBuf {
-        self.cache.dir.join(format!("{}.d", self.key))
+    fn manifest(&self) -> String {
+        format!("{}.d", self.key)
     }
 
-    fn object(&self, state: &Hash) -> PathBuf {
-        self.cache.dir.join(format!("{}-{}.o", self.key, state.hex()))
+    fn object(&self, state: &str) -> String {
+        format!("{}-{state}.o", self.key)
     }
 
-    pub fn lookup(&self) -> Option<PathBuf> {
-        let manifest = fs::read_to_string(self.manifest()).ok()?;
-        let mut state = Hash::new();
-        for line in manifest.lines() {
-            match line.strip_prefix('!') {
-                Some(absent) if Path::new(absent).exists() => return None,
-                Some(absent) => state.add(absent.as_bytes()),
-                None => self.cache.add_file(&mut state, Path::new(line), None)?,
+    pub fn lookup(&self) -> Option<Vec<u8>> {
+        let manifest = String::from_utf8(self.cache.store.get(&self.manifest())?).ok()?;
+        self.cache.store.get(&self.object(&inputs::state_of(&manifest, self.cache.headers())?))
+    }
+
+    /// Before the compiler reads the files. None if the build cannot be
+    /// described exactly.
+    pub fn inputs(&self, cc: &Toolchain, source: &Path, rule: &Path) -> Option<Before> {
+        if self.own.is_none() {
+            // Tells most of the files that cannot be cached, without a compiler.
+            deps::includes(source, &String::from_utf8_lossy(&std::fs::read(source).ok()?), false)?;
+        } else if cfg!(unix) {
+            return Some(Before::Since(SystemTime::now()));
+        }
+        let mut cmd = std::process::Command::new(cc.program());
+        cmd.args(cc.native_flags()).args(["-v", "-M", "-MF"]).arg(rule).arg(source).env("LC_ALL", "C");
+        let report = cc.run(cmd).ok()?.stderr;
+        self.describe(rule, deps::search_path(&String::from_utf8_lossy(&report))).map(Before::Seen)
+    }
+
+    fn describe(&self, rule: &Path, search: Option<Vec<PathBuf>>) -> Option<Inputs> {
+        let files = deps::parse_rule(&std::fs::read_to_string(rule).ok()?)?;
+        inputs::describe(&files, search, self.own, self.cache.headers())
+    }
+
+    /// None unless the object was made from what the inputs hold: the compiler
+    /// has read the same files, and all of them are what they were before.
+    pub fn finish(&self, object: &Path, before: Before, rule: &Path) -> Option<Finished> {
+        let content = std::fs::read(object).ok()?;
+        let search = match &before {
+            Before::Seen(before) => before.search.clone(),
+            Before::Since(_) => None,
+        };
+        let inputs = self.describe(rule, search)?;
+        let is_same = match before {
+            Before::Seen(before) => inputs == before,
+            Before::Since(start) => inputs.are_older_than(start),
+        };
+        is_same.then(|| Finished(vec![(self.object(&inputs.state), content), (self.manifest(), inputs.manifest.into_bytes())]))
+    }
+}
+
+/// Fills the cache while the build goes on.
+pub(super) struct Filing(Option<JoinHandle<()>>);
+
+impl Filing {
+    pub const NONE: Self = Self(None);
+
+    pub fn start(cache: Option<Cache>, objects: Vec<Finished>, jobs: usize) -> Self {
+        Self(Some(std::thread::spawn(move || {
+            if let Some(cache) = &cache {
+                cache.keep(objects, jobs);
             }
-        }
-        let object = self.object(&state);
-        if !object.is_file() {
-            return None;
-        }
-        touch(&object);
-        touch(&self.manifest());
-        Some(object)
+            clean(cache.as_ref());
+        })))
     }
 
-    /// None if the build cannot be described exactly; the object is then used
-    /// once and forgotten.
-    pub fn store(&self, object: &Path, rule: &Path, started: SystemTime) -> Option<PathBuf> {
-        let files = deps::parse_rule(&fs::read_to_string(rule).ok()?)?;
-        let mut manifest = String::new();
-        let mut absent = Vec::new();
-        let mut state = Hash::new();
-        for file in &files {
-            // A file saved during the build may differ from what was compiled.
-            if fs::metadata(file).ok()?.modified().ok()? >= started {
-                return None;
-            }
-            if deps::is_system(file, self.cache.toolchain.as_deref()) {
-                absent.extend(deps::local_override(file));
-                self.cache.add_file(&mut state, file, None)?;
-            } else {
-                let content = fs::read(file).ok()?;
-                absent.extend(deps::quoted_includes(file, &String::from_utf8_lossy(&content))?);
-                self.cache.add_file(&mut state, file, Some(content))?;
-            }
-            manifest.push_str(line_safe(file)?);
-            manifest.push('\n');
-        }
-        absent.sort();
-        absent.dedup();
-        for path in &absent {
-            let path = line_safe(path)?;
-            state.add(path.as_bytes());
-            manifest.push('!');
-            manifest.push_str(path);
-            manifest.push('\n');
-        }
-        let cached = self.object(&state);
-        Staged::new(&self.cache.dir, "o", &fs::read(object).ok()?).ok()?.publish(&cached).ok()?;
-        Staged::new(&self.cache.dir, "d", manifest.as_bytes()).ok()?.publish(&self.manifest()).ok()?;
-        self.cache.evict();
-        Some(cached)
+    /// Without its files the next build compiles again.
+    pub fn finish(&mut self) {
+        let _ = self.0.take().map(JoinHandle::join);
     }
 }
 
-/// One line of the manifest: a path that needs no escaping.
-fn line_safe(path: &Path) -> Option<&str> {
-    path.to_str().filter(|p| !p.contains(['\n', '\r']) && !p.starts_with('!'))
-}
-
-fn file_stamp(path: &Path) -> Option<Vec<u8>> {
-    let meta = fs::metadata(path).ok()?;
-    let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some(format!("{} {}", meta.len(), time.as_nanos()).into_bytes())
-}
-
-fn find_program(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .flat_map(|dir| [dir.join(name), dir.join(format!("{name}.exe"))])
-        .find(|p| p.is_file())
-}
-
-fn touch(path: &Path) {
-    if let Ok(file) = fs::File::options().append(true).open(path) {
-        let _ = file.set_modified(SystemTime::now());
+impl Drop for Filing {
+    fn drop(&mut self) {
+        self.finish();
     }
+}
+
+/// Removes old objects and what killed builds have left, now and then.
+fn clean(cache: Option<&Cache>) {
+    if let Some(cache) = cache {
+        if !cache.store.is_due() {
+            return;
+        }
+        cache.store.evict();
+    }
+    workdir::sweep();
 }

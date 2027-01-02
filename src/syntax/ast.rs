@@ -70,13 +70,22 @@ impl Type {
     }
 
     /// The smallest and the largest number of an integer type.
-    pub fn int_range(&self) -> Option<(i64, i64)> {
+    pub fn int_range(&self) -> Option<(i128, i128)> {
         match self {
-            Type::Int => Some((i64::MIN, i64::MAX)),
+            Type::Int => Some((i64::MIN.into(), i64::MAX.into())),
             Type::U8 => Some((0, 255)),
             Type::Narrow(n) => Some((n.min(), n.max())),
             _ => None,
         }
+    }
+
+    pub fn is_u64(&self) -> bool {
+        *self == Type::Narrow(Narrow::U64)
+    }
+
+    /// The number that these bits stand for in an integer type.
+    pub fn number(&self, bits: i64) -> i128 {
+        if self.is_u64() { i128::from(bits as u64) } else { i128::from(bits) }
     }
 
     /// What an integer type keeps of a 64-bit result.
@@ -158,7 +167,7 @@ impl fmt::Display for Type {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ModuleAst {
     pub imports: Vec<ImportDecl>,
     pub consts: Vec<ConstDecl>,
@@ -391,6 +400,12 @@ impl MatchPattern {
         }
     }
 
+    /// Is it about a tuple or about a variant with a payload?
+    pub fn takes_apart(&self) -> bool {
+        let of_payload = |p: &PatternPart| matches!(p.value.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
+        matches!(self, Self::Any(parts) if parts.iter().any(|p| p.inner.is_some() || of_payload(p)))
+    }
+
     /// Does it look into tuples or payloads?
     pub fn is_deep(&self) -> bool {
         matches!(self, Self::Any(parts) if parts.iter().any(|p| p.inner.is_some()))
@@ -527,6 +542,10 @@ pub struct Expr {
 }
 
 impl Expr {
+    pub fn is_tuple_literal(&self) -> bool {
+        matches!(&self.kind, ExprKind::NewStruct { name, is_heap: false, .. } if name.starts_with(TUPLE))
+    }
+
     /// `end + 1` for the end of `..=`.
     pub fn plus_one(self) -> Self {
         let span = self.span;
@@ -680,4 +699,39 @@ pub enum BinOp {
     Gte,
     And,
     Or,
+    /// The operations of `u64` that differ from those of `int`. A program does
+    /// not write them, see `sema/unsigned.rs`.
+    UDiv,
+    UMod,
+    UShr,
+    ULt,
+    ULte,
+    UGt,
+    UGte,
+}
+
+impl BinOp {
+    /// Division and remainder, which stop the program for the divisor zero.
+    pub fn divides(self) -> bool {
+        matches!(self, Self::Div | Self::Mod | Self::UDiv | Self::UMod)
+    }
+
+    pub fn compares(self) -> bool {
+        matches!(self, Self::Eq | Self::Neq | Self::Lt | Self::Lte | Self::Gt | Self::Gte)
+            || matches!(self, Self::ULt | Self::ULte | Self::UGt | Self::UGte)
+    }
+
+    /// The same operation on numbers without a sign.
+    pub fn unsigned(self) -> Self {
+        match self {
+            Self::Div => Self::UDiv,
+            Self::Mod => Self::UMod,
+            Self::Shr => Self::UShr,
+            Self::Lt => Self::ULt,
+            Self::Lte => Self::ULte,
+            Self::Gt => Self::UGt,
+            Self::Gte => Self::UGte,
+            other => other,
+        }
+    }
 }

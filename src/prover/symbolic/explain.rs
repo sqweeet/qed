@@ -47,10 +47,10 @@ impl FnVerifier<'_> {
                 facts.push(fact);
             }
         };
-        let mut slots: Vec<_> = state.env.iter().filter(|(slot, _)| is_visible(&self.func.slot_names[**slot])).collect();
+        let mut slots: Vec<_> = state.env.iter().filter(|(slot, _)| is_visible(self.slot_name(**slot))).collect();
         slots.sort_unstable_by_key(|(slot, _)| **slot);
         for (slot, val) in slots {
-            let name = &self.func.slot_names[*slot];
+            let name = self.slot_name(*slot);
             match val {
                 SymVal::Lin(e) => self.value_fact(name, e, &names).into_iter().for_each(&mut add),
                 SymVal::Slice(e) => self.value_fact(&format!("{name}.len"), e, &names).into_iter().for_each(&mut add),
@@ -102,8 +102,9 @@ impl FnVerifier<'_> {
             [] => Some(format!("{name} == {}", value.constant)),
             [(var, 1)] if value.constant == 0 && names.get(&var).is_some_and(|(known, _)| known == name) => {
                 let (lo, hi) = self.solver.symbol(var).range;
-                let (wide_lo, wide_hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
-                match (lo > wide_lo, hi < wide_hi && !name.ends_with(".len")) {
+                // The largest `int` and `u64` say nothing.
+                let is_widest = [i64::MAX.into(), u64::MAX.into()].contains(&hi);
+                match (lo > i64::MIN.into(), !is_widest && !name.ends_with(".len")) {
                     (true, true) => Some(format!("{lo} <= {name} <= {hi}")),
                     (true, false) => Some(format!("{name} >= {lo}")),
                     (false, true) => Some(format!("{name} <= {hi}")),
@@ -125,9 +126,9 @@ impl FnVerifier<'_> {
         let mut slots: Vec<_> = state.env.iter().collect();
         slots.sort_unstable_by_key(|(slot, _)| **slot);
         for (slot, val) in slots {
-            let name = &self.func.slot_names[*slot];
+            let name = self.slot_name(*slot);
             match val {
-                SymVal::Lin(e) => found.push((name.clone(), e)),
+                SymVal::Lin(e) => found.push((name.to_string(), e)),
                 SymVal::Slice(e) => found.push((format!("{name}.len"), e)),
                 SymVal::Str(id) => found.extend(state.text.get(id).map(|e| (format!("{name}.len"), e))),
                 _ => {}
@@ -141,7 +142,7 @@ impl FnVerifier<'_> {
                     // An unknown read from a field is named after its place.
                     let name = &self.solver.symbol(var).name;
                     if e.constant == 0 && name.contains('.') {
-                        found.push((name.clone(), e));
+                        found.push((name.to_string(), e));
                     }
                 }
             }

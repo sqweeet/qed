@@ -1,5 +1,18 @@
 
 /* Operations of generated C. */
+/* A narrow parameter of a function that C calls. The caller may leave garbage
+   above its value, so it arrives as a whole word and the function clears it.
+   Apple ARM64 packs narrow arguments on the stack, where only the exact type
+   finds them. Clang trusts that type in a register; after the empty statement
+   it has to clear the bits itself. */
+#if defined(__APPLE__) && defined(__aarch64__)
+#define QPACKED(T) T
+#define QCLEAR(x) __asm__("" : "+r"(x))
+#else
+#define QPACKED(T) i64
+#define QCLEAR(x) (void)0
+#endif
+
 /* A null string is an empty text. */
 static inline i64 qed_len(const char *s) { return (i64)strlen(s ? s : ""); }
 static inline int qed_strcmp(const char *a, const char *b) { return strcmp(a ? a : "", b ? b : ""); }
@@ -13,6 +26,9 @@ static inline i64 qed_f2i(double x) {
 #else
     return x >= 0x1p63 ? 0x7fffffffffffffffLL : x >= -0x1p63 ? (i64)x : x != x ? 0 : -0x7fffffffffffffffLL - 1;
 #endif
+}
+static inline i64 qed_f2u(double x) { /* saturating, NaN -> 0 */
+    return x >= 0x1p64 ? -1 : x > 0 ? (i64)(u64)x : 0;
 }
 
 static inline void *qed_alloc(i64 n, i64 stride) {

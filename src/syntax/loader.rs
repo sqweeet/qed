@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::pkg::ResolvedProject;
+use crate::syntax::array;
 use crate::syntax::ast::{ImportDecl, ModuleAst};
 use crate::syntax::lexer::Lexer;
 use crate::syntax::parser::Parser;
@@ -33,9 +34,18 @@ pub struct NativeModules {
     pub os: bool,
     pub thread: bool,
     pub tcp: bool,
+    pub tls: bool,
+    /// The program declares C functions of its own.
+    pub foreign: bool,
 }
 
 impl NativeModules {
+    /// Can code of the program run in more than one thread? C functions of its
+    /// own may start some.
+    pub fn may_run_threads(&self) -> bool {
+        self.thread || self.tcp || self.tls || self.net || self.foreign
+    }
+
     fn include(&mut self, target: &str) {
         match target.strip_prefix("std/").unwrap_or(target) {
             "net" => self.net = true,
@@ -46,6 +56,7 @@ impl NativeModules {
             "os" => self.os = true,
             "thread" => self.thread = true,
             "tcp" => self.tcp = true,
+            "tls" => self.tls = true,
             _ => {}
         }
     }
@@ -104,9 +115,18 @@ pub fn load_program_with_project(
         native: NativeModules::default(),
     };
     loader.load_module(entry_path, None, 0)?;
+    loader.fill_arrays();
     let library = Library::ALL.map(|module| loader.path_to_id.get(&module.path()?).copied());
-    let native = loader.native;
+    let mut native = loader.native;
+    native.foreign = has_foreign_code(&loader.modules);
     Ok(Program { modules: loader.modules, library, uses_std_net: native.net, native })
+}
+
+/// Does a module outside of the standard library declare C functions?
+fn has_foreign_code(modules: &[LoadedModule]) -> bool {
+    let library = find_std_file("std/thread.qed").and_then(|file| fs::canonicalize(file).ok());
+    let library = library.as_deref().and_then(Path::parent);
+    modules.iter().any(|m| !m.ast.externs.is_empty() && m.path.parent() != library)
 }
 
 /// The program together with modules whose methods it calls without an import.
@@ -124,6 +144,7 @@ pub fn with_library(program: &Program, wanted: &BTreeSet<Library>) -> Result<Opt
         let Some(path) = module.path() else { return Ok(None) };
         library[module as usize] = Some(loader.load_module(&path, None, 0)?);
     }
+    loader.fill_arrays();
     // One of them may have loaded another one.
     for module in Library::ALL {
         let path = module.path();
@@ -232,6 +253,11 @@ impl<'a> Loader<'a> {
                     .with_hint("use `import path as unique_name;` to rename one of the imports"));
                 }
             }
+            if imp.target == array::MODULE {
+                let target = self.array_module();
+                resolved_symbols.extend(imp.symbols.iter().map(|(name, span)| (name.clone(), (target, *span))));
+                continue;
+            }
             let (target_path, is_standard) = resolve_import_path(base_dir, imp, self.project);
             if is_standard {
                 self.native.include(&imp.target);
@@ -259,6 +285,33 @@ impl<'a> Loader<'a> {
         self.modules[id].imports = resolved_imports;
         self.modules[id].imported_symbols = resolved_symbols;
         Ok(id)
+    }
+
+    /// The module of the inline arrays. It stays empty until all lengths are
+    /// known.
+    fn array_module(&mut self) -> usize {
+        let next = self.modules.len();
+        let id = *self.path_to_id.entry(PathBuf::from(array::PATH)).or_insert(next);
+        if id == next {
+            self.modules.push(LoadedModule {
+                id,
+                path: PathBuf::from(array::PATH),
+                display_name: array::PATH.to_string(),
+                is_library: true,
+                sym_prefix: format!("qed_m{id}_array"),
+                source: String::new(),
+                ast: ModuleAst::default(),
+                imports: HashMap::new(),
+                imported_symbols: HashMap::new(),
+            });
+        }
+        id
+    }
+
+    fn fill_arrays(&mut self) {
+        let Some(&id) = self.path_to_id.get(Path::new(array::PATH)) else { return };
+        let lengths = array::lengths(self.modules.iter().flat_map(|module| &module.ast.imports));
+        (self.modules[id].source, self.modules[id].ast) = array::module(&lengths);
     }
 }
 

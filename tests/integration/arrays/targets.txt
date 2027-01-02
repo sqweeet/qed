@@ -1,0 +1,9 @@
+D { m: 1, c: C { tag: 1, low: 0 } }
+D { m: 1, c: C { tag: 3, low: 0 } }
+D { m: 1, c: C { tag: 3, low: 20 } }
+D { m: 1, c: C { tag: 2, low: 2 } }
+E { d: D { m: 1, c: C { tag: 1, low: 41 } }, s: "x" }
+[D { m: 1, c: C { tag: 14, low: 2 } }, D { m: 1, c: C { tag: 2, low: 1 } }]
+[[D { m: 1, c: C { tag: 2, low: 2 } }], [D { m: 1, c: C { tag: 81, low: 2 } }]]
+C { tag: 4, low: 2 } C { tag: 2, low: 2 }
+D { m: 1, c: C { tag: 2, low: 7 } }

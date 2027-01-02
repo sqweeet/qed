@@ -3,11 +3,11 @@
 A small scripting language: lexer, parser, checker, bytecode compiler, stack machine with its own garbage collector, regular expressions and an interactive mode.
 
 ```sh
-qedc build examples/rill/main.qed -lm -o rill
+qedc build examples/rill/main.qed -o rill
 ./rill                          # the interactive mode
 ./rill script.rill arguments    # run a script
 ./rill --check script.rill      # only look for mistakes
-qedc test examples/rill/main.qed -lm
+qedc test examples/rill/main.qed
 ```
 
 ```rust

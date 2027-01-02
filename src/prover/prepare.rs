@@ -22,7 +22,7 @@ pub(super) fn keep_entry_values(func: &mut TFunction, layouts: &Table<String, St
             assigned.insert(*slot);
         }
     });
-    let mut copies = Copies { func, layouts, assigned, made: Vec::new() };
+    let mut copies = Copies { func, layouts, assigned, whole: Table::new(), made: Vec::new() };
     let mut ensures = std::mem::take(&mut copies.func.ensures);
     ensures.iter_mut().for_each(|ens| copies.replace(&mut ens.expr));
     let made = copies.made;
@@ -38,25 +38,40 @@ struct Copies<'a> {
     func: &'a mut TFunction,
     layouts: &'a Table<String, StructLayout>,
     assigned: HashSet<usize>,
+    /// The copies of structs and enums, by parameter.
+    whole: Table<usize, usize>,
     made: Vec<TStmt>,
 }
 
 impl Copies<'_> {
     fn replace(&mut self, expr: &mut TExpr) {
+        let mut whole = None;
         let stale = match &expr.kind {
+            // Methods and stores to fields change a struct or an enum in place.
+            // The copy only borrows what the value owns: the memory check
+            // refuses a postcondition that needs a part the body has freed.
             TExprKind::LoadLocal(slot) => {
-                self.assigned.contains(slot)
-                    && !expr.ty.is_value_aggregate(self.layouts)
-                    && self.func.params.iter().any(|(_, param, _)| param == slot)
+                let in_place = expr.ty.is_value_aggregate(self.layouts);
+                whole = in_place.then_some(*slot);
+                (in_place || self.assigned.contains(slot)) && self.func.params.iter().any(|(_, param, _)| param == slot)
             }
             TExprKind::FieldLoad { .. } => self.in_param(expr) && self.can_copy(expr),
             TExprKind::SliceLen { slice } => self.in_param(slice),
+            // A number, also after the body has released the text. Null has the length 0.
+            TExprKind::StrLen { expr: text } => self.in_param(text) || self.is_param(text),
             _ => false,
         };
         if !stale {
             return parts_mut(expr, &mut |e| self.replace(e));
         }
+        if let Some(copy) = whole.and_then(|param| self.whole.get(&param)) {
+            expr.kind = TExprKind::LoadLocal(*copy);
+            return;
+        }
         let slot = self.func.slot_types.len();
+        if let Some(param) = whole {
+            self.whole.insert(param, slot);
+        }
         self.func.slot_types.push(expr.ty.clone());
         self.func.slot_names.push(match &expr.kind {
             TExprKind::LoadLocal(param) => self.func.slot_names[*param].clone(),
@@ -67,12 +82,14 @@ impl Copies<'_> {
         self.made.push(TStmt::StoreLocal { slot, value, span: self.func.span });
     }
 
+    fn is_param(&self, expr: &TExpr) -> bool {
+        matches!(&expr.kind, TExprKind::LoadLocal(slot) if self.func.params.iter().any(|(_, param, _)| param == slot))
+    }
+
     /// The expression reads the storage of a struct passed by value.
     fn in_param(&self, expr: &TExpr) -> bool {
         match &expr.kind {
-            TExprKind::LoadLocal(slot) => {
-                expr.ty.is_value_struct() && self.func.params.iter().any(|(_, param, _)| param == slot)
-            }
+            TExprKind::LoadLocal(_) => expr.ty.is_value_struct() && self.is_param(expr),
             TExprKind::FieldLoad { base, .. } => base.ty.is_value_struct() && self.in_param(base),
             _ => false,
         }
