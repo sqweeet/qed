@@ -1,4 +1,5 @@
-//! Keys of `Map` and `Set`: `__qed_hash(key)` and `__qed_eq(a, b)`.
+//! Keys of `Map` and `Set`: `__qed_hash(key)`, `__qed_eq(a, b)`, and
+//! `__qed_is_text(key)` with `__qed_text(key)` for what only text keys need.
 //!
 //! For a struct and an enum with payloads the compiler writes the hash as a
 //! function in QED, like the comparison in `equal.rs`:
@@ -75,6 +76,24 @@ impl FnChecker<'_> {
                 self.key_helper("hash_int_key", vec![number], Type::Int, span)
             }
         }
+    }
+
+    /// Is the key a `str`? Only its type counts, nothing is evaluated.
+    pub(super) fn check_is_text(&mut self, args: &[Expr], span: Span) -> Result<TExpr, CompileError> {
+        let [arg] = args else { return Err(self.err("E0318", span, "__qed_is_text expects 1 argument")) };
+        let is_text = self.check_expr(arg)?.ty == Type::Str;
+        Ok(TExpr { kind: TExprKind::BoolLit(is_text), ty: Type::Bool, span })
+    }
+
+    /// The key as a `str`. In a branch that a key of another type never takes,
+    /// it is an empty text.
+    pub(super) fn check_key_text(&mut self, args: &[Expr], span: Span) -> Result<TExpr, CompileError> {
+        let [arg] = args else { return Err(self.err("E0318", span, "__qed_text expects 1 argument")) };
+        let key = self.check_expr(arg)?;
+        Ok(match key.ty {
+            Type::Str => key,
+            _ => TExpr { kind: TExprKind::StrLit(String::new()), ty: Type::Str, span },
+        })
     }
 
     pub(super) fn check_key_equality(&mut self, args: &[Expr], span: Span) -> Result<TExpr, CompileError> {

@@ -105,7 +105,7 @@ pub(super) fn runs_unowned(name: &str, source: &str, expected: &str) {
     }
 }
 
-fn runs_with(name: &str, source: &str, expected: &str, opts: BuildOptions) {
+pub(super) fn runs_with(name: &str, source: &str, expected: &str, opts: BuildOptions) {
     let (_dir, bin) = prints(name, source, expected, opts);
     super::leaks::assert_no_leaks(name, &bin);
 }

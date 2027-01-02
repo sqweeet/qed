@@ -543,6 +543,8 @@ impl<'a> FnChecker<'a> {
         match name {
             "__qed_hash" => self.check_hash(args, span),
             "__qed_eq" => self.check_key_equality(args, span),
+            "__qed_is_text" => self.check_is_text(args, span),
+            "__qed_text" => self.check_key_text(args, span),
             "__qed_clone" => {
                 if args.len() != 1 {
                     return Err(self.err("E0318", span, "__qed_clone expects 1 argument"));
@@ -1182,7 +1184,10 @@ impl<'a> FnChecker<'a> {
             }
         }
         if module.is_none()
-            && matches!(name, "__qed_hash" | "__qed_eq" | "__qed_clone" | "__qed_offset" | "__qed_address")
+            && matches!(
+                name,
+                "__qed_hash" | "__qed_eq" | "__qed_is_text" | "__qed_text" | "__qed_clone" | "__qed_offset" | "__qed_address"
+            )
         {
             return self.check_map_intrinsic(name, args, span);
         }

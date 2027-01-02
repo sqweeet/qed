@@ -14,6 +14,10 @@ All changes since 0.3.
 - Each message is one write, so the messages of two threads do not mix, on Windows too. The same holds for `eprintln`, also the one of `std/io`.
 - Assembly from `qedc asm` that checks something at run time needs the C file from `qedc runtime`.
 
+**An empty range in a `match` is an error also if an end is negative or calculated** (`E0319`), such as `-5..-7` or `5..2 - 1`. Such an arm never ran. Swap the ends or remove the arm; `5..2` was an error before.
+
+**Arithmetic on written `u64` numbers has to fit** (`E0301`): `18446744073709551615 + 1` and `0 - 9223372036854775808` are errors. This concerns only programs for an earlier state of 0.4, where the first gave 0, as 0.3 has no `u64`. Variables, constants and numbers with `as u64` still wrap.
+
 ### New features
 
 **Many TCP connections with few threads.** `Waiter<T>` of `std/tcp` keeps connections that wait, each with a value, and gives them back when they can go on, their deadline is over, or the waiter is closed. It uses `epoll`, `kqueue` or `WSAPoll`. `Conn` has `try_read` and `try_write_buf`, which never wait. [Guide](GUIDE.md#many-connections)
@@ -72,10 +76,14 @@ fn main() {
 
 - The C functions inside of `std/thread` can be called only by that module (`E0420`).
 - The message of a Mutex that is locked twice by one thread names the place: `this thread already holds the lock of the Mutex (main.qed:9)`.
-- A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`. A result of written numbers that no `u64` can hold, such as `0 - 9223372036854775808`, is the error `E0301`.
+- A decimal literal from 9223372036854775808 to 18446744073709551615 is a `u64`. It was the error `E0107`.
 - `-9223372036854775808` is the smallest `int`. It was the error `E0301`.
 - `Writer.unsigned(n)` of `std/json` and `StrBuf.append_u64(n)` write a `u64`.
+- Maps with text keys are faster. A lookup compares keys of up to 15 bytes without reading the copy the map owns. The map takes 16 more bytes per entry for that.
+- Trees, lists and other programs with many small objects are faster. A dropped struct of 16 to 64 bytes that other objects can hold gives its memory to the next `new` of that size, up to 1 MB for each size. The memory it keeps can hold back more than that: a page returns to the system only when every object in it is free. A program that made 6 million objects of 32 bytes and dropped them in scattered order kept 184 MB, and 120 MB before this change. Programs with threads, sockets or C functions of their own, and builds with `-g`, `--no-opt`, `--safe` or `--backend asm` use only `malloc` and `free`.
+- A null text, such as an element of `make str[2]`, is the empty text as a key of a Map or Set. It ended the program with a read of address 0.
 - Programs that use `std/math` or other functions of libm need no `-lm` on Linux any more.
+- A directory of the program that is named `std` is no longer trusted with its arrays and casts like the standard library. Only the directory that the compiler uses is.
 
 ### Faster builds
 
@@ -92,7 +100,6 @@ fn main() {
 - A large literal of an `extern struct` with inline arrays no longer makes the C compiler run for minutes, also when a few of its numbers are only known at run time.
 - Apple ARM64: `--safe` builds functions with more than a megabyte of code. The linker reported `fixup value out of range`.
 - Windows, `--backend asm` and `--safe`: a function with more than a page of locals, such as an inline array of 512 `int`s, could end the program with an access violation.
-- `match` reports every range that no number can match, such as `-5..-7` and `HI..LO` (`E0319`). It saw only ranges of plain literals.
 - `let x: u64 = -(-9223372036854775808);` works. The error named a number that is not the result.
 - A message about two types of the same name from different modules names the modules: `expects 'one.Pair', found 'two.Pair'`.
 - An import of several names that do not exist always reports the first one.
@@ -105,6 +112,8 @@ fn main() {
 - **Deadlocks:** a thread that waits in C code, for a connection or for input counts as running, so a wait for such a thread is not reported.
 - **Inline arrays** stand only in fields of an `extern struct`, have 1 to 4096 elements, and cannot hold `str`, `ptr` or `*T`.
 - **`u64`:** the prover does not reason about products and divisors that are not constants when a value may be above 9223372036854775807; such checks stay in the program.
+- The hash of Map and Set has no secret, as in 0.3. Somebody who chooses the keys can make a Map slow: 20,000 text keys made to collide took about 300 ms to insert on an Apple M5 Pro, and 20,000 other keys about 1 ms. The time grows with the square of the number of keys, and such keys are quick to make. Limit how many keys from outside go into one Map.
+- A program that uses `attempt` cannot give functions to its own C code (`E0423`), not inside an object either.
 - The limits of 0.3 below still hold, except these: deadlocks are found now, `attempt` keeps a failed check from ending the whole program, `std/tcp` has TLS and can wait for many connections, and an `extern struct` can hold inline arrays.
 
 ## 0.3 (Unreleased)

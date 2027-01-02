@@ -1,0 +1,71 @@
+// Hashes of map keys, and the two numbers that stand for a text key. See map.qed.
+
+// `>>` alone copies the sign into the upper half, and then h and ~h give the
+// same hash.
+fn high_half(h: int) -> int {
+    return (h >> 32) & 4294967295;
+}
+
+// Two rounds, so that every bit of the key reaches the low 32 bits of the
+// result. One round leaves keys like i << 48 or (y << 32) | x in a few places.
+fn mix(x: int) -> int {
+    let h = x * (-7046029254386353131);
+    h = (h ^ high_half(h)) * (-7046029254386353131);
+    return h ^ high_half(h);
+}
+
+const LONG_TEXT: int = 16;
+const BYTE_56: int = 72057594037927936;    // 1 << 56
+
+// The first bytes of a text with n bytes, up to eight. Nothing behind the text
+// is read. Together with n they are different for different texts.
+fn text_head(s: str, n: int) -> int {
+    if n >= 8 {
+        return (s as ptr as *int)[0];
+    }
+    if n >= 4 {
+        let first = (s as ptr as *u32)[0] as int;
+        let last = (__qed_offset(s, n - 4) as *u32)[0] as int;
+        return first | (last << 32);
+    }
+    if n <= 0 {
+        return 0;
+    }
+    let p = s as *u8;
+    return (p[0] as int) | ((p[n / 2] as int) << 8) | ((p[n - 1] as int) << 16);
+}
+
+// The length in the highest byte and the bytes 8 to 14 below it. All texts
+// from LONG_TEXT bytes on have LONG_TEXT there.
+fn text_tail(s: str, n: int) -> int {
+    if n < 8 {
+        return n * BYTE_56;
+    }
+    if n >= LONG_TEXT {
+        return ((s as ptr as *int)[1] & (BYTE_56 - 1)) | (LONG_TEXT * BYTE_56);
+    }
+    // The last eight bytes without those that text_head has.
+    let last = (__qed_offset(s, n - 8) as *int)[0];
+    return (((last >> 8) >> (8 * (15 - n))) & (BYTE_56 - 1)) | (n * BYTE_56);
+}
+
+// Of a text below LONG_TEXT bytes.
+fn hash_short(head: int, tail: int) -> int {
+    let h = head * (-7046029254386353131);
+    return mix(h ^ high_half(h) ^ tail);
+}
+
+fn hash_text(s: str, n: int, head: int, tail: int) -> int {
+    if n < LONG_TEXT {
+        return hash_short(head, tail);
+    }
+    // Eight bytes per step. The last step overlaps the previous one.
+    let h = n;
+    let words = s as ptr as *int;
+    for i in 0..n / 8 {
+        h = (h ^ words[i]) * (-7046029254386353131);
+        h = h ^ high_half(h);
+    }
+    let last = __qed_offset(s, n - 8) as *int;
+    return mix(h ^ last[0]);
+}

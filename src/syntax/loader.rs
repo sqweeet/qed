@@ -40,6 +40,12 @@ pub struct NativeModules {
 }
 
 impl NativeModules {
+    /// Can code of the program run in more than one thread? C functions of its
+    /// own may start some.
+    pub fn may_run_threads(&self) -> bool {
+        self.thread || self.tcp || self.tls || self.net || self.foreign
+    }
+
     fn include(&mut self, target: &str) {
         match target.strip_prefix("std/").unwrap_or(target) {
             "net" => self.net = true,

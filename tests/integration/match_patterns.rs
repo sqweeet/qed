@@ -86,7 +86,7 @@ fn wrong_patterns_are_errors() {
     }
 }
 
-/// Only ranges of plain literals were checked, so these arms never ran.
+/// Ends with a sign or an operator were not checked, so those arms never ran.
 #[test]
 fn an_empty_range_of_any_numbers_is_an_error() {
     let verify = |ty: &str, pattern: &str| {

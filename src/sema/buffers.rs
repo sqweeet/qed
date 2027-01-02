@@ -25,7 +25,7 @@ pub(super) fn find(program: &Program, checked: &mut CheckedProgram) -> Result<()
     let library: HashSet<String> = program
         .modules
         .iter()
-        .filter(|m| m.path.parent().is_some_and(|dir| dir.ends_with("std")))
+        .filter(|m| m.is_library)
         .map(|m| format!("m{}", m.id))
         .collect();
     let mut arrays = Arrays { checked, elems: HashSet::new(), indexed: HashSet::new(), loops: HashSet::new() };
