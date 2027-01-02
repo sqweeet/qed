@@ -18,6 +18,8 @@ All changes since 0.3.
 
 **Arithmetic on written `u64` numbers has to fit** (`E0301`): `18446744073709551615 + 1` and `0 - 9223372036854775808` are errors. This concerns only programs for an earlier state of 0.4, where the first gave 0, as 0.3 has no `u64`. Variables, constants and numbers with `as u64` still wrap.
 
+**Some names inside of the standard library are gone or changed.** They were not meant for programs: `strlen` of `std.map` (`E0253`, use `s.len`), `find_hashed` of `Map`, `c_stderr` of `std.io` (use `eprint`), and `receive` of `std.thread`, which has one more parameter (use `channel.recv()`).
+
 ### New features
 
 **Many TCP connections with few threads.** `Waiter<T>` of `std/tcp` keeps connections that wait, each with a value, and gives them back when they can go on, their deadline is over, or the waiter is closed. It uses `epoll`, `kqueue` or `WSAPoll`. `Conn` has `try_read` and `try_write_buf`, which never wait. [Guide](GUIDE.md#many-connections)
@@ -28,7 +30,7 @@ All changes since 0.3.
 
 **Deadlocks end the program with a message** that names the places, instead of waiting forever: threads that wait for each other's Mutex or `join`, and programs in which every thread waits. If work inside of `attempt` takes part, only that work fails. There is no false alarm for threads that sleep, compute, read or run C code. [Guide](GUIDE.md#deadlocks)
 
-**`attempt` of `std/thread` contains a failure**, for example to one request of a server. A failed check or `panic` in the work gives an `Err`, and the program goes on. A Mutex that the work held is poisoned: `lock()` fails until `reset(value)`, and `is_poisoned()` asks. Without `attempt` a failure ends the whole program as before. [Guide](GUIDE.md#work-that-may-fail)
+**`attempt` of `std/thread` contains a failure**, for example to one request of a server. A failed check or `panic` in the work gives an `Err`, and the program goes on. A Mutex that the work held is poisoned: `lock()` fails until `reset(value)`, and `is_poisoned()` asks. It takes the lock for a moment, so it waits while another thread holds it. Without `attempt` a failure ends the whole program as before. [Guide](GUIDE.md#work-that-may-fail)
 
 ```qed
 match attempt(move fn() -> int { return answer(request); }) {

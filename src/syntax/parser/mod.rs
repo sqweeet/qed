@@ -642,7 +642,7 @@ impl<'a> Parser<'a> {
         } else {
             let name = self.expect_ident(
                 "E0207",
-                "expected type name (int, u8, i32, u32, float, f32, bool, str, ptr, void, *T, T[], or struct/enum name)",
+                "expected type name (int, u64, i8 to i32, u8 to u32, float, f32, bool, str, ptr, void, *T, T[], or struct/enum name)",
             )?;
             match name.as_str() {
                 "int" | "i64" => Type::Int,
