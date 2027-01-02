@@ -2,16 +2,20 @@ use std::fmt;
 
 use crate::diagnostics::Span;
 
+pub use super::number::Narrow;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     Int,   // i64
     U8,    // unsigned byte (0..255)
+    /// `i8`, `i16`, `u16`, `i32`, `u32`: packed in memory, 64 bits elsewhere.
+    Narrow(Narrow),
     Float, // f64
+    F32,
     Bool,
     Str, // const char*
     Ptr, // opaque void*
     Void,
-    CInt32,
     Pointer(Box<Type>),
     /// Bounds-checked slice with `.len` and `.ptr` (`int[]`, `float[]`, `u8[]`)
     Slice(Box<Type>),
@@ -23,7 +27,24 @@ pub enum Type {
     Enum(String, String),
     /// First-class function pointer type: `fn(T1, T2) -> R`
     Fn { params: Vec<Type>, ret: Box<Type> },
+    /// `closure(T1, T2) -> R`: a function with the variables it uses. The
+    /// expansion of generics turns it into an enum, see `sema/closures.rs`.
+    Closure { params: Vec<Type>, ret: Box<Type> },
     Null,
+}
+
+/// The structs of `std/tuple.qed` are called `__Tuple2` and so on.
+pub const TUPLE: &str = "__Tuple";
+
+/// Ends the program, unless the program has something else with this name.
+pub const PANIC: &str = "panic";
+
+/// Variables that hold a tuple only to take it apart. No program can write
+/// such a name.
+pub const TUPLE_VAR: &str = "__tuple ";
+
+pub fn tuple_name(count: usize) -> String {
+    format!("{TUPLE}{count}")
 }
 
 impl Type {
@@ -31,17 +52,56 @@ impl Type {
         matches!(self, Type::Ptr | Type::Pointer(_) | Type::Null)
     }
 
+    /// What a pointer leads to, or the type itself.
+    pub fn pointee(&self) -> &Type {
+        if let Type::Pointer(inner) = self { inner } else { self }
+    }
+
     pub fn is_numeric(&self) -> bool {
-        matches!(self, Type::Int | Type::U8 | Type::Float)
+        self.is_integer() || self.is_float()
     }
 
     pub fn is_integer(&self) -> bool {
-        matches!(self, Type::Int | Type::U8)
+        matches!(self, Type::Int | Type::U8 | Type::Narrow(_))
+    }
+
+    pub fn is_float(&self) -> bool {
+        matches!(self, Type::Float | Type::F32)
+    }
+
+    /// The smallest and the largest number of an integer type.
+    pub fn int_range(&self) -> Option<(i64, i64)> {
+        match self {
+            Type::Int => Some((i64::MIN, i64::MAX)),
+            Type::U8 => Some((0, 255)),
+            Type::Narrow(n) => Some((n.min(), n.max())),
+            _ => None,
+        }
+    }
+
+    /// What an integer type keeps of a 64-bit result.
+    pub fn wrap_int(&self, v: i64) -> i64 {
+        match self {
+            Type::U8 => v & 255,
+            Type::Narrow(n) => n.wrap(v),
+            _ => v,
+        }
+    }
+
+    /// Bytes of a number that is packed in memory. Every other scalar takes a
+    /// word of eight bytes, a `bool` too.
+    pub fn packed_bytes(&self) -> Option<usize> {
+        match self {
+            Type::U8 => Some(1),
+            Type::Narrow(n) => Some(n.bytes()),
+            Type::F32 => Some(4),
+            _ => None,
+        }
     }
 
     /// Memory element stride in bytes when stored in a contiguous buffer (`*T` or `T[]`).
     pub fn elem_size_bytes(&self) -> usize {
-        if *self == Type::U8 { 1 } else { 8 }
+        self.packed_bytes().unwrap_or(8)
     }
 }
 
@@ -55,7 +115,8 @@ impl fmt::Display for Type {
             Type::Str => write!(f, "str"),
             Type::Ptr => write!(f, "ptr"),
             Type::Void => write!(f, "void"),
-            Type::CInt32 => write!(f, "i32"),
+            Type::Narrow(n) => write!(f, "{}", n.name()),
+            Type::F32 => write!(f, "f32"),
             Type::Pointer(inner) => write!(f, "*{}", inner),
             Type::Slice(inner) => write!(f, "{}[]", inner),
             Type::Struct(Some(m), name) => write!(f, "{}.{}", m, name),
@@ -79,8 +140,8 @@ impl fmt::Display for Type {
                 _ => write!(f, "{name}"),
             },
             Type::Null => write!(f, "null"),
-            Type::Fn { params, ret } => {
-                write!(f, "fn(")?;
+            Type::Fn { params, ret } | Type::Closure { params, ret } => {
+                f.write_str(if matches!(self, Type::Fn { .. }) { "fn(" } else { "closure(" })?;
                 for (i, p) in params.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
@@ -102,6 +163,7 @@ pub struct ModuleAst {
     pub imports: Vec<ImportDecl>,
     pub consts: Vec<ConstDecl>,
     pub enums: Vec<EnumDecl>,
+    pub interfaces: Vec<InterfaceDecl>,
     pub structs: Vec<StructDecl>,
     pub impls: Vec<ImplDecl>,
     pub externs: Vec<ExternFnDecl>,
@@ -122,10 +184,40 @@ pub struct ImportDecl {
 pub struct ConstDecl {
     /// `let` outside of functions: a variable of the module.
     pub is_var: bool,
+    /// The first value is computed when the program starts, see `sema::globals`.
+    pub at_start: bool,
     pub name: String,
     pub ty: Option<Type>,
     pub value: Expr,
     pub span: Span,
+}
+
+/// The type that has the interface, inside of the interface.
+pub const SELF_TYPE: &str = "Self";
+
+/// `interface Shape { fn area(self) -> float; }`. The bodies are empty.
+#[derive(Debug, Clone)]
+pub struct InterfaceDecl {
+    pub name: String,
+    pub methods: Vec<FunctionDecl>,
+    pub span: Span,
+    /// No value can have the interface as its type: some method uses `Self`.
+    pub bound_only: bool,
+}
+
+/// `shapes.Shape` in `impl shapes.Shape for Circle` and in `<T: shapes.Shape>`.
+#[derive(Debug, Clone)]
+pub struct InterfaceRef {
+    pub module: Option<String>,
+    pub name: String,
+    pub span: Span,
+}
+
+/// `T: Shape` in a list of type parameters.
+#[derive(Debug, Clone)]
+pub struct Bound {
+    pub param: String,
+    pub interface: InterfaceRef,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +233,9 @@ pub struct EnumDecl {
     pub name: String,
     pub display_name: Option<String>,
     pub type_params: Vec<String>,
+    pub bounds: Vec<Bound>,
+    /// The values of an interface: one variant for each type that has it.
+    pub is_interface: bool,
     pub variants: Vec<EnumVariant>,
     pub span: Span,
 }
@@ -160,7 +255,10 @@ pub struct StructField {
 pub struct StructDecl {
     pub name: String,
     pub type_params: Vec<String>,
+    pub bounds: Vec<Bound>,
     pub fields: Vec<StructField>,
+    /// `extern struct`: the fields lie in memory as in C.
+    pub is_extern: bool,
     pub span: Span,
     /// The place of the program that made this instance of a generic struct:
     /// a module and a position in it.
@@ -169,6 +267,8 @@ pub struct StructDecl {
 
 #[derive(Debug, Clone)]
 pub struct ImplDecl {
+    /// `impl Shape for Circle`.
+    pub interface: Option<InterfaceRef>,
     pub type_params: Vec<String>,
     pub struct_name: String,
     pub struct_type_args: Vec<Type>,
@@ -208,8 +308,11 @@ pub struct ExternFnDecl {
 
 #[derive(Debug, Clone)]
 pub struct FunctionDecl {
+    /// `strict fn`: nothing in it may be left to a runtime check.
+    pub strict: bool,
     pub name: String,
     pub type_params: Vec<String>,
+    pub bounds: Vec<Bound>,
     pub params: Vec<Param>,
     pub return_type: Type,
     pub requires: Vec<ContractClause>,
@@ -226,7 +329,7 @@ pub struct TestDecl {
 }
 
 /// Names of functions written as values, followed by the line.
-pub const FN_VALUE: &str = "__fn_";
+pub const FN_VALUE: &str = "__qed_fn_";
 
 #[derive(Debug, Clone)]
 pub struct Block {
@@ -255,15 +358,48 @@ pub struct PatternPart {
     pub end: Option<Expr>,
     /// `..=`: the end belongs to the range.
     pub inclusive: bool,
+    /// The patterns inside of this one.
+    pub inner: Option<Inner>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Inner {
+    /// `(1, _)`. The value of the part means nothing.
+    Tuple(Vec<MatchPattern>),
+    /// `Some((a, b))`. The value of the part names the variant.
+    Payload(Box<MatchPattern>),
 }
 
 impl MatchPattern {
-    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        let parts = match self {
-            Self::Wildcard => &mut [][..],
-            Self::Any(parts) => parts.as_mut_slice(),
-        };
-        parts.iter_mut().flat_map(|p| std::iter::once(&mut p.value).chain(&mut p.end))
+    /// Every expression in the pattern.
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        let mut out = Vec::new();
+        self.collect_exprs(&mut out);
+        out
+    }
+
+    fn collect_exprs<'p>(&'p mut self, out: &mut Vec<&'p mut Expr>) {
+        let Self::Any(parts) = self else { return };
+        for PatternPart { value, end, inner, .. } in parts {
+            out.push(value);
+            out.extend(end);
+            match inner {
+                Some(Inner::Tuple(parts)) => parts.iter_mut().for_each(|p| p.collect_exprs(out)),
+                Some(Inner::Payload(payload)) => payload.collect_exprs(out),
+                None => {}
+            }
+        }
+    }
+
+    /// Is it about a tuple or about a variant with a payload?
+    pub fn takes_apart(&self) -> bool {
+        let of_payload = |p: &PatternPart| matches!(p.value.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
+        matches!(self, Self::Any(parts) if parts.iter().any(|p| p.inner.is_some() || of_payload(p)))
+    }
+
+    /// Does it look into tuples or payloads?
+    pub fn is_deep(&self) -> bool {
+        matches!(self, Self::Any(parts) if parts.iter().any(|p| p.inner.is_some()))
     }
 }
 
@@ -397,6 +533,10 @@ pub struct Expr {
 }
 
 impl Expr {
+    pub fn is_tuple_literal(&self) -> bool {
+        matches!(&self.kind, ExprKind::NewStruct { name, is_heap: false, .. } if name.starts_with(TUPLE))
+    }
+
     /// `end + 1` for the end of `..=`.
     pub fn plus_one(self) -> Self {
         let span = self.span;
@@ -477,11 +617,12 @@ pub enum ExprKind {
         start: Option<Box<Expr>>,
         end: Option<Box<Expr>>,
     },
+    /// A function without a name. The expansion of generics gives it one and
+    /// moves it to the module, see `sema/closures.rs`. Until then its `name`
+    /// is the type of the closure, if it uses variables around it.
+    Function { function: Box<FunctionDecl>, is_move: bool },
     /// `if` or `match` whose branches end with `Stmt::Yield`.
-/// A function without a name. The expansion of generics gives it one and
-    /// moves it to the module.
-    Function(Box<FunctionDecl>),
-        Value(Box<Stmt>),
+    Value(Box<Stmt>),
     CallValue {
         callee: Box<Expr>,
         args: Vec<Expr>,

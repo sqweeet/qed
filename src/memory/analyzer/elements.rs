@@ -25,7 +25,7 @@ pub(super) struct Cleared {
 }
 
 impl Analyzer<'_> {
-    /// Sema makes `x = __for_data[__for_idx]` the first statement of the body.
+    /// Sema makes `x = __qed_for_data[__qed_for_idx]` the first statement of the body.
     /// `Vec` must not change during such a loop, so each element has its turn.
     pub(super) fn visits(&self, body: &[TStmt]) -> Option<Visit> {
         let TStmt::StoreLocal { slot, value, .. } = body.first()? else { return None };
@@ -35,8 +35,8 @@ impl Analyzer<'_> {
         if base.span != index.span {
             return None;
         }
-        let data = direct_local(base).filter(|slot| self.slots.names[*slot] == "__for_data")?;
-        let container = (0..data).rev().find(|slot| self.slots.names[*slot] == "__for_iter")?;
+        let data = direct_local(base).filter(|slot| self.slots.names[*slot] == "__qed_for_data")?;
+        let container = (0..data).rev().find(|slot| self.slots.names[*slot] == "__qed_for_iter")?;
         Some(Visit { container, element: *slot })
     }
 

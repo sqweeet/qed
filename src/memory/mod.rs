@@ -2,19 +2,27 @@
 //!
 //! - `value`: what is known about one pointer: owner, borrows, validity
 //! - `state`: these facts for all slots at one program point, and their join
-//! - `types`: what a type owns; `drops`: shared destructors
+//! - `types`: what a type owns; `drops`: shared destructors; `deep`: those of types that contain each other
 //! - `part`: borrows that stay inside one part of an object
 //! - `summary`: what a call does to its arguments; `release`: memory it frees
+//! - `writes`: fields that a call may write
+//! - `literals`: arrays of literals that a call only reads
 //! - `callgraph`: the order of the analysis, callees first
+//! - `globals`: variables of modules, as parameters of the functions using them
 //! - `analyzer`: checks and lowers one function
 
 mod analyzer;
 mod build;
 mod callgraph;
+mod deep;
 mod drops;
 mod freed;
+mod globals;
 mod links;
+mod literals;
+mod ownerless;
 mod part;
+mod plain;
 mod release;
 mod spot;
 mod state;
@@ -22,6 +30,7 @@ mod summary;
 mod types;
 mod value;
 mod walk;
+mod writes;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -39,25 +48,54 @@ pub struct MemoryConfig {
     pub zeroize: bool,
 }
 
+/// A plain pointer is freed or gets an owner here. The compiler takes the word
+/// of the program that nothing uses another pointer to the object later.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UncheckedFree {
+    pub file: String,
+    pub line: usize,
+    pub start: usize,
+    /// The expression in the source, unless it is a call or the like.
+    pub pointer: Option<String>,
+    pub function: String,
+    /// Freed by `free`, or else by the new owner.
+    pub freed: bool,
+}
+
 /// Verifies memory safety (use after free or move `E0406`, double free `E0407`,
 /// arena escape `E0408`, changing an iterated container `E0410`) and lowers
-/// drops, `defer`, `move`, and `arena` blocks into explicit IR.
+/// drops, `defer`, `move`, and `arena` blocks into explicit IR. The result has the
+/// places that it could not check.
 pub fn analyze_and_lower(
     program: &mut CheckedProgram,
     cfg: &MemoryConfig,
-) -> Result<(), CompileError> {
+) -> Result<Vec<UncheckedFree>, CompileError> {
+    let globals = globals::Globals::open(program)?;
+    let unchecked = analyze_program(program, cfg)?;
+    globals.close(program);
+    Ok(unchecked)
+}
+
+fn analyze_program(program: &mut CheckedProgram, cfg: &MemoryConfig) -> Result<Vec<UncheckedFree>, CompileError> {
     let layouts = program.struct_layouts.clone();
     let types = types::Types::new(&layouts);
+    types.note_casts(program);
     let (order, taken) = callgraph::call_order(program);
+    let bodies = callgraph::Bodies::new(program);
     let indirect = summary::IndirectCalls::new(program, &taken);
+    let writes = writes::Writes::new(program, &order);
     let mut plans = vec![Plan::default(); program.functions.len()];
     loop {
         let ctx = Context {
             types: &types,
             registry: &program.func_registry,
             indirect: &indirect,
+            arrays: &program.raw_arrays,
             glue: RefCell::new(drops::DropGlue::new(cfg.zeroize)),
             zeroize: cfg.zeroize,
+            literals: Default::default(),
+            bodies: &bodies,
+            writes: &writes,
         };
         let mut summaries: HashMap<String, Summary> = HashMap::new();
         let mut done: Vec<Option<Outcome>> = (0..program.functions.len()).map(|_| None).collect();
@@ -83,7 +121,13 @@ pub fn analyze_and_lower(
             let result = analyze_function(&ctx, test, &summaries, &mut Plan::default());
             tests.push(result.map_err(|(error, _)| error)?);
         }
-        let helpers = ctx.glue.into_inner().functions;
+        // Every instance of a generic function has the same places.
+        let mut unchecked: Vec<UncheckedFree> =
+            done.iter().flatten().chain(&tests).flat_map(|outcome| outcome.unchecked.iter().cloned()).collect();
+        unchecked.sort();
+        unchecked.dedup_by(|a, b| (&a.file, a.start) == (&b.file, b.start));
+        let helpers = ctx.glue.into_inner().finish();
+        let literals = ctx.literals.into_inner().finish();
         for (func, outcome) in program.functions.iter_mut().zip(done) {
             install(func, outcome.expect("every function is in one group"));
         }
@@ -91,7 +135,8 @@ pub fn analyze_and_lower(
             install(test, outcome);
         }
         program.functions.extend(helpers);
-        return Ok(());
+        program.statics.extend(literals);
+        return Ok(unchecked);
     }
 }
 

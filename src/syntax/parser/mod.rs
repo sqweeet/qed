@@ -1,12 +1,15 @@
 mod expr;
 mod format;
+mod interface;
 mod loops;
 mod stmt;
+mod tuple;
 mod value;
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
 use crate::syntax::prelude::Prelude;
+use crate::syntax::reserved;
 use crate::syntax::token::{Token, TokenKind};
 
 const MAX_DEPTH: usize = 256;
@@ -20,8 +23,12 @@ pub struct Parser<'a> {
     pub(super) allow_struct_lit: bool,
     /// Parsing the inside of `f"{...}"`.
     pub(super) in_format: bool,
+    /// See `refuse_reserved_names`.
+    refuses_reserved: bool,
     /// Inside of a block that ends with its value.
     pub(super) gives_value: bool,
+    /// Inside of a `strict fn`.
+    pub(super) strict: bool,
     /// The loops around this place, see `loops.rs`.
     loops: Vec<loops::Loop>,
     prelude: Prelude,
@@ -49,13 +56,21 @@ impl<'a> Parser<'a> {
             pending_gt: false,
             allow_struct_lit: true,
             in_format: false,
+            refuses_reserved: false,
             gives_value: false,
+            strict: false,
             loops: Vec::new(),
             prelude,
             arm: 0,
             depth: 0,
             height: 0,
         }
+    }
+
+    /// The text comes from a program, which may not write names of the compiler.
+    pub fn refuse_reserved_names(&mut self) -> Result<(), CompileError> {
+        self.refuses_reserved = true;
+        reserved::check(self.file, self.src, &self.tokens)
     }
 
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, CompileError>)
@@ -89,6 +104,7 @@ impl<'a> Parser<'a> {
         let mut imports = Vec::new();
         let mut consts = Vec::new();
         let mut enums = Vec::new();
+        let mut interfaces = Vec::new();
         let mut structs = Vec::new();
         let mut impls = Vec::new();
         let mut externs = Vec::new();
@@ -100,25 +116,31 @@ impl<'a> Parser<'a> {
                 TokenKind::Import => imports.push(self.parse_import()?),
                 TokenKind::Const | TokenKind::Let => consts.push(self.parse_const()?),
                 TokenKind::Enum => enums.push(self.parse_enum()?),
-                TokenKind::Struct => structs.push(self.parse_struct()?),
+                TokenKind::Struct => structs.push(self.parse_struct(false)?),
                 TokenKind::Impl => impls.push(self.parse_impl()?),
+                TokenKind::Extern if self.peek_next_kind() == Some(&TokenKind::Struct) => {
+                    self.advance();
+                    structs.push(self.parse_struct(true)?);
+                }
                 TokenKind::Extern => externs.push(self.parse_extern_fn()?),
                 TokenKind::Fn => functions.push(self.parse_function(None)?),
                 TokenKind::Test => tests.push(self.parse_test()?),
+                _ if self.at_strict_function() => functions.push(self.parse_function(None)?),
+                _ if self.at_interface() => interfaces.push(self.parse_interface()?),
                 _ => {
                     return Err(self
                         .error_here(
                             "E0200",
-                            "expected 'import', 'const', 'let', 'enum', 'struct', 'impl', 'extern', 'fn', or 'test' at top level",
+                            "expected 'import', 'const', 'let', 'enum', 'struct', 'interface', 'impl', 'extern', 'fn', or 'test' at top level",
                         )
                         .with_hint(
-                            "top-level items must start with import, const, let, enum, struct, impl, extern fn, fn, or test",
+                            "top-level items must start with import, const, let, enum, struct, interface, impl, extern fn, extern struct, fn, or test",
                         ));
                 }
             }
         }
 
-        let mut module = ModuleAst { imports, consts, enums, structs, impls, externs, functions, tests };
+        let mut module = ModuleAst { imports, consts, enums, interfaces, structs, impls, externs, functions, tests };
         self.prelude.import(&mut module);
         Ok(module)
     }
@@ -137,6 +159,7 @@ impl<'a> Parser<'a> {
         self.expect_kind(&TokenKind::Semicolon, "E0202", "expected ';' after const declaration")?;
         Ok(ConstDecl {
             is_var,
+            at_start: false,
             name,
             ty,
             value,
@@ -147,7 +170,7 @@ impl<'a> Parser<'a> {
     fn parse_enum(&mut self) -> Result<EnumDecl, CompileError> {
         let span = self.expect_kind(&TokenKind::Enum, "E0223", "expected 'enum'")?.span;
         let name = self.expect_ident("E0223", "expected enum name")?;
-        let type_params = self.parse_type_params()?;
+        let (type_params, bounds) = self.parse_type_params()?;
         self.expect_kind(&TokenKind::LBrace, "E0223", "expected '{' after enum name")?;
 
         let mut variants = Vec::new();
@@ -199,6 +222,8 @@ impl<'a> Parser<'a> {
             name,
             display_name: None,
             type_params,
+            bounds,
+            is_interface: false,
             variants,
             span,
         })
@@ -289,10 +314,10 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_struct(&mut self) -> Result<StructDecl, CompileError> {
+    fn parse_struct(&mut self, is_extern: bool) -> Result<StructDecl, CompileError> {
         let span = self.expect_kind(&TokenKind::Struct, "E0203", "expected 'struct'")?.span;
         let name = self.expect_ident("E0203", "expected struct name")?;
-        let type_params = self.parse_type_params()?;
+        let (type_params, bounds) = self.parse_type_params()?;
         self.expect_kind(&TokenKind::LBrace, "E0203", "expected '{' after struct name")?;
 
         let mut fields = Vec::new();
@@ -322,7 +347,9 @@ impl<'a> Parser<'a> {
         Ok(StructDecl {
             name,
             type_params,
+            bounds,
             fields,
+            is_extern,
             span,
             used_at: None,
         })
@@ -330,8 +357,14 @@ impl<'a> Parser<'a> {
 
     fn parse_impl(&mut self) -> Result<ImplDecl, CompileError> {
         let span = self.expect_kind(&TokenKind::Impl, "E0227", "expected 'impl'")?.span;
-        let type_params = self.parse_type_params()?;
-        let struct_name = self.expect_ident("E0227", "expected struct name after 'impl'")?;
+        let (type_params, bounds) = self.parse_type_params()?;
+        if let Some(bound) = bounds.first() {
+            let span = bound.interface.span;
+            return Err(CompileError::with_span("E0233", self.file, self.src, span, "an 'impl' takes its bounds from the type")
+                .with_hint("write the bound where the type is declared: `struct Box<T: Shape> { ... }`"));
+        }
+        let mut struct_name = self.expect_ident("E0227", "expected struct name after 'impl'")?;
+        let interface = self.parse_impl_interface(&mut struct_name, span)?;
         let struct_type_args = if self.check(&TokenKind::Lt) {
             self.parse_type_args()?
         } else {
@@ -354,6 +387,7 @@ impl<'a> Parser<'a> {
         }
         self.expect_kind(&TokenKind::RBrace, "E0227", "expected '}' after impl block")?;
         Ok(ImplDecl {
+            interface,
             type_params,
             struct_name,
             struct_type_args,
@@ -362,19 +396,22 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_type_params(&mut self) -> Result<Vec<String>, CompileError> {
+    fn parse_type_params(&mut self) -> Result<(Vec<String>, Vec<Bound>), CompileError> {
         if !self.eat(&TokenKind::Lt) {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let mut params = Vec::new();
+        let mut bounds = Vec::new();
         loop {
-            params.push(self.expect_ident("E0228", "expected generic type parameter name")?);
+            let param = self.expect_ident("E0228", "expected generic type parameter name")?;
+            self.parse_bounds(&param, &mut bounds)?;
+            params.push(param);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
         self.expect_type_gt()?;
-        Ok(params)
+        Ok((params, bounds))
     }
 
     pub(super) fn parse_type_args(&mut self) -> Result<Vec<Type>, CompileError> {
@@ -413,7 +450,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        self.expect_kind(&TokenKind::Fn, "E0204", "expected 'fn' after 'extern'")?;
+        self.expect_kind(&TokenKind::Fn, "E0204", "expected 'fn' or 'struct' after 'extern'")?;
         let name = self.expect_ident("E0204", "expected extern function name")?;
         let (params, variadic) = self.parse_param_list(None, true)?;
         let return_type = if self.eat(&TokenKind::Arrow) {
@@ -440,13 +477,23 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// `strict` is a name like any other everywhere else.
+    fn at_strict_function(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(word) if word == "strict")
+            && self.peek_next_kind() == Some(&TokenKind::Fn)
+    }
+
     fn parse_function(&mut self, self_ty: Option<&Type>) -> Result<FunctionDecl, CompileError> {
+        let strict = self.at_strict_function();
+        if strict {
+            self.advance();
+        }
         let fn_span = self.expect_kind(&TokenKind::Fn, "E0205", "expected 'fn'")?.span;
         let name = match self_ty {
             Some(_) => self.expect_member("E0205", "expected method name")?,
             None => self.expect_ident("E0205", "expected function name")?,
         };
-        let type_params = self.parse_type_params()?;
+        let (type_params, bounds) = self.parse_type_params()?;
         let params = self.parse_params(self_ty)?;
         let return_type = if self.eat(&TokenKind::Arrow) {
             self.parse_type()?
@@ -454,11 +501,15 @@ impl<'a> Parser<'a> {
             Type::Void
         };
         let (requires, ensures) = self.parse_fn_contracts()?;
+        self.strict = strict;
         let body = self.parse_block()?;
+        self.strict = false;
 
         Ok(FunctionDecl {
+            strict,
             name,
             type_params,
+            bounds,
             params,
             return_type,
             requires,
@@ -560,10 +611,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_inner(&mut self) -> Result<Type, CompileError> {
-        let mut ty = if self.eat(&TokenKind::Star) {
+        let ty = if self.eat(&TokenKind::Star) {
             let inner = self.parse_type()?;
             return Ok(Type::Pointer(Box::new(inner)));
-        } else if self.eat(&TokenKind::Fn) {
+        } else if self.check(&TokenKind::Fn) || self.at_closure_type() {
+            let is_closure = self.advance().kind != TokenKind::Fn;
             self.expect_kind(&TokenKind::LParen, "E0207", "expected '(' after 'fn' in function type")?;
             let mut params = Vec::new();
             if !self.check(&TokenKind::RParen) {
@@ -577,16 +629,15 @@ impl<'a> Parser<'a> {
             self.expect_kind(&TokenKind::RParen, "E0207", "expected ')' in function type")?;
             self.expect_kind(&TokenKind::Arrow, "E0207", "expected '->' in function type")?;
             let ret = self.parse_type()?;
-            return Ok(Type::Fn { params, ret: Box::new(ret) });
+            let ret = Box::new(ret);
+            return Ok(if is_closure { Type::Closure { params, ret } } else { Type::Fn { params, ret } });
         } else if self.eat(&TokenKind::LParen) {
             // `(fn(int) -> int)[]`: the brackets belong to the whole type.
-            let inner = self.parse_type()?;
-            self.expect_kind(&TokenKind::RParen, "E0207", "expected ')' after the type")?;
-            inner
+            self.parse_paren_type()?
         } else {
             let name = self.expect_ident(
                 "E0207",
-                "expected type name (int, u8, float, bool, str, ptr, i32, void, *T, T[], or struct/enum name)",
+                "expected type name (int, u8, i32, u32, float, f32, bool, str, ptr, void, *T, T[], or struct/enum name)",
             )?;
             match name.as_str() {
                 "int" | "i64" => Type::Int,
@@ -595,9 +646,12 @@ impl<'a> Parser<'a> {
                 "bool" => Type::Bool,
                 "str" => Type::Str,
                 "ptr" => Type::Ptr,
-                "i32" => Type::CInt32,
                 "void" => Type::Void,
                 other => {
+                    let number = self.prelude.number(other);
+                    if let Some(number) = number.filter(|_| !self.check(&TokenKind::Dot)) {
+                        return self.slices_of(number);
+                    }
                     let (mod_opt, base_name) = if self.eat(&TokenKind::Dot) {
                         let sname = self.expect_ident("E0207", "expected type name after '.'")?;
                         (Some(other.to_string()), sname)
@@ -614,6 +668,10 @@ impl<'a> Parser<'a> {
             }
         };
 
+        self.slices_of(ty)
+    }
+
+    fn slices_of(&mut self, mut ty: Type) -> Result<Type, CompileError> {
         // Slice suffix `T[]` (only when `[` is immediately followed by `]`)
         while self.check(&TokenKind::LBracket) && self.peek_next_kind() == Some(&TokenKind::RBracket)
         {
@@ -623,6 +681,12 @@ impl<'a> Parser<'a> {
             ty = Type::Slice(Box::new(ty));
         }
         Ok(ty)
+    }
+
+    /// `closure(`: the word is an ordinary name everywhere else.
+    fn at_closure_type(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(word) if word == "closure")
+            && self.peek_next_kind() == Some(&TokenKind::LParen)
     }
 
     // Shared cursor helpers

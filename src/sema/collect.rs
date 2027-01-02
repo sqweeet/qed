@@ -1,6 +1,6 @@
 mod consts;
 mod layout;
-pub(crate) use consts::{collect_consts, Constants};
+pub(crate) use consts::{collect_consts, is_memory, Constants};
 pub(crate) use layout::build_struct_layouts;
 
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use crate::syntax::ast::{ContractClause, Expr, ExprKind, Stmt, Type};
 use crate::syntax::loader::{LoadedModule, Program};
 
 use super::checker::{FnChecker, Tables};
-use super::externs::{as_value, extern_sig};
+use super::externs::extern_sig;
 use super::names::Names;
 use super::ir::{EnumDef, TContract, TFuncRef};
 use super::types::{canonical_struct_key, check_param_count, resolve_type, validate_value_type};
@@ -81,6 +81,7 @@ pub(crate) fn collect_enums(
                     variants,
                     payloads: Vec::new(),
                     is_data,
+                    is_interface: ed.is_interface,
                 },
             );
         }
@@ -211,6 +212,9 @@ pub(crate) fn collect_function_sigs(
     enums: &HashMap<(usize, String), EnumDef>,
     names: &Names,
 ) -> Result<Vec<HashMap<String, FuncSig>>, CompileError> {
+    let c_structs = program.modules.iter().flat_map(|m| {
+        m.ast.structs.iter().filter(|s| s.is_extern).map(|s| canonical_struct_key(m.id, &s.name))
+    }).collect();
     let mut sigs = Vec::with_capacity(program.modules.len());
     for module in &program.modules {
         let mut mod_sigs = HashMap::new();
@@ -224,7 +228,7 @@ pub(crate) fn collect_function_sigs(
                     format!("duplicate function '{}'", ext.name),
                 ));
             }
-            mod_sigs.insert(ext.name.clone(), extern_sig(module, ext, struct_exists, enums)?);
+            mod_sigs.insert(ext.name.clone(), extern_sig(module, ext, struct_exists, enums, &c_structs)?);
         }
 
         for func in &module.ast.functions {
@@ -234,7 +238,10 @@ pub(crate) fn collect_function_sigs(
                     &module.display_name,
                     &module.source,
                     func.span,
-                    format!("duplicate function '{}'", func.name),
+                    match func.name.strip_prefix("__impl_").and_then(|rest| rest.rsplit_once("__")) {
+                        Some((owner, method)) => format!("duplicate method '{owner}.{method}'"),
+                        None => format!("duplicate function '{}'", func.name),
+                    },
                 ));
             }
             check_param_count(module, &func.name, &func.params, func.span)?;
@@ -397,7 +404,7 @@ fn check_contracts(
     let mut checker = FnChecker::new(module, tables, function, return_type.clone());
     checker.in_contract = true;
     for (pname, pty) in params {
-        let pty_norm = as_value(pty);
+        let pty_norm = sig.value_type(pty);
         checker.declare_var(pname, pty_norm, Span::dummy())?;
     }
 

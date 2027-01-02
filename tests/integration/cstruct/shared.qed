@@ -1,0 +1,17 @@
+extern struct Rgb { r: u8; g: u8; b: u8; }
+extern struct Mix { t: u8; n: i32; c: Rgb; on: bool; next: ptr; }
+extern struct Holder { at: *Mix; k: f32; }
+let mix: Mix = Mix { t: 255, n: -5, c: Rgb { r: 9, g: 8, b: 7 }, on: true, next: null };
+let heap: *Mix = new Mix { t: 1, n: 2, c: Rgb { r: 3, g: 4, b: 5 }, on: false, next: null };
+let hits: i16 = -32767;
+let gone: Holder = Holder { at: null, k: 0.5 };
+extern fn next(m: Mix) -> Mix;
+extern fn poke(h: Holder) -> f32;
+extern fn each(f: fn(Mix) -> void, m: Mix) -> void;
+fn seen(m: Mix) { println("seen", m.t, m.c); hits -= 3; }
+fn main() {
+    mix = next(mix); mix = next(mix);
+    println(mix.t, mix.n, mix.c, mix.on);
+    println(poke(Holder { at: heap, k: 0.25 }), heap.t, heap.n, heap.c, heap.on);
+    each(seen, mix); println(hits, mix.n);
+}

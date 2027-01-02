@@ -17,8 +17,12 @@ pub struct ParsedArgs {
     pub no_opt: bool,
     pub codegen: Codegen,
     pub debug: bool,
+    /// Keep the runtime checks of proven facts.
+    pub keep_checks: bool,
     /// Only run the tests with this text in their names.
     pub filter: Option<String>,
+    /// Show what is known at this line, of the entry file if none is named.
+    pub facts: Option<(Option<String>, usize)>,
 }
 
 pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
@@ -36,7 +40,9 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
     let mut no_opt = false;
     let mut codegen = Codegen::Auto;
     let mut debug = false;
+    let mut keep_checks = false;
     let mut filter = None;
+    let mut facts = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -51,12 +57,23 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
             "--safe" => safe = true,
             "--no-opt" => no_opt = true,
             "-g" => debug = true,
+            "--keep-checks" => keep_checks = true,
             "--filter" => {
                 i += 1;
                 if i >= args.len() {
                     return Err("missing text after --filter".to_string());
                 }
                 filter = Some(args[i].clone());
+            }
+            "--facts" => {
+                i += 1;
+                let at = args.get(i).ok_or("missing line after --facts (12, or vec.qed:12)")?;
+                let (file, line) = match at.rsplit_once(':') {
+                    Some((file, line)) => (Some(file.to_string()), line),
+                    None => (None, at.as_str()),
+                };
+                let line = line.parse().map_err(|_| format!("invalid line '{at}' after --facts"))?;
+                facts = Some((file, line));
             }
             "--backend" => {
                 i += 1;
@@ -140,6 +157,8 @@ pub fn parse_common_args(args: &[String]) -> Result<ParsedArgs, String> {
         no_opt,
         codegen,
         debug,
+        keep_checks,
         filter,
+        facts,
     })
 }

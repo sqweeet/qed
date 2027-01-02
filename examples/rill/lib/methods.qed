@@ -1,0 +1,18 @@
+// Sends a call of a built-in method to the type it belongs to.
+import lib.registry { MethodInfo, Receiver };
+import lib.text { text_method };
+import lib.lists { list_method };
+import lib.maps { map_method };
+import lib.regexes { regex_method };
+import vm.value { Value };
+import vm.machine { Machine };
+
+fn call_builtin(m: *Machine, info: MethodInfo, object: Value, base: int, given: int) -> Result<Value, str> {
+    return match object {
+        Value.Str(at) => text_method(m, info, at, base, given),
+        Value.List(at) => list_method(m, info, at, base, given),
+        Value.Map(at) => map_method(m, info, at, base, given),
+        Value.Regex(at) => regex_method(m, info, at, base, given),
+        _ => Err(f"{object.type_name()} has no methods"),
+    };
+}

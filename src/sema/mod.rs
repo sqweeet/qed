@@ -1,13 +1,21 @@
 mod bodies;
+pub(crate) mod border;
+mod buffers;
 pub(crate) mod checker;
+pub(crate) mod closures;
 pub(crate) mod collect;
 pub mod effects;
 pub(crate) mod externs;
 mod defaults;
+pub mod global_use;
+mod globals;
 mod infer;
+mod interface;
 pub mod ir;
 pub(crate) mod mono;
 pub mod names;
+mod no_value;
+mod purity;
 pub(crate) mod types;
 pub mod visit;
 
@@ -68,6 +76,7 @@ fn check_modules(
 ) -> Result<CheckedProgram, CompileError> {
     validate_selective_imports(program)?;
     let mut program = program.clone();
+    globals::add_start(&mut program);
     let mut mono = Monomorphizer::expand(&mut program)?;
     let checked = loop {
         let checked = check_expanded(&program, &mono, require_main);
@@ -92,8 +101,9 @@ fn check_expanded(
 ) -> Result<CheckedProgram, CompileError> {
     let struct_exists = collect_struct_names(program)?;
     let enums = collect_enums(program, &struct_exists)?;
-    let Constants { values: consts, statics, layouts } = collect_consts(program, &struct_exists, &enums)?;
     let mut struct_layouts = build_struct_layouts(program, &struct_exists, &enums)?;
+    let Constants { values: consts, statics, layouts } =
+        collect_consts(program, &struct_exists, &enums, &struct_layouts)?;
     struct_layouts.extend(layouts.into_iter().map(|layout| (layout.canonical_key.clone(), layout)));
     let sigs = collect_function_sigs(program, &struct_exists, &enums, &mono.names)?;
 
@@ -127,7 +137,7 @@ fn check_expanded(
             (def.canonical_key.clone(), tags)
         })
         .collect();
-    Ok(CheckedProgram {
+    let mut checked = CheckedProgram {
         functions,
         tests,
         struct_layouts,
@@ -135,8 +145,14 @@ fn check_expanded(
         enum_tags,
         statics,
         uses_std_net: program.uses_std_net,
+        raw_arrays: Default::default(),
+        callbacks: Default::default(),
         names: Default::default(),
-    })
+    };
+    globals::check_order(program, &consts, &checked)?;
+    buffers::find(program, &mut checked)?;
+    purity::check(program, &checked)?;
+    Ok(checked)
 }
 
 fn validate_selective_imports(program: &Program) -> Result<(), CompileError> {
@@ -151,6 +167,9 @@ fn validate_selective_imports(program: &Program) -> Result<(), CompileError> {
             }
             for e in &m.ast.enums {
                 set.insert(e.name.as_str());
+            }
+            for i in &m.ast.interfaces {
+                set.insert(i.name.as_str());
             }
             for s in &m.ast.structs {
                 set.insert(s.name.as_str());

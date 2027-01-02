@@ -58,6 +58,8 @@ pub(super) struct SymState {
     pub path: Vec<Cond>,
     /// Some assumption could not be expressed.
     pub opaque: bool,
+    /// A loop or a call lies behind, and only its contract was followed.
+    pub skipped: bool,
     pub terminated: bool,
     /// Field facts keyed by `(object, offset)`. An absent field has a value
     /// that nobody has read since it was last written.

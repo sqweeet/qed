@@ -24,7 +24,7 @@ impl<'a> FnVerifier<'a> {
                     return Ok(val);
                 }
                 self.world.store_field(&base.ty, *offset, field_ty, &mut lost);
-                self.place(state, &owner, "__field", field_ty)
+                self.place(state, &owner, "__qed_field", field_ty)
             }
             TExprKind::IndexLoad { base, index, elem_ty, is_slice, .. } => {
                 let mut from = self.eval(base, state)?;
@@ -34,7 +34,7 @@ impl<'a> FnVerifier<'a> {
                 }
                 self.access(state, &from, &at, elem_ty, *is_slice, (span, Check::Load))?;
                 self.world.store_elem(elem_ty, &mut lost);
-                self.place(state, &from, "__elem", elem_ty)
+                self.place(state, &from, "__qed_elem", elem_ty)
             }
             _ => return self.eval(place, state),
         };

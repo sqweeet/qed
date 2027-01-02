@@ -1,0 +1,208 @@
+// The heap: one pool for every type of object, and a garbage collector that
+// marks what the machine can reach and frees the rest.
+import vm.value { Value, RangeValue, ClosureValue, StructValue, Cell, Text };
+import vm.pool { Pool, new_pool };
+import vm.table { Table, Entry, new_table, find, insert, hash_int, hash_bytes, EMPTY };
+import regex.machine { Regex };
+
+// The collector does not run before the program has made this much.
+const FIRST_LIMIT = 4000000;
+
+struct Heap {
+    own texts: *Pool<Text>;
+    own lists: *Pool<Vec<Value>>;
+    own maps: *Pool<Table>;
+    own structs: *Pool<StructValue>;
+    own closures: *Pool<ClosureValue>;
+    own ranges: *Pool<RangeValue>;
+    own regexes: *Pool<Regex>;
+    own cells: *Pool<Cell>;
+    // Marked objects whose contents are not marked yet.
+    own gray: *Vec<Value>;
+    // Roughly the bytes made since the last collection.
+    made: int;
+    limit: int;
+    live: int;
+    collections: int;
+}
+
+fn new_heap() -> *Heap {
+    return new Heap {
+        texts: new_pool(), lists: new_pool(), maps: new_pool(), structs: new_pool(),
+        closures: new_pool(), ranges: new_pool(), regexes: new_pool(), cells: new_pool(),
+        gray: new_vec(), made: 0, limit: FIRST_LIMIT, live: 0, collections: 0,
+    };
+}
+
+impl Heap {
+    fn new_text(self, own bytes: u8[]) -> Value {
+        self.made += 64 + bytes.len;
+        return Value.Str(self.texts.add(new Text { bytes: bytes, hash: -1 }));
+    }
+
+    fn text_of(self, s: str) -> Value { return self.new_text(s.bytes()); }
+
+    fn new_list(self, own items: *Vec<Value>) -> Value {
+        self.made += 64 + items.len * 16;
+        return Value.List(self.lists.add(items));
+    }
+
+    fn new_map(self) -> Value {
+        self.made += 96;
+        return Value.Map(self.maps.add(new_table()));
+    }
+
+    fn new_struct(self, shape: int, own fields: Value[]) -> Value {
+        self.made += 48 + fields.len * 16;
+        return Value.Struct(self.structs.add(new StructValue { shape: shape, fields: fields }));
+    }
+
+    fn new_closure(self, proto: int, own cells: Value[]) -> Value {
+        self.made += 48 + cells.len * 16;
+        return Value.Closure(self.closures.add(new ClosureValue { proto: proto, cells: cells }));
+    }
+
+    fn new_range(self, from: int, to: int) -> Value {
+        self.made += 32;
+        return Value.Range(self.ranges.add(new RangeValue { from: from, to: to }));
+    }
+
+    fn new_regex(self, own r: *Regex) -> Value {
+        self.made += 200 + r.steps.len * 32;
+        return Value.Regex(self.regexes.add(r));
+    }
+
+    fn new_cell(self, v: Value) -> Value {
+        self.made += 40;
+        return Value.Cell(self.cells.add(new Cell { value: v }));
+    }
+
+    // Marks one value. Its contents follow in `trace`.
+    fn mark(self, v: Value) {
+        match v {
+            Value.Str(at) => { if self.texts.mark(at) { self.live += 64 + self.texts.get(at).bytes.len; } }
+            Value.Range(at) => { if self.ranges.mark(at) { self.live += 32; } }
+            Value.Regex(at) => { if self.regexes.mark(at) { self.live += 200; } }
+            Value.List(at) => { if self.lists.mark(at) { self.gray.push(v); } }
+            Value.Map(at) => { if self.maps.mark(at) { self.gray.push(v); } }
+            Value.Struct(at) => { if self.structs.mark(at) { self.gray.push(v); } }
+            Value.Closure(at) => { if self.closures.mark(at) { self.gray.push(v); } }
+            Value.Cell(at) => { if self.cells.mark(at) { self.gray.push(v); } }
+            Value.Missing | Value.Nil | Value.Bool(_) | Value.Int(_) | Value.Float(_) | Value.Native(_) => {}
+        }
+    }
+
+    // Marks everything that marked objects lead to, without recursion.
+    fn trace(self) {
+        while self.gray.len > 0 {
+            match self.gray.pop() {
+                Value.List(at) => {
+                    let items = self.lists.get(at);
+                    self.live += 64 + items.len * 16;
+                    for i in 0..items.len { self.mark(items[i]); }
+                }
+                Value.Map(at) => {
+                    let table = self.maps.get(at);
+                    self.live += 96 + table.entries.len * 40 + table.index.len * 8;
+                    for e in table.entries { self.mark(e.key); self.mark(e.value); }
+                }
+                Value.Struct(at) => {
+                    let fields = self.structs.get(at).fields;
+                    self.live += 48 + fields.len * 16;
+                    for field in fields { self.mark(field); }
+                }
+                Value.Closure(at) => {
+                    let cells = self.closures.get(at).cells;
+                    self.live += 48 + cells.len * 16;
+                    for cell in cells { self.mark(cell); }
+                }
+                Value.Cell(at) => { self.live += 40; self.mark(self.cells.get(at).value); }
+                _ => {}
+            }
+        }
+    }
+
+    // Frees what is not marked.
+    fn sweep(self) {
+        self.texts.sweep();
+        self.lists.sweep();
+        self.maps.sweep();
+        self.structs.sweep();
+        self.closures.sweep();
+        self.ranges.sweep();
+        self.regexes.sweep();
+        self.cells.sweep();
+        self.limit = if self.live * 2 > FIRST_LIMIT { self.live * 2 } else { FIRST_LIMIT };
+        self.made = 0;
+        self.live = 0;
+        self.collections += 1;
+    }
+
+    fn objects(self) -> int {
+        return self.texts.used() + self.lists.used() + self.maps.used() + self.structs.used()
+            + self.closures.used() + self.ranges.used() + self.regexes.used() + self.cells.used();
+    }
+
+    fn same_text(self, a: int, b: int) -> bool
+        requires a >= 0 && a < self.texts.items.len
+        requires b >= 0 && b < self.texts.items.len
+    {
+        return a == b || self.texts.get(a).bytes == self.texts.get(b).bytes;
+    }
+
+    // The hash of a key, or -1 if this value cannot be one.
+    fn hash(self, key: Value) -> int {
+        return match key {
+            Value.Int(n) => hash_int(n),
+            Value.Bool(b) => if b { 1 } else { 2 },
+            Value.Str(at) => {
+                let text = self.texts.get(at);
+                if text.hash < 0 { text.hash = hash_bytes(text.bytes); }
+                text.hash
+            }
+            _ => -1,
+        };
+    }
+
+    // The place of a key in the entries of a map, or EMPTY.
+    fn find_key(self, map: int, key: Value) -> int
+        requires map >= 0 && map < self.maps.items.len
+    {
+        let hash = self.hash(key);
+        if hash < 0 { return EMPTY; }
+        return find(self.maps.get(map), hash, key, self, same_key);
+    }
+
+    // False if the key cannot be one.
+    fn put(self, map: int, key: Value, value: Value) -> bool
+        requires map >= 0 && map < self.maps.items.len
+    {
+        let hash = self.hash(key);
+        if hash < 0 { return false; }
+        self.made += 40;
+        insert(self.maps.get(map), hash, key, value, self, same_key);
+        return true;
+    }
+}
+
+fn same_key(heap: *Heap, a: Value, b: Value) -> bool {
+    return match a {
+        Value.Str(x) => match b { Value.Str(y) => heap.same_text(x, y), _ => false },
+        _ => a == b,
+    };
+}
+
+test "the collector keeps what is reachable" {
+    let h = new_heap();
+    let list: *Vec<Value> = new_vec();
+    list.push(h.text_of("kept"));
+    let root = h.new_list(list);
+    for i in 0..100 { h.text_of(f"lost {i}"); }
+    // A cycle that nobody refers to.
+    let m = h.new_map();
+    if let Value.Map(at) = m { h.put(at, Value.Int(1), m); }
+    h.mark(root);
+    h.trace();
+    h.sweep();
+    assert(h.objects() == 2, "the list and its text");
+}

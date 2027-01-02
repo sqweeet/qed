@@ -90,6 +90,43 @@ fn main() {
     "9 7 3 1\n-2 5 false 1.5 1099511627776\n-3\ncalled\ntrue false\n-5\n");
 }
 
+/// The type behind `...` is the one of the function. A C function goes back to
+/// C as it is, not in the shape that QED calls.
+#[test]
+fn functions_behind_dots_get_what_c_passes() {
+    check_ffi("ffi_dots", r#"
+enum Col { Red = -1, Blue = 2 }
+extern fn qed(n: i32, ...) -> int;
+extern fn raw(n: i32, ...) -> int;
+extern fn sum(a: i32, b: u8, c: Col) -> i32;
+fn show(a: i32, b: u8, c: Col, d: bool) -> int { println(a, b, c, d); return a as int; }
+fn main() { println(qed(0, show), raw(0, sum)); }
+"#, "#include <stdarg.h>\ntypedef long long wide;\n\
+     wide qed(int n, ...) { va_list l; va_start(l, n); void *f = va_arg(l, void *); va_end(l);\n\
+     return ((wide (*)(wide, wide, wide, wide))f)(0x77fffffffeLL, 0x7705, 0x77ffffffffLL, 0x7700); }\n\
+     int sum(int a, unsigned char b, int c) { return a + b + c; }\n\
+     wide raw(int n, ...) { va_list l; va_start(l, n); void *f = va_arg(l, void *); va_end(l);\n\
+     return f == (void *)sum ? ((int (*)(int, unsigned char, int))f)(-7, 200, -1) : -1; }\n",
+    "-2 5 Red false\n-2 192\n");
+}
+
+/// A `match` without `_` on a value from C is checked.
+#[test]
+fn c_may_return_a_number_that_is_no_variant() {
+    let dir = TestDir(temp_test_dir("ffi_no_variant"));
+    let source = "enum Col { Red = -1, Blue = 2 } extern fn wrong() -> Col;
+fn main() { println(match wrong() { Col.Red => 1, Col.Blue => 2 }); }";
+    fs::write(dir.0.join("main.qed"), source).unwrap();
+    fs::write(dir.0.join("wrong.c"), "int wrong(void) { return 7; }").unwrap();
+    for (mode, mut opts) in modes() {
+        opts.extra_c_files = vec![dir.0.join("wrong.c")];
+        let (code, output) = compile_and_run(&dir.0, "main.qed", opts);
+        assert!(code != 0 && output.contains("match on 'Col' got a value"), "{mode}: {code} {output}");
+    }
+    let err = qed::verify_file(&dir.0.join("main.qed"), VerifyMode::Strict, false).unwrap_err().to_string();
+    assert!(err.contains("E0319"), "{err}");
+}
+
 /// Assemblers take these names for registers and operators.
 #[test]
 fn c_functions_may_be_named_like_registers() {
@@ -143,8 +180,12 @@ fn foreign_declarations_that_cannot_work_are_rejected() {
         ("extern fn f(a: int, ...); fn main() { let g = f; }", "E0301"),
         ("extern fn each(f: fn(bool) -> void); fn show(b: bool) {} fn main() { let g = show; each(g); }", "E0301"),
         ("extern fn each(f: fn(int[]) -> void); fn main() {}", "E0301"),
+        ("enum E { A = 1 } extern fn each(f: fn(E) -> void); fn show(e: E) {} fn main() { let g = show; each(g); }", "E0301"),
+        ("extern fn each(n: int, ...); fn show(b: i32) {} fn main() { let g = show; each(1, g); }", "E0301"),
+        ("enum E { A = 2147483648 } extern fn f(e: E); fn main() {}", "E0301"),
+        ("enum E { A = -2147483649 } extern fn f() -> E; fn main() {}", "E0301"),
+        ("enum E { A = 2147483648 } extern fn each(f: fn(int) -> E); fn main() {}", "E0301"),
         ("extern fn get() -> fn(int) -> int; fn main() {}", "E0301"),
-        ("fn each(f: fn(i32) -> void) {} fn main() {}", "E0301"),
     ];
     for (source, code) in cases {
         let dir = TestDir(temp_test_dir("ffi_rejects"));

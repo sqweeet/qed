@@ -1,0 +1,318 @@
+// Iterative deepening alpha-beta with a transposition table.
+import std.time;
+import bits;
+import tables { Tables, new_tables };
+import position { Position, Undo, PAWN, KING, EMPTY, NO_MOVE, PASSANT,
+                  move_from, move_to, move_promotion, move_flag, move_name, parse_fen };
+import moves { List, new_list, generate, in_check };
+import eval { VALUES, evaluate };
+
+const MATE = 30000;
+const INFINITY = 32000;
+const MAX_DEPTH = 64;
+
+enum Bound { Empty, Exact, Lower, Upper }
+
+struct Entry {
+    hash: int;
+    move_: int;
+    score: int;
+    depth: int;
+    bound: Bound;
+}
+
+struct Limits {
+    depth: int;
+    nodes: int;          // 0 means no limit
+    time_ms: int;        // 0 means no limit
+}
+
+struct Search {
+    table: Entry[];
+    own lists: *Vec<*List>;
+    killers: int[];
+    history: int[][];    // piece, target
+    seen: int[];         // hashes of the game and the current line
+    seen_len: int;
+    nodes: int;
+    deadline: int;
+    limits: Limits;
+    stopped: bool;
+    best: int;
+    quiet: bool;         // print no progress
+}
+
+struct Found { move_: int; score: int; nodes: int; }
+
+fn new_search(table_bits: int = 20) -> *Search {
+    let lists: *Vec<*List> = new_vec();
+    for i in 0..MAX_DEPTH * 2 { lists.push(new_list()); }
+    return new Search {
+        table: make Entry[1 << table_bits], lists: lists,
+        killers: make int[MAX_DEPTH * 2], history: make int[12][64],
+        seen: make int[4096], seen_len: 0, nodes: 0, deadline: 0,
+        limits: Limits { depth: MAX_DEPTH, nodes: 0, time_ms: 0 },
+        stopped: false, best: NO_MOVE, quiet: false,
+    };
+}
+
+impl Search {
+    fn clear(self) {
+        for i in 0..self.table.len { self.table[i].bound = Bound.Empty; }
+        for row in self.history { for i in 0..row.len { row[i] = 0; } }
+        for i in 0..self.killers.len { self.killers[i] = NO_MOVE; }
+        self.seen_len = 0;
+    }
+
+    fn remember(self, hash: int) {
+        if self.seen_len == self.seen.len { self.seen_len = 0; }
+        self.seen[self.seen_len] = hash;
+        self.seen_len += 1;
+    }
+
+    fn repeated(self, p: *Position) -> bool {
+        let last = self.seen_len - 1 - p.quiet;
+        for (let i = self.seen_len - 3; i >= 0 && i >= last; i -= 2) {
+            if self.seen[i] == p.hash { return true; }
+        }
+        return false;
+    }
+
+    fn check_limits(self) {
+        if self.limits.nodes > 0 && self.nodes >= self.limits.nodes { self.stopped = true; }
+        if self.deadline > 0 && self.nodes & 1023 == 0 && time.monotonic_ms() >= self.deadline { self.stopped = true; }
+    }
+
+    fn rate(self, p: *Position, m: int, hinted: int, ply: int) -> int {
+        if m == hinted { return 1 << 40; }
+        let piece = p.board[move_from(m)];
+        let target = p.board[move_to(m)];
+        if target != EMPTY { return (1 << 30) + VALUES[target % 6] * 16 - VALUES[piece % 6]; }
+        if move_promotion(m) != 0 || move_flag(m) == PASSANT { return 1 << 30; }
+        if m == self.killers[ply] { return 1 << 29; }
+        return self.history[piece][move_to(m)];
+    }
+
+    // Order the list by rating, best first, with insertion sort.
+    fn order(self, p: *Position, list: *List, hinted: int, ply: int) {
+        for i in 0..list.len {
+            // The rating sits above the 17 bits of the move.
+            list.moves[i] |= self.rate(p, list.moves[i], hinted, ply) << 17;
+        }
+        for i in 1..list.len {
+            let x = list.moves[i];
+            let j = i;
+            while j > 0 && list.moves[j - 1] < x {
+                list.moves[j] = list.moves[j - 1];
+                j -= 1;
+            }
+            list.moves[j] = x;
+        }
+        for i in 0..list.len { list.moves[i] &= 0x1FFFF; }
+    }
+
+    // Follow captures until the position is calm.
+    fn settle(self, p: *Position, t: *Tables, ply: int, low: int, high: int) -> int
+        requires ply >= 0
+    {
+        self.nodes += 1;
+        self.check_limits();
+        let calm = evaluate(p, t);
+        if calm >= high || ply >= MAX_DEPTH * 2 - 1 { return calm; }
+        let alpha = if calm > low { calm } else { low };
+        let list = self.lists[ply];
+        generate(p, t, list, true);
+        self.order(p, list, NO_MOVE, ply);
+        let best = calm;
+        for i in 0..list.len {
+            let m = list.moves[i];
+            let undo = p.play(m);
+            let score = -self.settle(p, t, ply + 1, -high, -alpha);
+            p.undo(m, undo);
+            if self.stopped { return 0; }
+            if score > best { best = score; }
+            if score > alpha { alpha = score; }
+            if alpha >= high { break; }
+        }
+        return best;
+    }
+
+    fn visit(self, p: *Position, t: *Tables, depth: int, ply: int, low: int, high: int, may_pass: bool) -> int
+        requires ply >= 0
+    {
+        if ply > 0 && (p.quiet >= 100 || self.repeated(p)) { return 0; }
+        let checked = in_check(p, t);
+        if checked { depth += 1; }
+        if depth <= 0 || ply >= MAX_DEPTH { return self.settle(p, t, ply, low, high); }
+        self.nodes += 1;
+        self.check_limits();
+        if self.stopped { return 0; }
+
+        let slot = p.hash & (self.table.len - 1);
+        let entry = self.table[slot];
+        let hinted = NO_MOVE;
+        if entry.bound != Bound.Empty && entry.hash == p.hash {
+            hinted = entry.move_;
+            if ply > 0 && entry.depth >= depth {
+                // Mate scores in the table count from the stored position.
+                let score = entry.score;
+                if score > MATE - 1000 { score -= ply; } else if score < 1000 - MATE { score += ply; }
+                match entry.bound {
+                    Bound.Exact => { return score; }
+                    Bound.Lower => { if score >= high { return score; } }
+                    Bound.Upper => { if score <= low { return score; } }
+                    Bound.Empty => {}
+                }
+            }
+        }
+
+        // If doing nothing is already too good, a real move will be as well.
+        let base = p.side * 6;
+        let pieces = p.colors[p.side] & ~(p.sets[base + PAWN] | p.sets[base + KING]);
+        if may_pass && !checked && depth >= 3 && pieces != 0 && high < MATE - 1000 && evaluate(p, t) >= high {
+            let undo = p.pass();
+            self.remember(p.hash);
+            let score = -self.visit(p, t, depth - 3, ply + 1, -high, 1 - high, false);
+            self.seen_len -= 1;
+            p.unpass(undo);
+            if self.stopped { return 0; }
+            if score >= high { return high; }
+        }
+
+        let list = self.lists[ply];
+        generate(p, t, list);
+        if list.len == 0 { return if checked { ply - MATE } else { 0 }; }
+        self.order(p, list, hinted, ply);
+
+        let alpha = low;
+        let best = -INFINITY;
+        let best_move = NO_MOVE;
+        for i in 0..list.len {
+            let m = list.moves[i];
+            let calm = p.board[move_to(m)] == EMPTY && move_promotion(m) == 0;
+            let piece = p.board[move_from(m)];
+            let undo = p.play(m);
+            self.remember(p.hash);
+            let score = 0;
+            if i == 0 {
+                score = -self.visit(p, t, depth - 1, ply + 1, -high, -alpha, true);
+            } else {
+                let less = if calm && !checked && depth >= 3 && i >= 4 { 1 } else { 0 };
+                score = -self.visit(p, t, depth - 1 - less, ply + 1, -alpha - 1, -alpha, true);
+                if score > alpha && (less > 0 || score < high) {
+                    score = -self.visit(p, t, depth - 1, ply + 1, -high, -alpha, true);
+                }
+            }
+            self.seen_len -= 1;
+            p.undo(m, undo);
+            if self.stopped { return 0; }
+            if score > best {
+                best = score;
+                best_move = m;
+                if ply == 0 { self.best = m; }
+            }
+            if score > alpha { alpha = score; }
+            if alpha >= high {
+                if calm {
+                    self.killers[ply] = m;
+                    self.history[piece][move_to(m)] += depth * depth;
+                }
+                break;
+            }
+        }
+
+        let stored = best;
+        if best > MATE - 1000 { stored += ply; } else if best < 1000 - MATE { stored -= ply; }
+        let bound = if best <= low { Bound.Upper } else if best >= high { Bound.Lower } else { Bound.Exact };
+        self.table[slot] = Entry { hash: p.hash, move_: best_move, score: stored, depth: depth, bound: bound };
+        return best;
+    }
+
+    fn run(self, p: *Position, t: *Tables, limits: Limits) -> Found {
+        let begin = time.monotonic_ms();
+        self.limits = limits;
+        self.deadline = if limits.time_ms > 0 { begin + limits.time_ms } else { 0 };
+        self.nodes = 0;
+        self.stopped = false;
+        self.best = NO_MOVE;
+        for row in self.history { for i in 0..row.len { row[i] /= 8; } }
+        let found = Found { move_: NO_MOVE, score: 0, nodes: 0 };
+        for depth in 1..=limits.depth {
+            let score = self.visit(p, t, depth, 0, -INFINITY, INFINITY, false);
+            if self.stopped && found.move_ != NO_MOVE { break; }
+            found.move_ = self.best;
+            found.score = score;
+            if !self.quiet {
+                let ms = time.monotonic_ms() - begin;
+                let rate = self.nodes * 1000 / (ms + 1);
+                println(f"info depth {depth} score {show_score(score)} nodes {self.nodes} nps {rate} time {ms} pv {self.line(p, t, depth)}");
+            }
+            if self.stopped || found.move_ == NO_MOVE { break; }
+            if score > MATE - 1000 && MATE - score <= depth { break; }
+        }
+        found.nodes = self.nodes;
+        return found;
+    }
+
+    // Follow the best moves in the table.
+    fn line(self, p: *Position, t: *Tables, depth: int) -> str {
+        let names: *Vec<str> = new_vec();
+        let played: *Vec<int> = new_vec();
+        let undos: *Vec<Undo> = new_vec();
+        let list = new_list();
+        let m = self.best;
+        while names.len < depth {
+            generate(p, t, list);
+            if !list.moves[..list.len].contains(m) { break; }
+            names.push(move_name(m));
+            played.push(m);
+            undos.push(p.play(m));
+            let entry = self.table[p.hash & (self.table.len - 1)];
+            if entry.bound == Bound.Empty || entry.hash != p.hash { break; }
+            m = entry.move_;
+        }
+        while played.len > 0 { p.undo(played.pop(), undos.pop()); }
+        return names.join(" ");
+    }
+}
+
+fn show_score(score: int) -> str {
+    if score > MATE - 1000 { return f"mate {(MATE - score + 1) / 2}"; }
+    if score < 1000 - MATE { return f"mate {-(MATE + score) / 2}"; }
+    return f"cp {score}";
+}
+
+test "finds forced mates" {
+    let t = new_tables();
+    let search = new_search(16);
+    search.quiet = true;
+    let puzzles = [
+        ["6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1", "a1a8", "1"],
+        ["r2qkb1r/pp2nppp/3p4/2pNN1B1/2BnP3/3P4/PPP2PPP/R2bK2R w KQkq - 1 1", "d5f6", "2"],
+        ["r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1", "f6a6", "3"],
+    ];
+    for puzzle in puzzles {
+        match parse_fen(puzzle[0]) {
+            Ok(p) => {
+                search.clear();
+                let found = search.run(p, t, Limits { depth: 6, nodes: 0, time_ms: 0 });
+                assert(move_name(found.move_) == puzzle[1], "the mating move");
+                assert(show_score(found.score) == "mate " + puzzle[2], "the distance");
+            }
+            Err(e) => assert(false, "valid position"),
+        }
+    }
+}
+
+test "stalemate and repetition are draws" {
+    let t = new_tables();
+    let search = new_search(12);
+    search.quiet = true;
+    match parse_fen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1") {
+        Ok(p) => {
+            let found = search.run(p, t, Limits { depth: 3, nodes: 0, time_ms: 0 });
+            assert(found.move_ == NO_MOVE && found.score == 0, "stalemate");
+        }
+        Err(e) => assert(false, "valid position"),
+    }
+}

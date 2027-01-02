@@ -2,8 +2,9 @@
 use std::fmt::Write;
 
 use crate::sema::effects::has_effects;
+use crate::sema::externs::as_c;
 use crate::sema::ir::{TExpr, TFuncRef};
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{Narrow, Type};
 
 use super::names::{c_string, func_name};
 use super::value::Val;
@@ -21,6 +22,16 @@ pub(super) fn is_libm(name: &str) -> bool {
     LIBM1.contains(&name) || LIBM2.contains(&name)
 }
 
+/// Functions C knows by heart: symbol, result, parameters and definition. It
+/// counts literals while compiling and copies short texts in place. `memset`
+/// stays a plain call, or wiping a buffer before `free` would disappear.
+const KNOWN: &[(&str, &str, &str, &str)] = &[
+    ("strlen", "i64", "void *", "(void *s) { return (i64)__builtin_strlen(s); }"),
+    ("strcmp", "int", "void *, void *", "(void *a, void *b) { return __builtin_strcmp(a, b); }"),
+    ("memcmp", "int", "void *, void *, i64", "(void *a, void *b, i64 n) { return __builtin_memcmp(a, b, n); }"),
+    ("memcpy", "void *", "void *, void *, i64", "(void *a, void *b, i64 n) { return __builtin_memcpy(a, b, n); }"),
+];
+
 impl CGen<'_> {
     pub(super) fn call(&mut self, target_sym: &str, callee_key: &str, args: &[TExpr], ty: &Type) -> Val {
         let sig = self.registry.get(callee_key);
@@ -35,14 +46,14 @@ impl CGen<'_> {
         let name = match sig.filter(|f| f.is_extern) {
             Some(f) => {
                 for (v, ty) in vals.iter_mut().zip(&f.param_types) {
-                    if *ty == Type::CInt32 {
+                    if as_c(ty) == Type::Narrow(Narrow::I32) {
                         *v = format!("(int){v}");
                     }
                 }
                 // Behind `...` every integer takes a whole register or stack
                 // slot, as in the assembly backends.
                 for (v, arg) in vals.iter_mut().zip(args).skip(f.param_types.len()) {
-                    if !matches!(arg.ty, Type::Float) {
+                    if !arg.ty.is_float() {
                         *v = format!("(i64){v}");
                     }
                 }
@@ -50,8 +61,12 @@ impl CGen<'_> {
             }
             None => func_name(target_sym),
         };
-        let narrow = matches!(ty, Type::Bool | Type::U8) && sig.is_some_and(|f| f.is_extern);
-        let cast = if narrow { "(u8)" } else { "" };
+        let cast = match ty {
+            _ if !sig.is_some_and(|f| f.is_extern) => String::new(),
+            Type::Bool | Type::U8 => "(u8)".to_string(),
+            Type::Narrow(_) => format!("({})", self.ctype(ty)),
+            _ => String::new(),
+        };
         self.call_result(&format!("{cast}{name}({})", vals.join(", ")), ty)
     }
 
@@ -84,10 +99,11 @@ impl CGen<'_> {
         // Reading the whole register and masking it is right for all of them.
         let ret = match f.return_type {
             _ if f.ret_is_i32 => "int".into(),
-            Type::Bool | Type::U8 => "unsigned".into(),
+            Type::Bool | Type::U8 | Type::Narrow(_) => "unsigned".into(),
             _ => self.ctype(&f.return_type),
         };
-        let mut params = self.param_list(&f.param_types);
+        let types: Vec<Type> = f.param_types.iter().map(as_c).collect();
+        let mut params = self.param_list(&types);
         if f.variadic {
             params += ", ...";
         }
@@ -105,6 +121,11 @@ impl CGen<'_> {
             return name.clone();
         }
         let name = format!("x{}{}", self.externs.len(), &func_name(sym)[1..]);
+        if let Some((_, _, _, body)) = KNOWN.iter().find(|k| (k.0, k.1, k.2) == (sym, ret.as_str(), params.as_str())) {
+            writeln!(self.extern_decls, "static inline {ret} {name}{body}").unwrap();
+            self.externs.insert(key, name.clone());
+            return name;
+        }
         writeln!(self.extern_decls, "extern {ret} {name}({params}) QSYM({});", c_string(sym)).unwrap();
         self.externs.insert(key, name.clone());
         name

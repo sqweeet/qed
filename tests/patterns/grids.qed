@@ -1,0 +1,74 @@
+// Products of unknowns: rows, columns and blocks.
+fn fill(cells: int[], w: int, h: int)
+    requires w >= 0 && h >= 0 && w <= 10000 && h <= 10000
+    requires cells.len == w * h
+{
+    for y in 0..h {
+        for x in 0..w {
+            cells[y * w + x] = x + y;
+        }
+    }
+}
+
+fn cell(cells: int[], w: int, h: int, x: int, y: int) -> int
+    requires w >= 0 && h >= 0 && w <= 10000 && h <= 10000
+    requires cells.len == w * h
+    requires x >= 0 && x < w && y >= 0 && y < h
+{
+    return cells[y * w + x];
+}
+
+fn transpose(a: int[], b: int[], n: int)
+    requires n >= 0 && n <= 1000
+    requires a.len == n * n && b.len == n * n
+{
+    for i in 0..n {
+        for j in 0..n {
+            b[j * n + i] = a[i * n + j];
+        }
+    }
+}
+
+fn multiply(a: int[], b: int[], c: int[], n: int)
+    requires n >= 0 && n <= 1000
+    requires a.len == n * n && b.len == n * n && c.len == n * n
+{
+    for i in 0..n {
+        for j in 0..n {
+            let sum = 0;
+            for k in 0..n { sum += a[i * n + k] * b[k * n + j]; }
+            c[i * n + j] = sum;
+        }
+    }
+}
+
+fn make_grid(w: int, h: int) -> int
+    requires w > 0 && h > 0 && w <= 4096 && h <= 4096
+{
+    let g = make int[w * h];
+    for y in 0..h {
+        for x in 0..w { g[y * w + x] = 1; }
+    }
+    return g[w * h - 1];
+}
+
+fn rgba(pixels: int[], w: int, h: int, x: int, y: int) -> int
+    requires w > 0 && h > 0 && w <= 8192 && h <= 8192
+    requires pixels.len == w * h * 4
+    requires x >= 0 && x < w && y >= 0 && y < h
+{
+    let at = (y * w + x) * 4;
+    return pixels[at] + pixels[at + 3];
+}
+
+fn row_sum(cells: int[], w: int, h: int, y: int) -> int
+    requires w >= 0 && h >= 0 && w <= 10000 && h <= 10000
+    requires cells.len >= w * h && y >= 0 && y < h
+{
+    let start = y * w;
+    let sum = 0;
+    for x in 0..w { sum += cells[start + x]; }
+    return sum;
+}
+
+fn main() { }

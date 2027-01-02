@@ -1,3 +1,4 @@
+use crate::backend::frame::is_word_field;
 use std::fmt::Write;
 
 use crate::opt::regalloc::SlotLoc;
@@ -13,6 +14,20 @@ pub(super) fn coff_sym(sym: &str) -> String {
         format!(".{}", sym)
     } else {
         sym.strip_prefix('_').unwrap_or(sym).to_string()
+    }
+}
+
+/// The part of a 64-bit register with that many bytes.
+fn sized_reg(reg: &str, bytes: usize) -> String {
+    match (reg, bytes) {
+        (_, 8) => reg.to_string(),
+        ("rax", 4) => "eax".into(),
+        ("rax", 2) => "ax".into(),
+        ("rax", 1) => "al".into(),
+        ("r10", 4) => "r10d".into(),
+        ("r10", 2) => "r10w".into(),
+        ("r10", 1) => "r10b".into(),
+        _ => unreachable!("no part of {reg} is used for copies"),
     }
 }
 
@@ -182,16 +197,24 @@ impl Codegen {
             } else {
                 format!(" + {}", off)
             };
-            self.ins(&format!("mov {}, qword ptr [{}{}]", tmp, src, disp));
-            self.ins(&format!("mov qword ptr [{}{}], {}", dst, disp, tmp));
-            off += 8;
+            // An extern struct may end with less than a word.
+            let (width, bytes) = match size - off {
+                8.. => ("qword", 8),
+                4.. => ("dword", 4),
+                2.. => ("word", 2),
+                _ => ("byte", 1),
+            };
+            let part = sized_reg(tmp, bytes);
+            self.ins(&format!("mov {part}, {width} ptr [{src}{disp}]"));
+            self.ins(&format!("mov {width} ptr [{dst}{disp}], {part}"));
+            off += bytes;
         }
     }
 
     pub(super) fn resolve_int_atom(&mut self, expr: &TExpr, scratch: &str) -> Option<String> {
         match &expr.kind {
             TExprKind::LoadLocal(slot) => {
-                if expr.ty == Type::Float {
+                if expr.ty.is_float() {
                     return None;
                 }
                 if expr.ty.is_value_aggregate(&self.layouts) {
@@ -223,7 +246,7 @@ impl Codegen {
 
     pub(super) fn is_simple_int_atom(expr: &TExpr) -> bool {
         match &expr.kind {
-            TExprKind::LoadLocal(_) => expr.ty != Type::Float,
+            TExprKind::LoadLocal(_) => !expr.ty.is_float(),
             TExprKind::IntLit(_) | TExprKind::BoolLit(_) | TExprKind::NullLit => true,
             _ => false,
         }
@@ -235,7 +258,7 @@ impl Codegen {
         }
         match &expr.kind {
             TExprKind::FieldLoad { base, field_ty, .. } => {
-                *field_ty != Type::Float && Self::is_simple_int_atom(base)
+                is_word_field(field_ty) && Self::is_simple_int_atom(base)
             }
             TExprKind::SliceLen { slice } | TExprKind::SlicePtr { slice } => {
                 Self::is_simple_int_atom(slice)
@@ -303,7 +326,7 @@ impl Codegen {
                 base,
                 offset,
                 field_ty,
-            } if *field_ty != Type::Float => {
+            } if is_word_field(field_ty) => {
                 let breg = self.resolve_int_atom(base, dst)?;
                 self.ins(&format!("mov {}, qword ptr [{} + {}]", dst, breg, offset));
                 Some(dst.to_string())
@@ -403,7 +426,7 @@ impl Codegen {
                 base: inner,
                 field_ty,
                 ..
-            } => *field_ty != Type::Float && matches!(inner.kind, TExprKind::LoadLocal(_)),
+            } => is_word_field(field_ty) && matches!(inner.kind, TExprKind::LoadLocal(_)),
             _ => false,
         };
         base_ok && Self::is_simple_int_expr(index)
@@ -416,7 +439,7 @@ impl Codegen {
                 base: inner,
                 offset,
                 field_ty,
-            } if *field_ty != Type::Float => {
+            } if is_word_field(field_ty) => {
                 let b = self.resolve_int_atom(inner, scratch)?;
                 self.ins(&format!("mov {}, qword ptr [{} + {}]", scratch, b, offset));
                 Some(scratch.to_string())

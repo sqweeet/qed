@@ -108,14 +108,11 @@ impl FnChecker<'_> {
 
     /// Calls a method of a `Vec` or a `Map`, which is the first argument.
     pub(super) fn container_call(&self, method: &str, args: Vec<TExpr>, span: Span) -> Result<TExpr, CompileError> {
-        let sig = match &args[0].ty {
-            Type::Pointer(object) => match object.as_ref() {
-                Type::Struct(Some(module), name) => module[1..]
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|id| self.sigs[id].get(&format!("__impl_{name}__{method}"))),
-                _ => None,
-            },
+        let sig = match args[0].ty.pointee() {
+            Type::Struct(Some(module), name) => module[1..]
+                .parse::<usize>()
+                .ok()
+                .and_then(|id| self.sigs[id].get(&format!("__impl_{name}__{method}"))),
             _ => None,
         };
         let Some(sig) = sig else {
@@ -126,6 +123,7 @@ impl FnChecker<'_> {
             callee_key: sig.key.clone(),
             args,
             ret_is_i32: false,
+            by_index: true,
             runtime_requires: Vec::new(),
         };
         Ok(TExpr { kind, ty: sig.return_type.clone(), span })
@@ -200,15 +198,20 @@ pub(super) fn unchecked_index(index: &mut TExpr) -> &mut TExpr {
 }
 
 pub(super) fn is_check(index: &TExpr) -> bool {
-    is_lookup(index) || matches!(&index.kind, TExprKind::Call { callee_key, .. } if callee_key.ends_with("__check_index"))
+    is_lookup(index) || is_own_call(index, "__check_index")
 }
 
 /// True if the index is the position of a key, which takes a search.
 pub(super) fn is_lookup(index: &TExpr) -> bool {
-    matches!(&index.kind, TExprKind::Call { callee_key, .. } if callee_key.ends_with("__position"))
+    is_own_call(index, "__position")
 }
 
-fn load(base: TExpr, index: TExpr, elem_ty: Type, is_slice: bool, span: Span) -> TExpr {
+/// The program may have methods with these names too, and call them in an index.
+fn is_own_call(index: &TExpr, method: &str) -> bool {
+    matches!(&index.kind, TExprKind::Call { callee_key, by_index: true, .. } if callee_key.ends_with(method))
+}
+
+pub(super) fn load(base: TExpr, index: TExpr, elem_ty: Type, is_slice: bool, span: Span) -> TExpr {
     TExpr {
         kind: TExprKind::IndexLoad {
             base: Box::new(base),

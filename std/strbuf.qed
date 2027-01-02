@@ -77,7 +77,7 @@ impl StrBuf {
     fn append_float(self, x: float) {
         self.reserve(NUMBER_ROOM);
         let len = self.len;
-        self.len = len + put_number(__qed_offset(self.data, len) as *u8, x);
+        self.len = len + put_number(x, __qed_offset(self.data, len) as *u8);
     }
 
     fn append_bytes(self, bytes: u8[]) {
@@ -141,6 +141,13 @@ impl StrBuf {
         if len >= 0 && len < self.len {
             self.len = len;
         }
+    }
+
+    // `b.len = len` in a program is this call.
+    fn shorten(self, len: int)
+        requires 0 <= len && len <= self.len
+    {
+        self.len = len;
     }
 
     // A copy of the text so far.

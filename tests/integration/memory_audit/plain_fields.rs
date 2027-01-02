@@ -1,7 +1,9 @@
 //! Borrows in plain fields: of the object itself, through calls, and in parts
 //! that move to another owner.
 
+use super::super::{compile_and_run, temp_test_dir, TestDir};
 use super::{rejected, runs};
+use qed::BuildOptions;
 
 const HEAD: &str = r#"
 import std/vec { Vec, new_vec };
@@ -323,5 +325,51 @@ fn a_local_stored_in_a_plain_field_and_used_again() {
         "stored_and_outlived",
         r#"fn main() { let a = mk(1); { let b = mk(2); a.peer = b; println(b.name); } println(a.peer.name); }"#,
         &["points to freed memory", "'b' went out of scope"],
+    );
+}
+
+#[test]
+fn an_object_stored_in_itself() {
+    good(
+        "own_peer",
+        r#"struct Ring { t: str; next: *Ring; }
+         fn ring() -> *Ring { let r = new Ring { t: "one", next: null }; r.next = r; return r; }
+         fn main() {
+             let a = mk(1); a.peer = a;
+             for i in 0..3 { let b = mk(i); b.peer = b; }
+             let r = ring(); println(r.next.next.t);
+         }"#,
+        "one\n",
+    );
+    // `y` is given to the object that its own field leads to.
+    let source = r#"struct Ring { t: str; next: *Ring; }
+        fn main() { let x = new Ring { t: "x", next: null }; let y = new Ring { t: "y", next: x }; y.next.next = y; println(x.next.t); }"#;
+    let dir = TestDir(temp_test_dir("path_through_itself"));
+    std::fs::write(dir.0.join("main.qed"), source).unwrap();
+    assert_eq!(compile_and_run(&dir.0, "main.qed", BuildOptions::default()), (0, "y\n".to_string()));
+}
+
+#[test]
+fn an_object_taken_out_of_a_plain_field_keeps_its_borrows() {
+    const OWNER: &str = r#"struct O { own k: *View; }
+        struct H { f: *View; }
+        fn give(h: *H, o: *O) { o.k = h.f; h.f = null; }
+        fn wrap(h: *H) -> *O { let o = new O { k: null }; give(h, o); return o; }
+        let kept: *View = null;
+        fn keep(h: *H) { kept = h.f; }
+        "#;
+    const START: &str = r#"let c = mk(1); let v = new View { s: c.name, b: c }; let h = new H { f: v };"#;
+    let lost = |name: &str, body: &str, part: &str| bad(name, &format!("{OWNER}fn main() {{ {body} }}"), &[part]);
+    let freed = "points to freed memory";
+    lost("taken_here", &format!(r#"{START} let o = new O {{ k: null }}; o.k = h.f; c.name = "z"; println(o.k.s);"#), freed);
+    lost("taken_literal", &format!(r#"{START} let o = new O {{ k: h.f }}; c.name = "z"; println(o.k.s);"#), freed);
+    lost("taken_by_call", &format!(r#"{START} let o = new O {{ k: null }}; give(h, o); c.name = "z"; println(o.k.s);"#), freed);
+    lost("taken_and_returned", &format!(r#"{START} let o = wrap(h); c.name = "z"; println(o.k.s);"#), freed);
+    lost("taken_scope", &format!(r#"let o = new O {{ k: null }}; {{ {START} o.k = h.f; }} println(o.k.s);"#), freed);
+    lost("taken_by_module", &format!(r#"{START} keep(h); c.name = "z"; println(kept.s);"#), "does not live long enough");
+    good(
+        "taken_alive",
+        &format!(r#"{OWNER}fn main() {{ let c = mk(1); let v = new View {{ s: c.name, b: null }}; let h = new H {{ f: v }}; let o = wrap(h); println(o.k.s, h.f == null, c.name); }}"#),
+        "b1 true b1\n",
     );
 }

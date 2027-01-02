@@ -10,17 +10,20 @@ use std::rc::Rc;
 
 use crate::diagnostics::Span;
 use crate::sema::ir::{TExpr, TExprKind};
-use crate::syntax::ast::BinOp;
+use crate::syntax::ast::{BinOp, Type};
 
+use super::super::release::Release;
 use super::super::state::{add_drop, Ending, Except, Fate, Field};
 use super::super::summary::Summary;
 use super::super::types::{TyId, ANY};
 use super::super::value::{Cause, Dead, Held, Loan, Reach, Root, Val, BEYOND};
 use super::super::walk::each_expr;
+use super::chains::Given;
+use super::mapping::Args;
 use super::Analyzer;
 
 /// Stands for every field of the root.
-const ANY_FIELD: usize = usize::MAX;
+pub(super) const ANY_FIELD: usize = usize::MAX;
 
 /// `Val::taken` of an argument that the function owns. Only the caller knows
 /// which field held it.
@@ -59,14 +62,21 @@ impl Ending for ChainGone<'_> {
 impl Analyzer<'_> {
     /// The field gets a new value. Returns false if it was empty, so that
     /// nothing is released.
-    pub(super) fn overwrite(&mut self, object: &Val, offset: usize, with_null: bool, span: Span) -> bool {
+    pub(super) fn overwrite(&mut self, object: &Val, (source, offset): (&TExpr, usize), given: &Given, span: Span) -> bool {
+        let with_null = given.val.is_nothing();
         let Some(root) = self.exact_root(object) else {
+            if !self.is_known_null(source, offset)
+                && !self.from_link((source, offset), given)
+                && !self.comes_home(object, &source.ty, offset, given.val)
+            {
+                self.some_chain_gone(object, (source, offset, given.value), &BTreeSet::new(), span);
+            }
             self.state.empty.clear();
             return true;
         };
         let field = (root, offset);
-        let was_empty = self.state.empty.contains(&field);
-        if !was_empty {
+        let was_empty = self.state.empty.contains(&field) || self.is_known_null(source, offset);
+        if !was_empty && !self.is_rest(field, given.val) {
             self.chain_gone(field, &BTreeSet::new(), Cause::Changed, span);
         }
         if matches!(root, Root::Param(_)) {
@@ -85,18 +95,42 @@ impl Analyzer<'_> {
     /// Ends the pointers into the chain of a field, unless a part of it lives
     /// on somewhere else.
     pub(super) fn chain_gone(&mut self, (root, field): Field, fresh: &BTreeSet<usize>, cause: Cause, span: Span) {
-        let nodes = self.trusted_nodes(&Loan::new(root, Reach::Inside, ANY, Some(field)));
-        if nodes.is_empty() || [field, ANY_FIELD].iter().any(|f| self.state.split.contains(&(root, *f))) {
+        if self.is_split(root, field) {
             return;
         }
-        if let Root::Param(param) = root {
-            let replaced = self.state.replaced.iter().filter(|f| f.param == param && f.part.is_none()).map(|f| f.offset);
-            let known = replaced.chain(fresh.iter().copied()).collect();
-            add_drop(&mut self.state.dropped, (param, field), &known);
+        if self.nodes_gone((root, field), fresh, Except::default(), span) {
+            self.lose_chain((root, field), fresh, cause, span);
         }
-        self.lose_chain((root, field), fresh, cause, span);
-        let dead = Rc::new(Dead { owner: self.root_name(root), cause, span });
-        self.end_loans(&ChainGone { root, field, nodes, fresh }, &dead, Except::default());
+    }
+
+    /// Some nodes of the chain live on somewhere else.
+    pub(super) fn is_split(&self, root: Root, field: usize) -> bool {
+        let is_here = |from: &Loan| from.root == root && from.reach.is_tied() && from.field.is_none_or(|at| at == field);
+        [field, ANY_FIELD].iter().any(|f| self.state.split.contains(&(root, *f))) || self.has_piece(is_here)
+    }
+
+    /// Plain fields of a parameter that have a new value on every path.
+    pub(super) fn replaced_in(&self, param: usize) -> impl Iterator<Item = usize> + '_ {
+        self.state.replaced.iter().filter(move |f| f.param == param && f.part.is_none()).map(|f| f.offset)
+    }
+
+    /// Ends plain pointers to the nodes of this chain. False if it has none.
+    pub(super) fn nodes_gone(&mut self, (root, field): Field, fresh: &BTreeSet<usize>, spare: Except, span: Span) -> bool {
+        let nodes = self.trusted_nodes(&Loan::new(root, Reach::Inside, ANY, Some(field)));
+        if nodes.is_empty() {
+            return false;
+        }
+        if let Root::Param(param) = root {
+            let known = self.replaced_in(param).chain(fresh.iter().copied()).collect();
+            add_drop(&mut self.state.dropped, (param, field), &known);
+            let release = Release { param, via: false, field: Some(field), chain: true };
+            self.keep_fields(release, fresh);
+            let doubt = self.doubt_of(release);
+            self.doubt_nodes(root, &nodes, doubt, spare, span);
+        }
+        let dead = Rc::new(Dead { owner: self.root_name(root), cause: Cause::Changed, span });
+        self.end_loans(&ChainGone { root, field, nodes, fresh }, &dead, spare);
+        true
     }
 
     /// The value of the field, or a part of it, moves away. The result is the
@@ -115,13 +149,10 @@ impl Analyzer<'_> {
             self.state.empty.insert(field);
             return whole.then_some(field);
         }
-        for loan in object.loans.iter().filter(|l| l.reach == Reach::Inside) {
-            self.note_split(loan.root, loan.field.unwrap_or(ANY_FIELD));
-        }
         None
     }
 
-    fn note_split(&mut self, root: Root, field: usize) {
+    pub(super) fn note_split(&mut self, root: Root, field: usize) {
         self.state.split.insert((root, field));
         if let Root::Param(param) = root {
             self.summary.params[param].splits.insert(field);
@@ -134,6 +165,7 @@ impl Analyzer<'_> {
         let val = self.state.slot(slot);
         if val.is_owned() {
             self.origin_gone(val.taken, cause, span);
+            self.owner_lost(slot, span);
         }
     }
 
@@ -150,8 +182,9 @@ impl Analyzer<'_> {
     }
 
     /// What a call does to the fields of its arguments.
-    pub(super) fn call_fields(&mut self, summary: &Summary, args: &[Rc<Val>], span: Span) {
-        for (effect, val) in summary.params.iter().zip(args) {
+    pub(super) fn call_fields(&mut self, summary: &Summary, args: &Args, call: &TExpr) {
+        let span = call.span;
+        for (effect, val) in summary.params.iter().zip(&args.vals) {
             if effect.ends && val.is_owned() {
                 self.origin_gone(val.taken, Cause::Changed, span);
             }
@@ -160,10 +193,11 @@ impl Analyzer<'_> {
         if changes(summary) {
             self.state.empty.clear();
         }
-        for (effect, val) in summary.params.iter().zip(args) {
-            if let Some(root) = self.exact_root(val) {
-                for (field, fresh) in &effect.drops {
-                    self.chain_gone((root, *field), fresh, Cause::Changed, span);
+        for (param, (effect, val)) in summary.params.iter().zip(&args.vals).enumerate() {
+            for (field, fresh) in &effect.drops {
+                match self.exact_root(val) {
+                    Some(root) => self.chain_gone((root, *field), fresh, Cause::Changed, span),
+                    None => self.some_chain_gone(val, (args.sources[param], *field, call), fresh, span),
                 }
             }
             for object in val.tied() {
@@ -179,37 +213,39 @@ impl Analyzer<'_> {
     pub(super) fn forget_fields(&mut self, root: Root) {
         self.state.empty.retain(|(other, _)| *other != root);
         self.state.split.retain(|(other, _)| *other != root);
+        if let Root::Slot(slot) = root {
+            self.state.ownerless.forget(slot);
+        }
+        self.state.each_pieces(|pieces| pieces.retain(|from, _| from.root != root));
     }
 
     /// Fields that are null if the condition has the value `outcome`.
-    pub(super) fn null_fields(&self, cond: &TExpr, outcome: bool) -> BTreeSet<Field> {
-        let mut out = BTreeSet::new();
+    pub(super) fn null_fields(&self, cond: &TExpr, outcome: bool) -> Vec<Field> {
+        self.null_places(cond, outcome, &|place| self.owned_place(place))
+    }
+
+    /// Pointer variables that are null then.
+    pub(super) fn null_slots(&self, cond: &TExpr, outcome: bool) -> Vec<usize> {
+        self.null_places(cond, outcome, &|place| match place.kind {
+            TExprKind::LoadLocal(slot) => {
+                let val = self.state.slot(slot);
+                let is_known = val.gone.is_none() && val.dead.is_none() && !self.hidden.contains_key(&slot);
+                (is_known && matches!(place.ty, Type::Pointer(_))).then_some(slot)
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn null_places<T>(&self, cond: &TExpr, outcome: bool, place: &dyn Fn(&TExpr) -> Option<T>) -> Vec<T> {
+        let mut out = Vec::new();
         let mut calls = false;
         each_expr(cond, &mut |e| {
             calls |= matches!(e.kind, TExprKind::Call { .. } | TExprKind::CallIndirect { .. });
         });
         if !calls {
-            self.collect_null_fields(cond, outcome, &mut out);
+            collect_nulls(cond, outcome, place, &mut out);
         }
         out
-    }
-
-    fn collect_null_fields(&self, cond: &TExpr, outcome: bool, out: &mut BTreeSet<Field>) {
-        let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind else { return };
-        match (op, outcome) {
-            (BinOp::And, true) | (BinOp::Or, false) => {
-                self.collect_null_fields(lhs, outcome, out);
-                self.collect_null_fields(rhs, outcome, out);
-            }
-            (BinOp::Eq, true) | (BinOp::Neq, false) => {
-                let is_null = |e: &TExpr| matches!(e.kind, TExprKind::NullLit);
-                let place = if is_null(rhs) { lhs } else { rhs };
-                if is_null(lhs) || is_null(rhs) {
-                    out.extend(self.owned_place(place));
-                }
-            }
-            _ => {}
-        }
     }
 
     /// `a.b` for an object that is known exactly.
@@ -222,5 +258,25 @@ impl Analyzer<'_> {
         let known = self.state.slot(slot);
         let root = if known.is_owned() { Some(Root::Slot(slot)) } else { self.exact_root(&known) };
         root.map(|root| (root, *offset))
+    }
+}
+
+/// The places that `cond` compares with null and that are null if it has the
+/// value `outcome`.
+fn collect_nulls<T>(cond: &TExpr, outcome: bool, find: &dyn Fn(&TExpr) -> Option<T>, out: &mut Vec<T>) {
+    let TExprKind::Binary { op, lhs, rhs, .. } = &cond.kind else { return };
+    match (op, outcome) {
+        (BinOp::And, true) | (BinOp::Or, false) => {
+            collect_nulls(lhs, outcome, find, out);
+            collect_nulls(rhs, outcome, find, out);
+        }
+        (BinOp::Eq, true) | (BinOp::Neq, false) => {
+            let is_null = |e: &TExpr| matches!(e.kind, TExprKind::NullLit);
+            let place = if is_null(rhs) { lhs } else { rhs };
+            if is_null(lhs) || is_null(rhs) {
+                out.extend(find(place));
+            }
+        }
+        _ => {}
     }
 }

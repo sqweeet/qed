@@ -1,0 +1,211 @@
+// A database file and the statements that run on it.
+//
+// Outside of BEGIN and COMMIT every statement is a transaction of its own.
+import ast { Statement, CreateTable, CreateIndex, Drop };
+import btree { tree };
+import catalog { Catalog, open_catalog };
+import change { Changer };
+import error { DbError };
+import journal { Journal, new_journal };
+import pager { Pager, open_pager, remove_database };
+import parser { parse };
+import select { Rows, run_select, explain };
+import value { Value };
+
+// What a statement gives back: rows, or the number of rows that it changed.
+struct Answer {
+    own columns: *Vec<str>;
+    own rows: *Vec<*Vec<Value>>;
+    changed: int;
+}
+
+fn changed(count: int) -> *Answer {
+    return new Answer { columns: new_vec<str>(), rows: new_vec<*Vec<Value>>(), changed: count };
+}
+
+fn answer_of(own r: *Rows) -> *Answer {
+    let columns = move r.columns;
+    let rows = move r.rows;
+    return new Answer { columns: columns, rows: rows, changed: 0 };
+}
+
+struct Database {
+    own pager: *Pager;
+    own catalog: *Catalog;
+    own journal: *Journal;
+    in_transaction: bool;       // between BEGIN and COMMIT
+}
+
+fn open_database(path: str, cache_pages: int = 2000, durable: bool = true) -> Result<*Database, DbError> {
+    let pager = open_pager(path, cache_pages, durable)?;
+    let db = new Database { pager: pager, catalog: null, journal: new_journal(), in_transaction: false };
+    db.catalog = open_catalog(db.pager)?;
+    return Ok(db);
+}
+
+impl Database {
+    // Runs all statements of the text and returns the answer of the last one.
+    fn execute(self, source: str) -> Result<*Answer, DbError> {
+        let last = changed(0);
+        for s in parse(source)? { last = self.run(s)?; }
+        return Ok(last);
+    }
+
+    fn run(self, s: Statement) -> Result<*Answer, DbError> {
+        match s {
+            Statement.Begin => {
+                self.pager.begin()?;
+                self.in_transaction = true;
+                return Ok(changed(0));
+            }
+            Statement.Commit => { return self.commit(); }
+            Statement.Rollback => {
+                if !self.in_transaction { return Err(DbError.Busy("no transaction is open")); }
+                self.abandon()?;
+                return Ok(changed(0));
+            }
+            Statement.Select(q) => { return Ok(answer_of(run_select(q, self.catalog)?)); }
+            Statement.Explain(q) => { return Ok(answer_of(explain(q, self.catalog)?)); }
+            _ => { return self.write(s); }
+        }
+    }
+
+    fn commit(self) -> Result<*Answer, DbError> {
+        if !self.in_transaction { return Err(DbError.Busy("no transaction is open")); }
+        if let Err(e) = self.pager.commit() {
+            self.abandon()?;
+            return Err(e.clone());
+        }
+        self.in_transaction = false;
+        return Ok(changed(0));
+    }
+
+    // Forgets everything since the transaction began.
+    fn abandon(self) -> Result<void, DbError> {
+        self.pager.rollback();
+        self.in_transaction = false;
+        return self.catalog.load();
+    }
+
+    fn write(self, s: Statement) -> Result<*Answer, DbError> {
+        if self.in_transaction { return self.write_inside(s); }
+        self.pager.begin()?;
+        self.journal.start(false);
+        match self.change(s) {
+            Ok(count) => {
+                if let Err(e) = self.pager.commit() {
+                    self.abandon()?;
+                    return Err(e.clone());
+                }
+                return Ok(changed(count));
+            }
+            Err(e) => {
+                self.abandon()?;
+                return Err(e.clone());
+            }
+        }
+    }
+
+    // A statement that fails leaves the open transaction as it was. After a disk error nothing is
+    // certain, so then the whole transaction ends.
+    fn write_inside(self, s: Statement) -> Result<*Answer, DbError> {
+        self.journal.start(true);
+        match self.change(s) {
+            Ok(count) => { return Ok(changed(count)); }
+            Err(e) => {
+                let is_lost = match e { DbError.Io(_) => true, DbError.Corrupt(_) => true, _ => false };
+                if is_lost || self.journal.undo().is_err() { self.abandon()?; }
+                // Rows with the highest numbers may be gone again.
+                for t in self.catalog.tables { t.last_rowid = -1; }
+                return Err(e.clone());
+            }
+        }
+    }
+
+    fn change(self, s: Statement) -> Result<int, DbError> {
+        let changer = new Changer { catalog: self.catalog, journal: self.journal };
+        match s {
+            Statement.CreateTable(def) => self.catalog.create_table(def)?,
+            Statement.CreateIndex(def) => self.create_index(changer, def)?,
+            Statement.DropTable(d) => self.catalog.drop_table(d.name, d.if_exists)?,
+            Statement.DropIndex(d) => self.catalog.drop_index(d.name, d.if_exists)?,
+            Statement.Insert(i) => { return changer.insert(i); }
+            Statement.Update(u) => { return changer.update(u); }
+            Statement.Delete(d) => { return changer.delete(d); }
+            _ => { return Err(DbError.Syntax("this statement changes nothing")); }
+        }
+        return Ok(0);
+    }
+
+    fn create_index(self, changer: *Changer, def: *CreateIndex) -> Result<void, DbError> {
+        self.catalog.create_index(def)?;
+        // The entries go away with the tree.
+        self.journal.start(false);
+        if let Err(e) = changer.fill_index(self.catalog.table(def.table)?) {
+            self.catalog.drop_index(def.name, true)?;
+            return Err(e.clone());
+        }
+        return Ok;
+    }
+
+    // Compares every index with its table and returns the number of rows.
+    fn check(self) -> Result<int, DbError> {
+        let total = 0;
+        for t in self.catalog.tables {
+            let count = tree(self.pager, t.root).check()?;
+            for i in t.indexes {
+                if tree(self.pager, i.root).check()? != count {
+                    return Err(DbError.Corrupt(f"index {i.name} does not fit its table"));
+                }
+            }
+            total += count;
+        }
+        return Ok(total);
+    }
+
+    fn close(self) -> Result<void, DbError> { return self.pager.close(); }
+}
+
+// The rows of a query as text, for the tests.
+fn shown(db: *Database, source: str) -> str {
+    match db.execute(source) {
+        Ok(a) => {
+            let lines: *Vec<str> = new_vec();
+            for row in a.rows {
+                let cells: *Vec<str> = new_vec();
+                for v in row { cells.push(v.show()); }
+                lines.push(cells.join("|"));
+            }
+            return lines.join(" ");
+        }
+        Err(e) => { return e.to_str(); }
+    }
+}
+
+fn exercise(path: str) -> Result<void, DbError> {
+    remove_database(path);
+    let db = open_database(path)?;
+    db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT UNIQUE, n INTEGER NOT NULL)")?;
+    assert(db.execute("INSERT INTO t (name, n) VALUES ('a', 3), ('b', 1), ('c', 2)")?.changed == 3, "inserted");
+    assert(shown(db, "SELECT name FROM t ORDER BY n") == "b c a", "sorted");
+    assert(shown(db, "INSERT INTO t VALUES (9, 'x', 1), (10, 'a', 1)") == "constraint failed: UNIQUE t.name", "unique");
+    assert(shown(db, "SELECT count(*) FROM t") == "3", "a failed statement changes nothing");
+    db.execute("BEGIN; INSERT INTO t VALUES (7, 'q', 5)")?;
+    assert(shown(db, "UPDATE t SET name = 'z'") == "constraint failed: UNIQUE t.name", "unique in update");
+    assert(shown(db, "SELECT id, name FROM t") == "1|a 2|b 3|c 7|q", "only the statement is undone");
+    db.execute("ROLLBACK")?;
+    assert(shown(db, "SELECT max(id), sum(n) FROM t") == "3|6", "rolled back");
+    db.execute("BEGIN; DELETE FROM t WHERE n > 1; COMMIT")?;
+    db.close()?;
+
+    let again = open_database(path)?;
+    assert(shown(again, "SELECT * FROM t") == "2|b|1", "after reopening");
+    assert(again.check()? == 1, "checked");
+    again.close()?;
+    remove_database(path);
+    return Ok;
+}
+
+test "statements, transactions and reopening" {
+    if let Err(e) = exercise("/tmp/qedb_database_test") { println(e); assert(false, "database"); }
+}

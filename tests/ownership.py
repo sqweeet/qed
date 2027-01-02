@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random programs about ownership. Requires macOS, clang and a built qedc.
+"""Random programs about ownership. Requires macOS or Linux, cc and a built qedc.
 
     cargo build --release
     python3 tests/ownership.py --cases 1500 --seed 7
@@ -10,6 +10,7 @@ tests/ownership_guard.c, with and without overwriting freed memory. It must
 print the same text both times and free everything only once. A program that
 reaches the end of `main` must leak nothing. The others have to stop at a check
 of QED or at a null pointer of their own: any other crash is a failure.
+Every second program also keeps values in variables of the module.
 """
 import argparse
 import collections
@@ -19,8 +20,11 @@ from pathlib import Path
 import random
 import re
 import subprocess
+import sys
 import tempfile
 
+MAC = sys.platform == 'darwin'
+PRELOAD = 'DYLD_INSERT_LIBRARIES' if MAC else 'LD_PRELOAD'
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ((), ('--no-opt',), ('--safe', '--safe-seed', '5'))
 
@@ -112,6 +116,23 @@ fn shift(v: *Vec<*Node>, w: *Vec<*Node>) { while v.len > 0 { w.push(v.pop()); } 
 fn halve(v: *Vec<*Cur>, w: *Vec<*Node>) { if v.len > 0 { let c = v.pop(); w.push(move c.first); } }
 fn give(a: *Node, b: *Node) { if a != null && b != null { b.next = move a.next; } }
 fn pack(v: *Vec<*Node>, i: int) -> *Node { let n = mk(i); if v.len > 0 { n.next = v.pop(); } return n; }
+struct Row { own name: str; n: int; own cells: str[]; }
+enum Note { Nil, Text(str), List(str[]), Line(Row) }
+struct Pair<A> { own a: *A; n: int; }
+struct Page { own notes: Note[]; own last: Option<Row>; }
+fn row(i: int) -> Row { return Row { name: f"r{i}", n: i, cells: [label(i), "c"] }; }
+fn pair(i: int) -> *Pair<Row> { return new Pair<Row> { a: new Row { name: f"a{i}", n: i, cells: [label(i)] }, n: i }; }
+fn unpair(own p: *Pair<Row>) -> *Row { if p == null { return null; } return move p.a; }
+fn repair(p: *Pair<Row>, i: int) { if p == null { return; } p.a = unpair(pair(i)); }
+fn held(p: *Pair<Row>) -> str { if p == null || p.a == null { return "none"; } return p.a.name; }
+fn note(i: int) -> Note { if i == 0 { return Note.Nil; } if i == 1 { return Note.List([label(i), "l"]); } if i == 2 { return Note.Line(row(i)); } return Note.Text(f"t{i}"); }
+fn notes(i: int) -> Note[] { let out = make Note[2]; if i > 2 { return out; } out[i % 2] = note(i); return out; }
+fn may(i: int) -> Option<Note[]> { if i % 3 == 0 { return Option.None; } let got = [note(i), note(i + 1)]; if i == 4 { return Option.None; } return Option.Some(got); }
+fn some(i: int) -> Option<int> { let kept = may(i)?; let more = [note(3)]; let row = may(i + 1)?; return Option.Some(kept.len + row.len); }
+fn page(i: int) -> Page { return Page { notes: notes(i), last: Option.Some(row(i)) }; }
+fn turn(v: Note[], own n: Note) -> Note { let old = move v[0]; v[0] = n; return old; }
+fn renote(v: Note[], i: int) { for at in 0..v.len { if at == i { continue; } v[at] = note(i); if i > 3 { return; } } }
+fn trim(v: Option<str>[], s: Option<str>) { v[1] = v[0]; v[0] = s; }
 fn sift(v: *Vec<*Cur>, i: int) { let w = new_vec<*Cur>(); while v.len > 0 { let c = v.pop(); if c.all.len != i { w.push(c); } } while w.len > 0 { v.push(w.pop()); } }
 '''
 
@@ -125,8 +146,11 @@ VALUES = {
     'Option<str>': 'word(1)', 'Option<*Node>': 'maybe(1)', 'Result<int, str>': 'check(1)',
     '*Map<int, str>': 'new_map<int, str>()', '*Map<str, *Node>': 'new_map<str, *Node>()',
     'Item': 'Item.Nil', 'Option<Item>': 'wrap(0, null)', 'Result<Item, *Node>': 'read(1)',
-    '*Cur': 'cur(1)', '*Vec<*Cur>': 'new_vec<*Cur>()', 'peer': 'null', 'View': 'view("v", null)', '*Vec<*Vec<str>>': 'new_vec<*Vec<str>>()', 'fn(str, str) -> str': 'pick',
+    '*Cur': 'cur(1)', '*Vec<*Cur>': 'new_vec<*Cur>()', 'peer': 'null', 'View': 'view("v", null)', 'Row': 'row(1)', '*Pair<Row>': 'pair(1)', 'Note': 'Note.Nil', 'Note[]': 'notes(1)', 'Option<str>[]': '[word(1), word(2)]', 'Row[]': '[row(1), row(2)]', 'Page': 'page(1)', '*Vec<Note>': 'new_vec<Note>()', '*Vec<*Vec<str>>': 'new_vec<*Vec<str>>()', 'fn(str, str) -> str': 'pick',
 }
+
+# `move` cannot leave these types without a value.
+EMPTY = {'View': 'View { s: "", n: null }', 'Result<int, str>': 'Result.Ok(0)', 'Result<Item, *Node>': 'Result.Err(null)'}
 
 
 class Block:
@@ -149,8 +173,11 @@ class Block:
 
 
 class Program:
-    def __init__(self, rng):
+    def __init__(self, rng, shared):
         self.rng, self.count, self.functions, self.known = rng, 0, [], []
+        # Half of the programs keep values in variables of the module.
+        kinds = [ty for ty in VALUES if ty not in ('int', 'peer') and not ty.startswith('fn')]
+        self.shared = [(self.name('g'), rng.choice(kinds)) for _ in range(rng.randint(1, 6))] if shared else []
         for _ in range(rng.randrange(4)):
             self.functions.append(self.function())
         self.functions.append(self.function(main=True))
@@ -161,7 +188,7 @@ class Program:
 
     def function(self, main=False):
         rng = self.rng
-        params, scope = [], []
+        params, scope = [], list(self.shared)
         for _ in range(0 if main else rng.randint(1, 3)):
             ty = rng.choice(('str', '*Node', '*Node', '*Vec<str>', '*Vec<*Node>', '*Box', 'str[]', 'int'))
             own = ty != 'int' and rng.random() < 0.3
@@ -209,7 +236,7 @@ class Program:
             return rng.choice((var, var, f'move {var}'))
         sub = (lambda t: self.value(t, scope, depth - 1)) if depth else (lambda t: VALUES[t])
         node, box, nodes, texts, words = (self.of(scope, t) for t in ('*Node', '*Box', '*Vec<*Node>', '*Vec<str>', 'str[]'))
-        cur = self.of(scope, '*Cur')
+        cur, pair = self.of(scope, '*Cur'), self.of(scope, '*Pair<Row>')
         options = {
             'int': [i, f'eat({sub("*Node")})', f'({sub("str")}).len', f'total({sub("*Vec<*Node>")})'],
             'str': ['"lit"', f'f"s{i}"', f'f"{{{var or f"label({i})"}}}-{i}"', f'label({i})', f'pick({sub("str")}, {sub("str")})', f'{sub("str")} + "x"', f'apply({sub("fn(str, str) -> str")}, {sub("str")})'],
@@ -220,6 +247,7 @@ class Program:
             options += [f'{node}.name', f'{node}.tag'] if node else []
             options += [f'{texts}.get(0)', f'{texts}.pop()'] if texts else []
             options += [f'{words}[{rng.randrange(2)}]'] if words else []
+            options += [f'held({pair})'] if pair else []
             options += [f'{box}.first()', f'{box}.words[1]', f'{box}.texts.pop()'] if box else []
             options += [f'{cur}.word', f'{cur}.view.s'] if cur else []
             options += [f'late({sub("*Node")})']
@@ -244,6 +272,26 @@ class Program:
             options += [f'Option.Some({sub("Item")})', f'wrap({i}, {sub("*Node")})']
         if ty == 'Result<Item, *Node>':
             options += [f'Result.Ok({sub("Item")})', f'Result.Err({sub("*Node")})', f'read({i})']
+        note = self.of(scope, 'Note[]')
+        page, rows = self.of(scope, 'Page'), self.of(scope, 'Row[]')
+        if ty == 'Note':
+            options += [f'note({i})', f'Note.Text({sub("str")})', f'Note.List({sub("str[]")})', f'Note.Line({sub("Row")})']
+            options += [f'{note}[0]', f'move {note}[1]', f'turn({note}, {sub("Note")})', f'{note}[1].clone()'] * 2 if note else []
+        if ty == 'Note[]':
+            options += [f'[{sub("Note")}, {sub("Note")}]', f'notes({i})', 'make Note[2]'] + ([f'{note}[..]', f'{note}.clone()'] if note else [])
+            options += [f'{page}.notes', f'move {page}.notes'] if page else []
+        if ty == 'Row':
+            options += [f'row({i})', f'Row {{ name: {sub("str")}, n: {i}, cells: {sub("str[]")} }}']
+            options += [f'{rows}[1]', f'move {rows}[0]', f'{rows}[0].clone()'] if rows else []
+        if ty == '*Pair<Row>':
+            options += [f'pair({i})', f'new Pair<Row> {{ a: unpair({sub("*Pair<Row>")}), n: {i} }}', 'null']
+            options += [f'{var}.clone()'] if var else []
+        if ty == 'Row[]':
+            options += [f'[{sub("Row")}, {sub("Row")}]'] + ([f'{rows}[0..2]'] if rows else [])
+        if ty == 'Option<str>[]':
+            options += [f'[{sub("Option<str>")}, {sub("Option<str>")}]', 'make Option<str>[2]']
+        if ty == 'Page':
+            options += [f'page({i})', f'Page {{ notes: {sub("Note[]")}, last: Option.Some({sub("Row")}) }}']
         if ty == 'str[]':
             options += [f'[{sub("str")}, {sub("str")}]', 'make str[2]'] + ([f'{box}.words', f'move {box}.words'] if box else [])
         if ty == '*Vec<str>':
@@ -342,6 +390,16 @@ class Program:
                                 f'{name}.clear();', f'for row in {name} {{ for cell in row {{ print(cell, ""); }} }}'],
             '*Map<str, *Node>': [f'{name}.insert({text()}, {node()});', f'{name}.remove({text()});', f'{name}.clear();',
                                  f'match {name}.get({text()}) {{ Option.Some(m) => {{ show(m); }} Option.None => {{ println("no"); }} }}'],
+            'Note': [f'println({name});', f'println({name});', f'{name} = {self.value(ty, scope, 1)};', f'let {self.name("t")} = move {name};'],
+            'Row': [f'println({name});', f'{name}.name = {text()};', f'{name}.cells[1] = {text()};', f'{name} = {self.value(ty, scope, 1)};', f'{name}.cells = [{text()}, "z"];'],
+            '*Pair<Row>': [f'println(held({name}));', f'repair({name}, {i});', f'{name} = {self.value(ty, scope, 1)};', f'if {name} != null {{ {name}.a = null; }}',
+                           f'if {name} != null && {name}.a != null {{ {name}.a.name = {text()}; {name}.a.cells[0] = {text()}; }}', f'label(eat(mk({name}.n)));'],
+            'Row[]': [f'println({name});', f'{name}[1] = {self.value("Row", scope, 1)};', f'{name}[0].name = {text()};', f'{name}[0] = move {name}[1];'],
+            'Note[]': [f'println({name});', f'println({name}[1]);', f'{name}[0] = {self.value("Note", scope, 1)};', f'{name}[1] = {self.value("Note", scope, 1)};', f'renote({name}, {i});', f'{name}[0] = move {name}[1];',
+                       f'{name} = {self.value(ty, scope, 1)};', f'println(some({i}));'],
+            'Option<str>[]': [f'println({name});', f'{name}[0] = {name}[1];', f'{name}[1] = {self.value("Option<str>", scope, 1)};', f'trim({name}, {self.value("Option<str>", scope, 1)});', f'{name}[0] = move {name}[1];'],
+            'Page': [f'println({name});', f'{name}.notes = {self.value("Note[]", scope, 1)};', f'{name}.notes[1] = {self.value("Note", scope, 1)};', f'{name}.last = Option.None;', f'{name}.last = Option.Some({self.value("Row", scope, 1)});'],
+            '*Vec<Note>': [f'println({name});', f'{name}.push({self.value("Note", scope, 1)});', f'{name}.push(note({i}));', f'{name}.clear();'] + ([f'{name}.push(move {self.of(scope, "Note[]")}[0]);'] if self.of(scope, 'Note[]') else []),
             'str[]': [f'swap({name}, 0, 1);', f'{name}[1] = {text()};', f'println({name}.len, {name}[0] == null);', f'{name}[0] = {name}[1];'],
             '*Map<int, str>': [f'{name}.insert({i}, {text()});', f'{name}.remove({i});', f'println({name}.contains({i}));', f'{name}.clear();',
                                f'match {name}.get({i}) {{ Option.Some(m) => {{ println(m); }} Option.None => {{ println("no"); }} }}'],
@@ -358,7 +416,7 @@ class Program:
         rng = self.rng
         inner = lambda extra=(), loops=loop: self.body(scope + list(extra), rng.randint(1, 4), depth + 1, loops)
         x = self.name('x')
-        choices = [ty for _, ty in scope if ty.startswith(('Option', 'Result', '*Vec<str', '*Vec<*Node', 'str[]'))]
+        choices = [ty for _, ty in scope if ty.startswith(('Option', 'Result', '*Vec<str', '*Vec<*Node', 'str[]', 'Note[]'))]
         kind = rng.choice(['if', 'else', 'for', 'while', 'arena', 'block'] + choices)
         if kind == 'if':
             return Block(f'if {self.condition(scope)} {{', [(inner(), '}')])
@@ -373,8 +431,11 @@ class Program:
         if kind in ('arena', 'block'):
             return Block('arena {' if kind == 'arena' else '{', [(inner(loops=False if kind == 'arena' else loop), '}')])
         name = self.of(scope, kind)
-        if kind.startswith('*Vec') or kind == 'str[]':
-            item = '*Node' if 'Node' in kind else 'str'
+        if kind == 'Option<str>[]':
+            kind = 'Option<str>'
+            name = f'{name}[0]'
+        if kind.startswith('*Vec') or kind.endswith('[]'):
+            item = '*Node' if 'Node' in kind else 'Note' if 'Note' in kind else 'str'
             return Block(f'for {x} in {name} {{', [(inner([(x, item)], True), '}')])
         first, second = ('Result.Ok', 'Result.Err') if kind.startswith('Result') else ('Option.Some', 'Option.None')
         payload = {'Option<str>': 'str', 'Option<*Node>': '*Node', 'Option<Item>': 'Item', 'Result<Item, *Node>': 'Item'}.get(kind, 'int')
@@ -387,8 +448,16 @@ class Program:
         lines = []
         for function in self.functions:
             function.lines(lines, 0)
-        main = f'fn main() {{ let code = start(); println("{END}", code); }}'
-        return PRELUDE + '\n'.join([*(text for text, _ in lines), main, '']), [item for _, item in lines]
+        shared = [f'let {name}: {ty} = {VALUES[ty]};' for name, ty in self.shared]
+        # What a variable holds at the end is not a leak, so take it out. That
+        # leaves an empty slice in two blocks behind, see `Program.kept`.
+        taken = ' '.join(f'{name} = {EMPTY[ty]};' if ty in EMPTY else f'{{ let last = move {name}; }}' for name, ty in self.shared)
+        main = f'fn main() {{ let code = start(); {taken} println("{END}", code); }}'
+        return PRELUDE + '\n'.join([*(text for text, _ in lines), *shared, main, '']), [item for _, item in lines]
+
+    def kept(self):
+        """How many blocks the variables of the module hold at the end."""
+        return sum(2 for _, ty in self.shared if ty.endswith('[]') or ty in ('Row', 'Page'))
 
     def remove(self, gone):
         for function in self.functions:
@@ -397,6 +466,14 @@ class Program:
 
 def run(argv, **extra):
     return subprocess.run(argv, capture_output=True, timeout=60, env={**os.environ, **extra})
+
+
+def build_guard(folder):
+    """Compiles the library that watches every allocation of a program."""
+    guard = folder / ('guard.dylib' if MAC else 'guard.so')
+    shared = ['clang', '-dynamiclib'] if MAC else ['cc', '-shared', '-fPIC']
+    subprocess.run([*shared, '-O1', '-w', '-o', guard, ROOT / 'tests/ownership_guard.c'], check=True)
+    return guard
 
 
 def accepted(qedc, program, entry, binary, flags, codes):
@@ -423,14 +500,14 @@ def accepted(qedc, program, entry, binary, flags, codes):
 
 
 def check(qedc, guard, folder, seed, codes):
-    program = Program(random.Random(seed))
+    program = Program(random.Random(seed), seed % 2 == 0)
     entry, binary = folder / f'p{seed}.qed', folder / f'p{seed}'
     source = accepted(qedc, program, entry, binary, MODES[seed % len(MODES)], codes)
     if source is None:
         return 'dropped'
     try:
-        keep = run([binary], DYLD_INSERT_LIBRARIES=str(guard), GUARD_KEEP='1')
-        wipe = run([binary], DYLD_INSERT_LIBRARIES=str(guard))
+        keep = run([binary], **{PRELOAD: str(guard)}, GUARD_KEEP='1')
+        wipe = run([binary], **{PRELOAD: str(guard)})
     except subprocess.TimeoutExpired:
         raise AssertionError(f'seed {seed}: does not stop\n{source}')
     counts = re.search(rb'guard leaked=(-?\d+) double=(\d+) foreign=(\d+)', wipe.stderr)
@@ -438,7 +515,7 @@ def check(qedc, guard, folder, seed, codes):
     ended = END.encode() in wipe.stdout
     same = (keep.stdout, keep.returncode) == (wipe.stdout, wipe.returncode)
     bad_frees = counts and counts.group(2, 3) != (b'0', b'0')
-    leaked = counts and ended and counts.group(1) != b'0'
+    leaked = counts and ended and int(counts.group(1)) != program.kept()
     # Without counts and without a fault nobody knows how the program ended.
     crashed = int(fault.group(1)) >= 4096 if fault else not counts
     silent = not fault and not ended and b'CONTRACT VIOLATION' not in wipe.stdout + wipe.stderr
@@ -459,8 +536,7 @@ def main():
     codes, results = collections.Counter(), collections.Counter()
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as temp:
         folder = Path(temp)
-        guard = folder / 'guard.dylib'
-        subprocess.run(['clang', '-dynamiclib', '-O1', '-o', guard, ROOT / 'tests/ownership_guard.c'], check=True)
+        guard = build_guard(folder)
 
         def one(seed):
             try:

@@ -4,6 +4,7 @@ use std::fmt::Write;
 use crate::sema::ir::{Static, StaticValue};
 use crate::syntax::ast::Type;
 
+use super::alias;
 use super::names::{c_string, func_name};
 use super::value::Val;
 use super::CGen;
@@ -11,7 +12,7 @@ use super::CGen;
 pub(super) fn emit(statics: &[Static], out: &mut String) {
     for data in statics {
         let name = func_name(&data.sym);
-        let values: Vec<String> = data.values.iter().map(value).collect();
+        let values: Vec<String> = data.values.iter().map(|v| value(v, data.elem.as_ref())).collect();
         // C has no arrays without elements.
         let values = if values.is_empty() { "0".to_string() } else { values.join(", ") };
         let ty = match &data.elem {
@@ -19,17 +20,34 @@ pub(super) fn emit(statics: &[Static], out: &mut String) {
                 writeln!(out, "static i64 {name}[] = {{ {values} }};").unwrap();
                 continue;
             }
-            Some(Type::U8) => "u8",
-            Some(Type::Str | Type::Slice(_)) => "void *const",
-            Some(_) => "i64",
+            Some(elem) => alias::element(elem),
         };
         writeln!(out, "static const {ty} {name}_data[] = {{ {values} }};").unwrap();
         writeln!(out, "static const Sl {name} = {{ (void *){name}_data, {} }};", data.values.len()).unwrap();
     }
 }
 
-fn value(value: &StaticValue) -> String {
+fn value(value: &StaticValue, elem: Option<&Type>) -> String {
     match value {
+        StaticValue::Word(bits) if elem == Some(&Type::Float) => {
+            let x = f64::from_bits(*bits as u64);
+            let sign = if x.is_sign_negative() { "-" } else { "" };
+            match x {
+                _ if x.is_nan() => format!("{sign}__builtin_nan(\"{:#x}\")", *bits & 0x7_ffff_ffff_ffff),
+                _ if x.is_infinite() => format!("{sign}__builtin_inf()"),
+                // The shortest text that reads back as the same number.
+                _ => format!("{x:e}"),
+            }
+        }
+        StaticValue::Word(bits) if elem == Some(&Type::F32) => {
+            let x = f32::from_bits(*bits as u32);
+            let sign = if x.is_sign_negative() { "-" } else { "" };
+            match x {
+                _ if x.is_nan() => format!("{sign}__builtin_nanf(\"{:#x}\")", *bits & 0x3f_ffff),
+                _ if x.is_infinite() => format!("{sign}__builtin_inff()"),
+                _ => format!("{x:e}f"),
+            }
+        }
         // The smallest number has no literal of its own.
         StaticValue::Word(i64::MIN) => "(-9223372036854775807LL - 1)".to_string(),
         StaticValue::Word(n) => format!("{n}LL"),

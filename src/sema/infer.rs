@@ -10,6 +10,7 @@ use crate::diagnostics::Span;
 use crate::syntax::ast::{EnumDecl, FunctionDecl, StructDecl, Type};
 use crate::syntax::loader::Library;
 
+use super::closures::{closure_symbol, closure_type, Closures};
 use super::mono::{mangle_name, subst_type};
 
 /// A generic function or struct without its type arguments, at one place of
@@ -32,12 +33,13 @@ pub(crate) struct Written {
     pub text: String,
 }
 
-/// A generic function of a library module for one type of elements.
+/// A generic function of a library module. The type of the elements comes
+/// first in `args`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Method {
     pub module: usize,
     pub name: &'static str,
-    pub elem: Type,
+    pub args: Vec<Type>,
 }
 
 pub(crate) struct Request {
@@ -65,11 +67,22 @@ pub(crate) struct Generics {
     pub wanted: RefCell<Vec<Method>>,
     pub methods: HashMap<Method, String>,
     /// See `Program::library`.
-    pub library: [Option<usize>; 2],
+    pub library: [Option<usize>; 3],
     pub wanted_library: RefCell<BTreeSet<Library>>,
+    pub closures: Closures,
 }
 
 impl Generics {
+    /// `Box<int>` for example. Its symbol has the arguments in it.
+    pub fn is_generic_type(&self, ty: &Type) -> bool {
+        let owner = match ty {
+            Type::Struct(Some(module), name) => module_id(module).map(|id| (id, name.clone())),
+            Type::Enum(key, _) => key.split_once("::").and_then(|(module, name)| Some((module_id(module)?, name.to_string()))),
+            _ => None,
+        };
+        owner.is_some_and(|owner| self.instances.contains_key(&owner))
+    }
+
     /// Was the function written for any type?
     pub fn is_instance(&self, module: usize, function: &str) -> bool {
         let of_type = |method: &str| {
@@ -81,6 +94,7 @@ impl Generics {
 }
 
 /// The type parameters found so far.
+#[derive(Clone)]
 pub(crate) struct Bindings<'a> {
     generics: &'a Generics,
     params: &'a [String],
@@ -104,7 +118,7 @@ impl<'a> Bindings<'a> {
             Type::Struct(None, name) => self.params.contains(name) && !self.found.contains_key(name),
             Type::Pointer(inner) | Type::Slice(inner) => self.needs(inner),
             Type::Generic(_, _, args) => args.iter().any(|a| self.needs(a)),
-            Type::Fn { params, ret } => params.iter().any(|p| self.needs(p)) || self.needs(ret),
+            Type::Fn { params, ret } | Type::Closure { params, ret } => params.iter().any(|p| self.needs(p)) || self.needs(ret),
             _ => false,
         }
     }
@@ -130,6 +144,19 @@ impl<'a> Bindings<'a> {
             (Type::Fn { params, ret }, Type::Fn { params: actual, ret: actual_ret }) => {
                 params.iter().zip(actual).for_each(|(p, a)| self.learn(p, a));
                 self.learn(ret, actual_ret);
+            }
+            // The type of a closure, or a function that will turn into one.
+            (Type::Closure { params, ret }, Type::Enum(..) | Type::Fn { .. }) => {
+                let generics = self.generics;
+                let (known, known_ret) = match actual {
+                    Type::Fn { params, ret } => (params, &**ret),
+                    _ => match generics.closures.find(actual) {
+                        Some(closure) => (&closure.params, &closure.ret),
+                        None => return,
+                    },
+                };
+                params.iter().zip(known).for_each(|(p, a)| self.learn(p, a));
+                self.learn(ret, known_ret);
             }
             (Type::Generic(_, name, args), _) => {
                 let instance = match actual {
@@ -171,6 +198,11 @@ impl<'a> Bindings<'a> {
                 }
                 Type::Struct(Some(format!("m{id}")), symbol)
             }
+            Type::Closure { params, ret } => {
+                let params: Option<Vec<_>> = params.iter().map(|p| self.settle(module, p)).collect();
+                let symbol = closure_symbol(&params?, &self.settle(module, ret)?);
+                self.generics.closures.types.contains_key(&symbol).then(|| closure_type(&symbol))?
+            }
             Type::Struct(..) | Type::Generic(..) | Type::Fn { .. } => return None,
             plain => plain.clone(),
         })
@@ -189,6 +221,12 @@ pub(super) fn to_source(ty: &Type) -> Type {
         Type::Struct(Some(module), name) if !module.starts_with("__") => {
             Type::Struct(Some(format!("__{module}")), name.clone())
         }
+        // Written types name an enum like a struct, unless it is an instance of
+        // a generic one: `Option.Some(item)` has to be the same `Option<Item>`.
+        Type::Enum(key, _) => match key.split_once("::") {
+            Some((module, name)) if !name.contains("__") => Type::Struct(Some(format!("__{module}")), name.to_string()),
+            _ => ty.clone(),
+        },
         Type::Fn { params, ret } => {
             Type::Fn { params: params.iter().map(to_source).collect(), ret: Box::new(to_source(ret)) }
         }

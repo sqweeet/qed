@@ -6,21 +6,17 @@ use crate::syntax::ast::{BinOp, Type, UnaryOp};
 use super::difference::compare_difference;
 use super::{FnVerifier, MachineInt, SymState, SymVal};
 
-const I64_MAX: i128 = i64::MAX as i128;
+pub(super) const I64_MAX: i128 = i64::MAX as i128;
 
 /// A result without a linear form. Equal keys denote the same value, so the
 /// program can compute it twice and still compare or index with it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Term {
-    op: BinOp,
-    width: MachineInt,
+    pub op: BinOp,
+    pub width: MachineInt,
     /// Both operands are known to be non-negative and the divisor positive.
-    natural: bool,
-    args: (LinExpr, LinExpr),
-}
-
-fn width_of(ty: &Type) -> MachineInt {
-    if *ty == Type::U8 { MachineInt::U8 } else { MachineInt::I64 }
+    pub natural: bool,
+    pub args: (LinExpr, LinExpr),
 }
 
 impl FnVerifier<'_> {
@@ -30,16 +26,16 @@ impl FnVerifier<'_> {
             && self.proven(state, &Form::le(&LinExpr::constant(min), e))
     }
 
-    fn term(&mut self, term: Term, range: (i128, i128), origin: Origin) -> LinExpr {
+    pub(super) fn term(&mut self, term: Term, range: (i128, i128), origin: Origin) -> LinExpr {
         if let Some(known) = self.terms.get(&term) {
             return known.clone();
         }
-        let sym = self.symbol("__term".into(), range, origin);
+        let sym = self.symbol("__qed_term".into(), range, origin);
         self.terms.insert(term, sym.clone());
         sym
     }
 
-    fn wrapped(&mut self, op: BinOp, width: MachineInt, a: LinExpr, b: LinExpr) -> SymVal {
+    pub(super) fn wrapped(&mut self, op: BinOp, width: MachineInt, a: LinExpr, b: LinExpr) -> SymVal {
         let commutes = matches!(
             op,
             BinOp::Add | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
@@ -47,6 +43,7 @@ impl FnVerifier<'_> {
         let args = if commutes && a > b { (b, a) } else { (a, b) };
         let range = match (op, args.0.as_const(), args.1.as_const()) {
             (BinOp::BitAnd, Some(mask), _) | (BinOp::BitAnd, _, Some(mask)) if mask >= 0 => (0, mask),
+            (BinOp::Mod, _, Some(k)) if k != 0 => (1 - k.abs(), k.abs() - 1),
             _ => width.bounds(),
         };
         SymVal::Lin(self.term(Term { op, width, natural: false, args }, range, Origin::Lost))
@@ -66,7 +63,7 @@ impl FnVerifier<'_> {
         }
     }
 
-    pub(super) fn unary(&mut self, op: UnaryOp, ty: &Type, val: SymVal, state: &SymState) -> SymVal {
+    pub(super) fn unary(&mut self, op: UnaryOp, ty: &Type, val: SymVal, state: &mut SymState) -> SymVal {
         match op {
             UnaryOp::Not => SymVal::Bool(val.form().negate()),
             UnaryOp::Neg if ty.is_integer() => {
@@ -77,9 +74,9 @@ impl FnVerifier<'_> {
                     val => val,
                 }
             }
-            // ~x == MAX + MIN - x for both widths, and never overflows.
+            // ~x == MAX + MIN - x for every width, and never overflows.
             UnaryOp::BitNot => {
-                let (min, max) = width_of(ty).bounds();
+                let (min, max) = MachineInt::of(ty).bounds();
                 let flipped = |e: LinExpr| LinExpr::constant(min + max).sub(&e);
                 self.settle(&val).and_then(flipped).map_or(SymVal::Opaque, SymVal::Lin)
             }
@@ -114,7 +111,7 @@ impl FnVerifier<'_> {
     }
 
     /// Constants are folded, and a shift by a constant is a multiplication.
-    fn bits(&mut self, ty: &Type, op: BinOp, a: LinExpr, b: LinExpr, state: &SymState) -> SymVal {
+    fn bits(&mut self, ty: &Type, op: BinOp, a: LinExpr, b: LinExpr, state: &mut SymState) -> SymVal {
         let folded = match (op, a.as_const(), b.as_const()) {
             (BinOp::Shl, _, Some(by @ 0..=63)) => {
                 let factor = SymVal::Lin(LinExpr::constant(1 << by));
@@ -123,7 +120,8 @@ impl FnVerifier<'_> {
             (BinOp::BitAnd, Some(x), Some(y)) => x & y,
             (BinOp::BitOr, Some(x), Some(y)) => x | y,
             (BinOp::BitXor, Some(x), Some(y)) => x ^ y,
-            _ => return self.wrapped(op, width_of(ty), a, b),
+            (BinOp::BitAnd, None, None) => return self.masked(MachineInt::of(ty), a, b, state),
+            _ => return self.wrapped(op, MachineInt::of(ty), a, b),
         };
         SymVal::Lin(LinExpr::constant(folded))
     }
@@ -134,9 +132,9 @@ impl FnVerifier<'_> {
         op: BinOp,
         lv: SymVal,
         rv: SymVal,
-        state: &SymState,
+        state: &mut SymState,
     ) -> SymVal {
-        let width = width_of(ty);
+        let width = MachineInt::of(ty);
         let (Some(a), Some(b)) = (self.settle(&lv), self.settle(&rv)) else {
             return SymVal::Opaque;
         };
@@ -164,24 +162,6 @@ impl FnVerifier<'_> {
         self.wrapped(op, width, a, b)
     }
 
-    /// A product of two unknowns. The sign is all that is known about it, and
-    /// only if it cannot overflow.
-    fn product(&mut self, width: MachineInt, a: LinExpr, b: LinExpr, state: &SymState) -> SymVal {
-        let root = i64::MAX.isqrt() as i128;
-        let above = |me: &mut Self, e: &LinExpr, low| {
-            me.proven(state, &Form::le(&LinExpr::constant(low), e))
-                && me.proven(state, &Form::le(e, &LinExpr::constant(root)))
-        };
-        let natural = width == MachineInt::I64
-            && if a == b { above(self, &a, -root) } else { above(self, &a, 0) && above(self, &b, 0) };
-        if !natural {
-            return self.wrapped(BinOp::Mul, width, a, b);
-        }
-        let args = if a > b { (b, a) } else { (a, b) };
-        let term = Term { op: BinOp::Mul, width, natural, args };
-        SymVal::Lin(self.term(term, (0, I64_MAX), Origin::Lost))
-    }
-
     /// Division, remainder and right shift. On non-negative operands they have
     /// linear bounds, exact ones when the divisor is a constant.
     fn quotient(
@@ -192,7 +172,7 @@ impl FnVerifier<'_> {
         rv: &SymVal,
         state: &mut SymState,
     ) -> SymVal {
-        let width = width_of(ty);
+        let width = MachineInt::of(ty);
         let (Some(a), Some(mut b)) = (self.settle(lv), self.settle(rv)) else {
             return SymVal::Opaque;
         };
@@ -210,13 +190,22 @@ impl FnVerifier<'_> {
             }
         }
         let zero = LinExpr::constant(0);
-        if !self.proven(state, &Form::lt(&zero, &b)) || !self.proven(state, &Form::le(&zero, &a)) {
+        let is_positive = self.proven(state, &Form::lt(&zero, &b));
+        if !is_positive || !self.proven(state, &Form::le(&zero, &a)) {
             let op = if shift { BinOp::Shr } else { op };
-            return self.wrapped(op, width, a, b);
+            let result = self.wrapped(op, width, a, b.clone());
+            if let (BinOp::Mod, true, None, SymVal::Lin(rest)) = (op, is_positive, b.as_const(), &result) {
+                if state.defined.insert(rest.terms[0].0) {
+                    // The remainder has the sign of the dividend.
+                    state.assume(Form::lt(rest, &b));
+                    state.assume(rest.add(&b).map_or(Form::Opaque, |sum| Form::lt(&zero, &sum)));
+                }
+            }
+            return result;
         }
 
-        let args = (a.clone(), b.clone());
         if let Some(k) = b.as_const() {
+            let args = (a.clone(), b);
             // k*q <= a <= k*q + k-1 determines q.
             let term = Term { op: BinOp::Div, width, natural: true, args };
             let q = self.term(term, (0, I64_MAX), Origin::Free);
@@ -230,15 +219,22 @@ impl FnVerifier<'_> {
                 _ => SymVal::Lin(q),
             };
         }
-        let term = Term { op, width, natural: true, args };
-        let result = self.term(term, (0, I64_MAX), Origin::Lost);
-        if state.defined.insert(result.terms[0].0) {
-            state.assume(Form::le(&result, &a));
-            if op == BinOp::Mod {
-                state.assume(Form::lt(&result, &b));
+        self.divide(state, op, a, b)
+    }
+
+    /// `a & b` is not negative and not above an operand that is not negative.
+    fn masked(&mut self, width: MachineInt, a: LinExpr, b: LinExpr, state: &mut SymState) -> SymVal {
+        let result = self.wrapped(BinOp::BitAnd, width, a.clone(), b.clone());
+        let zero = LinExpr::constant(0);
+        if let SymVal::Lin(bits) = &result {
+            for mask in [a, b] {
+                if self.proven(state, &Form::le(&zero, &mask)) {
+                    state.assume(Form::le(&zero, bits));
+                    state.assume(Form::le(bits, &mask));
+                }
             }
         }
-        SymVal::Lin(result)
+        result
     }
 
     pub(super) fn compare(&mut self, op: BinOp, lv: SymVal, rv: SymVal) -> SymVal {

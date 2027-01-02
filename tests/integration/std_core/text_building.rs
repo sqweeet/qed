@@ -119,3 +119,19 @@ http://h/p?k%20y=v%26\nhttp://h/p?k%20y=v%26\nhttp://h/p?a=1&k%20y=v%26\nhttp://
 http://h/p?k%20y=v%26#f\nhttp://h/p?a=1&k%20y=v%26#f?x\n?k%20y=v%26#f\n?k%20y=v%26\nhttp://h/?k%20y=v%26#a?b\n";
     assert_eq!(run_std("url_parts", src), expected);
 }
+
+/// Where the digits come from a search, where an exponent starts, and numbers
+/// next to a power of two.
+#[test]
+fn float_text_keeps_its_form_at_every_border() {
+    let src = r#"
+import std.fmt;
+fn main() {
+    for x in [1e15, 999999999999999.0, 1234567890123456.0, 12345678901234567.0, 123456789012345680.0, 0.0001, 0.00001, 0.1 + 0.2,
+              9007199254740993.0, 9007199254740992.0, 1152921504606846976.0, 2.2250738585072014e-308, 5e-324, 1.7976931348623157e308,
+              -0.0, 1e22, 1e23, 0.3, -123.456, 4.35, 100.0, 1e-7] { print(fmt.number(x)); print(" "); }
+    println("");
+}
+"#;
+    assert_eq!(run_std("fmt_borders", src), "1e+15 999999999999999 1234567890123456 12345678901234568 1.2345678901234568e+17 0.0001 1e-05 0.30000000000000004 9007199254740992 9007199254740992 1.152921504606847e+18 2.2250738585072014e-308 5e-324 1.7976931348623157e+308 -0 1e+22 1e+23 0.3 -123.456 4.35 100 1e-07 \n");
+}

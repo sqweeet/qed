@@ -2,8 +2,11 @@
 //! one way to fix the program.
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::is_closure;
+use crate::sema::collect::is_memory;
 use crate::sema::ir::{TExpr, TExprKind};
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{Type, TUPLE};
+use crate::syntax::reserved::is_made_up;
 
 use super::super::value::{Cause, Dead, Gone, Loan, Reach, Root, Val};
 use super::super::walk::direct_local;
@@ -21,6 +24,7 @@ impl Analyzer<'_> {
                 "a temporary value".to_string()
             }
             Root::Slot(slot) => format!("'{}'", self.slots.names[slot]),
+            Root::Param(index) if is_memory(&self.func.params[index].2) => "a variable of a module".to_string(),
             Root::Param(index) => format!("'{}'", self.func.params[index].0),
             Root::Holder => "the object itself".to_string(),
         }
@@ -28,7 +32,7 @@ impl Analyzer<'_> {
 
     /// The program has no name for this slot.
     pub(super) fn is_hidden(&self, slot: usize) -> bool {
-        self.is_temp(slot) || self.slots.names[slot].starts_with("__")
+        self.is_temp(slot) || is_made_up(&self.slots.names[slot])
     }
 
     pub(super) fn slot_name(&self, slot: usize) -> String {
@@ -36,7 +40,7 @@ impl Analyzer<'_> {
     }
 
     /// The source text of a place, as far as it can be told.
-    fn place_name(&self, expr: &TExpr) -> Option<String> {
+    pub(super) fn place_name(&self, expr: &TExpr) -> Option<String> {
         match &expr.kind {
             TExprKind::LoadLocal(slot) if !self.is_hidden(*slot) => {
                 Some(self.slots.names[*slot].clone())
@@ -45,7 +49,12 @@ impl Analyzer<'_> {
             TExprKind::FieldLoad { base, offset, .. } => {
                 let layout = self.ctx.types.pointee(&base.ty)?;
                 let (field, _, _) = layout.fields.iter().find(|(_, _, at)| at == offset)?;
-                Some(format!("{}.{}", self.place_name(base)?, field))
+                if is_memory(&base.ty) {
+                    return Some(field.clone());
+                }
+                // The members of a tuple are the fields `_0`, `_1`...
+                let member = field.strip_prefix('_').filter(|_| layout.display_name.contains(TUPLE));
+                Some(format!("{}.{}", self.place_name(base)?, member.unwrap_or(field)))
             }
             TExprKind::IndexLoad { base, .. } => Some(format!("{}[..]", self.place_name(base)?)),
             _ => None,
@@ -90,7 +99,7 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn dead_slot_error(&self, slot: usize, dead: &Dead, span: Span) -> CompileError {
-        if !self.slots.names[slot].starts_with("__for_") {
+        if !self.slots.names[slot].starts_with("__qed_for_") {
             return self.dead_error(&self.slot_name(slot), dead, span);
         }
         self.error(
@@ -192,6 +201,10 @@ impl Analyzer<'_> {
     ) -> CompileError {
         let place = self.quoted_place(source);
         let hint = match alone {
+            // The analyzer does not know which closure of that type it calls.
+            true if callee == "the closure" => "if it calls a closure in the statement that replaces the value, make that call \
+                 in a statement before: `let n = r();`; otherwise do not use the value after the release"
+                .to_string(),
             true if callee.contains('.') => format!("in '{callee}', do not use `self` after the release"),
             true => format!("in '{callee}', do not use the argument after the release"),
             false => "pass a copy, or make the call without this argument".to_string(),
@@ -288,6 +301,9 @@ impl Analyzer<'_> {
                 };
                 format!("write `move {name}` to take the value and leave {left} there")
             }
+            (Some(name), Root::Param(index)) if is_closure(&self.func.params[index].2) => {
+                format!("the closure keeps '{name}' for its next call: give a copy away, `{name}.clone()`")
+            }
             (Some(name), Root::Param(index)) if direct_local(source).is_some() => {
                 format!("declare the parameter as `own {name}`, so the caller gives '{}' away", self.func.params[index].0)
             }
@@ -304,6 +320,10 @@ impl Analyzer<'_> {
 
     pub(super) fn no_empty_variant_error(&self, source: &TExpr, ty: &Type, span: Span) -> CompileError {
         let place = self.quoted_place(source);
+        if self.ctx.types.is_interface(ty) {
+            let message = format!("{place} cannot be moved out: a value of the interface '{ty}' is never empty, so nothing could stay there");
+            return self.error("E0406", span, message, format!("store an `Option<{ty}>`, or put another object there"));
+        }
         self.error(
             "E0406",
             span,

@@ -29,6 +29,7 @@ impl FnVerifier<'_> {
             env: HashMap::default(),
             path: std::mem::take(&mut state.path),
             opaque: then.opaque || other.opaque,
+            skipped: then.skipped || other.skipped,
             terminated: false,
             fields: agree(&then.fields, &other.fields, SymVal::same),
             exposed: then.exposed.union(&other.exposed).copied().collect(),
@@ -42,10 +43,9 @@ impl FnVerifier<'_> {
         // A local that was not there before the branch is out of scope now.
         let mut slots: Vec<usize> = state.env.keys().copied().collect();
         slots.sort_unstable();
-        let func = self.func;
         for slot in slots {
             if let (Some(a), Some(b)) = (then.env.get(&slot), other.env.get(&slot)) {
-                let (name, ty) = (&func.slot_names[slot], &func.slot_types[slot]);
+                let (name, ty) = (self.slot_name(slot), self.slot_type(slot));
                 let val = self.join_values(&mut out, name, ty, (a, &then), (b, &other), &mut merged);
                 out.env.insert(slot, val);
             }
@@ -61,7 +61,7 @@ impl FnVerifier<'_> {
             );
             let ty = self.world.field_type(self.objects[key.0].ty, key.1);
             if let (true, Some(ty)) = (measured && merged.0.len() < MAX_MERGED, ty) {
-                let val = self.join_values(&mut out, "__merged", ty, (a, &then), (b, &other), &mut merged);
+                let val = self.join_values(&mut out, "__qed_merged", ty, (a, &then), (b, &other), &mut merged);
                 out.fields.insert(key, val);
             }
         }
@@ -95,7 +95,7 @@ impl FnVerifier<'_> {
                 SymVal::Obj(self.join_objects(out, (*x, then), (*y, other)))
             }
             (SymVal::Lin(x), SymVal::Lin(y)) => {
-                let range = if *ty == Type::U8 { MachineInt::U8 } else { MachineInt::I64 }.bounds();
+                let range = MachineInt::of(ty).bounds();
                 SymVal::Lin(either(self, x, y, name, range))
             }
             (SymVal::Slice(x), SymVal::Slice(y)) => {
@@ -112,7 +112,7 @@ impl FnVerifier<'_> {
                 }
                 SymVal::Str(id)
             }
-            _ => self.havoc_value(name, ty, Origin::Free),
+            _ => self.havoc_value(name, ty, Origin::Lost),
         }
     }
 

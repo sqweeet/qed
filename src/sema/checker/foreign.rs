@@ -12,11 +12,11 @@ impl FnChecker<'_> {
     /// function it knows.
     pub(super) fn check_callback(&self, declared: &Type, arg: &TExpr) -> Result<(), CompileError> {
         let Type::Fn { params, .. } = declared else { return Ok(()) };
-        if !params.iter().any(is_narrow) || matches!(arg.kind, TExprKind::FuncRef { .. } | TExprKind::NullLit) {
+        if !params.iter().any(|ty| is_narrow(ty, self.struct_layouts)) || matches!(arg.kind, TExprKind::FuncRef { .. } | TExprKind::NullLit) {
             return Ok(());
         }
         Err(self
-            .err("E0301", arg.span, "a callback with i32, u8 or bool parameters must be a function name")
+            .err("E0301", arg.span, "a callback with enum, i32, u8, bool or other narrow parameters must be a function name")
             .with_hint("pass the function itself instead of a variable that holds it"))
     }
 
@@ -28,12 +28,25 @@ impl FnChecker<'_> {
                 arg.ty = Type::Ptr;
                 true
             }
-            Type::Int | Type::U8 | Type::Bool | Type::Float | Type::Str | Type::Ptr | Type::Fn { .. } => true,
+            Type::Int | Type::U8 | Type::Narrow(_) | Type::Bool | Type::Float | Type::F32 | Type::Str | Type::Ptr | Type::Fn { .. } => true,
             Type::Pointer(_) => true,
             ty @ Type::Enum(_, _) => !ty.is_data_enum_with(self.struct_layouts),
             _ => false,
         };
+        if let Type::Fn { params, .. } = &arg.ty {
+            let is_c = |ty: &Type| ty.struct_layout(self.struct_layouts).is_some_and(|l| l.c_align.is_some());
+            let unknown = |ty: &&Type| match ty {
+                Type::Slice(_) | Type::Fn { .. } => true,
+                _ => ty.is_value_aggregate(self.struct_layouts) && !is_c(ty),
+            };
+            if let Some(ty) = params.iter().find(unknown) {
+                return Err(self.err("E0301", a.span, format!("C cannot pass a '{ty}' to this function")).with_hint(
+                    "a function behind `...` takes what a callback can: numbers, `str`, `ptr`, `*T` and `extern struct`s",
+                ));
+            }
+        }
         if passes {
+            self.check_callback(&arg.ty, &arg)?;
             return Ok(arg);
         }
         Err(self

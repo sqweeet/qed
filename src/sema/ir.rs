@@ -1,8 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::diagnostics::Span;
-use crate::syntax::ast::{BinOp, FmtSpec, Type, UnaryOp};
+use crate::sema::closures::closure_name;
+use crate::syntax::ast::{BinOp, FmtSpec, Narrow, Type, UnaryOp};
 
 #[derive(Debug, Clone)]
 pub struct StructLayout {
@@ -10,10 +12,15 @@ pub struct StructLayout {
     pub display_name: String,
     pub fields: Vec<(String, Type, usize)>,
     pub owned_fields: Vec<(usize, Type)>,
+    /// Fields marked `own` whose plain struct or `ptr` owns nothing. They hold
+    /// borrows like any other field, but `move` empties them.
+    pub plain_fields: Vec<usize>,
     /// Those of them that are buffers of structs which own memory. Freeing the
     /// buffer does not free what its elements own.
     pub buffers: Vec<usize>,
     pub size_bytes: usize,
+    /// The alignment of an `extern struct`, whose fields lie in memory as in C.
+    pub c_align: Option<usize>,
     /// For the canonical `std/vec.qed` container: `(data_offset, len_offset, elem_type)`.
     /// Its buffer fields own `len` live elements that must be destroyed explicitly.
     pub live_elems: Option<(usize, usize, Type)>,
@@ -22,10 +29,32 @@ pub struct StructLayout {
     pub is_copyable: bool,
     /// Synthetic layout entry for a data-carrying enum (tag at 0, payload at 8).
     pub is_data_enum: bool,
+    /// Such an enum that holds the values of an interface.
+    pub is_interface: bool,
     /// For synthetic data-enum layouts: `(tag, payload_type)` per variant.
     pub enum_variants: Vec<(i64, Option<Type>)>,
     /// For canonical `std/map.qed` Map: (keys_off, vals_off, states_off, cap_off, key_ty, val_ty).
     pub map_drop: Option<(usize, usize, usize, usize, Type, Type)>,
+    /// For the handles of canonical `std/thread.qed`: the field with the function
+    /// that ends the object, instead of the usual destructor.
+    pub release: Option<usize>,
+    /// Only the standard library may write the fields, see `checker/sealed.rs`.
+    pub sealed: Option<Sealed>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Sealed {
+    pub kind: Container,
+    /// The directory of the modules that may.
+    pub library: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Container {
+    Vec,
+    Map,
+    Set,
+    Text,
 }
 
 #[derive(Debug, Clone)]
@@ -35,13 +64,26 @@ pub struct EnumDef {
     pub variants: Vec<(String, i64)>,
     pub payloads: Vec<Option<Type>>,
     pub is_data: bool,
+    /// Holds the values of an interface, see `interface.rs`.
+    pub is_interface: bool,
+}
+
+impl EnumDef {
+    /// Zeroed memory holds none of its variants, although one of them would
+    /// say what the payload is.
+    pub fn can_be_empty(&self) -> bool {
+        self.is_data && self.variants.iter().all(|(_, tag)| *tag != 0)
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum ConstVal {
     Int(i64),
     U8(u8),
+    Narrow(Narrow, i64),
     Float(f64),
+    /// Always exact in 32 bits.
+    F32(f64),
     Bool(bool),
     Str(String),
     /// The value of an enum without payloads.
@@ -84,14 +126,28 @@ impl Type {
     }
 
     /// The elements that die with a slice: a `str[]` owns its strings, a `T[][]`
-    /// its rows, and a slice of structs what they own. Other slices only refer
-    /// to their elements.
+    /// its rows, and a slice of structs or enums what they own. Other slices only
+    /// refer to their elements.
     pub fn owned_elements(&self, layouts: &HashMap<String, StructLayout>) -> Option<&Type> {
         match self {
-            Type::Slice(inner) if matches!(**inner, Type::Str | Type::Slice(_)) || inner.is_owning_struct(layouts) => {
-                Some(inner)
-            }
+            Type::Slice(inner) if inner.belongs_to_slice(layouts) => Some(inner),
             _ => None,
+        }
+    }
+
+    /// True if a slice owns its elements of this type. An enum belongs to it as
+    /// a whole if a payload has memory of its own. If it only leads to plain
+    /// pointers, a slice of it refers to them, as a slice of pointers does.
+    fn belongs_to_slice(&self, layouts: &HashMap<String, StructLayout>) -> bool {
+        match self {
+            Type::Str | Type::Slice(_) => true,
+            _ if closure_name(self).is_some() => true,
+            Type::Enum(key, _) => layouts.get(key).is_some_and(|l| {
+                // A value of an interface owns its object everywhere.
+                l.is_interface && !l.is_copyable
+                    || l.enum_variants.iter().any(|(_, payload)| payload.as_ref().is_some_and(|ty| ty.belongs_to_slice(layouts)))
+            }),
+            _ => self.is_owning_struct(layouts),
         }
     }
 
@@ -103,15 +159,28 @@ impl Type {
         self.is_value_struct() || self.is_data_enum_with(layouts)
     }
 
+    /// The layout of a struct type or of what a pointer to a struct points to.
+    pub fn struct_layout<'a>(&self, layouts: &'a HashMap<String, StructLayout>) -> Option<&'a StructLayout> {
+        match self {
+            Type::Pointer(inner) if matches!(**inner, Type::Struct(..)) => inner.struct_layout(layouts),
+            Type::Struct(Some(m), name) => layouts.get(&format!("{m}::{name}")),
+            _ => None,
+        }
+    }
+
+    /// The bytes a value struct takes on the stack: whole words.
+    pub fn slot_bytes_with(&self, layouts: &HashMap<String, StructLayout>) -> usize {
+        self.size_bytes_with(layouts).next_multiple_of(8)
+    }
+
     pub fn size_bytes_with(&self, layouts: &HashMap<String, StructLayout>) -> usize {
         match self {
-            Type::U8 => 1,
             Type::Struct(Some(m), name) => {
                 let key = format!("{}::{}", m, name);
                 layouts.get(&key).map(|l| l.size_bytes).unwrap_or(8)
             }
             Type::Enum(key, _) => layouts.get(key).map(|l| l.size_bytes).unwrap_or(8),
-            _ => 8,
+            _ => self.packed_bytes().unwrap_or(8),
         }
     }
 }
@@ -121,7 +190,9 @@ impl ConstVal {
         match self {
             ConstVal::Int(_) => Type::Int,
             ConstVal::U8(_) => Type::U8,
+            ConstVal::Narrow(n, _) => Type::Narrow(*n),
             ConstVal::Float(_) => Type::Float,
+            ConstVal::F32(_) => Type::F32,
             ConstVal::Bool(_) => Type::Bool,
             ConstVal::Str(_) => Type::Str,
             ConstVal::Enum(ty, _) | ConstVal::Var { ty, .. } => ty.clone(),
@@ -169,7 +240,29 @@ pub struct CheckedProgram {
     pub statics: Vec<Static>,
     /// True when the program resolved the canonical std/net module anywhere.
     pub uses_std_net: bool,
+    pub raw_arrays: RawArrays,
+    /// Functions that only C calls, by symbol, with the parameter types C
+    /// declares. `backend::adapters` makes them.
+    pub callbacks: HashMap<String, Vec<Type>>,
     pub names: super::names::Names,
+}
+
+/// Where a `*T` may lead to an array of structs that own memory, see
+/// `buffers.rs`.
+#[derive(Debug, Clone, Default)]
+pub struct RawArrays {
+    /// The modules of `std`, such as `m3`. Their code knows its arrays.
+    pub library: HashSet<String>,
+    /// What the arrays hold that the program makes, casts to or takes from a
+    /// list.
+    pub elems: HashSet<Type>,
+}
+
+impl RawArrays {
+    /// Can a `*T` in this function be an array?
+    pub fn may_be(&self, func_key: &str, elem: &Type) -> bool {
+        self.elems.contains(elem) || func_key.split_once("::").is_some_and(|(module, _)| self.library.contains(module))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -178,8 +271,12 @@ pub struct TFunction {
     pub name: String,
     pub sym_name: String,
     pub file: String,
+    /// Written in the standard library, or only used by it.
+    pub is_library: bool,
     pub source: String,
     pub span: Span,
+    /// Declared `strict fn`.
+    pub strict: bool,
     pub is_entry_main: bool,
     pub main_has_args: bool,
     pub zero_stack: bool,
@@ -240,6 +337,9 @@ pub enum TStmt {
         /// verification this is the last arm of an exhaustive `match`, or the
         /// ends of a range `a[start..end]`.
         runtime_failure: Option<String>,
+        /// The check of the last arm of a `match`: it can fail only if all enums
+        /// of one of these groups hold numbers that are no variants.
+        relies_on: Vec<Vec<Type>>,
         span: Span,
         emit_runtime_check: bool,
     },
@@ -405,6 +505,8 @@ pub enum TExprKind {
         callee_key: String,
         args: Vec<TExpr>,
         ret_is_i32: bool,
+        /// `v[i]` of a `Vec` or a text, not a call that the program spells out.
+        by_index: bool,
         runtime_requires: Vec<(TExpr, String)>,
     },
     BuiltinPrint {

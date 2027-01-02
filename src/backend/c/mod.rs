@@ -7,22 +7,26 @@
 //! shows. Where ISO C leaves a QED operation undefined, the text or the flags
 //! in `backend::toolchain` define it. `--safe` IR (state machines, encoded
 //! constants) stays on the assembly backends.
+mod alias;
 mod alloc;
 mod call;
 mod expr;
 mod names;
 mod ops;
 mod print;
+mod reach;
 mod statics;
 mod stmt;
+mod structs;
 mod value;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use std::path::Path;
 
+use crate::sema::externs::{as_c, is_narrow};
 use crate::sema::ir::{CheckedProgram, Static, StructLayout, TFuncRef, TFunction};
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{Narrow, Type};
 
 use names::{c_string, func_name};
 
@@ -32,6 +36,7 @@ struct CGen<'a> {
     layouts: &'a HashMap<String, StructLayout>,
     registry: &'a HashMap<String, TFuncRef>,
     statics: &'a [Static],
+    callbacks: &'a HashMap<String, Vec<Type>>,
     /// Text of the function being generated.
     out: String,
     /// Declared extern prototypes and their private names.
@@ -39,6 +44,7 @@ struct CGen<'a> {
     extern_decls: String,
     /// Value struct sizes that need a C type.
     agg_sizes: BTreeSet<usize>,
+    c_structs: structs::CStructs,
     slot_types: &'a [Type],
     slot_names: Vec<String>,
     result_slot: Option<usize>,
@@ -57,10 +63,12 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
         layouts: &program.struct_layouts,
         registry: &program.func_registry,
         statics: &program.statics,
+        callbacks: &program.callbacks,
         out: String::with_capacity(1 << 16),
         externs: HashMap::new(),
         extern_decls: String::new(),
         agg_sizes: BTreeSet::new(),
+        c_structs: structs::CStructs::default(),
         slot_types: &[],
         slot_names: Vec::new(),
         result_slot: None,
@@ -73,7 +81,8 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
 
     let tests: &[TFunction] = if test_mode { &program.tests } else { &[] };
     let mut protos = String::new();
-    for f in program.functions.iter().chain(tests) {
+    let functions = reach::reachable(&program.functions, tests);
+    for f in functions.iter().copied().chain(tests) {
         g.function(f, &mut protos);
     }
     if g.debug.is_some() {
@@ -92,8 +101,10 @@ pub fn emit_c<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Ve
         c.push_str(print::RUNTIME_DECLS);
     }
     for size in &g.agg_sizes {
-        writeln!(c, "typedef struct {{ i64 w[{}]; }} ag{size};", size / 8).unwrap();
+        writeln!(c, "typedef struct QANY {{ i64 w[{}]; }} ag{size};", size / 8).unwrap();
     }
+    c.push_str(alias::element_types(program, functions.iter().copied().chain(tests)));
+    c.push_str(&g.c_structs.text);
     statics::emit(&program.statics, &mut c);
     c.push_str(&g.extern_decls);
     c.push_str(&protos);
@@ -123,6 +134,9 @@ impl<'a> CGen<'a> {
     }
 
     fn ctype(&mut self, ty: &Type) -> String {
+        if let Some(name) = self.c_struct(ty) {
+            return name;
+        }
         if self.is_agg(ty) {
             let size = ty.size_bytes_with(self.layouts).max(8);
             self.agg_sizes.insert(size);
@@ -131,9 +145,17 @@ impl<'a> CGen<'a> {
         match ty {
             Type::Int | Type::Enum(_, _) => "i64",
             Type::U8 => "u8",
+            Type::Narrow(n) => match n {
+                Narrow::I8 => "signed char",
+                Narrow::U8 => "u8",
+                Narrow::I16 => "short",
+                Narrow::U16 => "unsigned short",
+                Narrow::I32 => "int",
+                Narrow::U32 => "unsigned",
+            },
             Type::Float => "double",
+            Type::F32 => "float",
             Type::Bool => "qbool",
-            Type::CInt32 => "int",
             Type::Slice(_) => "Sl *",
             Type::Void => "void",
             _ => "void *",
@@ -157,17 +179,27 @@ impl<'a> CGen<'a> {
         self.next_id = 0;
 
         let ret = self.ctype(&f.return_type);
-        let params: Vec<String> = f
-            .params
-            .iter()
-            .map(|(_, slot, ty)| format!("{} {}", self.ctype(ty), self.slot_names[*slot]))
-            .collect();
+        let declared = self.callbacks.get(&f.sym_name);
+        let mut params = Vec::new();
+        let mut packed = Vec::new();
+        for (i, (_, slot, ty)) in f.params.iter().enumerate() {
+            let name = self.slot_names[*slot].clone();
+            params.push(match declared.map(|types| &types[i]).filter(|ty| is_narrow(ty, self.layouts)) {
+                Some(narrow) => {
+                    let c = if *narrow == Type::Bool { "u8".to_string() } else { self.ctype(&as_c(narrow)) };
+                    packed.push(format!("QCLEAR({name}c); i64 {name} = {name}c;"));
+                    format!("QPACKED({c}) {name}c")
+                }
+                None => format!("{} {name}", self.ctype(ty)),
+            });
+        }
         let params = if params.is_empty() { "void".into() } else { params.join(", ") };
         let sig = format!("static {ret} {}({params})", func_name(&f.sym_name));
         writeln!(protos, "{sig};").unwrap();
 
         self.mark(f.span.line);
         self.line(&format!("{sig} {{"));
+        packed.iter().for_each(|text| self.line(text));
         for (slot, ty) in f.slot_types.iter().enumerate() {
             if *ty == Type::Void {
                 continue;

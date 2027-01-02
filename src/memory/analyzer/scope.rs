@@ -8,7 +8,7 @@ use crate::sema::ir::{TExpr, TStmt};
 
 use super::super::build::store;
 use super::super::state::{end_loans_of, Ending, Except};
-use super::super::value::{Cause, Dead, Loan, Owns, Reach, Root, Val};
+use super::super::value::{Cause, Dead, Loan, Owns, Pieces, Reach, Root, Val};
 use super::borrow::RootGone;
 use super::{Analyzer, Res};
 
@@ -116,6 +116,7 @@ impl<'a> Analyzer<'a> {
         if self.scopes[depth..].iter().all(|s| s.exits.is_empty()) {
             return Ok(());
         }
+        self.settle_pieces();
         self.run_exits(depth, 0, out)?;
         for level in depth..self.scopes.len() {
             self.forget_exits(&self.scopes[level].exits.clone());
@@ -126,6 +127,7 @@ impl<'a> Analyzer<'a> {
     /// All borrows from `slot` end: its value moved, was freed, or went away.
     pub(super) fn end_root(&mut self, slot: usize, cause: Cause, span: Span) {
         let root = Root::Slot(slot);
+        self.leave_behind(root);
         let dead = Rc::new(Dead { owner: self.root_name(root), cause, span });
         self.end_loans(&RootGone(root), &dead, Except::default());
         self.unroot(root);
@@ -158,7 +160,7 @@ impl<'a> Analyzer<'a> {
     /// Frees what `slot` owns.
     pub(super) fn drop_owner(&mut self, slot: usize, out: &mut Vec<TStmt>) {
         self.note_slot_freed(slot);
-        self.taken_gone(slot, Cause::LeftScope, Span::dummy());
+        self.taken_gone(slot, Cause::LeftScope, self.now);
         if self.state.slot(slot).owns == Owns::No {
             let types = self.ctx.types;
             let code = self.ctx.glue.borrow_mut().drop_text(types, &mut self.slots, slot);
@@ -174,7 +176,7 @@ impl<'a> Analyzer<'a> {
     /// Saves a value in a new slot without giving it an owner.
     pub(super) fn spill(&mut self, value: TExpr, out: &mut Vec<TStmt>) -> TExpr {
         let span = value.span;
-        let slot = self.slots.add("__temp", value.ty.clone());
+        let slot = self.slots.add("__qed_temp", value.ty.clone());
         out.push(store(slot, value));
         self.slots.load(slot, span)
     }
@@ -202,7 +204,7 @@ impl<'a> Analyzer<'a> {
         let known = self.state.slot(slot);
         let ty = self.ctx.types.id(&self.slots.types[slot]);
         let mut val =
-            Val { owns: Owns::No, text: false, gone: None, held: Vec::new(), ..(*known).clone() };
+            Val { owns: Owns::No, text: false, gone: None, held: Vec::new(), pieces: Pieces::new(), ..(*known).clone() };
         val.lent |= self.ctx.types.is_data_enum(&self.slots.types[slot]);
         val.add_loan(Loan::new(Root::Slot(slot), Reach::Whole, ty, None));
         val

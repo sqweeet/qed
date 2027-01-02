@@ -1,0 +1,25 @@
+// Every operation that can fail returns `Result<T, DbError>`.
+
+enum DbError {
+    Io(str),
+    Corrupt(str),
+    Syntax(str),
+    Schema(str),
+    Constraint(str),
+    Type(str),
+    Busy(str),
+}
+
+impl DbError {
+    fn to_str(self) -> str {
+        return match self {
+            DbError.Io(text) => f"disk error: {text}",
+            DbError.Corrupt(text) => f"database is corrupt: {text}",
+            DbError.Syntax(text) => f"syntax error: {text}",
+            DbError.Schema(text) => text.clone(),
+            DbError.Constraint(text) => f"constraint failed: {text}",
+            DbError.Type(text) => f"type error: {text}",
+            DbError.Busy(text) => f"not possible now: {text}",
+        };
+    }
+}

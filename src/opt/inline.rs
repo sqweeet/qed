@@ -170,6 +170,7 @@ impl<'a> InlineCtx<'a> {
                 raw_text: String::new(),
                 message: None,
                 runtime_failure: Some(msg),
+                relies_on: Vec::new(),
                 span: call.span,
                 emit_runtime_check: true,
             });
@@ -209,6 +210,7 @@ impl<'a> InlineCtx<'a> {
                     callee_key,
                     mut args,
                     ret_is_i32,
+                    by_index,
                     runtime_requires,
                 } = expr.kind
                 {
@@ -230,6 +232,7 @@ impl<'a> InlineCtx<'a> {
                             callee_key,
                             args,
                             ret_is_i32,
+                    by_index,
                             runtime_requires,
                         },
                         ty: expr.ty,
@@ -445,6 +448,7 @@ impl<'a> InlineCtx<'a> {
                         callee_key: target.key.clone(),
                         args: std::mem::take(args),
                         ret_is_i32: false,
+                        by_index: false,
                         runtime_requires: Vec::new(),
                     };
                 }

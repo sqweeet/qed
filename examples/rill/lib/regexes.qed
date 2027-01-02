@@ -1,0 +1,84 @@
+// The methods of regular expressions.
+import lib.registry { Method, MethodInfo };
+import lib.arguments { int_arg, text_arg, part_of };
+import vm.value { Value };
+import vm.buffer { Buffer, new_buffer };
+import vm.machine { Machine };
+
+fn regex_method(m: *Machine, info: MethodInfo, at: int, base: int, given: int) -> Result<Value, str>
+    requires at >= 0 && at < m.heap.regexes.items.len
+{
+    let r = m.heap.regexes.get(at);
+    let text = text_arg(m, base, 0, info.name)?;
+    match info.id {
+        Method.Test => return Ok(Value.Bool(match r.find(text, 0) { Some(_) => true, None => false })),
+        Method.Find => {
+            let start = if given == 2 { int_arg(m, base, 1, info.name)? } else { 0 };
+            if start < 0 || start > text.len { return Ok(Value.Nil); }
+            return match r.find(text, start) { Some(borders) => Ok(found_value(m, text, borders)), None => Ok(Value.Nil) };
+        }
+        Method.FindAll => {
+            let out: *Vec<Value> = new_vec();
+            let start = 0;
+            while start <= text.len {
+                let Some(borders) = r.find(text, start) else { break; };
+                out.push(found_value(m, text, borders));
+                // An empty match moves on by one, or it would be found again.
+                start = if borders[1] > borders[0] { borders[1] } else { borders[1] + 1 };
+            }
+            return Ok(m.heap.new_list(out));
+        }
+        Method.Sub => {
+            let with = text_arg(m, base, 1, info.name)?;
+            let out = new_buffer();
+            let start = 0;
+            let copied = 0;
+            while start <= text.len {
+                let Some(borders) = r.find(text, start) else { break; };
+                out.add_part(text, copied, borders[0]);
+                add_replacement(out, with, text, borders);
+                copied = borders[1];
+                start = if borders[1] > borders[0] { borders[1] } else { borders[1] + 1 };
+            }
+            out.add_part(text, copied, text.len);
+            return Ok(m.heap.new_text(out.finish()));
+        }
+        _ => return Err(f"a regex has no method '{info.name}'"),
+    }
+}
+
+// { start, end, groups }: group 0 is the whole match, nil stands for a group
+// that took no part.
+fn found_value(m: *Machine, text: u8[], borders: int[]) -> Value {
+    let groups: *Vec<Value> = new_vec();
+    for i in 0..borders.len / 2 {
+        let from = borders[2 * i];
+        let to = borders[2 * i + 1];
+        groups.push(if from < 0 || to < 0 { Value.Nil } else { m.heap.new_text(part_of(text, from, to)) });
+    }
+    let map = m.heap.new_map();
+    if let Value.Map(at) = map {
+        m.heap.put(at, m.heap.text_of("start"), Value.Int(borders[0]));
+        m.heap.put(at, m.heap.text_of("end"), Value.Int(borders[1]));
+        m.heap.put(at, m.heap.text_of("groups"), m.heap.new_list(groups));
+    }
+    return map;
+}
+
+// `$1` stands for a group and `$$` for a dollar sign.
+fn add_replacement(out: *Buffer, with: u8[], text: u8[], borders: int[]) {
+    let i = 0;
+    while i < with.len {
+        let b = with[i];
+        i += 1;
+        if b != '$' || i >= with.len { out.add(b); continue; }
+        let next = with[i];
+        if next == '$' { out.add(b); i += 1; continue; }
+        if next < '0' || next > '9' { out.add(b); continue; }
+        i += 1;
+        let group = next as int - '0' as int;
+        if 2 * group + 1 < borders.len && borders[2 * group] >= 0 {
+            out.add_part(text, borders[2 * group], borders[2 * group + 1]);
+        }
+    }
+}

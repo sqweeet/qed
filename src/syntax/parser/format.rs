@@ -115,6 +115,9 @@ impl Parser<'_> {
             let mut child = Parser::with_prelude(self.file, inner, tokens, self.prelude.clone());
             child.depth = self.depth;
             child.in_format = true;
+            if self.refuses_reserved {
+                child.refuse_reserved_names().map_err(original_error)?;
+            }
             let mut expr = child.parse_expr().map_err(original_error)?;
             if !child.is_eof() {
                 return Err(CompileError::with_span(
@@ -221,6 +224,6 @@ fn relocate(expr: &mut Expr, locate: &impl Fn(Span) -> Span) {
         }
         ExprKind::IntLit(_) | ExprKind::FloatLit(_) | ExprKind::StrLit(_)
         | ExprKind::BoolLit(_) | ExprKind::NullLit | ExprKind::Var(_) => {}
-        ExprKind::Value(_) | ExprKind::Function(_) => unreachable!("refused inside of a format string"),
+        ExprKind::Value(_) | ExprKind::Function { .. } => unreachable!("refused inside of a format string"),
     }
 }

@@ -54,11 +54,11 @@ impl Parser<'_> {
                 p.parse_block()?
             };
             let name = String::new();
-            Ok(FunctionDecl { name, type_params: Vec::new(), params, return_type, requires, ensures, body, span })
+            Ok(FunctionDecl { strict: p.strict, name, type_params: Vec::new(), bounds: Vec::new(), params, return_type, requires, ensures, body, span })
         });
         self.loops = loops;
         self.allow_struct_lit = saved;
-        Ok(Expr { kind: ExprKind::Function(Box::new(function?)), span })
+        Ok(Expr { kind: ExprKind::Function { function: Box::new(function?), is_move: false }, span })
     }
 
     fn parse_match_value(&mut self) -> Result<Stmt, CompileError> {
@@ -97,9 +97,9 @@ impl Parser<'_> {
         self.gives_value = outer;
         let stmts = stmts?;
         let close = self.expect_kind(&TokenKind::RBrace, "E0208", "expected '}'")?.span;
-        if !stmts.last().is_some_and(leaves) {
+        if !stmts.last().is_some_and(|last| self.leaves(last)) {
             return Err(CompileError::with_span("E0231", self.file, self.src, close, "this branch gives no value")
-                .with_hint("end it with an expression without ';', or leave with 'return', 'break' or 'continue'"));
+                .with_hint("end it with an expression without ';', or leave with 'return', 'break', 'continue' or 'panic(...)'"));
         }
         Ok(Block { stmts, span: open })
     }
@@ -110,7 +110,7 @@ impl Parser<'_> {
             let span = self.peek().span;
             let nested = matches!(self.peek_kind(), TokenKind::If | TokenKind::Match);
             if nested && !self.ends_block() || self.starts_statement() {
-                stmts.push(self.parse_stmt()?);
+                self.parse_stmts_into(&mut stmts)?;
                 continue;
             }
             match self.nested(|p| p.parse_assign_or_expr_stmt(false))? {
@@ -124,6 +124,19 @@ impl Parser<'_> {
             }
         }
         Ok(stmts)
+    }
+
+    pub(super) fn leaves(&self, stmt: &Stmt) -> bool {
+        leaves(stmt, false) || leaves(stmt, true) && !self.has_own_panic()
+    }
+
+    /// Does the module give the name `panic` to something of its own?
+    fn has_own_panic(&self) -> bool {
+        let is_name = |kind: &TokenKind| matches!(kind, TokenKind::Ident(name) if name == PANIC);
+        self.tokens.windows(2).any(|pair| {
+            let (first, second) = (&pair[0].kind, &pair[1].kind);
+            is_name(first) && *second != TokenKind::LParen || *first == TokenKind::Fn && is_name(second)
+        })
     }
 
     fn starts_statement(&self) -> bool {
@@ -164,9 +177,11 @@ impl Parser<'_> {
 }
 
 /// The statement gives a value, or control never gets past it.
-pub(super) fn leaves(stmt: &Stmt) -> bool {
+fn leaves(stmt: &Stmt, panics: bool) -> bool {
+    let leaves = |stmt: &Stmt| leaves(stmt, panics);
     let block = |b: &Block| b.stmts.last().is_some_and(leaves);
     match stmt {
+        Stmt::Expr { expr, .. } => panics && matches!(&expr.kind, ExprKind::Call { module: None, name, .. } if name == PANIC),
         Stmt::Yield { .. } | Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
         Stmt::Block(body) | Stmt::Arena { body, .. } => block(body),
         Stmt::If { then_block, else_branch, .. } => {

@@ -2,6 +2,8 @@
  * Raffaele Giulietti, in the form published by Alexander Bolz.
  * Needs a 128-bit approximation of 10^k for every k in -292..324. Every 27th
  * one is stored and the rest are products with a power of five. */
+#include <string.h>
+
 __extension__ typedef unsigned __int128 u128;
 
 /* 10^(27 * i - 292), rounded up and scaled to use all 128 bits. */
@@ -49,18 +51,14 @@ static u64 round_to_odd(u128 g, u64 x) {
     return (u64)(y >> 64) | ((u64)y > 1);
 }
 
-/* Splits the finite, nonzero |x| given by its bits into digits * 10^exponent. */
-static u64 shortest(u64 bits, int *exponent) {
-    u64 fraction = bits & 0xfffffffffffffu;
-    int biased = (int)(bits >> 52 & 0x7ff);
-    u64 c = biased ? fraction | 1ull << 52 : fraction;
-    int q = (biased ? biased : 1) - 1075;
+/* Splits c * 2^q, a finite number above zero, into digits * 10^exponent. Below a
+ * power of two the neighbour is `closer`: only half as far away. */
+static u64 shortest(u64 c, int q, int closer, int *exponent) {
     if (q <= 0 && q > -53 && !(c & ((1ull << -q) - 1))) {
         *exponent = 0; /* a whole number */
         return c >> -q;
     }
-    /* Below a power of two the neighbour is only half as far away. */
-    int closer = fraction == 0 && biased > 1, odd = c & 1;
+    int odd = c & 1;
     int k = (q * 1262611 - (closer ? 524031 : 0)) >> 22;
     int h = q + log2_pow10(-k) + 1;
     u128 g = pow10_bits(-k);
@@ -80,4 +78,23 @@ static u64 shortest(u64 bits, int *exponent) {
     int down = lower <= 4 * s, up = 4 * s + 4 <= upper;
     if (down != up) return s + up;
     return s + (value > 4 * s + 2 || (value == 4 * s + 2 && (s & 1)));
+}
+
+static u64 shortest_double(double x, int *exponent) {
+    u64 bits;
+    memcpy(&bits, &x, 8);
+    u64 fraction = bits & 0xfffffffffffffu;
+    int biased = (int)(bits >> 52 & 0x7ff);
+    return shortest(biased ? fraction | 1ull << 52 : fraction, (biased ? biased : 1) - 1075,
+                    fraction == 0 && biased > 1, exponent);
+}
+
+/* The shortest decimal that reads back to the same float. */
+static u64 shortest_float(float x, int *exponent) {
+    unsigned bits;
+    memcpy(&bits, &x, 4);
+    unsigned fraction = bits & 0x7fffff;
+    int biased = (int)(bits >> 23 & 0xff);
+    return shortest(biased ? fraction | 1u << 23 : fraction, (biased ? biased : 1) - 150,
+                    fraction == 0 && biased > 1, exponent);
 }

@@ -26,6 +26,7 @@ impl Analyzer<'_> {
         let val = res.val.clone();
         if val.owns == Owns::Yes {
             self.note_value_freed(&val, &target.ty);
+            self.pieces_gone(val.pieces, span);
             let expr = self.spill(res.expr, out);
             self.drop_loaded(&expr, out);
             return Ok(());
@@ -39,6 +40,7 @@ impl Analyzer<'_> {
         if let Some(owned) = self.field_of(target) {
             if !owned {
                 self.note_raw_take(&val);
+                self.note_unchecked(&val, target, true);
             }
             if owned && self.object_in_arena(target)? {
                 return Err(self.arena_free_error(target, span));
@@ -51,6 +53,7 @@ impl Analyzer<'_> {
             return Err(self.free_borrowed_error(target, &val, span));
         }
         self.note_raw_take(&val);
+        self.note_unchecked(&val, target, true);
         let expr = self.spill(res.expr, out);
         self.drop_loaded(&expr, out);
         Ok(())
@@ -89,6 +92,9 @@ impl Analyzer<'_> {
             return Err(self.free_borrowed_error(target, &old, span));
         }
         self.note_raw_take(&old);
+        if !borrowed {
+            self.note_unchecked(&old, target, true);
+        }
         let expr = match old.owns {
             Owns::Yes => self.slots.load(slot, span),
             _ => self.spill(res.expr, out),
@@ -128,10 +134,17 @@ impl Analyzer<'_> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let place = self.owned_place(target);
+        let holder = match (&target.kind, place) {
+            (TExprKind::FieldLoad { base, offset, .. }, None) => Some((&**base, *offset, self.peek(base)?)),
+            _ => None,
+        };
         let taken = self.take_field(target, res, out)?;
         self.note_value_freed(&taken.val, &target.ty);
         if let Some(field) = place {
             self.chain_gone(field, &BTreeSet::new(), Cause::Freed, target.span);
+        }
+        if let Some((source, offset, object)) = holder {
+            self.some_chain_gone(&object, (source, offset, target), &BTreeSet::new(), target.span);
         }
         self.drop_loaded(&taken.expr, out);
         Ok(())

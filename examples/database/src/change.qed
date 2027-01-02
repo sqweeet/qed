@@ -1,0 +1,253 @@
+// INSERT, UPDATE and DELETE, and the entries of the indexes.
+//
+// The rows to change are collected first, so a statement never sees its own changes.
+import ast { Expr, Insert, Update, Delete };
+import binder { Scope, Place, new_scope };
+import binary;
+import btree { tree };
+import catalog { Catalog, Table, Index };
+import cursor;
+import error { DbError };
+import evaluate { evaluate };
+import journal { Journal };
+import plan { plan_table };
+import record;
+import scan { open_join };
+import select { run_select };
+import std.math { MAX_INT };
+import value { Value, Kind };
+
+const KEY_LIMIT: int = 900;
+
+struct Changer {
+    catalog: *Catalog;
+    journal: *Journal;
+}
+
+fn shown_columns(table: *Table, index: *Index) -> str {
+    let names: *Vec<str> = new_vec();
+    for c in index.columns { names.push(table.name + "." + table.columns[c].name); }
+    return names.join(", ");
+}
+
+fn index_values(index: *Index, row: *Vec<Value>) -> *Vec<Value> {
+    let out: *Vec<Value> = new_vec();
+    for c in index.columns { out.push(row[c].clone()); }
+    return out;
+}
+
+impl Changer {
+    fn add_to_index(self, table: *Table, index: *Index, row: *Vec<Value>, rowid: int) -> Result<void, DbError> {
+        let values = index_values(index, row);
+        let key = record.index_key(values);
+        if key.len > KEY_LIMIT { return Err(DbError.Constraint(f"the key of index {index.name} is too long")); }
+        let entries = tree(self.catalog.pager, index.root);
+        let has_null = false;
+        for v in values { has_null = has_null || v.is_null(); }
+        if index.unique && !has_null {
+            let c = cursor.seek(entries, key)?;
+            if !c.at_end() && binary.starts_with(c.key()?, key) {
+                return Err(DbError.Constraint("UNIQUE " + shown_columns(table, index)));
+            }
+        }
+        let empty: u8[] = [];
+        return self.journal.add(entries, record.with_rowid(key, rowid), empty);
+    }
+
+    // The values have their final types already.
+    fn insert_row(self, table: *Table, row: *Vec<Value>, rowid: int) -> Result<void, DbError> {
+        let rows = tree(self.catalog.pager, table.root);
+        let key = record.row_key(rowid);
+        if table.last_rowid < 0 { self.find_last_rowid(table)?; }
+        let is_new = rowid > table.last_rowid;
+        if !is_new && rows.get(key)?.is_some() {
+            let name = if table.rowid_column >= 0 { table.columns[table.rowid_column].name.clone() } else { "rowid" };
+            return Err(DbError.Constraint(f"UNIQUE {table.name}.{name}"));
+        }
+        for index in table.indexes { self.add_to_index(table, index, row, rowid)?; }
+        self.journal.add(rows, key, record.encode(row))?;
+        if is_new { table.last_rowid = rowid; }
+        return Ok;
+    }
+
+    fn delete_row(self, table: *Table, row: *Vec<Value>, rowid: int) -> Result<void, DbError> {
+        for index in table.indexes {
+            let key = record.with_rowid(record.index_key(index_values(index, row)), rowid);
+            self.journal.delete(tree(self.catalog.pager, index.root), key)?;
+        }
+        table.last_rowid = -1;
+        return self.journal.delete(tree(self.catalog.pager, table.root), record.row_key(rowid));
+    }
+
+    fn find_last_rowid(self, table: *Table) -> Result<void, DbError> {
+        let last = cursor.last_key(tree(self.catalog.pager, table.root))?;
+        let rowid = if last.len == 8 { record.rowid_of(last) } else { 0 };
+        table.last_rowid = if rowid < 0 { 0 } else { rowid };
+        return Ok;
+    }
+
+    fn next_rowid(self, table: *Table) -> Result<int, DbError> {
+        if table.last_rowid < 0 { self.find_last_rowid(table)?; }
+        if table.last_rowid == MAX_INT { return Err(DbError.Constraint(f"table {table.name} has no free row number")); }
+        return Ok(table.last_rowid + 1);
+    }
+
+    fn insert(self, s: *Insert) -> Result<int, DbError> {
+        let table = self.catalog.table(s.table)?;
+        let places: *Vec<int> = new_vec();
+        for name in s.columns {
+            let at = table.find_column(name);
+            if at < 0 { return Err(DbError.Schema(f"no such column: {name}")); }
+            if places.contains(at) { return Err(DbError.Schema(f"column {name} is there twice")); }
+            places.push(at);
+        }
+        if s.columns.is_empty() { for i in 0..table.columns.len { places.push(i); } }
+
+        if s.select != null {
+            let source = run_select(s.select, self.catalog)?;
+            for values in source.rows { self.insert_values(table, places, first_values(values, values.len))?; }
+            return Ok(source.rows.len);
+        }
+        let scope = new_scope();
+        let none: *Vec<Value> = new_vec();
+        for row in s.rows {
+            let values: *Vec<Value> = new_vec();
+            for e in row {
+                scope.bind(e, Place.Row)?;
+                values.push(evaluate(e, none)?);
+            }
+            self.insert_values(table, places, values)?;
+        }
+        return Ok(s.rows.len);
+    }
+
+    fn insert_values(self, table: *Table, places: *Vec<int>, own values: *Vec<Value>) -> Result<void, DbError> {
+        if values.len != places.len {
+            return Err(DbError.Schema(f"table {table.name} needs {places.len} values, not {values.len}"));
+        }
+        let row: *Vec<Value> = new_vec();
+        for _ in table.columns { row.push(Value.Null); }
+        for i in places.len - 1..=0 step -1 { row[places[i]] = fitted(table, places[i], values.pop())?; }
+        let rowid = 0;
+        if table.rowid_column >= 0 && !row[table.rowid_column].is_null() {
+            if let Value.Int(n) = row[table.rowid_column] { rowid = n; }
+        } else {
+            rowid = self.next_rowid(table)?;
+            if table.rowid_column >= 0 { row[table.rowid_column] = Value.Int(rowid); }
+        }
+        check_nulls(table, row)?;
+        return self.insert_row(table, row, rowid);
+    }
+
+    fn update(self, s: *Update) -> Result<int, DbError> {
+        let table = self.catalog.table(s.table)?;
+        let scope = table_scope(table, s.filter)?;
+        let places: *Vec<int> = new_vec();
+        for c in s.changes {
+            let at = table.find_column(c.column);
+            if at < 0 { return Err(DbError.Schema(f"no such column: {c.column}")); }
+            scope.bind(c.value, Place.Row)?;
+            places.push(at);
+        }
+        let width = table.columns.len;
+        let rowids: *Vec<int> = new_vec();
+        let old_rows: *Vec<*Vec<Value>> = new_vec();
+        let new_rows: *Vec<*Vec<Value>> = new_vec();
+        let frame = empty_frame(scope);
+        let plan = plan_table(s.filter, scope);
+        let join = open_join(plan, self.catalog.pager);
+        while join.next(frame)? {
+            if let Value.Int(rowid) = frame[width] { rowids.push(rowid); }
+            let row = first_values(frame, width);
+            let changed = first_values(frame, width);
+            for i, c in s.changes { changed[places[i]] = fitted(table, places[i], evaluate(c.value, frame)?)?; }
+            check_nulls(table, changed)?;
+            old_rows.push(row);
+            new_rows.push(changed);
+        }
+        for i, rowid in rowids {
+            self.delete_row(table, old_rows[i], rowid)?;
+            let target = rowid;
+            if table.rowid_column >= 0 {
+                match new_rows[i][table.rowid_column] {
+                    Value.Int(n) => target = n,
+                    _ => { return Err(DbError.Constraint(f"NOT NULL {table.name}.{table.columns[table.rowid_column].name}")); }
+                }
+            }
+            self.insert_row(table, new_rows[i], target)?;
+        }
+        return Ok(rowids.len);
+    }
+
+    fn delete(self, s: *Delete) -> Result<int, DbError> {
+        let table = self.catalog.table(s.table)?;
+        let scope = table_scope(table, s.filter)?;
+        let width = table.columns.len;
+        let rowids: *Vec<int> = new_vec();
+        let old_rows: *Vec<*Vec<Value>> = new_vec();
+        let frame = empty_frame(scope);
+        let plan = plan_table(s.filter, scope);
+        let join = open_join(plan, self.catalog.pager);
+        while join.next(frame)? {
+            if let Value.Int(rowid) = frame[width] { rowids.push(rowid); }
+            old_rows.push(first_values(frame, width));
+        }
+        for i, rowid in rowids { self.delete_row(table, old_rows[i], rowid)?; }
+        return Ok(rowids.len);
+    }
+
+    // Enters all rows of the table into its newest index.
+    fn fill_index(self, table: *Table) -> Result<void, DbError> {
+        let index = table.indexes.last();
+        let needed = make bool[table.columns.len];
+        for c in index.columns { needed[c] = true; }
+        let row: *Vec<Value> = new_vec();
+        for _ in table.columns { row.push(Value.Null); }
+        let c = cursor.first(tree(self.catalog.pager, table.root))?;
+        while !c.at_end() {
+            let key = c.key()?;
+            if key.len != 8 { return Err(DbError.Corrupt("a row number is damaged")); }
+            record.decode(c.value()?, row, 0, needed)?;
+            self.add_to_index(table, index, row, record.rowid_of(key))?;
+            c.next()?;
+        }
+        return Ok;
+    }
+}
+
+// Every column is read: the old values are needed for the indexes.
+fn table_scope(table: *Table, filter: Expr) -> Result<*Scope, DbError> {
+    let scope = new_scope();
+    scope.add(table, table.name)?;
+    for i in 0..table.columns.len { scope.sources[0].needed[i] = true; }
+    scope.bind(filter, Place.Row)?;
+    return Ok(scope);
+}
+
+fn empty_frame(scope: *Scope) -> *Vec<Value> {
+    let out: *Vec<Value> = new_vec();
+    for _ in 0..scope.frame_size() { out.push(Value.Null); }
+    return out;
+}
+
+fn first_values(frame: *Vec<Value>, count: int) -> *Vec<Value> {
+    let out: *Vec<Value> = new_vec();
+    for i in 0..count { out.push(frame[i].clone()); }
+    return out;
+}
+
+fn fitted(table: *Table, at: int, own v: Value) -> Result<Value, DbError>
+    requires at >= 0 && at < table.columns.len
+{
+    let c = table.columns[at];
+    let shown = v.type_name();
+    if let Some(fit) = v.fit(c.kind) { return Ok(fit); }
+    return Err(DbError.Type(f"{table.name}.{c.name} is {c.kind.name()}, not {shown}"));
+}
+
+fn check_nulls(table: *Table, row: *Vec<Value>) -> Result<void, DbError> {
+    for i, c in table.columns {
+        if c.not_null && row[i].is_null() { return Err(DbError.Constraint(f"NOT NULL {table.name}.{c.name}")); }
+    }
+    return Ok;
+}

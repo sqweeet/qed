@@ -1,0 +1,17 @@
+Vec2 { x: 1.6, y: -2 }
+Vec3 { x: 0.5, y: 1, z: 1.5 } 1
+Color { r: 254, g: 253, b: 252, a: 4 }
+Mixed { tag: 0, n: -7, on: false, d: 2.5, s: 32767 } Mixed { tag: 255, n: 7, on: true, d: 1.25, s: -32768 }
+2 2 true 6 3
+253 -2 true 12 2
+Light { c: Color { r: 246, g: 247, b: 248, a: 6 }, at: Vec3 { x: 6.5, y: 1, z: 1.5 }, lit: true } 247 1.5 false true
+Big { a: 2, b: 3, c: 1, name: "big" }
+Tiny { one: -5 } Rgb { r: 2, g: 3, b: 1 } Dn { x: 1.5, n: 0 } Fn32 { f: 1.5, n: 0 }
+380 [Rgb { r: 1, g: 2, b: 3 }, Rgb { r: 4, g: 5, b: 6 }, Rgb { r: 7, g: 8, b: 9 }]
+2822 [Rgb { r: 1, g: 2, b: 3 }, Rgb { r: 100, g: 101, b: 102 }, Rgb { r: 7, g: 77, b: 9 }]
+[Vec3 { x: 0, y: 0.5, z: 0 }, Vec3 { x: 1, y: 1.5, z: -1 }, Vec3 { x: 2, y: 2.5, z: -2 }, Vec3 { x: 3, y: 3.5, z: -3 }] -514
+back Vec3 { x: 1, y: 2, z: 3 } Color { r: 1, g: 2, b: 3, a: 4 }
+seen Mixed { tag: 9, n: -9, on: true, d: 0.25, s: -300 }
+123
+Vec3 { x: 16.5, y: 9, z: 10 }
+Holder { id: 1, rgb: Rgb { r: 7, g: 77, b: 9 }, flag: true, v: Vec3 { x: 0.5, y: 1, z: 1.5 }, tail: 99 } Holder { id: 1, rgb: Rgb { r: 7, g: 77, b: 0 }, flag: true, v: Vec3 { x: 3, y: 3.5, z: -3 }, tail: 99 }

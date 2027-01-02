@@ -1,6 +1,8 @@
 use super::*;
 use qed::backend::Codegen;
 
+#[path = "backend_audit/cache.rs"]
+mod cache;
 #[path = "backend_audit/driver.rs"]
 mod driver;
 #[path = "backend_audit/ffi.rs"]
@@ -26,8 +28,9 @@ pub(crate) fn check_all(name: &str, source: &str, expected: &str) {
     }
 }
 
-fn modes() -> Vec<(&'static str, BuildOptions)> {
-    let base = BuildOptions::default;
+pub(crate) fn modes() -> Vec<(&'static str, BuildOptions)> {
+    // Linux keeps the functions of `std/math` in a library of their own.
+    let base = || BuildOptions { link_flags: vec!["-lm".into()], ..BuildOptions::default() };
     let no_opt = || OptConfig { enabled: false };
     vec![
         ("c", BuildOptions { codegen: Codegen::C, ..base() }),

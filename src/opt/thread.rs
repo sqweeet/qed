@@ -13,7 +13,7 @@ fn tag_test(stmt: &TStmt) -> Option<(usize, i64)> {
         return None;
     };
     match (&lhs.kind, &rhs.kind, &lhs.ty) {
-        (TExprKind::LoadLocal(slot), TExprKind::IntLit(tag), Type::Int | Type::U8 | Type::Enum(..)) => {
+        (TExprKind::LoadLocal(slot), TExprKind::IntLit(tag), Type::Int | Type::U8 | Type::Narrow(_) | Type::Enum(..)) => {
             Some((*slot, *tag))
         }
         _ => None,

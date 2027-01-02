@@ -10,7 +10,7 @@ use crate::sema::ir::TExpr;
 use crate::syntax::ast::Type;
 
 use super::super::summary::Summary;
-use super::super::types::UNKNOWN;
+use super::super::types::{TyId, ANY, UNKNOWN};
 use super::super::value::{Held, Loan, Root, Val};
 use super::super::walk::direct_local;
 use super::mapping::Args;
@@ -43,8 +43,44 @@ impl Analyzer<'_> {
     /// The object is behind a plain field of a local that has only known
     /// pointers, and none of them leads there: the field is null.
     pub(super) fn is_null_field(&self, object: &Val) -> bool {
-        let is_plain = |l: &Loan| !l.reach.is_tied() && matches!(l.root, Root::Slot(_)) && self.state.root(l.root).known;
-        !object.raw && !object.loans.is_empty() && object.loans.iter().all(is_plain)
+        !object.raw && !object.loans.is_empty() && object.loans.iter().all(|l| self.is_nowhere(l))
+    }
+
+    /// The same for one of the places where a pointer may lead.
+    pub(super) fn is_nowhere(&self, loan: &Loan) -> bool {
+        !loan.reach.is_tied() && matches!(loan.root, Root::Slot(_)) && self.state.root(loan.root).known
+    }
+
+    /// The object may be stored to although nobody knows how long it lives. It
+    /// has a borrow that something behind the same local has already. Nobody
+    /// else can find it there, unless another object may lead to one of unknown
+    /// origin with a fitting type.
+    pub(super) fn stays_behind(&self, object: &Val, entry: &Held) -> bool {
+        let types = self.ctx.types;
+        let leads_to = |root: Root, target: &Loan| {
+            let goals = types.pointers_in(if target.ty == UNKNOWN { ANY } else { target.ty });
+            let is_goal = |ty: TyId| ty == target.ty || goals.contains(&ty);
+            goals.contains(&ANY) || self.type_of(root).is_none_or(|ty| types.may_lead_to(types.id(ty), is_goal))
+        };
+        // Other places are known to end in time, and the types rule out some.
+        let is_loose = |l: &&Loan| !l.reach.is_tied() && matches!(l.root, Root::Slot(_));
+        let targets: Vec<&Loan> = object.loans.iter().filter(is_loose).filter(|l| !self.is_nowhere(l) && leads_to(l.root, l)).collect();
+        let Some(first) = targets.first() else {
+            return !object.loans.iter().all(|l| is_loose(&l) && !self.is_nowhere(l));
+        };
+        if object.raw || targets.iter().any(|l| l.root != first.root) {
+            return false;
+        }
+        let own = |l: Loan| if l.root == first.root { Loan { root: Root::Holder, ..l } } else { l };
+        let same = |h: &Held| h.loan.map(own) == entry.loan.map(own) && h.ty == entry.ty;
+        let is_there = |h: &Held| same(h) && h.dead.is_some() == entry.dead.is_some();
+        if !self.state.root(first.root).held.iter().any(is_there) {
+            return false;
+        }
+        let mut others = self.state.roots().filter(|(root, val)| {
+            *root != first.root && (matches!(root, Root::Param(_)) || !val.known || val.raw)
+        });
+        !others.any(|(root, _)| targets.iter().any(|l| leads_to(root, l)))
     }
 
     /// `target` is what a plain pointer of an `own` parameter leads to, and
@@ -74,6 +110,7 @@ impl Analyzer<'_> {
     /// An `extern` function may store any pointer in the objects it gets.
     pub(super) fn call_unknown(&mut self, sources: &[&TExpr], vals: &[Val]) {
         for (source, val) in sources.iter().zip(vals) {
+            self.note_raw(val);
             if source.ty != Type::Str {
                 self.forget_origins(val);
             }

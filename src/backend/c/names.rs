@@ -65,7 +65,8 @@ fn is_reserved(name: &str) -> bool {
         "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return",
         "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "typeof", "union", "unsigned",
         "void", "volatile", "while", "asm", "main", "linux", "unix", "i386", "i64", "u64", "u8", "printf",
-        "exit", "calloc", "free", "memcpy", "strlen", "strcmp",
+        "exit", "calloc", "malloc", "free", "memcpy", "strlen", "strcmp", "many", "mdouble", "mptr", "mi8", "mi16",
+        "mu16", "mi32", "mu32", "mf32", "eint", "edouble", "eptr", "erow", "ei8", "ei16", "eu16", "ei32", "eu32", "ef32",
     ];
     let numbered = |prefix: &str| {
         name.strip_prefix(prefix).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
@@ -75,5 +76,5 @@ fn is_reserved(name: &str) -> bool {
         || name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_' || c == 'q')
         || name.ends_with("_p")
         || name.ends_with("_n")
-        || ["a", "ag", "next", "t", "v", "x", "s", "n"].into_iter().any(numbered)
+        || ["a", "ag", "cs", "next", "t", "v", "x", "s", "n"].into_iter().any(numbered)
 }

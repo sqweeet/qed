@@ -5,7 +5,7 @@ use crate::prover::linear::{Form, LinExpr};
 use crate::prover::report::ObligationStatus;
 use crate::syntax::ast::Type;
 
-use super::obligation::Claim;
+use super::claim::Claim;
 use super::{FnVerifier, SymState, SymVal};
 
 impl FnVerifier<'_> {
@@ -49,7 +49,7 @@ impl FnVerifier<'_> {
         elem: &Type,
         site: (Span, Check),
     ) -> Result<(), CompileError> {
-        if self.exits.is_some() {
+        if !self.is_recording() {
             return Ok(());
         }
         let span = site.0;
@@ -68,7 +68,7 @@ impl FnVerifier<'_> {
                 self.record_as(title.0, title.1, span, ObligationStatus::Disproven, None);
                 return Err(self
                     .error("E0405", span, "raw pointer access outside of its allocation")
-                    .with_hint("keep the index in 0..n for `new T[n]`, or use a slice `new [T; n]`"));
+                    .with_hint("keep the index in 0..n for `new T[n]`, or use a slice `make T[n]`"));
             }
         }
         self.count_raw(site);

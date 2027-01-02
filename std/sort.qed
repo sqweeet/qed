@@ -1,6 +1,6 @@
 // QED Standard Library: sorting and searching.
 //
-// sort<T> orders int, float and u8 values in linear time. sort_by<T> takes a
+// sort<T> orders numbers of any type in linear time. sort_by<T> takes a
 // comparator that returns a negative, zero or positive int. It is stable and
 // makes O(n log n) calls at worst. Both use a buffer of n elements.
 // Functions ending in _vec do the same for a Vec.
@@ -27,17 +27,38 @@ fn sort_vec<T>(v: *Vec<T>) {
     sort_numbers<T>(v.data, v.len);
 }
 
-// The casts tell the element types apart and fold to constants: only a float
-// keeps the half and only a u8 loses the 256.
+// The casts tell the element types apart and fold to constants: only float and
+// f32 keep the half, and of those only f32 rounds the tenth. A u8 loses the 256
+// and keeps the 255, and every narrow integer loses the 2^40.
 fn sort_numbers<T>(p: *T, n: int) {
-    if (0.5 as T) as float > 0.0 { // for other types use sort_by or sort_strings
+    if (0.5 as T) as float > 0.0 && (0.1 as T) as float != 0.1 { // for other types use sort_by or sort_strings
+        assert(n >= 0 && n < MAX_ITEMS);
+        let wide = new float[n];
+        for i in 0..n {
+            wide[i] = p[i] as float;
+        }
+        sort_numbers<float>(wide, n);
+        for i in 0..n {
+            p[i] = wide[i] as T;
+        }
+    } else if (0.5 as T) as float > 0.0 {
         let keys = p as ptr as *int;
         clear_nan_signs(keys, n);
         flip_float_order(keys, n);
         sort_ints(keys, n);
         flip_float_order(keys, n);
-    } else if (256 as T) as int == 0 {
+    } else if (256 as T) as int == 0 && (255 as T) as int == 255 {
         sort_bytes(p as ptr as *u8, n);
+    } else if (1099511627776 as T) as int == 0 {
+        assert(n >= 0 && n < MAX_ITEMS);
+        let wide = new int[n];
+        for i in 0..n {
+            wide[i] = p[i] as int;
+        }
+        sort_ints(wide, n);
+        for i in 0..n {
+            p[i] = wide[i] as T;
+        }
     } else {
         sort_ints(p as ptr as *int, n);
     }
@@ -233,12 +254,31 @@ fn scatter(src: *int, dst: *int, n: int, counts: *int, table: int, shift: int) {
 
 // --- Any type with a comparator ---
 
-fn sort_by<T>(items: T[], compare: fn(T, T) -> int) {
+fn sort_by<T>(items: T[], compare: closure(T, T) -> int) {
     sort_raw<T>(elements<T>(items), items.len, compare);
 }
 
-fn sort_vec_by<T>(v: *Vec<T>, compare: fn(T, T) -> int) {
+fn sort_vec_by<T>(v: *Vec<T>, compare: closure(T, T) -> int) {
     sort_raw<T>(v.data, v.len, compare);
+}
+
+// Orders by a number that `key` finds in each element: the smallest first.
+fn sort_by_key<T, K>(items: T[], key: closure(T) -> K) {
+    sort_by<T>(items, fn(a: T, b: T) -> int => order<K>(key(a), key(b)));
+}
+
+fn sort_vec_by_key<T, K>(v: *Vec<T>, key: closure(T) -> K) {
+    sort_vec_by<T>(v, fn(a: T, b: T) -> int => order<K>(key(a), key(b)));
+}
+
+fn order<K>(a: K, b: K) -> int {
+    if a < b {
+        return -1;
+    }
+    if a > b {
+        return 1;
+    }
+    return 0;
 }
 
 // Byte order, the same as str.compare.
@@ -269,7 +309,7 @@ fn at_most(n: int, limit: int) -> int
     return limit;
 }
 
-fn sort_raw<T>(p: *T, n: int, compare: fn(T, T) -> int) {
+fn sort_raw<T>(p: *T, n: int, compare: closure(T, T) -> int) {
     if n < 2 {
         return;
     }
@@ -295,7 +335,7 @@ fn sort_raw<T>(p: *T, n: int, compare: fn(T, T) -> int) {
     }
 }
 
-fn insert_run<T>(p: *T, lo: int, hi: int, compare: fn(T, T) -> int) {
+fn insert_run<T>(p: *T, lo: int, hi: int, compare: closure(T, T) -> int) {
     for i in lo..hi {
         let x = p[i];
         let j = i;
@@ -307,7 +347,7 @@ fn insert_run<T>(p: *T, lo: int, hi: int, compare: fn(T, T) -> int) {
     }
 }
 
-fn merge<T>(p: *T, spare: *T, lo: int, mid: int, hi: int, compare: fn(T, T) -> int) {
+fn merge<T>(p: *T, spare: *T, lo: int, mid: int, hi: int, compare: closure(T, T) -> int) {
     if mid >= hi || compare(p[mid - 1], p[mid]) <= 0 {
         return;
     }

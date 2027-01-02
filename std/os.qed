@@ -5,7 +5,7 @@ import std.result { Result };
 import std.vec { Vec, new_vec };
 
 extern "exit" fn c_exit(code: i32);
-extern "getenv" fn c_getenv(name: str) -> ptr;
+extern "qed_os_get_env" fn c_getenv(name: str) -> ptr;
 extern "time" fn c_time(t: ptr) -> int;
 extern "qed_os_args" fn c_args(count: *int) -> *str;
 extern "qed_os_set_env" fn c_set_env(name: str, value: ptr) -> i32;
@@ -16,6 +16,8 @@ extern "qed_os_run_error" fn c_run_error(run: ptr) -> int;
 extern "qed_os_run_status" fn c_run_status(run: ptr) -> int;
 extern "qed_os_run_text" fn c_run_text(run: ptr, stream: int, len: *int) -> ptr;
 extern "qed_os_run_free" fn c_run_free(run: ptr);
+extern "qed_os_catch_stop" fn c_catch_stop() -> bool;
+extern "qed_os_stop_requested" fn c_stop_requested() -> bool;
 
 // Ends the program at once. The system reclaims its memory.
 fn exit(code: int) {
@@ -49,17 +51,15 @@ fn env(name: str) -> Option<str> {
     if p == null {
         return Option.None;
     }
-    return Option.Some(f"{p as str}");
+    return Option.Some(adopt_text(p as *u8));
 }
 
-// Borrows the value from the environment, so it is only valid until the
-// variable changes. env returns a copy.
 fn getenv_or(name: str, fallback: str) -> str {
     let p = c_getenv(name);
     if p == null {
         return fallback;
     }
-    return p as str;
+    return adopt_text(p as *u8);
 }
 
 // Sets a variable for this program and the ones it starts. False for an empty
@@ -136,4 +136,16 @@ fn run_raw(command: ptr, count: int, input: str) -> Result<*Output, RunError> {
     };
     c_run_free(r);
     return Result.Ok(done);
+}
+
+// --- Stopping ---
+
+// From now on Ctrl+C and SIGTERM do not end the program at once. It has to ask
+// `stop_requested()`, finish its work and return. A second one ends it.
+fn catch_stop() -> bool {
+    return c_catch_stop();
+}
+
+fn stop_requested() -> bool {
+    return c_stop_requested();
 }

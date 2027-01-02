@@ -17,6 +17,11 @@ pub use symbols::{Origin, Symbol};
 /// The most alternatives one query may expand to.
 pub const MAX_CLAUSES: usize = 64;
 
+/// The work one attempt at a function may cost, counted in rows. Beyond it
+/// nothing is decided any more, so what is left gets a check at run time. The
+/// count does not depend on the machine, so neither does a verdict.
+const WORK: usize = 10_000_000;
+
 #[derive(Debug)]
 pub enum ProveOutcome {
     Proven,
@@ -32,18 +37,33 @@ pub struct Counterexample {
     pub uses_fields: bool,
     /// It picks a value that a loop has at some turn, see `Origin::Loop`.
     pub uses_loops: bool,
+    /// Every value is one of an input, so nothing else has to happen first.
+    pub inputs_only: bool,
 }
 
 /// Holds the unknowns of the current function and everything decided about
 /// them. Verdicts are cached by the identity of the assumptions and by the
 /// content of each independent group of rows: paths grow by a fact per query,
 /// so nearly every group was already decided by the previous one.
-#[derive(Default)]
 pub struct Solver {
     symbols: Vec<Symbol>,
     owners: Owners,
     groups: HashMap<Vec<Cond>, Verdict>,
     rows: HashMap<Vec<LinExpr>, Verdict>,
+    /// What is left of `WORK`.
+    left: usize,
+}
+
+impl Default for Solver {
+    fn default() -> Self {
+        Self {
+            symbols: Vec::new(),
+            owners: Owners::default(),
+            groups: HashMap::default(),
+            rows: HashMap::default(),
+            left: WORK,
+        }
+    }
 }
 
 impl Solver {
@@ -52,6 +72,7 @@ impl Solver {
     pub fn start_function(&mut self) {
         self.symbols.clear();
         self.groups.clear();
+        self.left = WORK;
         if self.rows.len() > 1 << 16 {
             self.rows.clear();
         }
@@ -62,8 +83,17 @@ impl Solver {
         self.symbols.len() - 1
     }
 
+    pub fn symbol_count(&self) -> usize {
+        self.symbols.len()
+    }
+
     pub fn symbol(&self, id: usize) -> &Symbol {
         &self.symbols[id]
+    }
+
+    /// How much work is left for this attempt at the function.
+    pub fn left(&self) -> usize {
+        self.left
     }
 
     pub fn proven(&mut self, path: &[Cond], goal: &Form) -> bool {
@@ -79,6 +109,7 @@ impl Solver {
         if goal.has_opaque() {
             return ProveOutcome::Unknown;
         }
+        self.left = self.left.saturating_sub(path.len());
         let goal_vars = form_vars(goal);
         let negated = goal.negate();
         let (related, rest) = split(&mut self.owners, path, &goal_vars);
@@ -124,17 +155,20 @@ impl Solver {
         let uses = |origin| model.keys().any(|&v| self.symbols[v].origin == origin);
         let (uses_fields, uses_loops) = (uses(Origin::Field), uses(Origin::Loop));
         values.extend(model);
-        ProveOutcome::Disproven(Counterexample { values, uses_fields, uses_loops })
+        let given = |v: &usize| matches!(self.symbols[*v].origin, Origin::Free | Origin::Field);
+        let inputs_only = values.keys().all(given);
+        ProveOutcome::Disproven(Counterexample { values, uses_fields, uses_loops, inputs_only })
     }
 
     pub fn is_unsat(&mut self, path: &[Cond]) -> bool {
+        self.left = self.left.saturating_sub(path.len());
         let (_, groups) = split(&mut self.owners, path, &[]);
         groups.iter().any(|g| matches!(self.decide_group(g), Verdict::Unsat))
     }
 
     /// Settles a goal by the ranges of its unknowns alone. Most checks for
     /// machine overflow end here.
-    fn holds_by_range(&self, goal: &Form) -> bool {
+    pub fn holds_by_range(&self, goal: &Form) -> bool {
         match goal {
             Form::True => true,
             Form::Le(row) => self.upper_bound(&row.expr).is_some_and(|max| max <= 0),

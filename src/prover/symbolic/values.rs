@@ -2,7 +2,7 @@
 use crate::prover::linear::{Form, LinExpr};
 use crate::prover::solver::{Origin, Symbol};
 use crate::sema::ir::TFunction;
-use crate::syntax::ast::Type;
+use crate::syntax::ast::{BinOp, Type};
 
 use super::objects::Identity;
 use super::{FnVerifier, MachineInt, SymState, SymVal};
@@ -17,6 +17,13 @@ const PARAM_DEPTH: usize = 2;
 /// two steps lead to thousands.
 const PARAM_OBJECTS: usize = 200;
 
+/// How a counterexample calls a field. The parts of a tuple are `_0`, `_1`
+/// inside of the compiler and `t.0`, `t.1` in the language.
+pub(in crate::prover) fn part_name(owner: &str, field: &str) -> String {
+    let part = field.strip_prefix('_').filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
+    format!("{owner}.{}", part.unwrap_or(field))
+}
+
 impl FnVerifier<'_> {
     pub(super) fn symbol(&mut self, name: String, range: (i128, i128), origin: Origin) -> LinExpr {
         LinExpr::var(self.solver.add_symbol(Symbol { name, range, origin }))
@@ -29,12 +36,10 @@ impl FnVerifier<'_> {
     /// Any value of the type.
     pub(super) fn fresh(&mut self, name: String, ty: &Type, origin: Origin) -> SymVal {
         match ty {
-            Type::U8 => SymVal::Lin(self.symbol(name, MachineInt::U8.bounds(), origin)),
-            Type::Int | Type::CInt32 => {
-                SymVal::Lin(self.symbol(name, MachineInt::I64.bounds(), origin))
-            }
+            ty if ty.is_integer() => SymVal::Lin(self.symbol(name, MachineInt::of(ty).bounds(), origin)),
             Type::Enum(_, _) if !ty.is_data_enum_with(&self.world.layouts) => {
-                SymVal::Lin(self.symbol(name, MachineInt::I64.bounds(), origin))
+                let range = self.world.enums.range(ty).unwrap_or(MachineInt::I64.bounds());
+                SymVal::Lin(self.symbol(name, range, origin))
             }
             Type::Slice(elem) => {
                 let range = (0, MAX_BYTES / self.elem_bytes(elem));
@@ -51,6 +56,14 @@ impl FnVerifier<'_> {
             },
             _ => SymVal::Opaque,
         }
+    }
+
+    /// Any value that the field of a struct can have.
+    pub(super) fn fresh_field(&mut self, name: String, obj: usize, offset: usize, ty: &Type, origin: Origin) -> SymVal {
+        if *ty == Type::Int && self.world.is_natural(self.objects[obj].ty, offset) {
+            return SymVal::Lin(self.symbol(name, (0, MachineInt::I64.bounds().1), origin));
+        }
+        self.fresh(name, ty, origin)
     }
 
     /// The value of a parameter. A model may choose it freely, so everything
@@ -91,14 +104,17 @@ impl FnVerifier<'_> {
     fn parameter_fields(&mut self, state: &mut SymState, name: &str, obj: usize, depth: usize) {
         let ty = self.objects[obj].ty;
         for (field, ty, offset) in self.world.structs[ty].fields.clone() {
-            let name = format!("{name}.{field}");
+            let name = part_name(name, &field);
             if let Some(inner) = self.world.struct_id(&ty) {
                 let inner = self.inline_object(obj, offset, inner);
                 self.parameter_fields(state, &name, inner, depth);
                 continue;
             }
             let identity = Identity::Unknown { held: true };
-            let val = self.parameter(state, &name, &ty, identity, depth, Origin::Field);
+            let val = match ty {
+                Type::Int => self.fresh_field(name, obj, offset, &ty, Origin::Field),
+                _ => self.parameter(state, &name, &ty, identity, depth, Origin::Field),
+            };
             if !matches!(val, SymVal::Opaque) {
                 state.fields.insert((obj, offset), val);
             }
@@ -132,7 +148,7 @@ impl FnVerifier<'_> {
     /// The current length. Two reads agree until some code may write bytes.
     pub(super) fn text_len(&mut self, state: &mut SymState, val: &SymVal) -> LinExpr {
         let SymVal::Str(id) = val else {
-            return self.symbol("__str_len".into(), (0, MAX_BYTES - 1), Origin::Lost);
+            return self.symbol("__qed_str_len".into(), (0, MAX_BYTES - 1), Origin::Lost);
         };
         if let Some(len) = self.strings[*id] {
             return LinExpr::constant(len as i128);
@@ -140,7 +156,7 @@ impl FnVerifier<'_> {
         if let Some(len) = state.text.get(id) {
             return len.clone();
         }
-        let len = self.symbol("__str_len".into(), (0, MAX_BYTES - 1), Origin::Lost);
+        let len = self.symbol("__qed_str_len".into(), (0, MAX_BYTES - 1), Origin::Lost);
         state.text.insert(*id, len.clone());
         state.room.entry(*id).or_insert_with(|| len.clone());
         len
@@ -148,21 +164,37 @@ impl FnVerifier<'_> {
 
     // ---- casts ----
 
+    /// `e` plus or minus the number of values of the type, if that is always
+    /// what wrapping gives.
+    fn one_turn(&mut self, e: &LinExpr, state: &SymState, width: MachineInt) -> Option<LinExpr> {
+        let (min, max) = width.bounds();
+        let turn = LinExpr::constant(max - min + 1);
+        [e.sub(&turn), e.add(&turn)].into_iter().flatten().find(|turned| self.in_range(turned, state, width))
+    }
+
     pub(super) fn cast(&mut self, state: &mut SymState, val: SymVal, from: &Type, to: &Type) -> SymVal {
-        let whole = |ty: &Type| matches!(ty, Type::Int | Type::U8 | Type::Enum(_, _));
+        let whole = |ty: &Type| ty.is_integer() || matches!(ty, Type::Enum(_, _));
         if from == to {
             return val;
         }
         if whole(from) && whole(to) {
-            let narrow = *to == Type::U8;
+            let width = MachineInt::of(to);
+            let narrow = width != MachineInt::I64;
             return match val {
-                SymVal::Lin(e) if !narrow || self.in_range(&e, state, MachineInt::U8) => SymVal::Lin(e),
+                SymVal::Lin(e) if !narrow || self.in_range(&e, state, width) => SymVal::Lin(e),
                 SymVal::Lin(e) if e.as_const().is_some() => {
-                    SymVal::Lin(LinExpr::constant(MachineInt::U8.wrap(e.constant)))
+                    SymVal::Lin(LinExpr::constant(width.wrap(e.constant)))
                 }
+                // One turn away from the range, the result is still exact.
+                // Otherwise the same number gives the same bits each time.
+                SymVal::Lin(e) => match self.one_turn(&e, state, width) {
+                    Some(turned) => SymVal::Lin(turned),
+                    None => self.wrapped(BinOp::Add, width, e, LinExpr::constant(0)),
+                },
                 SymVal::Diff(..) if !narrow => val,
-                _ if narrow || *from == Type::U8 => {
-                    SymVal::Lin(self.symbol("__byte".into(), MachineInt::U8.bounds(), Origin::Lost))
+                _ if narrow || MachineInt::of(from) != MachineInt::I64 => {
+                    let range = if narrow { width } else { MachineInt::of(from) }.bounds();
+                    SymVal::Lin(self.symbol("__qed_cast".into(), range, Origin::Lost))
                 }
                 _ => SymVal::Opaque,
             };
@@ -171,7 +203,7 @@ impl FnVerifier<'_> {
             return match val {
                 SymVal::Bool(Form::True) => SymVal::Lin(LinExpr::constant(1)),
                 SymVal::Bool(Form::False) => SymVal::Lin(LinExpr::constant(0)),
-                _ => SymVal::Lin(self.symbol("__flag".into(), (0, 1), Origin::Lost)),
+                _ => SymVal::Lin(self.symbol("__qed_flag".into(), (0, 1), Origin::Lost)),
             };
         }
         if matches!(val, SymVal::Null) {
@@ -194,7 +226,7 @@ impl FnVerifier<'_> {
                 self.expose(state, &val);
                 match val {
                     SymVal::Raw { .. } | SymVal::NonNull => val,
-                    _ => self.fresh("__cast".into(), to, Origin::Lost),
+                    _ => self.fresh("__qed_cast".into(), to, Origin::Lost),
                 }
             }
             _ => SymVal::Opaque,

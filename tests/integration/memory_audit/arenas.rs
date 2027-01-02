@@ -1,6 +1,8 @@
 //! Strings that go into objects of an `arena` from a block inside it.
 
-use super::{rejected, runs};
+use super::super::{compile_and_run, temp_test_dir, TestDir};
+use super::{rejected, runs, runs_everywhere};
+use qed::BuildOptions;
 
 const HEAD: &str = r#"
 import std/vec { Vec, new_vec };
@@ -62,6 +64,54 @@ fn an_inner_block_stores_a_built_string() {
         fn main() { f(1); }"#,
         "odd7 even odd1 \n",
     );
+}
+
+#[test]
+fn a_range_of_owning_elements_is_freed() {
+    const ROWS: &str = r#"struct Row { own s: str; n: int; }
+        enum Tag { No, Text(str) }
+        fn row(i: int) -> Row { return Row { s: f"r{i}", n: i }; }
+        "#;
+    runs_everywhere(
+        "arena_ranges",
+        &format!(
+            r#"{ROWS}fn inner(v: Tag[]) -> Tag[] {{
+                arena {{ let w = v[..]; for i in 0..3 {{ let q = w[..]; if i == 1 {{ return q; }} }} }}
+                return [];
+            }}
+            fn main() {{
+                let n = 5;
+                let v: Option<str>[] = [Option.Some(f"t{{n}}"), Option.None];
+                arena {{ let w = v[..]; println(w); let x = v[0..1]; println(x); }}
+                let rows = [row(1), row(2)];
+                arena {{ let w = rows[..]; for i in 0..3 {{ w[0] = row(i); }} w[1].s = f"n{{n}}"; println(w[0].s, w[1].s); }}
+                let deep = [[row(1)], [row(2)]];
+                arena {{ let w = deep[..]; w[1] = deep[0][..]; println(w[1][0].s, deep[1][0].s); }}
+                println(inner([Tag.Text(f"g{{n}}"), Tag.No]));
+            }}"#
+        ),
+        "[Some(\"t5\"), None]\n[Some(\"t5\")]\nr2 n5\nr1 r2\n[Text(\"g5\"), No]\n",
+    );
+}
+
+#[test]
+fn a_range_may_still_hold_values_of_the_arena() {
+    let source = format!(
+        r#"{HEAD}struct Row {{ own s: str; n: int; }}
+        fn main() {{
+            let rows = [Row {{ s: f"r{{1}}", n: 1 }}];
+            arena {{
+                let w = rows[..];
+                w[0] = Row {{ s: f"x{{2}}", n: 2 }};
+                let again = w;
+                println(w[0].s, again[0].s, rows[0].s);
+            }}
+        }}"#
+    );
+    // The first copy of "r1" stays allocated here, see "Known limit" in GUIDE.md.
+    let dir = TestDir(temp_test_dir("arena_range_mixed"));
+    std::fs::write(dir.0.join("main.qed"), source).unwrap();
+    assert_eq!(compile_and_run(&dir.0, "main.qed", BuildOptions::default()), (0, "x2 x2 r1\n".to_string()));
 }
 
 #[test]

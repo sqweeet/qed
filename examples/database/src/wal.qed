@@ -1,0 +1,265 @@
+// Write-ahead log. Changed pages go to the end of this file, the database file stays as it was.
+//
+// A transaction is committed when a frame with the commit flag has reached the log. Recovery
+// reads the frames in order and stops at the first one that is torn or belongs to an older log.
+// A page that changes again within one transaction takes the place of its earlier frame. The
+// checksums from there on are wrong until `finish` writes them anew, so nobody can take the
+// transaction for a finished one before that.
+//
+// Header (32 bytes): magic, version, page size, salt.
+// Frame (24 bytes + page): page number, commit flag, salt, reserved, checksum.
+import std.bytes;
+import std.fs as fs;
+import binary;
+import file { File, open_file };
+import error { DbError };
+
+const PAGE_SIZE: int = 4096;
+const MAGIC: int = 0x51454457;
+const VERSION: int = 1;
+const HEADER: int = 32;
+const FRAME_HEADER: int = 24;
+const FRAME: int = FRAME_HEADER + PAGE_SIZE;
+
+struct Wal {
+    own file: *File;
+    salt: int;
+    frames: int;            // frames in the file
+    checksum: int;          // of the last frame, the next one continues it
+    committed_frames: int;
+    committed_checksum: int;
+    own committed: *Map<int, int>;  // page -> newest committed frame
+    own pending: *Map<int, int>;    // page -> newest frame of the open transaction
+    stale_from: int;        // the first frame whose checksum has to be written again, or -1
+    buffer: u8[];           // one frame
+}
+
+fn open_wal(path: str) -> Result<*Wal, DbError> {
+    let file = open_file(path)?;
+    let wal = new Wal {
+        file: move file,
+        salt: 1,
+        frames: 0,
+        checksum: 0,
+        committed_frames: 0,
+        committed_checksum: 0,
+        committed: new_map<int, int>(),
+        pending: new_map<int, int>(),
+        stale_from: -1,
+        buffer: make u8[FRAME],
+    };
+    wal.recover()?;
+    return Ok(wal);
+}
+
+// Covers the page, its number and flag, the salt and every frame before this one.
+fn frame_checksum(frame: u8[], previous: int) -> int
+    requires frame.len == FRAME
+{
+    let words = frame.ptr as *int;
+    let a = previous ^ 0x2545F4914F6CDD1D;
+    let b = previous + 0x9E3779B97F4A7C1;
+    for i in 0..FRAME / 8 {
+        if i == 2 { continue; }     // the checksum itself
+        a = (a ^ words[i]) * 0x100000001B3;
+        b = (b + a) ^ (a >> 29);
+    }
+    return a ^ (b << 1);
+}
+
+impl Wal {
+    // Finds the committed frames that an earlier run left in the log.
+    fn recover(self) -> Result<void, DbError> {
+        let size = self.file.size();
+        if size < HEADER { return self.reset(); }
+        let header = make u8[HEADER];
+        self.file.read_at(header, 0)?;
+        if binary.get_u32(header, 0) != MAGIC { return self.reset(); }
+        if binary.get_u32(header, 4) != VERSION {
+            return Err(DbError.Corrupt("the log has an unknown version"));
+        }
+        if binary.get_u32(header, 8) != PAGE_SIZE {
+            return Err(DbError.Corrupt("the log has another page size"));
+        }
+        self.salt = binary.get_u32(header, 12);
+
+        let total = (size - HEADER) / FRAME;
+        for i in 0..total {
+            self.file.read_at(self.buffer, HEADER + i * FRAME)?;
+            if binary.get_u32(self.buffer, 8) != self.salt { break; }
+            let sum = frame_checksum(self.buffer, self.checksum);
+            if binary.get_i64(self.buffer, 16) != sum { break; }
+            self.checksum = sum;
+            self.frames = i + 1;
+            self.pending[binary.get_u32(self.buffer, 0)] = i;
+            if binary.get_u32(self.buffer, 4) == 1 { self.accept(); }
+        }
+        self.rollback();
+        return Ok;
+    }
+
+    // Starts an empty log with another salt, which makes old frames invalid.
+    fn reset(self) -> Result<void, DbError> {
+        self.salt = (self.salt * 69069 + 12345) & 0x7FFFFFFF;
+        let header = make u8[HEADER];
+        binary.put_u32(header, 0, MAGIC);
+        binary.put_u32(header, 4, VERSION);
+        binary.put_u32(header, 8, PAGE_SIZE);
+        binary.put_u32(header, 12, self.salt);
+        self.file.write_at(header, 0)?;
+        self.file.truncate(HEADER)?;
+        self.file.sync()?;
+        self.committed.clear();
+        self.pending.clear();
+        self.frames = 0;
+        self.checksum = 0;
+        self.committed_frames = 0;
+        self.committed_checksum = 0;
+        return Ok;
+    }
+
+    // Adds one page to the log. The last page of a transaction has the commit flag.
+    fn append(self, page: int, data: u8[], commit: bool) -> Result<void, DbError>
+        requires data.len == PAGE_SIZE
+    {
+        let earlier = self.pending.get_or(page, -1);
+        let place = if earlier >= 0 { earlier } else { self.frames };
+        if earlier >= 0 && (self.stale_from < 0 || earlier < self.stale_from) { self.stale_from = earlier; }
+
+        let frame = self.buffer;
+        bytes.copy_range(frame, FRAME_HEADER, data, 0, PAGE_SIZE);
+        self.fill_header(page, commit && self.stale_from < 0);
+        self.file.write_at(frame, HEADER + place * FRAME)?;
+        if earlier < 0 {
+            self.pending[page] = place;
+            self.frames += 1;
+        }
+        return Ok;
+    }
+
+    // Completes the header of the frame in the buffer. It has no checksum while there are stale ones.
+    fn fill_header(self, page: int, commit: bool) {
+        let frame = self.buffer;
+        binary.put_u32(frame, 0, page);
+        binary.put_u32(frame, 4, commit as int);
+        binary.put_u32(frame, 8, self.salt);
+        binary.put_u32(frame, 12, 0);
+        if self.stale_from >= 0 { binary.put_i64(frame, 16, 0); return; }
+        self.checksum = frame_checksum(frame, self.checksum);
+        binary.put_i64(frame, 16, self.checksum);
+    }
+
+    // Makes the frames of the open transaction valid, with the commit flag in the last one.
+    fn finish(self) -> Result<void, DbError> {
+        if self.stale_from < 0 { return Ok; }
+        let first = self.stale_from;
+        self.stale_from = -1;
+        self.checksum = self.committed_checksum;
+        if first > self.committed_frames {
+            let before = make u8[FRAME_HEADER];
+            self.file.read_at(before, HEADER + (first - 1) * FRAME)?;
+            self.checksum = binary.get_i64(before, 16);
+        }
+        for i in first..self.frames {
+            let at = HEADER + i * FRAME;
+            self.file.read_at(self.buffer, at)?;
+            self.fill_header(binary.get_u32(self.buffer, 0), i == self.frames - 1);
+            self.file.write_at(self.buffer[..FRAME_HEADER], at)?;
+        }
+        return Ok;
+    }
+
+    // Everything in the log belongs to finished transactions now.
+    fn accept(self) {
+        for page, frame in self.pending { self.committed[page] = frame; }
+        self.pending.clear();
+        self.committed_frames = self.frames;
+        self.committed_checksum = self.checksum;
+    }
+
+    // Forgets the frames of the open transaction. The next ones overwrite them.
+    fn rollback(self) {
+        self.pending.clear();
+        self.stale_from = -1;
+        self.frames = self.committed_frames;
+        self.checksum = self.committed_checksum;
+    }
+
+    // Reads the newest version of a page. False when the log does not have it.
+    fn read(self, page: int, data: u8[]) -> Result<bool, DbError> {
+        let frame = match self.pending.get(page) {
+            Some(at) => at,
+            None => self.committed.get_or(page, -1),
+        };
+        if frame < 0 { return Ok(false); }
+        self.file.read_at(data, HEADER + frame * FRAME + FRAME_HEADER)?;
+        return Ok(true);
+    }
+
+    fn sync(self) -> Result<void, DbError> { return self.file.sync(); }
+
+    // Copies the committed pages into the database file and empties the log.
+    fn checkpoint(self, into: *File) -> Result<void, DbError> {
+        if self.committed_frames == 0 { return Ok; }
+        self.file.sync()?;
+        let data = make u8[PAGE_SIZE];
+        for page, frame in self.committed {
+            self.file.read_at(data, HEADER + frame * FRAME + FRAME_HEADER)?;
+            into.write_at(data, page * PAGE_SIZE)?;
+        }
+        into.sync()?;
+        return self.reset();
+    }
+}
+
+fn filled(byte: int) -> u8[] {
+    let data = make u8[PAGE_SIZE];
+    for i in 0..data.len { data[i] = byte as u8; }
+    return data;
+}
+
+fn reopened_byte(path: str, page: int) -> int {
+    let Ok(wal) = open_wal(path) else { return -1; };
+    let data = make u8[PAGE_SIZE];
+    let found = wal.read(page, data).unwrap_or(false);
+    wal.file.close();
+    return if found { data[100] as int } else { -2 };
+}
+
+test "a page that changes twice has one frame" {
+    let path = "/tmp/qedb_wal_twice";
+    fs.remove_file(path);
+    let Ok(wal) = open_wal(path) else { assert(false, "open"); return; };
+    let _ = wal.append(1, filled(1), true);
+    wal.accept();
+    for page in 1..=4 { let _ = wal.append(page, filled(10 + page), false); }
+    let _ = wal.append(3, filled(33), false);
+    let _ = wal.append(2, filled(22), true);
+    assert(wal.frames == 5, "frames");
+    assert(reopened_byte(path, 1) == 1 && reopened_byte(path, 3) == -2, "not finished");
+    assert(wal.finish().is_ok(), "finish");
+    wal.accept();
+    let _ = wal.append(5, filled(55), true);
+    wal.accept();
+    wal.file.close();
+    assert(reopened_byte(path, 1) == 11 && reopened_byte(path, 2) == 22, "first pages");
+    assert(reopened_byte(path, 3) == 33 && reopened_byte(path, 4) == 14, "last pages");
+    assert(reopened_byte(path, 5) == 55, "the next transaction");
+    fs.remove_file(path);
+}
+
+test "recovery keeps only committed frames" {
+    let path = "/tmp/qedb_wal_test";
+    fs.remove_file(path);
+    let Ok(wal) = open_wal(path) else { assert(false, "open"); return; };
+    let _ = wal.append(1, filled(7), true);
+    wal.accept();
+    let _ = wal.append(1, filled(8), false);
+    let _ = wal.append(2, filled(9), false);
+    let data = make u8[PAGE_SIZE];
+    assert(wal.read(1, data).unwrap_or(false) && data[0] == 8, "own changes are visible");
+    wal.file.close();
+    assert(reopened_byte(path, 1) == 7, "committed page");
+    assert(reopened_byte(path, 2) == -2, "page of a lost transaction");
+    fs.remove_file(path);
+}

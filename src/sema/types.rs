@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::syntax::ast::{Param, Type};
+use crate::syntax::ast::{Param, Type, TUPLE};
 use crate::syntax::loader::LoadedModule;
 
 use super::ir::EnumDef;
@@ -10,6 +10,10 @@ pub fn canonical_struct_key(mod_id: usize, name: &str) -> String {
     format!("m{}::{}", mod_id, name)
 }
 
+/// Eight registers of each kind. A struct is one of the integers: QED functions
+/// pass it by pointer. In a C function or callback it may take two registers,
+/// or none, and arguments may land on the stack. Only the C backend compiles
+/// those, and there the C compiler places them, so any number would work.
 pub fn check_param_count(
     module: &LoadedModule,
     name: &str,
@@ -19,7 +23,7 @@ pub fn check_param_count(
     let mut int_count = 0;
     let mut flt_count = 0;
     for p in params {
-        if p.ty == Type::Float {
+        if p.ty.is_float() {
             flt_count += 1;
         } else {
             int_count += 1;
@@ -44,7 +48,7 @@ pub fn validate_value_type(
     module: &LoadedModule,
     ty: &Type,
     span: Span,
-    allow_i32: bool,
+    foreign: bool,
 ) -> Result<(), CompileError> {
     if *ty == Type::Void {
         return Err(CompileError::with_span(
@@ -55,20 +59,13 @@ pub fn validate_value_type(
             "value cannot have type 'void'",
         ));
     }
-    if *ty == Type::CInt32 && !allow_i32 {
-        return Err(CompileError::with_span(
-            "E0301",
-            &module.display_name,
-            &module.source,
-            span,
-            "'i32' is only allowed in 'extern fn' FFI signatures",
-        )
-        .with_hint(
-            "use 'int' in QED code; 'i32' converts automatically when calling extern functions",
-        ));
-    }
     if let Type::Struct(_, name) = ty {
-        if allow_i32 {
+        if foreign && name.starts_with(TUPLE) {
+            let text = "a C function cannot take or return a tuple";
+            return Err(CompileError::with_span("E0301", &module.display_name, &module.source, span, text)
+                .with_hint("pass the members one by one, or declare an `extern struct`"));
+        }
+        if foreign {
             return Err(CompileError::with_span(
                 "E0301",
                 &module.display_name,
@@ -79,7 +76,7 @@ pub fn validate_value_type(
                     name
                 ),
             )
-            .with_hint(format!("use a pointer '*{}' in extern fn signatures", name)));
+            .with_hint(format!("use a pointer '*{name}', or declare it as `extern struct {name}`")));
         }
     }
     Ok(())
@@ -91,31 +88,20 @@ pub fn resolve_type(
     span: Span,
     struct_exists: &HashMap<(usize, String), Span>,
     enums: &HashMap<(usize, String), EnumDef>,
-    allow_i32: bool,
+    foreign: bool,
 ) -> Result<Type, CompileError> {
     match ty {
         Type::Int
         | Type::U8
+        | Type::Narrow(_)
         | Type::Float
+        | Type::F32
         | Type::Bool
         | Type::Str
         | Type::Ptr
         | Type::Void
         | Type::Null
         | Type::Enum(_, _) => Ok(ty.clone()),
-        Type::CInt32 => {
-            if !allow_i32 {
-                return Err(CompileError::with_span(
-                    "E0301",
-                    &module.display_name,
-                    &module.source,
-                    span,
-                    "'i32' is only valid in 'extern fn' signatures",
-                )
-                .with_hint("use 'int' instead"));
-            }
-            Ok(Type::CInt32)
-        }
         Type::Slice(inner) => {
             let resolved_inner = resolve_type(module, inner, span, struct_exists, enums, false)?;
             validate_value_type(module, &resolved_inner, span, false)?;
@@ -142,16 +128,19 @@ pub fn resolve_type(
         Type::Struct(mod_alias, sname) => {
             resolve_named_type(module, mod_alias, sname, span, struct_exists, enums)
         }
+        Type::Closure { .. } => Err(CompileError::with_span(
+            "E0301", &module.display_name, &module.source, span, "a closure type cannot be used here",
+        )),
         Type::Fn { params, ret } => {
             let mut rp = Vec::with_capacity(params.len());
             for p in params {
-                let t = resolve_type(module, p, span, struct_exists, enums, allow_i32)?;
-                validate_value_type(module, &t, span, allow_i32)?;
+                let t = resolve_type(module, p, span, struct_exists, enums, foreign)?;
+                validate_value_type(module, &t, span, false)?;
                 rp.push(t);
             }
-            let rt = resolve_type(module, ret, span, struct_exists, enums, allow_i32)?;
+            let rt = resolve_type(module, ret, span, struct_exists, enums, foreign)?;
             if rt != Type::Void {
-                validate_value_type(module, &rt, span, allow_i32)?;
+                validate_value_type(module, &rt, span, false)?;
             }
             Ok(Type::Fn { params: rp, ret: Box::new(rt) })
         }
@@ -202,6 +191,13 @@ fn resolve_named_type(
             }
         }
     }
+    let written = mod_alias.as_ref().map_or(sname.to_string(), |alias| format!("{alias}.{sname}"));
+    if module.ast.interfaces.iter().any(|interface| interface.name == written) {
+        let written = if written.starts_with("__m") { sname } else { &written };
+        let message = format!("the interface '{written}' can only be a bound, because one of its methods uses 'Self'");
+        return Err(CompileError::with_span("E0327", &module.display_name, &module.source, span, message)
+            .with_hint(format!("use it as `fn name<T: {written}>(value: T)`")));
+    }
     Err(CompileError::with_span(
         "E0307",
         &module.display_name,
@@ -209,7 +205,7 @@ fn resolve_named_type(
         span,
         format!("unknown type '{}'", sname),
     )
-    .with_hint("valid primitive types: int, u8, float, bool, str, ptr, void"))
+    .with_hint("valid primitive types: int, u8, i8, i16, u16, i32, u32, float, f32, bool, str, ptr, void"))
 }
 
 fn resolve_named_module(

@@ -7,16 +7,17 @@ use crate::prover::hash::HashMap;
 use crate::prover::linear::Form;
 use crate::prover::prepare::is_replaced;
 use crate::prover::solver::Origin;
+use crate::sema::closures::is_closure_call;
 use crate::sema::ir::{TContract, TExpr};
 use crate::syntax::ast::Type;
 
-use super::obligation::Claim;
+use super::claim::Claim;
 use super::{FnVerifier, SymState, SymVal};
 
 impl<'a> FnVerifier<'a> {
     pub(super) fn call(
         &mut self,
-        key: &'a str,
+        (key, by_index): (&'a str, bool),
         args: &'a [TExpr],
         ret_ty: &Type,
         span: Span,
@@ -33,8 +34,17 @@ impl<'a> FnVerifier<'a> {
 
         let kind = format!("call requires {}", callee.display_name);
         for (i, goal) in self.contracts_of(&callee.requires, &mut env, state).into_iter().enumerate() {
-            let claim = Claim::Contract { code: "E0402", kind: &kind, text: &callee.requires[i].raw_text };
-            self.oblige(state, goal, claim, span, (span, Check::Requires(i)))?;
+            let contract = &callee.requires[i];
+            let text = &contract.raw_text;
+            let claim = match by_index {
+                true => Claim::Element { kind: &kind, text },
+                false => Claim::Contract { code: "E0402", kind: &kind, text },
+            };
+            let site = (span, Check::Requires(i));
+            std::mem::swap(&mut env, &mut state.env);
+            let gap = self.gap(state, contract, Some(callee), &claim, span, site);
+            std::mem::swap(&mut env, &mut state.env);
+            self.oblige_with(state, gap?, goal, claim, span, site)?;
         }
 
         self.read_summaries.insert(key);
@@ -48,8 +58,10 @@ impl<'a> FnVerifier<'a> {
             }
         };
         let result = result.unwrap_or_else(|| {
-            // The contract of the callee is all a caller may rely on.
-            self.havoc_value(&format!("__ret_{}", callee.display_name), ret_ty, Origin::Free)
+            // The contract of the callee is all a caller may rely on. A closure
+            // has no way to state one.
+            let origin = if is_closure_call(key) { Origin::Lost } else { Origin::Result };
+            self.havoc_value(&format!("__qed_ret_{}", callee.display_name), ret_ty, origin)
         });
 
         if let Some(slot) = callee.result_slot {
@@ -58,6 +70,7 @@ impl<'a> FnVerifier<'a> {
         for form in self.contracts_of(&callee.ensures, &mut env, state) {
             state.assume(form);
         }
+        state.skipped = true;
         Ok(result)
     }
 
@@ -96,7 +109,7 @@ impl<'a> FnVerifier<'a> {
             } else if matches!(arg.ty, Type::Slice(_) | Type::Str)
                 && is_replaced(self.world, arg, &args[i + 1..])
             {
-                val = self.fresh("__arg".into(), &arg.ty, Origin::Lost);
+                val = self.fresh("__qed_arg".into(), &arg.ty, Origin::Lost);
             }
             vals.push(val);
         }
@@ -117,7 +130,7 @@ impl<'a> FnVerifier<'a> {
                 }
                 _ if early.same(&late) => {}
                 _ => {
-                    let lost = self.fresh("__arg".into(), &ty, Origin::Lost);
+                    let lost = self.fresh("__qed_arg".into(), &ty, Origin::Lost);
                     state.fields.insert((copy, offset), lost);
                 }
             }
@@ -135,7 +148,7 @@ impl<'a> FnVerifier<'a> {
     ) -> Result<SymVal, CompileError> {
         let vals = self.arguments(args, params, state)?;
         self.call_effects(state, &vals, args, effects);
-        Ok(self.fresh("__ret".into(), ret_ty, Origin::Lost))
+        Ok(self.fresh("__qed_ret".into(), ret_ty, Origin::Lost))
     }
 
     pub(super) fn call_effects(&mut self, state: &mut SymState, vals: &[SymVal], args: &[TExpr], effects: &Effects) {
@@ -147,5 +160,6 @@ impl<'a> FnVerifier<'a> {
         }
         // The callee may keep or return any of them.
         vals.iter().for_each(|val| self.expose(state, val));
+        state.skipped = true;
     }
 }

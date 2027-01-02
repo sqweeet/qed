@@ -11,7 +11,7 @@ const BASE: &str = "base of the range";
 const START: &str = "start of the range";
 const END: &str = "end of the range";
 const LEN: &str = "length behind the range";
-const COPY: &str = "copy of the range";
+pub(crate) const COPY: &str = "copy of the range";
 const AT: &str = "position in the range";
 
 impl FnChecker<'_> {
@@ -72,6 +72,7 @@ impl FnChecker<'_> {
                 expr(ExprKind::MethodCall { base, name: "slice".to_string(), type_args: Vec::new(), args })
             }
             Some(elem) => {
+                let owns = Type::Slice(Box::new(elem.clone())).owned_elements(self.struct_layouts).is_some();
                 stmts.push(bind(make::LEN, Some(Type::Int), binary(BinOp::Sub, var(END), var(START))));
                 stmts.push(bind(COPY, None, expr(ExprKind::MakeSlice { elem_ty: to_source(&elem), lens: vec![var(make::LEN)] })));
                 let from = Box::new(binary(BinOp::Add, var(START), var(AT)));
@@ -82,7 +83,8 @@ impl FnChecker<'_> {
                     value: match elem {
                         Type::Slice(_) => expr(ExprKind::Range { base: Box::new(value), start: None, end: None }),
                         // What the elements own is copied too, as it is for strings and rows.
-                        _ if elem.is_owning_struct(self.struct_layouts) => {
+                        Type::Str => value,
+                        _ if owns => {
                             let (name, type_args, args) = ("clone".to_string(), Vec::new(), Vec::new());
                             expr(ExprKind::MethodCall { base: Box::new(value), name, type_args, args })
                         }

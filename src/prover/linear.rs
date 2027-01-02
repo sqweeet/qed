@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 /// Exact rational number (`den > 0`, reduced by gcd).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rat {
     pub num: i128,
     pub den: i128,

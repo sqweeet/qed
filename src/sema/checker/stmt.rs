@@ -39,6 +39,7 @@ impl<'a> FnChecker<'a> {
                     raw_text: raw_text.clone(),
                     message: message.clone(),
                     runtime_failure: failure.clone(),
+                    relies_on: Vec::new(),
                     span: *span,
                     emit_runtime_check: false,
                 })
@@ -48,6 +49,9 @@ impl<'a> FnChecker<'a> {
                     if name == "assert" {
                         return self.check_assert(args, *span);
                     }
+                }
+                if let Some(stop) = self.check_panic(expr)? {
+                    return Ok(stop);
                 }
                 let value = self.check_expr(expr)?;
                 self.reject_ignored_result(&value)?;
@@ -201,6 +205,9 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> Result<TStmt, CompileError> {
         let mut init_expr;
+        if matches!(init.kind, ExprKind::Function { .. }) {
+            self.naming = Some(name.to_string());
+        }
         let var_ty = match ty {
             Some(raw_ty) => {
                 let expected = resolve_type(
@@ -252,6 +259,7 @@ impl<'a> FnChecker<'a> {
         };
         self.ensure_by_value(&var_ty, span)?;
         let slot = self.declare_var(name, var_ty, span)?;
+        self.note_closure(slot, init);
         Ok(TStmt::StoreLocal {
             slot,
             value: init_expr,
@@ -317,6 +325,9 @@ impl<'a> FnChecker<'a> {
                 };
                 let final_val = self.build_assign_value(cur_load, &field_ty, op, rhs, span)?;
                 let final_val = self.settle_value(final_val, &tbase, &field_ty, &mut setup);
+                if let Some(shorter) = self.shorten(&tbase, offset, &final_val, span)? {
+                    return Ok(after_setup(setup, shorter));
+                }
                 let store = TStmt::StoreField {
                     base: tbase,
                     offset,
@@ -330,6 +341,9 @@ impl<'a> FnChecker<'a> {
     }
 
     fn check_return(&mut self, value: &Option<Expr>, span: Span) -> Result<TStmt, CompileError> {
+        if let Some(stop) = value.as_ref().map(|value| self.check_panic(value)).transpose()?.flatten() {
+            return Ok(stop);
+        }
         match (value, &self.return_type.clone()) {
             (None, Type::Void) => Ok(TStmt::Return {
                 value: None,
@@ -459,12 +473,12 @@ impl<'a> FnChecker<'a> {
                     "'for .. in start..end' requires 'int' bounds, found '{}' and '{}'",
                     tstart.ty, tend.ty
                 ),
-            ));
+            ).with_hint("the loop counts in 'int': convert the bounds with `as int`"));
         }
 
         self.push_scope();
-        let start_slot = self.alloc_anon_slot("__range_start", Type::Int);
-        let end_slot = self.alloc_anon_slot("__range_end", Type::Int);
+        let start_slot = self.alloc_anon_slot("__qed_range_start", Type::Int);
+        let end_slot = self.alloc_anon_slot("__qed_range_end", Type::Int);
         let var_slot = self.declare_var(var, Type::Int, span)?;
 
         let mut tinvs = vec![TContract {
@@ -668,11 +682,11 @@ impl<'a> FnChecker<'a> {
         };
 
         self.push_scope();
-        let iter_slot = self.alloc_anon_slot("__for_iter", titer.ty.clone());
-        let len_slot = self.alloc_anon_slot("__for_len", Type::Int);
-        let idx_slot = self.alloc_anon_slot("__for_idx", Type::Int);
+        let iter_slot = self.alloc_anon_slot("__qed_for_iter", titer.ty.clone());
+        let len_slot = self.alloc_anon_slot("__qed_for_len", Type::Int);
+        let idx_slot = self.alloc_anon_slot("__qed_for_idx", Type::Int);
         let data_slot = match kind {
-            IterKind::Vec { .. } => Some(self.alloc_anon_slot("__for_data", Type::Ptr)),
+            IterKind::Vec { .. } => Some(self.alloc_anon_slot("__qed_for_data", Type::Ptr)),
             _ => None,
         };
         // Fix the concrete data pointer type for Vec iteration.
@@ -729,7 +743,7 @@ impl<'a> FnChecker<'a> {
                 ty: Type::Bool,
                 span,
             },
-            raw_text: "0 <= __for_idx && __for_idx <= __for_len".to_string(),
+            raw_text: "0 <= __qed_for_idx && __qed_for_idx <= __qed_for_len".to_string(),
             span,
             runtime_check: false,
             counter: Some(idx_slot),

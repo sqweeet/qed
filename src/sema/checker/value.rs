@@ -22,7 +22,7 @@ pub(in crate::sema) struct Target {
 impl FnChecker<'_> {
     pub(super) fn check_value(&mut self, stmt: &Stmt, expected: Option<&Type>, span: Span) -> Result<TExpr, CompileError> {
         self.refuse_setup("'if' and 'match' with a value", span)?;
-        let slot = self.alloc_anon_slot("__value", Type::Void);
+        let slot = self.alloc_anon_slot("__qed_value", Type::Void);
         self.targets.push(Target { slot, ty: None, expected: expected.cloned(), depth: self.scopes.len() });
         let checked = self.check_stmt(stmt);
         let target = self.targets.pop().expect("the target of this value");
@@ -48,6 +48,9 @@ impl FnChecker<'_> {
 
     /// The end of a branch: `slot = value`.
     pub(super) fn check_yield(&mut self, value: &Expr, span: Span) -> Result<TStmt, CompileError> {
+        if let Some(stop) = self.check_panic(value)? {
+            return Ok(stop);
+        }
         let target = self.targets.last().expect("a value ends inside of its `if` or `match`");
         let (slot, depth) = (target.slot, target.depth);
         let known = target.ty.is_some();
@@ -120,7 +123,7 @@ impl FnChecker<'_> {
         }
 
         let ty = outcome.ty.clone();
-        let matched = self.alloc_anon_slot("__match", ty.clone());
+        let matched = self.alloc_anon_slot("__qed_match", ty.clone());
         let load = |kind, ty: &Type| TExpr { kind, ty: ty.clone(), span };
         let field = |offset, field_ty: &Type| {
             let base = Box::new(load(TExprKind::LoadLocal(matched), &ty));
@@ -135,7 +138,7 @@ impl FnChecker<'_> {
         } else {
             let mut fields = vec![(0, Type::Int, int(tag))];
             if let Some(error) = &source.payloads[bad] {
-                let slot = self.alloc_anon_slot("__error", error.clone());
+                let slot = self.alloc_anon_slot("__qed_error", error.clone());
                 leave.push(TStmt::StoreLocal { slot, value: field(8, error), span });
                 fields.push((8, error.clone(), load(TExprKind::Move { slot }, error)));
             }
@@ -161,11 +164,11 @@ impl FnChecker<'_> {
         ];
         let Some(payload) = source.payloads[1 - bad].clone() else {
             // `Result<void, E>`: nothing is left to use.
-            let slot = self.alloc_anon_slot("__value", Type::Int);
+            let slot = self.alloc_anon_slot("__qed_value", Type::Int);
             setup.push(TStmt::StoreLocal { slot, value: int(0), span });
             return Ok(TExpr { ty: Type::Void, ..self.waiting(slot, Type::Int, setup, span) });
         };
-        let slot = self.alloc_anon_slot("__value", payload.clone());
+        let slot = self.alloc_anon_slot("__qed_value", payload.clone());
         setup.push(TStmt::StoreLocal { slot, value: field(8, &payload), span });
         Ok(self.waiting(slot, payload, setup, span))
     }
@@ -241,6 +244,8 @@ fn fills(stmt: &TStmt, slot: usize) -> bool {
         TStmt::Return { .. } | TStmt::Break | TStmt::Continue => true,
         TStmt::Block(stmts) | TStmt::Arena { body: stmts, .. } => body(stmts),
         TStmt::If { then_body, else_body, .. } => body(then_body) && else_body.as_deref().is_some_and(body),
+        // The end of a `panic`.
+        TStmt::While { cond, body, .. } => body.is_empty() && matches!(cond.kind, TExprKind::BoolLit(true)),
         _ => false,
     }
 }

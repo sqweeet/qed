@@ -1,0 +1,68 @@
+// The notes, kept in memory. The store itself knows nothing of threads or HTTP.
+
+struct Note {
+    id: int;
+    own title: str;
+    done: bool;
+}
+
+struct Store {
+    own notes: *Map<int, Note>;
+    last: int;
+}
+
+fn new_store() -> *Store {
+    return new Store { notes: new_map(), last: 0 };
+}
+
+// Notes that fit into memory. A client must not be able to fill it.
+const MAX_NOTES: int = 10000;
+
+impl Store {
+    // `None` when the store is full.
+    fn add(self, title: str) -> Option<Note> {
+        if self.notes.len >= MAX_NOTES { return None; }
+        self.last += 1;
+        let note = Note { id: self.last, title: title, done: false };
+        self.notes[note.id] = note.clone();
+        return Some(note);
+    }
+
+    fn get(self, id: int) -> Option<Note> {
+        if !self.notes.contains(id) { return None; }
+        return Some(self.notes[id].clone());
+    }
+
+    // Leaves out what is `None`.
+    fn change(self, id: int, title: Option<str>, done: Option<bool>) -> Option<Note> {
+        if !self.notes.contains(id) { return None; }
+        if let Some(t) = title { self.notes[id].title = t; }
+        if let Some(d) = done { self.notes[id].done = d; }
+        return self.get(id);
+    }
+
+    fn remove(self, id: int) -> bool {
+        return self.notes.remove(id);
+    }
+
+    // Copies, so that the lock is not held while they are written out.
+    fn list(self, from: int, limit: int) -> *Vec<Note> {
+        let out: *Vec<Note> = new_vec();
+        for id, note in self.notes {
+            if out.len >= limit { break; }
+            if id > from { out.push(note.clone()); }
+        }
+        return out;
+    }
+}
+
+test "a store of notes" {
+    let s = new_store();
+    assert(s.add("one") == Some(Note { id: 1, title: "one", done: false }));
+    let _ = s.add("two");
+    assert(s.change(2, None, Some(true)) == Some(Note { id: 2, title: "two", done: true }));
+    assert(s.change(3, None, None) == None);
+    assert(s.list(1, 10).len == 1 && s.list(0, 1).len == 1);
+    assert(s.remove(1) && !s.remove(1) && s.get(1) == None);
+    assert(s.add("three") == Some(Note { id: 3, title: "three", done: false }), "ids are not used again");
+}

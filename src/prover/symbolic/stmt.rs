@@ -2,10 +2,9 @@
 use crate::diagnostics::{CompileError, Span};
 use crate::prover::checks::Check;
 use crate::prover::solver::Origin;
-use crate::sema::ir::{TExpr, TExprKind, TStmt};
-use crate::syntax::ast::{BinOp, Type};
+use crate::sema::ir::{TExpr, TStmt};
 
-use super::obligation::Claim;
+use super::claim::Claim;
 use super::{FnVerifier, SymState, SymVal};
 
 impl<'a> FnVerifier<'a> {
@@ -44,6 +43,7 @@ impl<'a> FnVerifier<'a> {
         stmt: &'a TStmt,
         state: &mut SymState,
     ) -> Result<(), CompileError> {
+        self.note_facts(stmt, state);
         match stmt {
             TStmt::StoreLocal { slot, value, .. } => {
                 let val = self.eval(value, state)?;
@@ -65,6 +65,7 @@ impl<'a> FnVerifier<'a> {
                 let owner = self.eval(base, state)?;
                 let val = self.eval(value, state)?;
                 self.check_not_null(&owner, *span)?;
+                self.watch_write(state, &base.ty, *offset, &val);
                 if let SymVal::Obj(obj) = owner {
                     self.store_field(state, obj, *offset, field_ty, val);
                 } else {
@@ -77,29 +78,31 @@ impl<'a> FnVerifier<'a> {
             TStmt::Expr(expr) => {
                 self.eval(expr, state)?;
             }
-            TStmt::Assert { cond, .. } => {
+            TStmt::Assert { cond, message, span, .. } => {
                 let form = self.eval(cond, state)?.form();
+                self.count_assert(state, &form, message, *span);
                 state.assume(form);
                 state.terminated |= self.unreachable(state);
             }
-            TStmt::Prove { cond, raw_text, runtime_failure: Some(failure), span, .. } => {
-                let goal = self.eval(cond, state)?.form();
+            TStmt::Prove { cond, relies_on, span, .. } if !relies_on.is_empty() => {
                 let site = (*span, Check::Prove);
-                match matched_type(cond) {
-                    None => self.oblige(state, goal, Claim::Range { text: raw_text, failure }, *span, site)?,
-                    Some(ty) if self.world.enums.is_open(ty) => {
-                        self.oblige(state, goal, Claim::Match { ty }, *span, site)?;
-                    }
-                    Some(_) => {
-                        self.checks.visit(site.0, site.1, true);
-                        state.assume(goal);
-                    }
+                let open = relies_on.iter().find(|group| group.iter().all(|ty| self.world.enums.is_open(ty) || self.world.empty.can_be(ty)));
+                if let Some(ty) = open.and_then(|group| group.first()) {
+                    let claim = self.empty_match(ty, *span).unwrap_or(Claim::Match { ty });
+                    self.oblige_apart(state, cond, claim, site)?;
+                } else {
+                    // The arms above take all other values.
+                    let goal = self.eval(cond, state)?.form();
+                    self.checks.visit(site.0, site.1, true);
+                    state.assume(goal);
                 }
             }
+            TStmt::Prove { cond, raw_text, runtime_failure: Some(failure), span, .. } => {
+                self.oblige_apart(state, cond, Claim::Range { text: raw_text, failure }, (*span, Check::Prove))?;
+            }
             TStmt::Prove { cond, raw_text, message, span, .. } => {
-                let goal = self.eval(cond, state)?.form();
                 let claim = Claim::Prove { text: raw_text, message: message.as_deref() };
-                self.oblige(state, goal, claim, *span, (*span, Check::Prove))?;
+                self.oblige_apart(state, cond, claim, (*span, Check::Prove))?;
             }
             TStmt::If { cond, then_body, else_body, .. } => {
                 let form = self.eval(cond, state)?.form();
@@ -134,7 +137,7 @@ impl<'a> FnVerifier<'a> {
             _ => val,
         };
         let val = match val {
-            SymVal::Opaque => self.fresh("__local".into(), ty, Origin::Lost),
+            SymVal::Opaque => self.fresh("__qed_local".into(), ty, Origin::Lost),
             val => val,
         };
         state.env.insert(slot, val);
@@ -165,22 +168,12 @@ impl<'a> FnVerifier<'a> {
         for (i, ens) in self.func.ensures.iter().enumerate() {
             let goal = self.contract(ens, state);
             let claim = Claim::Contract { code: "E0401", kind: "ensures", text: &ens.raw_text };
-            self.oblige(state, goal, claim, span, (span, Check::Ensures(i)))?;
+            self.oblige_contract(state, ens, goal, claim, span, (span, Check::Ensures(i)))?;
         }
         if let Some(exits) = &mut self.exits {
             exits.push((state.clone(), result));
         }
         state.terminated = true;
         Ok(())
-    }
-}
-
-/// The enum in `value == A || value == B`, the last arm of a `match`. The other
-/// check that the compiler adds is a chain of `&&` about a range.
-fn matched_type(cond: &TExpr) -> Option<&Type> {
-    match &cond.kind {
-        TExprKind::Binary { op: BinOp::Or, lhs, .. } => matched_type(lhs),
-        TExprKind::Binary { op: BinOp::Eq, lhs, .. } => Some(&lhs.ty),
-        _ => None,
     }
 }

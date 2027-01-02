@@ -12,7 +12,7 @@ mod reductions;
 mod stmt;
 mod vector;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::backend::frame::{call_sigs, collect_struct_scratch, CallSig};
@@ -24,8 +24,10 @@ use crate::syntax::ast::{BinOp, Type};
 use self::asm::escape_asm_string;
 
 pub fn emit_arm64_macos(program: &CheckedProgram, test_mode: bool, opt_enabled: bool) -> String {
+    let functions = program.functions.iter().chain(program.tests.iter().filter(|_| test_mode));
     let mut cg = Codegen {
         text: String::new(),
+        defined_syms: functions.map(|f| &f.sym_name).chain(program.statics.iter().map(|s| &s.sym)).cloned().collect(),
         strings: Vec::new(),
         string_map: HashMap::new(),
         encrypted_strings: Vec::new(),
@@ -90,6 +92,8 @@ const STATICS: Style = Style { constant: "__DATA,__const", variable: "__DATA,__d
 
 pub(super) struct Codegen {
     pub(super) text: String,
+    /// The functions and variables of the program. Their labels may be local to the assembler.
+    pub(super) defined_syms: HashSet<String>,
     pub(super) strings: Vec<String>,
     pub(super) string_map: HashMap<String, usize>,
     pub(super) encrypted_strings: Vec<Vec<u8>>,
@@ -184,7 +188,7 @@ impl Codegen {
             || self.cur_leaf_no_frame
             || func.zero_stack
             || export_global
-            || func.return_type == Type::Float
+            || func.return_type.is_float()
             || func.return_type == Type::Void
             || func.return_type.is_value_aggregate(&self.layouts)
             || func.slot_types.iter().any(|t| t.is_value_aggregate(&self.layouts))
@@ -223,7 +227,7 @@ impl Codegen {
         const INT_PARAM_REGS: [&str; 8] = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"];
         let mut int_i = 0usize;
         for (_, slot, ty) in &func.params {
-            if *ty != Type::Float {
+            if !ty.is_float() {
                 if int_i < INT_PARAM_REGS.len() {
                     param_reg.insert(*slot, INT_PARAM_REGS[int_i]);
                 }
@@ -331,7 +335,7 @@ impl Codegen {
         let mut cursor = 0usize;
         for (i, ty) in func.slot_types.iter().enumerate() {
             if ty.is_value_aggregate(&self.layouts) {
-                let size = ty.size_bytes_with(&self.layouts);
+                let size = ty.slot_bytes_with(&self.layouts);
                 slot_rels[i] = Some(cursor);
                 cursor += size;
             }
@@ -457,7 +461,7 @@ impl Codegen {
                 continue;
             }
             let loc = self.cur_plan.loc(*slot);
-            if *ty == Type::Float {
+            if ty.is_float() {
                 if loc != SlotLoc::Unused {
                     self.emit_store_local(*slot, &format!("d{}", flt_idx));
                 }

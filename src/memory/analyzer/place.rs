@@ -4,8 +4,9 @@ use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::Type;
 
+use super::super::release::Release;
 use super::super::spot::Fresh;
-use super::super::types::{TyId, ANY, UNKNOWN};
+use super::super::types::{TyId, ANY, HIDDEN, UNKNOWN};
 use super::super::value::{may_match, Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::{Analyzer, Res};
 
@@ -71,7 +72,9 @@ impl Analyzer<'_> {
         if types.is_aggregate(base_ty) {
             out.literal = base.val.literal;
             let whole = types.id(base_ty);
-            for loan in &base.val.loans {
+            // What another payload borrows does not matter here.
+            let other = types.is_data_enum(base_ty) && base.val.is_other_payload(id);
+            for loan in base.val.loans.iter().filter(|l| !other || l.ty == whole) {
                 if loan.ty != whole {
                     let fits = loan.reach.is_tied() || types.is_data_enum(base_ty) || self.related(loan.ty, id);
                     if fits {
@@ -79,6 +82,11 @@ impl Analyzer<'_> {
                     }
                 } else if !loan.reach.is_tied() {
                     out.add_loan(Loan { ty: id, ..*loan });
+                } else if types.is_data_enum(base_ty) && types.is_aggregate(ty) && !types.has_drop(ty) {
+                    // The enum has a copy of this payload and owns nothing in it.
+                    for (_, leaf) in types.leaves(ty) {
+                        self.load_plain(loan, None, types.id(&leaf), &mut out);
+                    }
                 } else if types.is_data_enum(base_ty) {
                     let pointer = matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Ptr) || types.is_owner(ty);
                     if !(pointer && self.lends_payload(loan.root)) {
@@ -102,6 +110,7 @@ impl Analyzer<'_> {
                 self.load_inner(loan, offset, ty, &mut out);
             }
         }
+        self.inherit(&base.val, types.id(base_ty), id, &mut out);
         self.live_value(out, span)
     }
 
@@ -112,9 +121,11 @@ impl Analyzer<'_> {
         }
     }
 
+    /// `source` is the expression that `base` came from.
     pub(super) fn load_element(
         &mut self,
         base: &Res,
+        source: &TExpr,
         ty: &Type,
         is_slice: bool,
         span: Span,
@@ -129,6 +140,12 @@ impl Analyzer<'_> {
         out.literal = base.val.literal && matches!(ty, Type::Slice(_));
         for loan in &base.val.loans {
             match loan.reach {
+                // Behind a plain pointer, but it belongs to what holds it.
+                Reach::Via | Reach::Beyond
+                    if types.is_owning_slice(loan.ty) || types.has_drop(ty) && self.is_cells(source) =>
+                {
+                    out.add_loan(loan.part(None, types.id(ty)));
+                }
                 Reach::Via | Reach::Beyond => self.load_plain(loan, None, types.id(ty), &mut out),
                 Reach::Cells if types.has_drop(ty) => {
                     out.cell |= self.manages_cells;
@@ -139,13 +156,28 @@ impl Analyzer<'_> {
                 }
                 _ => {
                     // The buffer is an `own *T` field, so its elements belong to
-                    // the programmer who wrote the container.
-                    out.cell |= loan.reach == Reach::Inside && !is_slice;
+                    // the programmer who wrote the container. A struct behind
+                    // any other field dies with the object.
+                    let in_place = !is_slice && types.is_owner(ty);
+                    let is_free = !in_place || base.val.buffer && !base.val.mixed;
+                    out.cell |= loan.reach == Reach::Inside && !is_slice && is_free;
+                    if in_place && loan.reach.is_tied() && !self.is_arena(loan.root) {
+                        let field = if loan.reach == Reach::Whole { None } else { loan.field };
+                        out.add_loan(Loan { reach: Reach::Inside, ty: types.id(ty), field, ..*loan });
+                        continue;
+                    }
                     self.load_plain(loan, None, types.id(ty), &mut out);
                 }
             }
         }
+        self.inherit(&base.val, types.id(&base.expr.ty), types.id(ty), &mut out);
         self.live_value(out, span)
+    }
+
+    /// True for the element buffer of a `Vec` or `Map`.
+    fn is_cells(&self, buffer: &TExpr) -> bool {
+        matches!(&buffer.kind, TExprKind::FieldLoad { base, offset, .. }
+            if self.ctx.types.is_cell_buffer(&base.ty, *offset))
     }
 
     /// True for an enum variable that borrows its pointer payload.
@@ -163,10 +195,21 @@ impl Analyzer<'_> {
                 found.add_loan(Loan::new(object.root, Reach::Inside, id, None));
             }
         } else if let Some(unknown) = self.unknown_pointer(object, offset, id) {
-            found.add_loan(unknown);
+            // Of a local with nothing but known pointers, all of them are found.
+            if found.loans.is_empty() || !self.is_nowhere(&unknown) {
+                found.add_loan(unknown);
+            }
         }
+        // A node that is still there does not point to those that are gone.
+        let chain = match (object.root, object.field) {
+            (Root::Param(param), Some(field)) if object.reach.is_tied() => {
+                let release = Release { param, via: false, field: Some(field), chain: true };
+                (object.reach != Reach::Whole).then_some(release)
+            }
+            _ => None,
+        };
         for loan in found.loans {
-            self.read_unknown(loan, out);
+            self.read_unknown(loan, chain, out);
         }
         if out.dead.is_none() {
             out.dead = found.dead;
@@ -213,9 +256,21 @@ impl Analyzer<'_> {
         trusted: Option<&Trusted>,
         out: &mut Val,
     ) -> bool {
-        let place = Place { offset: field_in(object, offset), at: self.plain_field(object.ty, offset) };
+        let place = Place { offset: self.field_in(object, offset), at: self.plain_field(object.ty, offset) };
         let holder = self.state.root(object.root);
         let mut known = self.load_entries(&holder.held, object.root, place, id, trusted, out);
+        if let Some(part) = object.field.filter(|_| !object.reach.is_tied()) {
+            // The way began in a part with an owner. That object brought along
+            // what the ones behind its own plain fields borrow.
+            if self.type_of(object.root).is_some_and(|ty| self.ctx.types.owns_field(ty, part)) {
+                let place = Place { offset: Some(part), ..place };
+                known |= self.load_entries(&holder.held, object.root, place, id, trusted, out);
+            }
+        }
+        let lost = offset.and_then(|at| self.state.ownerless.lost(&self.place_of(object, at)?));
+        if out.dead.is_none() {
+            out.dead = lost.cloned();
+        }
         let own = self.holder_root(object.root);
         if own != object.root {
             known |= self.load_entries(&self.state.root(own).held, own, place, id, trusted, out);
@@ -229,6 +284,27 @@ impl Analyzer<'_> {
             }
         }
         known
+    }
+
+    /// The field of the root's object that leads to `offset` of the object at
+    /// `object`. The holder of a payload is the enum, but it knows the fields
+    /// of the payload.
+    pub(super) fn field_in(&self, object: &Loan, offset: Option<usize>) -> Option<usize> {
+        match object.reach {
+            Reach::Whole => offset,
+            Reach::Inside if object.field.is_none() && self.is_only_payload(object) => offset,
+            Reach::Inside | Reach::Cells => object.field,
+            Reach::Via | Reach::Beyond => Some(BEYOND),
+        }
+    }
+
+    /// The root is an enum, and nothing in it but its payload has this type.
+    fn is_only_payload(&self, object: &Loan) -> bool {
+        let types = self.ctx.types;
+        self.type_of(object.root).is_some_and(|holder| {
+            types.payloads(holder).any(|p| types.id(p) == object.ty)
+                && !types.payloads(holder).any(|p| types.contains(types.id(p), object.ty))
+        })
     }
 
     /// None if the field owns its value: what is read lies somewhere behind it.
@@ -263,6 +339,10 @@ impl Analyzer<'_> {
                     if loan.ty == UNKNOWN {
                         loan.ty = id;
                     }
+                    if id == ANY && entry.ty != UNKNOWN && !self.related(loan.ty, entry.ty) {
+                        // What is stored there borrows this through others.
+                        loan = self.hidden(loan, ANY);
+                    }
                     out.add_loan(loan);
                 }
                 if out.dead.is_none() {
@@ -286,7 +366,7 @@ impl Analyzer<'_> {
     /// Can a value stored as one type be read as the other? Structs stored by
     /// value carry pointers of other types.
     pub(super) fn related(&self, stored: TyId, read: TyId) -> bool {
-        if stored == read || stored == ANY || read == ANY {
+        if stored == read || [stored, read].iter().any(|ty| [ANY, HIDDEN].contains(ty)) {
             return true;
         }
         let read = self.ctx.types.pointers_in(read);
@@ -326,16 +406,6 @@ pub(super) fn with_object(base: &TExpr, source: &TExpr, object: TExpr) -> TExpr 
             TExpr { kind, ..base.clone() }
         }
         _ => object,
-    }
-}
-
-/// The field of the root's object that leads to `offset` of the object at
-/// `object`.
-pub(super) fn field_in(object: &Loan, offset: Option<usize>) -> Option<usize> {
-    match object.reach {
-        Reach::Whole => offset,
-        Reach::Inside | Reach::Cells => object.field,
-        Reach::Via | Reach::Beyond => Some(BEYOND),
     }
 }
 

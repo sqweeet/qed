@@ -8,7 +8,7 @@ use crate::syntax::ast::*;
 use super::FnChecker;
 
 /// Only stops the check of this function. The next round has the answer.
-const PENDING: &str = "E0322";
+pub(super) const PENDING: &str = "E0322";
 
 impl<'a> FnChecker<'a> {
     /// The generic function that `expr` calls without type arguments.
@@ -56,13 +56,32 @@ impl<'a> FnChecker<'a> {
         let mut known = Bindings::new(self.generics, &function.type_params);
         // Numbers and `null` go last, because they fit more than one type.
         let mut open = Vec::new();
-        for (arg, param) in args.iter().zip(&function.params) {
+        let mut unknown = Vec::new();
+        let (plain, flexible): (Vec<_>, Vec<_>) = args.iter().zip(&function.params).partition(|(arg, _)| !is_flexible(arg));
+        for (arg, param) in plain.into_iter().chain(flexible) {
+            // The call will give it the type of the parameter.
+            let is_number = matches!(arg.kind, ExprKind::IntLit(_) | ExprKind::FloatLit(_));
+            if is_flexible(arg) && !is_number && !known.needs(&param.ty) {
+                continue;
+            }
             match self.check_expr(arg) {
                 Ok(value) if is_open(&value) => open.push((param, value)),
                 Ok(value) => known.learn(&param.ty, &value.ty),
                 // It may need the type of the parameter, like `Option.None`.
-                Err(error) if known.needs(&param.ty) => return Err(error),
-                Err(_) => {}
+                Err(error) => unknown.push((param, error)),
+            }
+        }
+        if let Some((_, error)) = unknown.into_iter().find(|(param, _)| known.needs(&param.ty)) {
+            return Err(error);
+        }
+        let mut hinted = known.clone();
+        if let Some(expected) = expected.filter(|_| known.missing().is_some()) {
+            hinted.learn(&function.return_type, expected);
+        }
+        for (param, _) in open.iter().filter(|(_, value)| value.ty == Type::Float) {
+            // Only an `f32` takes the literal as well.
+            if hinted.apply(self.module.id, &param.ty) != Some(Type::F32) {
+                known.learn(&param.ty, &Type::Float);
             }
         }
         if let Some(expected) = expected.filter(|_| known.missing().is_some()) {
@@ -77,8 +96,22 @@ impl<'a> FnChecker<'a> {
         let Some(ty) = known.apply(module, &function.return_type) else {
             return Err(self.err(PENDING, span, "the generic call is not expanded yet"));
         };
-        let slot = self.alloc_anon_slot("__generic", ty.clone());
+        let ty = self.with_enums(ty);
+        let slot = self.alloc_anon_slot("__qed_generic", ty.clone());
         Ok(Some(TExpr { kind: TExprKind::LoadLocal(slot), ty, span }))
+    }
+
+    /// During the expansion an enum is written like a struct, see `to_source`.
+    fn with_enums(&self, ty: Type) -> Type {
+        match ty {
+            Type::Pointer(inner) => Type::Pointer(Box::new(self.with_enums(*inner))),
+            Type::Slice(inner) => Type::Slice(Box::new(self.with_enums(*inner))),
+            Type::Struct(Some(module), name) => match self.find_enum_def_by_key(&format!("{module}::{name}")) {
+                Some(def) => Type::Enum(def.canonical_key.clone(), def.display_name.clone()),
+                None => Type::Struct(Some(module), name),
+            },
+            other => other,
+        }
     }
 
     /// `new Pair { a: 1, b: "x" }` for `new Pair<int, str> { ... }`.
@@ -105,7 +138,8 @@ impl<'a> FnChecker<'a> {
             known.learn(&if *is_heap { Type::Pointer(Box::new(whole)) } else { whole }, expected);
         }
         let mut open = Vec::new();
-        for (field, value, _) in fields {
+        let (plain, flexible): (Vec<_>, Vec<_>) = fields.iter().partition(|(_, value, _)| !is_flexible(value));
+        for (field, value, _) in plain.into_iter().chain(flexible) {
             let Some(field) = template.fields.iter().find(|f| f.name == *field) else { continue };
             if !known.needs(&field.ty) {
                 continue;
@@ -115,6 +149,11 @@ impl<'a> FnChecker<'a> {
                 open.push((field, value));
             } else {
                 known.learn(&field.ty, &value.ty);
+            }
+        }
+        for (field, _) in open.iter().filter(|(_, value)| value.ty == Type::Float) {
+            if known.apply(self.module.id, &field.ty) != Some(Type::F32) {
+                known.learn(&field.ty, &Type::Float);
             }
         }
         for (field, value) in open {
@@ -164,7 +203,18 @@ impl<'a> FnChecker<'a> {
                 .err("E0322", span, format!("the arguments of '{name}<{list}>' want '{param}' to be both '{a}' and '{b}'"))
                 .with_hint("convert one of them with `as`, or name the type yourself"));
         }
+        let tuple = name.starts_with(TUPLE);
+        if tuple && known.found.values().any(|ty| *ty == Type::Void) {
+            return Err(self
+                .err("E0301", span, "a member of a tuple cannot have type 'void'")
+                .with_hint("this function returns nothing: call it in a statement of its own"));
+        }
         if let Some(param) = known.missing() {
+            if tuple {
+                return Err(self
+                    .err("E0322", span, "cannot tell the types of the members of this tuple")
+                    .with_hint("give the variable a type: `let x: (..., ...) = ...;`"));
+            }
             return Err(self
                 .err("E0322", span, format!("cannot tell the type '{param}' of '{name}<{list}>' from this call"))
                 .with_hint(format!("name it: `{name}<int>(...)`, or give the variable a type")));
@@ -179,10 +229,46 @@ impl<'a> FnChecker<'a> {
     }
 }
 
+/// Do literals in this expression take their type from the context, as in
+/// `Option.Some(5)` or `(1, 0.5)`? The other arguments of a call go first.
+fn is_flexible(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::IntLit(_) | ExprKind::FloatLit(_) => true,
+        ExprKind::Unary { expr, .. } => is_flexible(expr),
+        ExprKind::Binary { lhs, rhs, .. } => is_flexible(lhs) && is_flexible(rhs),
+        ExprKind::ArrayLit { elems } => elems.iter().any(is_flexible),
+        ExprKind::NewStruct { fields, type_args, .. } => {
+            type_args.is_empty() && fields.iter().any(|(_, value, _)| is_flexible(value))
+        }
+        ExprKind::MethodCall { base, args, .. } => matches!(base.kind, ExprKind::Var(_)) && args.iter().any(is_flexible),
+        ExprKind::Call { args, .. } => args.iter().any(is_flexible),
+        ExprKind::Value(stmt) => yields_flexible(stmt),
+        _ => false,
+    }
+}
+
+fn yields_flexible(stmt: &Stmt) -> bool {
+    let block = |block: &Block| block.stmts.last().is_some_and(yields_flexible);
+    match stmt {
+        Stmt::Yield { value, .. } => is_flexible(value),
+        Stmt::If { then_block, else_branch, .. } => {
+            block(then_block)
+                || match else_branch {
+                    Some(ElseBranch::Else(other)) => block(other),
+                    Some(ElseBranch::ElseIf(other)) => yields_flexible(other),
+                    None => false,
+                }
+        }
+        Stmt::Match { arms, .. } => arms.iter().any(|arm| block(&arm.body)),
+        _ => false,
+    }
+}
+
 /// The value fits more than one type.
 fn is_open(value: &TExpr) -> bool {
     match &value.kind {
         TExprKind::IntLit(_) => value.ty == Type::Int,
+        TExprKind::FloatLit(_) => value.ty == Type::Float,
         TExprKind::Unary { op: UnaryOp::Neg, expr } => is_open(expr),
         _ => value.ty == Type::Null,
     }

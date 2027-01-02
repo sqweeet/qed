@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
-use crate::syntax::ast::{BinOp, Type};
+use crate::syntax::ast::{BinOp, Type, TUPLE_VAR};
 
 use super::super::build::{compare, field, int, null, store, store_field, when};
 use super::super::state::{end_loans_of, Except};
@@ -37,6 +37,14 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let mark = self.temps_mark();
+        self.settle_pieces();
+        if let TStmt::StoreLocal { span, .. }
+        | TStmt::StoreField { span, .. }
+        | TStmt::StoreIndex { span, .. }
+        | TStmt::Expr(TExpr { span, .. }) = stmt
+        {
+            self.now = *span;
+        }
         match stmt {
             TStmt::StoreLocal { slot, value, span } => self.store_local(*slot, value, *span, out)?,
             TStmt::StoreField { base, offset, field_ty, value, span } => {
@@ -54,7 +62,7 @@ impl<'a> Analyzer<'a> {
                     out.push(TStmt::Expr(res.expr));
                 }
             }
-            TStmt::Prove { cond, raw_text, message, runtime_failure, span, emit_runtime_check } => {
+            TStmt::Prove { cond, raw_text, message, runtime_failure, relies_on, span, emit_runtime_check } => {
                 let cond = if *emit_runtime_check {
                     self.operand(cond, out)?.expr
                 } else {
@@ -67,6 +75,7 @@ impl<'a> Analyzer<'a> {
                     raw_text: raw_text.clone(),
                     message: message.clone(),
                     runtime_failure: runtime_failure.clone(),
+                    relies_on: relies_on.clone(),
                     span: *span,
                     emit_runtime_check: *emit_runtime_check,
                 });
@@ -129,8 +138,14 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let (if_so, if_not) = (self.null_fields(cond, true), self.null_fields(cond, false));
+        let nulls = (self.nulls_if(cond, true), self.nulls_if(cond, false));
+        let slots = (self.null_slots(cond, true), self.null_slots(cond, false));
         let cond = self.condition(cond, out)?;
         let mut before = self.state.clone();
+        before.learn_null_slots(&slots.1);
+        self.state.learn_null_slots(&slots.0);
+        before.learn_nulls(nulls.1);
+        self.state.learn_nulls(nulls.0);
         before.empty.extend(if_not);
         self.state.empty.extend(if_so);
         let then_out = self.block(then_body)?;
@@ -157,6 +172,8 @@ impl<'a> Analyzer<'a> {
         out: &mut Vec<TStmt>,
     ) -> Result<(), CompileError> {
         let first = !self.declared.contains_key(&slot);
+        self.state.nulls.retain(|(root, _)| *root != slot);
+        self.state.names.retain(|(name, (root, _))| *name != slot && *root != slot);
         if first && matches!(value.kind, TExprKind::Move { slot: from } if from == slot) {
             // The checker marks here where a slot begins that branches fill.
             self.declare(slot);
@@ -169,7 +186,10 @@ impl<'a> Analyzer<'a> {
         let ty = self.slots.types[slot].clone();
         let Res { expr, val } = match self.moved_payload(value, out)? {
             Some(res) => res,
-            None => self.expr(value, out)?,
+            None => {
+                let made = self.expr(value, out)?;
+                self.own_copy(slot, made)
+            }
         };
         if first {
             self.declare(slot);
@@ -202,6 +222,7 @@ impl<'a> Analyzer<'a> {
             if val.dead.is_some() || val.held.iter().any(|h| h.dead.is_some()) {
                 return Err(self.replaced_owner_error(slot, value, span));
             }
+            self.leave_behind(root);
             self.end_loans(&RootGone(root), &dead, Except::default());
             self.unroot(root);
             if !is_constant(&expr) {
@@ -227,6 +248,7 @@ impl<'a> Analyzer<'a> {
         val.gone = None;
         self.forget_fields(Root::Slot(slot));
         self.state.set(slot, val);
+        self.note_name(slot, value);
         Ok(())
     }
 
@@ -255,16 +277,34 @@ impl<'a> Analyzer<'a> {
         out
     }
 
+    /// `let (a, b) = f();` moves the members of an owned tuple into the names.
+    fn moved_member(&mut self, value: &TExpr, whole: usize, out: &mut Vec<TStmt>) -> Result<Option<Res>, CompileError> {
+        if self.state.slot(whole).owns != Owns::Yes || !self.ctx.types.has_drop(&value.ty) {
+            return Ok(None);
+        }
+        let member = self.expr(value, out)?;
+        self.take_field(value, member, out).map(Some)
+    }
+
+    /// The program cannot name this tuple, so nothing reads a member twice.
+    pub(super) fn is_tuple_var(&self, slot: usize) -> bool {
+        self.slots.names[slot].starts_with(TUPLE_VAR)
+    }
+
     /// `match` on an owned enum moves the payload into the arm's variable.
     fn moved_payload(&mut self, value: &TExpr, out: &mut Vec<TStmt>) -> Result<Option<Res>, CompileError> {
-        let TExprKind::FieldLoad { base, offset: 8, field_ty } = &value.kind else { return Ok(None) };
+        let TExprKind::FieldLoad { base, offset, field_ty } = &value.kind else { return Ok(None) };
         let TExprKind::LoadLocal(matched) = base.kind else { return Ok(None) };
+        if self.is_tuple_var(matched) {
+            return self.moved_member(value, matched, out);
+        }
         let whole = self.state.slot(matched);
         let is_text = *field_ty == Type::Str;
         let types = self.ctx.types;
         let owned = whole.owns == Owns::Yes || whole.text && (is_text || types.is_data_enum(field_ty));
         if !owned
-            || self.slots.names[matched] != "__match"
+            || *offset != 8
+            || self.slots.names[matched] != "__qed_match"
             || !types.is_data_enum(&base.ty)
             || !types.has_drop(field_ty)
         {
@@ -272,11 +312,14 @@ impl<'a> Analyzer<'a> {
         }
         let expr = self.spill(value.clone(), out);
         out.push(store_field(self.slots.load(matched, value.span), 0, int(-1, value.span)));
+        let other = whole.is_other_payload(types.id(field_ty));
+        let held = if other { Vec::new() } else { whole.held.clone() };
         let val = if whole.owns == Owns::Yes || is_text {
-            Val { held: whole.held.clone(), known: whole.known && !whole.raw, ..Val::owned() }
+            Val { held, known: whole.known && !whole.raw, pieces: whole.pieces.clone(), ..Val::owned() }
         } else {
             // The inner enum owns its strings and borrows its pointers as well.
-            Val { gone: None, id: 0, ..Val::clone(&whole) }
+            let loans = if other { Vec::new() } else { whole.loans.clone() };
+            Val { gone: None, id: 0, loans, held, carriers: None, ..Val::clone(&whole) }
         };
         let gone = Gone { freed: false, span: value.span, always: true };
         self.state.set(matched, Val { gone: Some(gone), ..Val::none() });

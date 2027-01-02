@@ -9,7 +9,7 @@ use crate::syntax::ast::Type;
 use super::super::build::{not_null, store, when};
 use super::super::summary::join_results;
 use super::super::types::UNKNOWN;
-use super::super::value::{Cause, Gone, Held, Loan, Owns, Reach, Root, Val};
+use super::super::value::{Cause, Gone, Held, Loan, Owns, Pieces, Reach, Root, Val};
 use super::super::walk::direct_local;
 use super::scope::Exit;
 use super::{Analyzer, Res};
@@ -58,7 +58,7 @@ impl<'a> Analyzer<'a> {
             self.open_scope(false);
             for ens in ensures {
                 let mut setup = Vec::new();
-                let cond = self.operand(&ens.expr, &mut setup)?.expr;
+                let cond = self.operand(&ens.expr, &mut setup).map_err(|e| self.explain_entry(e))?.expr;
                 checks.push((ens, cond, setup));
             }
         }
@@ -68,7 +68,7 @@ impl<'a> Analyzer<'a> {
             if let Some(value) = result.take() {
                 let slot = match self.func.result_slot {
                     Some(slot) if !checks.is_empty() => slot,
-                    _ => self.slots.add("__ret_val", value.ty.clone()),
+                    _ => self.slots.add("__qed_ret_val", value.ty.clone()),
                 };
                 out.push(store(slot, value));
                 result = Some(self.slots.load(slot, span));
@@ -87,6 +87,7 @@ impl<'a> Analyzer<'a> {
                 raw_text: ens.raw_text.clone(),
                 message: None,
                 runtime_failure: Some(format!("postcondition '{}' failed", ens.raw_text)),
+                relies_on: Vec::new(),
                 span: ens.span,
                 emit_runtime_check: true,
             });
@@ -98,6 +99,20 @@ impl<'a> Analyzer<'a> {
         out.push(TStmt::Return { value: result, span, runtime_ensures });
         self.state.live = false;
         Ok(())
+    }
+
+    /// A postcondition means the values that the caller passed, and the body may
+    /// have released or moved a part of one.
+    fn explain_entry(&self, mut error: CompileError) -> CompileError {
+        for (name, ..) in &self.func.params {
+            if error.message.starts_with(&format!("'{name}' points to freed memory")) {
+                error.hint = Some(format!(
+                    "in `ensures`, '{name}' is the value that the caller passed, and the body has released or moved a part of it; \
+                     name only the numbers in it that you need, or keep '{name}' whole"
+                ));
+            }
+        }
+        error
     }
 
     /// Postconditions read the parameters and the result after the locals are
@@ -154,6 +169,13 @@ impl<'a> Analyzer<'a> {
             let expr = self.copy_string(res.expr);
             return self.return_owned(Res { expr, val: Val::owned() }, span);
         }
+        // The caller cannot look behind the plain fields of a local.
+        let mut res = res;
+        let ty = self.ctx.types.id(&res.expr.ty);
+        self.borrow_behind(&mut res.val, ty);
+        if let Some(dead) = &res.val.dead {
+            return Err(self.dead_error("the returned value", dead, span));
+        }
         let local = res.val.tied().find(|l| matches!(l.root, Root::Slot(_)));
         let error = local.map(|l| self.return_local_error(l, span));
         let whole = |l: &Loan| l.reach == Reach::Whole;
@@ -169,7 +191,8 @@ impl<'a> Analyzer<'a> {
         if let Some(loan) = held.chain(res.val.tied()).find(|l| matches!(l.root, Root::Slot(_))) {
             return Err(self.return_local_error(loan, span));
         }
-        let val = Val { gone: None, dead: None, ..res.val };
+        self.return_pieces(&res.val);
+        let val = Val { gone: None, dead: None, pieces: Pieces::new(), ..res.val };
         self.returns.push(Returned { val, param: None, error: None, span });
         Ok(res.expr)
     }
@@ -192,7 +215,7 @@ impl<'a> Analyzer<'a> {
             self.returns.push(Returned { val, param: None, error: None, span });
             return Ok(res.expr);
         }
-        let result = self.slots.add("__result", Type::Str);
+        let result = self.slots.add("__qed_result", Type::Str);
         let owner = self.hidden.get(&slot).copied().unwrap_or(slot);
         let owner = self.slots.load(owner, span);
         let copy = self.copy_string(res.expr);

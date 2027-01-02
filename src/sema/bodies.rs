@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::{Block, FunctionDecl, TestDecl, Type};
+use crate::syntax::captures::{captures, Scope};
 use crate::syntax::loader::{LoadedModule, Program};
 
 use super::checker::{key::check_keys, FnChecker, Tables};
@@ -51,6 +52,9 @@ fn check_function(
     let returns = sig.return_type != Type::Void;
 
     let mut checker = FnChecker::new(module, tables, &func.name, sig.return_type.clone());
+    if tables.generics.closures.holders.contains(&(module.id, func.name.clone())) {
+        checker.captures = captures(Scope::Function(&mut func.clone()));
+    }
     let mut params = Vec::new();
     for (name, ty) in &sig.params {
         checker.ensure_by_value(ty, func.span)?;
@@ -83,6 +87,7 @@ fn check_function(
         key: sig.key.clone(),
         name: sig.display_name.clone(),
         sym_name: sig.sym_name.clone(),
+        strict: func.strict,
         is_entry_main,
         main_has_args: is_entry_main && params.len() == 2,
         params,
@@ -102,11 +107,14 @@ fn check_test(
     test: &TestDecl,
 ) -> Result<TFunction, CompileError> {
     let mut checker = FnChecker::new(module, tables, &mono::test_name(index), Type::Void);
+    if tables.generics.closures.holders.contains(&(module.id, mono::test_name(index))) {
+        checker.captures = captures(Scope::Body(&mut test.body.clone()));
+    }
     let body = check_block(&mut checker, &test.body)?;
     Ok(TFunction {
-        key: format!("m{}::__test_{}", module.id, index),
+        key: format!("m{}::test {}", module.id, index),
         name: format!("test \"{}\"", test.name),
-        sym_name: format!("_{}__test_{}", module.sym_prefix, index),
+        sym_name: format!("_{}_test_{}", module.sym_prefix, index),
         is_test: true,
         test_title: Some(test.name.clone()),
         ..with_body(module, checker, test.span, body)
@@ -125,8 +133,10 @@ fn with_body(module: &LoadedModule, checker: FnChecker, span: Span, body: Vec<TS
         name: String::new(),
         sym_name: String::new(),
         file: module.display_name.clone(),
+        is_library: module.is_library,
         source: module.source.clone(),
         span,
+        strict: false,
         is_entry_main: false,
         main_has_args: false,
         zero_stack: false,

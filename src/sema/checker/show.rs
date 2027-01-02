@@ -6,6 +6,7 @@
 use std::fmt::Write;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::closure_name;
 use crate::sema::infer::{module_id, to_source, Written};
 use crate::sema::ir::*;
 use crate::sema::mono::mangle_type;
@@ -16,7 +17,7 @@ use super::FnChecker;
 
 /// Starts the name of such a function. `depth` counts down in it, so a chain
 /// of objects ends with `...`.
-pub(crate) const SHOW: &str = "__show_";
+pub(crate) const SHOW: &str = "__qed_show_";
 const MAX_DEPTH: i64 = 100;
 
 impl FnChecker<'_> {
@@ -67,6 +68,7 @@ impl FnChecker<'_> {
             return format!("{start} {DEEP} {}", elements("i < value.len"));
         }
         match ty {
+            _ if closure_name(ty).is_some() => "return \"closure\";".to_string(),
             Type::Slice(_) => format!("{DEEP} {}", elements("true")),
             Type::Enum(key, _) => self.show_enum(key, DEEP),
             Type::Pointer(object) => {
@@ -91,10 +93,16 @@ impl FnChecker<'_> {
         }
         for ((variant, _), payload) in def.variants.iter().zip(&def.payloads) {
             let arm = match payload {
+                // An interface shows its object.
+                Some(_) if def.is_interface => format!("{name}.{variant}(x) => {{ return f\"{{x:?}}\"; }} "),
                 Some(_) => format!("{name}.{variant}(x) => {{ return f\"{variant}({{x:?}})\"; }} "),
                 None => format!("{name}.{variant} => {{ return \"{variant}\"; }} "),
             };
             body.push_str(&arm);
+        }
+        if def.can_be_empty() {
+            // The prover takes this arm away where no value is empty.
+            write!(body, "_ => {{ return \"{name}(?)\"; }} ").unwrap();
         }
         format!("{deep} match value {{ {body}}}")
     }
@@ -111,6 +119,10 @@ impl FnChecker<'_> {
             if name == "Set" && self.map_layout(ty).is_some() {
                 return entries(&format!("value.{field}"), "{k:?}");
             }
+        }
+        if name.starts_with(TUPLE) {
+            let parts: Vec<_> = layout.fields.iter().map(|(field, ..)| format!("{{value.{field}:?}}")).collect();
+            return format!("return f\"({})\";", parts.join(", "));
         }
         let mut before = String::new();
         let mut fields = Vec::new();

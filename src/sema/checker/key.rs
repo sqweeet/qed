@@ -6,6 +6,7 @@
 use std::fmt::Write;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::closure_name;
 use crate::sema::infer::{module_id, to_source, Written};
 use crate::sema::ir::*;
 use crate::sema::mono::mangle_type;
@@ -17,7 +18,7 @@ use super::typecall::call;
 use super::{FnChecker, Tables};
 
 /// Starts the name of such a function.
-pub(crate) const HASH: &str = "__hash_";
+pub(crate) const HASH: &str = "__qed_hash_";
 /// Large and odd, so that small fields do not cancel each other out.
 const SPREAD: i64 = 0x1E37_79B9_7F4A_7C15;
 
@@ -42,7 +43,7 @@ pub(crate) fn check_keys<'p>(program: &'p Program, tables: &Tables) -> Vec<Compi
         let message = format!("a '{key}' cannot be a key of a Map or Set: {problem}");
         errors.push(
             CompileError::with_span("E0301", &module.display_name, &module.source, span, message)
-                .with_hint("keys are int, u8, bool, str, enums, and structs of these"),
+                .with_hint("keys are int, u8, i32 and the other whole numbers, bool, str, enums, and structs of these"),
         );
     }
     errors
@@ -170,7 +171,8 @@ impl FnChecker<'_> {
             return Some("it has its own 'equals', so it also needs `fn hash(self) -> int`".to_string());
         }
         match ty {
-            Type::Int | Type::U8 | Type::Bool | Type::Str => None,
+            Type::Int | Type::U8 | Type::Narrow(_) | Type::Bool | Type::Str => None,
+            _ if closure_name(ty).is_some() => Some("a closure has no hash".to_string()),
             Type::Enum(key, _) => {
                 let def = self.enums.values().find(|def| def.canonical_key == *key)?;
                 def.payloads.iter().flatten().find_map(|payload| self.key_problem(payload))
@@ -182,7 +184,7 @@ impl FnChecker<'_> {
                     Some(if problem.starts_with("its field") { problem } else { format!("its field '{name}': {problem}") })
                 })
             }
-            Type::Float => Some("numbers of the type 'float' that look equal may differ".to_string()),
+            ty if ty.is_float() => Some(format!("numbers of the type '{ty}' that look equal may differ")),
             other => Some(format!("a '{other}' has no hash")),
         }
     }

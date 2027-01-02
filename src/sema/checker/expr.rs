@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 
-use crate::sema::externs::as_value;
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::closure_name;
 use crate::sema::ir::*;
 use crate::sema::types::{canonical_struct_key, resolve_type, validate_value_type};
 use crate::syntax::ast::*;
 
+use super::index::load;
+use super::narrow;
 use super::typecall::call;
 use super::FnChecker;
 
@@ -38,29 +40,21 @@ impl<'a> FnChecker<'a> {
                         return Ok(te);
                     }
                 }
-                let error = self.err("E0309", span, format!("undefined variable or constant '{}'", name));
-                Err(match self.function.starts_with(FN_VALUE) {
-                    true => error.with_hint("a function value does not see the variables around it: pass them as arguments"),
-                    false => error,
-                })
+                Err(self.err("E0309", span, format!("undefined variable or constant '{}'", name)))
             }
             ExprKind::Unary { op, expr: inner } => {
                 let tinner = self.check_expr(inner)?;
                 match op {
                     UnaryOp::Neg => {
-                        if !matches!(tinner.ty, Type::Int | Type::Float) {
+                        let signed = matches!(tinner.ty.int_range(), Some((min, _)) if min < 0);
+                        if !signed && !tinner.ty.is_float() {
                             return Err(self.err(
                                 "E0301",
                                 span,
-                                format!("unary '-' requires 'int' or 'float', found '{}'", tinner.ty),
+                                format!("unary '-' requires a signed number, found '{}'", tinner.ty),
                             ));
                         }
-                        let ty = tinner.ty.clone();
-                        Ok(TExpr {
-                            kind: TExprKind::Unary { op: UnaryOp::Neg, expr: Box::new(tinner) },
-                            ty,
-                            span,
-                        })
+                        Ok(narrow::unary(UnaryOp::Neg, tinner, span))
                     }
                     UnaryOp::Not => {
                         if tinner.ty != Type::Bool {
@@ -81,15 +75,10 @@ impl<'a> FnChecker<'a> {
                             return Err(self.err(
                                 "E0301",
                                 span,
-                                format!("unary '~' requires 'int' or 'u8', found '{}'", tinner.ty),
+                                format!("unary '~' requires a whole number, found '{}'", tinner.ty),
                             ));
                         }
-                        let ty = tinner.ty.clone();
-                        Ok(TExpr {
-                            kind: TExprKind::Unary { op: UnaryOp::BitNot, expr: Box::new(tinner) },
-                            ty,
-                            span,
-                        })
+                        Ok(narrow::unary(UnaryOp::BitNot, tinner, span))
                     }
                 }
             }
@@ -119,6 +108,10 @@ impl<'a> FnChecker<'a> {
                         )
                         .with_hint("use `match` to inspect a data-carrying enum variant"));
                 }
+                if tinner.ty == resolved && resolved.is_pointer_like() {
+                    // Such a cast has a meaning of its own, see `dynamic.rs`.
+                    return Ok(tinner);
+                }
                 let valid = tinner.ty == resolved
                     || (tinner.ty.is_numeric() && resolved.is_numeric())
                     || (tinner.ty == Type::Bool && resolved.is_integer())
@@ -135,13 +128,12 @@ impl<'a> FnChecker<'a> {
                         format!("cannot cast '{}' to '{}'", tinner.ty, resolved),
                     ));
                 }
-                let mut tinner = tinner;
-                if matches!(tinner.ty, Type::Enum(..)) && resolved == Type::U8 {
-                    tinner = TExpr {
-                        kind: TExprKind::Cast { from_ty: tinner.ty.clone(), to_ty: Type::Int, expr: Box::new(tinner) },
-                        ty: Type::Int,
-                        span,
+                if resolved.is_numeric() && (tinner.ty.packed_bytes().is_some() || resolved.packed_bytes().is_some()) {
+                    let value = match tinner.ty {
+                        Type::Enum(..) => narrow::convert(tinner, &Type::Int),
+                        _ => tinner,
                     };
+                    return Ok(TExpr { span, ..narrow::convert(value, &resolved) });
                 }
                 let from_ty = tinner.ty.clone();
                 Ok(TExpr {
@@ -170,7 +162,7 @@ impl<'a> FnChecker<'a> {
                 )?;
                 validate_value_type(self.module, &resolved_elem, span, false)?;
                 self.ensure_by_value(&resolved_elem, span)?;
-                if resolved_elem.is_owning_struct(self.struct_layouts)
+                if (resolved_elem.is_owning_struct(self.struct_layouts) || closure_name(&resolved_elem).is_some())
                     && !self.generics.is_instance(self.module.id, &self.function)
                 {
                     return Err(self
@@ -212,6 +204,7 @@ impl<'a> FnChecker<'a> {
                     Type::Fn { params, ret } => {
                         self.check_indirect_call(tcallee, &params, &ret, args, span)
                     }
+                    ty if closure_name(&ty).is_some() => self.call_closure(tcallee, args, span),
                     other => Err(self.err(
                         "E0301",
                         callee.span,
@@ -223,7 +216,10 @@ impl<'a> FnChecker<'a> {
             ExprKind::Move(inner) => self.check_move(inner, span),
             ExprKind::FormatStr { parts } => self.check_format_str(parts, span),
             ExprKind::Value(stmt) => self.check_value(stmt, None, span),
-            ExprKind::Function(_) => Err(self.err("E0301", span, "a function cannot be written here")),
+            ExprKind::Function { function, is_move } => {
+                let own_name = self.naming.take();
+                self.check_function_value(function, *is_move, own_name.as_deref(), span)
+            }
             ExprKind::Try(inner) => self.check_try(inner, span),
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.check_any_call(expr, None),
         }
@@ -234,10 +230,24 @@ impl<'a> FnChecker<'a> {
             return Ok(value);
         }
         match &expr.kind {
+            // Type arguments of other functions are gone: `mono` expanded them.
+            ExprKind::Call { type_args, args, .. } if !type_args.is_empty() => self.size_of(type_args, args, expr.span),
             ExprKind::Call { module, name, args, .. } => self.check_call(module, name, args, expr.span),
             ExprKind::MethodCall { base, name, args, .. } => self.check_method_call(base, name, args, expr.span),
             _ => unreachable!("not a call"),
         }
+    }
+
+    /// `size_of<T>()`: the bytes of one element of a `T[]`, and what C calls
+    /// `sizeof` for an `extern struct`.
+    fn size_of(&self, types: &[Type], args: &[Expr], span: Span) -> Result<TExpr, CompileError> {
+        let ([ty], []) = (types, args) else {
+            return Err(self.err("E0318", span, "size_of expects one type and no arguments: `size_of<Vertex>()`"));
+        };
+        let ty = resolve_type(self.module, ty, span, self.struct_exists, self.enums, false)?;
+        validate_value_type(self.module, &ty, span, false)?;
+        let size = ty.size_bytes_with(self.struct_layouts) as i64;
+        Ok(TExpr { kind: TExprKind::IntLit(size), ty: Type::Int, span })
     }
 
     pub(crate) fn check_expr_expected(
@@ -255,7 +265,7 @@ impl<'a> FnChecker<'a> {
         }
         if let Some(expected_ty @ Type::Enum(key, _)) = expected {
             if let Some(edef) = self.find_enum_def_by_key(key).cloned() {
-                if edef.is_data {
+                if edef.is_data && !edef.is_interface {
                     if let Some((ename, variant, args, shape_span)) =
                         self.data_enum_ctor_shape(expr, &edef)?
                     {
@@ -293,6 +303,8 @@ impl<'a> FnChecker<'a> {
         };
         if let Some(want) = expected {
             self.fit_literal(&mut value, want)?;
+            value = self.to_interface(value, want);
+            value = self.fit_closure(value, want);
         }
         Ok(value)
     }
@@ -345,7 +357,8 @@ impl<'a> FnChecker<'a> {
         expected: &EnumDef,
     ) -> Result<Option<String>, CompileError> {
         match &base.kind {
-            ExprKind::Var(ident) if self.lookup_var(ident).is_none() => Ok(Some(ident.clone())),
+            // The compiler matches on an interface, where a parameter may have its name.
+            ExprKind::Var(ident) if self.lookup_var(ident).is_none() || expected.is_interface => Ok(Some(ident.clone())),
             ExprKind::FieldAccess { base: module, field } => {
                 let ExprKind::Var(alias) = &module.kind else { return Ok(None) };
                 if self.lookup_var(alias).is_some() {
@@ -389,6 +402,9 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> Result<TExpr, CompileError> {
         let Some(idx) = edef.variants.iter().position(|(n, _)| n == variant) else {
+            if edef.is_interface {
+                return Err(self.no_variants_error(edef, span));
+            }
             let avail: Vec<&str> = edef.variants.iter().map(|(n, _)| n.as_str()).collect();
             return Err(self.err(
                 "E0313",
@@ -489,6 +505,7 @@ impl<'a> FnChecker<'a> {
                 callee_key: sig.key.clone(),
                 args,
                 ret_is_i32: sig.ret_is_i32,
+                by_index: false,
                 runtime_requires: Vec::new(),
             },
             ty: ret_ty,
@@ -616,7 +633,7 @@ impl<'a> FnChecker<'a> {
         }
         let mut params = Vec::with_capacity(sig.params.len());
         for (_, pty) in &sig.params {
-            let p = as_value(pty);
+            let p = sig.value_type(pty);
             if matches!(p, Type::Void | Type::Null) {
                 return Err(self.err(
                     "E0301",
@@ -680,6 +697,7 @@ impl<'a> FnChecker<'a> {
             if ta.ty == Type::Null {
                 ta.ty = expected.clone();
             }
+            self.lend_to_interface(&mut ta);
             targs.push(ta);
         }
         Ok(TExpr {
@@ -832,11 +850,21 @@ impl<'a> FnChecker<'a> {
         // `None == found`: only the other side has the type.
         let known = if is_equality && takes_type(lhs) && !takes_type(rhs) { Some(self.check_expr(rhs)?.ty) } else { None };
         let mut tlhs = self.check_expr_expected(lhs, known.as_ref())?;
+        if is_equality && closure_name(&tlhs.ty).is_some() {
+            return Err(self.err("E0301", span, format!("values of the type '{}' cannot be compared", tlhs.ty)));
+        }
         let compares = is_equality && self.compares_content(&tlhs.ty);
         // `found == None` and `list == []`: the left side has the type.
         let want = compares.then(|| tlhs.ty.clone());
         let mut trhs = self.check_expr_expected(rhs, want.as_ref())?;
         self.fit_operands(&mut tlhs, &mut trhs)?;
+        if is_equality {
+            // `circle == shape` as well as `shape == circle`.
+            tlhs = self.to_interface(tlhs, &trhs.ty);
+            self.lend_to_interface(&mut tlhs);
+            self.lend_to_interface(&mut trhs);
+        }
+        let compares = is_equality && self.compares_content(&tlhs.ty);
         if compares && tlhs.ty == trhs.ty {
             return Ok(self.same(op, tlhs, trhs, span));
         }
@@ -880,7 +908,7 @@ impl<'a> FnChecker<'a> {
                         "E0301",
                         span,
                         format!(
-                            "integer/bitwise operator requires matching 'int' or 'u8' operands, found '{}' and '{}'",
+                            "integer/bitwise operator requires matching whole numbers, found '{}' and '{}'",
                             tlhs.ty, trhs.ty
                         ),
                     );
@@ -936,6 +964,9 @@ impl<'a> FnChecker<'a> {
                 Type::Bool
             }
         };
+        if ty != Type::Bool {
+            return Ok(narrow::arith(op, tlhs, trhs, span));
+        }
         Ok(TExpr {
             kind: TExprKind::Binary {
                 op,
@@ -977,6 +1008,7 @@ impl<'a> FnChecker<'a> {
         let Some(layout) = self.struct_layouts.get(&key).cloned() else {
             return Err(self.err("E0307", span, format!("unknown struct '{}'", name)));
         };
+        self.keep_unbuilt(&Type::Struct(Some(format!("m{target_mod}")), name.to_string()), span)?;
 
         let mut seen: HashMap<String, ()> = HashMap::new();
         let mut field_inits: Vec<(usize, Type, TExpr)> = Vec::new();
@@ -999,14 +1031,15 @@ impl<'a> FnChecker<'a> {
             let mut_te_expected = expected_ty.clone();
             let mut te = self.check_expr_expected(fexpr, Some(&mut_te_expected))?;
             if !self.types_compatible(expected_ty, &te.ty) {
-                let mut err = self.err(
-                    "E0301",
-                    fexpr.span,
-                    format!(
-                        "field '{}' of '{}' expects '{}', found '{}'",
-                        fname, layout.display_name, expected_ty, te.ty
-                    ),
-                );
+                let part = match fname.strip_prefix('_') {
+                    Some(at) if name.starts_with(TUPLE) => format!("member {at}"),
+                    _ => format!("field '{fname}'"),
+                };
+                let message = format!("{part} of '{}' expects '{expected_ty}', found '{}'", layout.display_name, te.ty);
+                let mut err = self.err("E0301", fexpr.span, message);
+                if name.starts_with(TUPLE) {
+                    err = err.with_hint("change the value, or the type of the tuple");
+                }
                 if let Some(h) = self.mismatch_hint(expected_ty, &te.ty) {
                     err = err.with_hint(h);
                 }
@@ -1104,6 +1137,10 @@ impl<'a> FnChecker<'a> {
                     };
                     return self.check_indirect_call(callee, &params, &ret, args, span);
                 }
+                if closure_name(&vty).is_some() {
+                    let callee = TExpr { kind: TExprKind::LoadLocal(slot), ty: vty, span };
+                    return self.call_closure(callee, args, span);
+                }
                 return Err(self.err(
                     "E0301",
                     span,
@@ -1125,6 +1162,9 @@ impl<'a> FnChecker<'a> {
                 return Err(self.err("E0316", span, "'free' expects exactly 1 argument"));
             }
             let ta = self.check_expr(&args[0])?;
+            if let TExprKind::FieldLoad { base, offset, .. } = &ta.kind {
+                self.keep_sealed(&base.ty, *offset, args[0].span)?;
+            }
             let is_slice = matches!(ta.ty, Type::Slice(_));
             if !ta.ty.is_pointer_like() && !is_slice {
                 return Err(self.err(
@@ -1165,11 +1205,24 @@ impl<'a> FnChecker<'a> {
         };
 
         let Some(sig) = self.sigs[target_mod_id].get(name) else {
+            // A variable of a module that holds a function.
+            let consts = self.consts;
+            if let Some(value @ ConstVal::Var { ty: Type::Fn { params, ret }, .. }) = consts.get(&(target_mod_id, name.to_string())) {
+                let callee = self.const_val_to_expr(value, span);
+                return self.check_indirect_call(callee, params, ret, args, span);
+            }
+            if let Some(value @ ConstVal::Var { ty, .. }) = consts.get(&(target_mod_id, name.to_string())) {
+                if closure_name(ty).is_some() {
+                    let callee = self.const_val_to_expr(value, span);
+                    return self.call_closure(callee, args, span);
+                }
+            }
             let label = match module {
                 Some(m) => format!("{}.{}", m, name),
                 None => name.to_string(),
             };
-            return Err(self.err("E0317", span, format!("undefined function '{}'", label)));
+            let misplaced = module.is_none().then(|| self.misplaced_panic(name, span)).flatten();
+            return Err(misplaced.unwrap_or_else(|| self.err("E0317", span, format!("undefined function '{}'", label))));
         };
 
         let targs = self.check_args(name, sig, None, args, span)?;
@@ -1179,6 +1232,7 @@ impl<'a> FnChecker<'a> {
                 callee_key: sig.key.clone(),
                 args: targs,
                 ret_is_i32: sig.ret_is_i32,
+                by_index: false,
                 runtime_requires: Vec::new(),
             },
             ty: sig.return_type.clone(),
@@ -1226,12 +1280,12 @@ impl<'a> FnChecker<'a> {
                         .unwrap_or(self.module.id);
                     (mid, sname.clone())
                 }
-                _ => {
-                    return Err(self.err(
-                        "E0317",
-                        span,
-                        format!("type '{}' has no method '{}'", tbase.ty, name),
-                    ));
+                object => {
+                    let error = self.err("E0317", span, format!("type '{}' has no method '{}'", tbase.ty, name));
+                    return Err(match self.interface_of(object) {
+                        Some(def) => error.with_hint(format!("write the type without '*': `{}`", def.display_name)),
+                        None => error,
+                    });
                 }
             },
             Type::Struct(Some(m_str), sname) => {
@@ -1275,6 +1329,10 @@ impl<'a> FnChecker<'a> {
                         };
                         return self.check_indirect_call(callee, &params, &ret, args, span);
                     }
+                    if closure_name(fty).is_some() {
+                        let kind = TExprKind::FieldLoad { base: Box::new(tbase), offset: *offset, field_ty: fty.clone() };
+                        return self.call_closure(TExpr { kind, ty: fty.clone(), span }, args, span);
+                    }
                 }
             }
             if self.vec_layout(&tbase.ty).is_some() {
@@ -1283,7 +1341,10 @@ impl<'a> FnChecker<'a> {
             return Err(self.err(
                 "E0317",
                 span,
-                format!("struct '{}' has no method '{}'", struct_name, name),
+                match self.interface_of(&tbase.ty) {
+                    Some(def) => format!("interface '{}' has no method '{name}'", def.display_name),
+                    None => format!("struct '{}' has no method '{}'", struct_name, name),
+                },
             ));
         };
 
@@ -1292,8 +1353,39 @@ impl<'a> FnChecker<'a> {
                 .err("E0317", span, format!("'{struct_name}.{name}' has no 'self' and is not called on a value"))
                 .with_hint(format!("write `{struct_name}.{name}(...)`")));
         }
-        let args = self.check_args(&format!("{struct_name}.{name}"), sig, Some(tbase), args, span)?;
+        let owned = sig.param_owned.first().copied().unwrap_or(false);
+        let object = self.receiver(tbase, (&sig.params[0].1, owned), &format!("{struct_name}.{name}"), span)?;
+        let args = self.check_args(&format!("{struct_name}.{name}"), sig, Some(object), args, span)?;
         Ok(call(sig, args, span))
+    }
+
+    /// The object of a call as the method takes it. `self: P` gets a copy of
+    /// what a `*P` leads to, like `p[0]`. A `P` serves for `*P` too: it is
+    /// passed by its address.
+    fn receiver(
+        &self, object: TExpr, (wanted, owned): (&Type, bool), method: &str, span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let whole = match &object.ty {
+            Type::Pointer(inner) => inner.as_ref(),
+            ty => ty,
+        };
+        if wanted == whole && wanted != &object.ty {
+            if owned && self.has_one_owner(whole) {
+                let message = format!("'{method}' takes the parts of the struct with `own self: {wanted}`, but they belong to the object behind the '{}'", object.ty);
+                return Err(self
+                    .err("E0406", span, message)
+                    .with_hint("write `own self` without a type: the method then takes the whole object"));
+            }
+            // `buffers.rs` tells this from a written `p[0]` by the equal spans.
+            let first = TExpr { kind: TExprKind::IntLit(0), ty: Type::Int, span };
+            return Ok(load(object, first, wanted.clone(), false, span));
+        }
+        if wanted == whole || matches!(wanted, Type::Pointer(inner) if **inner == *whole) {
+            return Ok(object);
+        }
+        Err(self
+            .err("E0301", span, format!("'{method}' takes a '{wanted}' as 'self' and cannot be called on a '{}'", object.ty))
+            .with_hint("write `self` without a type"))
     }
 }
 

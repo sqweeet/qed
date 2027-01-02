@@ -135,7 +135,11 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 b'\'' => self.lex_char(start, line, col)?,
-                b'0'..=b'9' => self.lex_number(start, line, col)?,
+                b'0'..=b'9' => {
+                    // `t.0.1` has two positions and no float.
+                    let is_position = matches!(tokens.last(), Some(Token { kind: TokenKind::Dot, .. }));
+                    self.lex_number(start, line, col, is_position)?
+                }
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.lex_ident(start),
                 _ => {
                     let ch = self.src[self.pos..].chars().next().unwrap();
@@ -322,7 +326,13 @@ impl<'a> Lexer<'a> {
         ))
     }
 
-    fn lex_number(&mut self, start: usize, line: usize, col: usize) -> Result<TokenKind, CompileError> {
+    fn lex_number(
+        &mut self,
+        start: usize,
+        line: usize,
+        col: usize,
+        is_position: bool,
+    ) -> Result<TokenKind, CompileError> {
         // Hex: 0x... or Binary: 0b...
         if self.peek() == Some(b'0') && matches!(self.peek_next(), Some(b'x' | b'X' | b'b' | b'B')) {
             self.advance();
@@ -357,7 +367,7 @@ impl<'a> Lexer<'a> {
         while let Some(b) = self.peek() {
             if b.is_ascii_digit() || b == b'_' { self.advance(); } else { break; }
         }
-        if self.peek() == Some(b'.') && self.peek_next().is_some_and(|n| n.is_ascii_digit()) {
+        if !is_position && self.peek() == Some(b'.') && self.peek_next().is_some_and(|n| n.is_ascii_digit()) {
             is_float = true;
             self.advance();
             while let Some(b) = self.peek() {

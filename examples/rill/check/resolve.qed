@@ -1,0 +1,291 @@
+// Finds the declaration of every name, gives variables their slots and notes
+// which variables inner functions use.
+import syntax.source { Pos, Problem, problem, problem_with_hint };
+import syntax.ast {
+    Expr, ExprKind, NameRef, Stmt, StmtKind, Block, Function, Param, Capture, FnDecl, StructDecl, For,
+};
+import check.world { World, Decl, DeclKind };
+
+// One function that is being resolved.
+struct Level {
+    function: *Function;
+    // Declarations in reach, innermost last.
+    own names: *Vec<int>;
+    next: int;
+    loops: int;
+}
+
+struct Resolver {
+    world: *World;
+    own levels: *Vec<*Level>;
+    blocks: int;
+}
+
+struct Found { decl: int; capture: int; }
+
+// Resolves a program. Its top-level declarations become globals.
+fn resolve_program(world: *World, main: *Function) {
+    let r = new Resolver { world: world, levels: new_vec(), blocks: 0 };
+    r.enter(main);
+    // Functions and structs can be used before their place in the file.
+    for s in main.body.stmts {
+        match s.kind {
+            StmtKind.Fn(f) => { f.decl = r.global(f.function.name, s.pos, DeclKind.Function); }
+            StmtKind.Struct(d) => { d.decl = r.global(d.name, s.pos, DeclKind.Struct); }
+            _ => {}
+        }
+    }
+    for s in main.body.stmts { r.stmt(s); }
+    r.leave();
+}
+
+impl Resolver {
+    fn fail(self, own p: *Problem) { self.world.problems.push(p); }
+
+    fn level(self) -> *Level { return self.levels[self.levels.len - 1]; }
+
+    fn enter(self, function: *Function) {
+        self.levels.push(new Level { function: function, names: new_vec(), next: 0, loops: 0 });
+    }
+
+    fn leave(self) { self.levels.pop(); }
+
+    fn slot(self) -> int {
+        let level = self.level();
+        let slot = level.next;
+        level.next += 1;
+        if level.next > level.function.slots { level.function.slots = level.next; }
+        return slot;
+    }
+
+    fn at_top(self) -> bool { return self.levels.len == 1 && self.blocks == 0; }
+
+    fn global(self, name: str, pos: Pos, kind: DeclKind) -> int {
+        if let Some(old) = self.world.globals.get(name) {
+            let decl = self.world.decls[old];
+            // The REPL may declare a name again; a file may not.
+            if decl.pos.line > 0 {
+                self.fail(problem_with_hint(pos, f"'{name}' is already declared", f"the first one is in line {decl.pos.line}"));
+            }
+        }
+        return self.world.declare_global(name, pos, kind);
+    }
+
+    fn local(self, name: str, pos: Pos, kind: DeclKind) -> int {
+        let id = self.world.declare(name, pos, kind, false, self.slot());
+        self.level().names.push(id);
+        return id;
+    }
+
+    fn declare(self, name: str, pos: Pos, kind: DeclKind) -> int {
+        return if self.at_top() { self.global(name, pos, kind) } else { self.local(name, pos, kind) };
+    }
+
+    fn find_in(self, depth: int, name: str) -> Option<Found>
+        requires depth >= 0
+    {
+        let level = self.levels[depth];
+        for i in level.names.len - 1..=0 step -1 {
+            let id = level.names[i];
+            if self.world.decls[id].name == name { return Some(Found { decl: id, capture: -1 }); }
+        }
+        if depth == 0 { return None; }
+        let outer = self.find_in(depth - 1, name)?;
+        let decl = self.world.decls[outer.decl];
+        decl.captured = true;
+        let captures = level.function.captures;
+        for i, c in captures {
+            if c.decl == outer.decl { return Some(Found { decl: outer.decl, capture: i }); }
+        }
+        captures.push(if outer.capture < 0 {
+            Capture { from_parent: true, index: decl.slot, decl: outer.decl }
+        } else {
+            Capture { from_parent: false, index: outer.capture, decl: outer.decl }
+        });
+        return Some(Found { decl: outer.decl, capture: captures.len - 1 });
+    }
+
+    fn find(self, name: str) -> Option<Found> {
+        if let Some(found) = self.find_in(self.levels.len - 1, name) { return Some(found); }
+        if let Some(id) = self.world.globals.get(name) { return Some(Found { decl: id, capture: -1 }); }
+        return None;
+    }
+
+    fn name(self, n: *NameRef, pos: Pos) {
+        match self.find(n.name) {
+            Some(found) => { n.decl = found.decl; n.capture = found.capture; }
+            None => {
+                let near = self.nearest(n.name);
+                let hint = if near.is_empty() { "" } else { f"did you mean '{near}'?" };
+                self.fail(problem_with_hint(pos, f"nothing is called '{n.name}' here", hint));
+            }
+        }
+    }
+
+    // A name in reach with one or two different letters.
+    fn nearest(self, name: str) -> str {
+        let best = "";
+        let least = if name.len < 4 { 2 } else { 3 };
+        for level in self.levels {
+            for id in level.names {
+                let other = self.world.decls[id].name;
+                let d = distance(name, other);
+                if d < least { least = d; best = other; }
+            }
+        }
+        for other, _ in self.world.globals {
+            let d = distance(name, other);
+            if d < least { least = d; best = other; }
+        }
+        return best.clone();
+    }
+
+    // Ends a scope that began with this many names and slots.
+    fn close(self, names: int, next: int) {
+        let level = self.level();
+        level.names.truncate(names);
+        level.next = next;
+    }
+
+    fn block(self, b: *Block) {
+        let level = self.level();
+        let names = level.names.len;
+        let next = level.next;
+        self.blocks += 1;
+        for s in b.stmts { self.stmt(s); }
+        self.blocks -= 1;
+        self.close(names, next);
+    }
+
+    fn function(self, f: *Function) {
+        self.enter(f);
+        for param in f.params { param.decl = self.local(param.name, param.pos, DeclKind.Parameter); }
+        self.block(f.body);
+        self.leave();
+    }
+
+    fn body(self, b: *Block) {
+        self.level().loops += 1;
+        self.block(b);
+        self.level().loops -= 1;
+    }
+
+    fn stmt(self, s: *Stmt) {
+        match s.kind {
+            StmtKind.Expr(e) => self.expr(e),
+            StmtKind.Let(l) => {
+                self.expr(l.value);
+                l.decl = self.declare(l.name, s.pos, DeclKind.Variable);
+            }
+            StmtKind.Assign(a) => {
+                self.expr(a.target);
+                self.expr(a.value);
+                if let ExprKind.Name(n) = a.target.kind {
+                    if n.decl >= 0 {
+                        let kind = self.world.decls[n.decl].kind;
+                        if kind == DeclKind.Function || kind == DeclKind.Struct {
+                            self.fail(problem(a.target.pos, f"'{n.name}' is not a variable, so it cannot change"));
+                        }
+                    }
+                }
+            }
+            StmtKind.If(i) => {
+                self.expr(i.cond);
+                self.block(i.yes);
+                if i.no != null { self.stmt(i.no); }
+            }
+            StmtKind.While(w) => { self.expr(w.cond); self.body(w.body); }
+            StmtKind.For(f) => self.for_loop(f, s.pos),
+            StmtKind.Return(r) => {
+                if self.levels.len == 1 { self.fail(problem(s.pos, "'return' is only possible in a function")); }
+                if r.value != null { self.expr(r.value); }
+            }
+            StmtKind.Break | StmtKind.Continue => {
+                if self.level().loops == 0 {
+                    let word = if s.kind == StmtKind.Break { "break" } else { "continue" };
+                    self.fail(problem(s.pos, f"'{word}' is only possible in a loop"));
+                }
+            }
+            StmtKind.Block(b) => self.block(b),
+            StmtKind.Fn(f) => {
+                // Declared first: the function may call itself.
+                if f.decl < 0 { f.decl = self.local(f.function.name, s.pos, DeclKind.Function); }
+                self.function(f.function);
+            }
+            StmtKind.Struct(d) => {
+                if d.decl < 0 {
+                    self.fail(problem(s.pos, "a struct can only be declared at the top level"));
+                } else {
+                    for m in d.methods { self.function(m); }
+                }
+            }
+        }
+    }
+
+    fn for_loop(self, f: *For, pos: Pos) {
+        self.expr(f.source);
+        let level = self.level();
+        let names = level.names.len;
+        let next = level.next;
+        f.state = self.slot();
+        self.slot();
+        self.slot();
+        self.blocks += 1;
+        f.decl = self.local(f.name, pos, DeclKind.Variable);
+        if !f.second.is_empty() { f.second_decl = self.local(f.second, pos, DeclKind.Variable); }
+        self.body(f.body);
+        self.blocks -= 1;
+        self.close(names, next);
+    }
+
+    fn all(self, list: *Vec<*Expr>) { for e in list { self.expr(e); } }
+
+    fn expr(self, e: *Expr) {
+        match e.kind {
+            ExprKind.Nil | ExprKind.Bool(_) | ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Text(_) => {}
+            ExprKind.Template(parts) => self.all(parts),
+            ExprKind.List(parts) => self.all(parts),
+            ExprKind.Name(n) => self.name(n, e.pos),
+            ExprKind.Dict(entries) => for entry in entries { self.expr(entry.key); self.expr(entry.value); }
+            ExprKind.Unary(u) => self.expr(u.value),
+            ExprKind.Binary(b) => { self.expr(b.left); self.expr(b.right); }
+            ExprKind.Range(b) => { self.expr(b.left); self.expr(b.right); }
+            ExprKind.If(i) => { self.expr(i.cond); self.expr(i.yes); self.expr(i.no); }
+            ExprKind.Call(c) => { self.expr(c.callee); self.all(c.args); }
+            ExprKind.Method(m) => { self.expr(m.object); self.all(m.args); }
+            ExprKind.Index(i) => { self.expr(i.object); self.expr(i.index); }
+            ExprKind.Field(f) => self.expr(f.object),
+            ExprKind.Lambda(f) => self.function(f),
+            ExprKind.New(n) => {
+                for f in n.fields { self.expr(f.value); }
+                match self.find(n.name) {
+                    Some(found) => { n.decl = found.decl; }
+                    None => self.fail(problem(e.pos, f"there is no struct called '{n.name}'")),
+                }
+            }
+        }
+    }
+}
+
+// Letters to add, drop or change to turn `a` into `b`.
+fn distance(a: str, b: str) -> int {
+    let row = make int[b.len + 1];
+    for i in 0..row.len { row[i] = i; }
+    let right = b.bytes();
+    for i, x in a.bytes() {
+        let corner = row[0];
+        row[0] = i + 1;
+        for j, y in right {
+            let change = if x == y { corner } else { corner + 1 };
+            corner = row[j + 1];
+            let shift = if row[j] < corner { row[j] + 1 } else { corner + 1 };
+            row[j + 1] = if change < shift { change } else { shift };
+        }
+    }
+    return row[right.len];
+}
+
+test "distance" {
+    assert(distance("kitten", "sitting") == 3, "classic");
+    assert(distance("", "ab") == 2, "empty");
+}

@@ -11,7 +11,7 @@ use super::super::release::Move;
 use super::super::spot::Fresh;
 use super::super::types::{TyId, UNKNOWN};
 use super::super::value::{Held, Loan, Reach, Root, Val, BEYOND};
-use super::place::field_in;
+
 use super::within::within;
 use super::Analyzer;
 
@@ -48,20 +48,30 @@ impl Analyzer<'_> {
         self.check_alive(value, span)?;
         if let (Some(root), Some(at)) = (self.exact_root(object), offset) {
             // A direct store replaces what the field held before.
-            for (rel, leaf) in self.ctx.types.leaves(ty) {
-                let offset = Some(at + rel);
+            for (rel, _) in self.ctx.types.leaves(ty) {
                 self.replace_field(root, at + rel);
-                if matches!(root, Root::Param(_)) && value.raw {
-                    let ty = self.ctx.types.id(&leaf);
-                    let loan = Loan::new(Root::Holder, Reach::Via, ty, offset);
-                    self.state.root_mut(root).hold(Held::new(offset, ty, loan));
-                }
+                self.refresh_pieces(root, at + rel);
             }
         }
         if let Some(at) = offset {
-            self.ctx.types.leaves(ty).iter().for_each(|(rel, _)| self.refresh(object, at + rel));
+            for (rel, leaf) in self.ctx.types.leaves(ty) {
+                self.refresh(object, at + rel);
+                if value.raw {
+                    self.hold_ownerless(object, at + rel, self.ctx.types.id(&leaf));
+                }
+            }
         }
         self.hold_value(object, offset, ty, value, own, span)
+    }
+
+    /// Something behind a parameter gets an object that nobody owns. It is
+    /// behind the parameter from now on, like the ones that were there before.
+    fn hold_ownerless(&mut self, object: &Val, offset: usize, ty: TyId) {
+        for target in object.loans.iter().filter(|l| matches!(l.root, Root::Param(_))) {
+            let offset = self.field_in(target, Some(offset));
+            let loan = Loan::new(Root::Holder, Reach::Via, ty, offset);
+            self.state.root_mut(target.root).hold(Held::new(offset, ty, loan));
+        }
     }
 
     /// Adds the borrows of `value` to those the object holds already.
@@ -89,8 +99,13 @@ impl Analyzer<'_> {
         }
         // The value may have been moved here without an owner. Its own borrows
         // are behind this field then. What it borrowed from itself is unknown
-        // from now on.
-        for entry in value.held.iter().filter(|h| !h.is_own()) {
+        // from now on. A copied pointer may lead to such an object as well.
+        let copied = self.copied_behind(value);
+        for entry in value.held.iter().filter(|h| !h.is_own()).chain(&copied) {
+            if entry.itself && entry.ty == self.ctx.types.id(ty) {
+                self.hold_entry(object, Held { offset, itself: false, ..entry.clone() }, span)?;
+                continue;
+            }
             self.check_hold(object, entry, span)?;
             for target in &object.loans {
                 let target = if target.reach.is_tied() { *target } else { Loan { reach: Reach::Beyond, ..*target } };
@@ -111,11 +126,13 @@ impl Analyzer<'_> {
         if let Root::Param(index) = root {
             self.state.replaced.retain(|f| f.param != index || f.part.is_none_or(|part| part.field() != Some(offset)));
             self.state.replaced.insert(Fresh { param: index, part: None, offset });
-            for ((param, _), fresh) in &mut self.state.dropped {
-                if *param == index {
-                    fresh.insert(offset);
-                }
-            }
+            self.state.kept.retain(|(param, field, _)| (*param, *field) != (index, offset));
+            let super::super::state::State { dropped, cut_via, .. } = &mut self.state;
+            let direct = dropped.iter_mut().filter(|((param, _), _)| *param == index).map(|(_, fresh)| fresh);
+            let via = cut_via.iter_mut().filter(|((param, _), _)| *param == index).map(|(_, fresh)| fresh);
+            direct.chain(via).for_each(|fresh| {
+                fresh.insert(offset);
+            });
         }
     }
 
@@ -171,11 +188,24 @@ impl Analyzer<'_> {
 
     /// The object must not outlive what it borrows.
     fn check_hold(&mut self, object: &Val, entry: &Held, span: Span) -> Result<(), CompileError> {
+        let of = entry.loan.filter(|l| l.reach.is_tied() && matches!(l.root, Root::Slot(_)));
+        let inner = of.and_then(|l| self.state.root(l.root).held.iter().find_map(|h| h.dead.clone()));
+        let Some(dead) = entry.dead.clone().or(inner) else { return self.check_life(object, entry, span) };
+        // Whoever else can find it there would take it as valid.
+        let is_seen = object.loans.iter().any(|l| matches!(l.root, Root::Param(_)));
+        if is_seen || !self.is_null_field(object) && !self.stays_behind(object, entry) {
+            self.lend_at(dead.span);
+            return Err(self.dead_error("a value stored in this object", &dead, span));
+        }
+        self.check_life(object, entry, span)
+    }
+
+    fn check_life(&mut self, object: &Val, entry: &Held, span: Span) -> Result<(), CompileError> {
         if let Some(loan) = entry.loan {
             if self.is_arena(loan.root) {
                 self.check_arena_store(object, &loan, span)?;
-            } else if !object.loans.iter().any(|l| l.reach.is_tied() || matches!(l.root, Root::Param(_)))
-                && !self.is_null_field(object)
+            } else if !self.is_null_field(object)
+                && !self.stays_behind(object, entry)
             {
                 // An object of unknown origin: it may live longer than any local.
                 match loan.root {
@@ -201,7 +231,7 @@ impl Analyzer<'_> {
         Ok(())
     }
 
-    fn hold_at(&mut self, target: &Loan, object: u32, mut entry: Held) {
+    pub(super) fn hold_at(&mut self, target: &Loan, object: u32, mut entry: Held) {
         if let (Root::Param(_), Some(loan), false) = (target.root, entry.loan, target.reach.is_tied()) {
             let into = Loan { doubt: 0, ..*target };
             let loan = Loan { doubt: 0, ..loan };
@@ -217,7 +247,7 @@ impl Analyzer<'_> {
             self.loops.iter_mut().for_each(|l| _ = l.stores.insert(spot));
         }
         if entry.offset != Some(BEYOND) {
-            entry.offset = field_in(target, entry.offset);
+            entry.offset = self.field_in(target, entry.offset);
         }
         if let Some(loan) = entry.loan.as_mut().filter(|l| l.root == target.root) {
             loan.root = Root::Holder;

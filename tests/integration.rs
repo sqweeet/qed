@@ -2775,7 +2775,8 @@ fn main() {
         .expect_err("reading borrowed element after moving owner");
     assert_eq!(err.code, "E0406");
 
-    // Capacity calculation overflow traps before allocating.
+    // Capacity calculation overflow traps before allocating. Only std can
+    // make a Vec with such a length, so the calculation is called directly.
     fs::write(
         dir.join("cap.qed"),
         r#"
@@ -2788,10 +2789,21 @@ fn main() {
 "#,
     )
     .unwrap();
-    let rep = qed::verify_file(&dir.join("cap.qed"), VerifyMode::Hybrid, true).unwrap();
-    assert_eq!(rep.disproven_count(), 0);
-    let (code, _out) = compile_and_run(&dir, "cap.qed", BuildOptions::default());
-    assert_ne!(code, 0);
+    let err = qed::verify_file(&dir.join("cap.qed"), VerifyMode::Hybrid, true).expect_err("a Vec made by hand");
+    assert_eq!(err.code, "E0313");
+    for (name, grow) in [
+        ("cap_push", "vec.grown_cap(4611686018427387904, 4611686018427387904, 1);"),
+        ("cap_reserve", "let v = new_vec<int>(); v.push(1); v.reserve(4611686018427387904);"),
+    ] {
+        let file = format!("{name}.qed");
+        let source = format!("import std.vec;\nfn main() {{ {grow} println(\"grown\"); }}\n");
+        fs::write(dir.join(&file), source).unwrap();
+        let rep = qed::verify_file(&dir.join(&file), VerifyMode::Hybrid, true).unwrap();
+        assert_eq!(rep.disproven_count(), 0);
+        let (code, out) = compile_and_run(&dir, &file, BuildOptions::default());
+        assert_ne!(code, 0, "{name}");
+        assert!(!out.contains("grown"), "{name}: {out}");
+    }
 
     let bin = bin_path(&dir, "leak_bin");
     qed::compile_to_binary(
@@ -3788,13 +3800,12 @@ fn main() {
         dir.join("call_rhs.qed"),
         r#"
 fn side(p: *int) -> bool {
-    p[0] += 1;
-    return false;
+    return p[0] > 0;
 }
 fn main() {
     let p = new int[1];
     prove(true && side(p));
-    println(p[0]);
+    println(p[0] + 1);
 }
 "#,
     )
@@ -5280,6 +5291,8 @@ mod path;
 
 #[path = "integration/fs.rs"]
 mod fs_tests;
+#[path = "integration/deep_drops.rs"]
+mod deep_drops;
 #[path = "integration/text_blocks.rs"]
 mod text_blocks;
 #[path = "integration/time.rs"]
@@ -5344,12 +5357,20 @@ mod let_else;
 mod lists;
 #[path = "integration/statics.rs"]
 mod statics;
+#[path = "integration/threads.rs"]
+mod threads;
+#[path = "integration/tcp.rs"]
+mod tcp;
 #[path = "integration/rows.rs"]
 mod rows;
+#[path = "integration/enum_rows.rs"]
+mod enum_rows;
 #[path = "integration/show.rs"]
 mod show;
 #[path = "integration/ranges.rs"]
 mod ranges;
+#[path = "integration/closures.rs"]
+mod closures;
 #[path = "integration/function_values.rs"]
 mod function_values;
 #[path = "integration/type_calls.rs"]
@@ -5358,6 +5379,12 @@ mod type_calls;
 mod map_index;
 #[path = "integration/match_patterns.rs"]
 mod match_patterns;
+#[path = "integration/nested_enums.rs"]
+mod nested_enums;
+#[path = "integration/pattern_names.rs"]
+mod pattern_names;
+#[path = "integration/const_patterns.rs"]
+mod const_patterns;
 #[path = "integration/enum_fields.rs"]
 mod enum_fields;
 #[path = "integration/enum_methods.rs"]
@@ -5372,6 +5399,12 @@ mod struct_keys;
 mod test_runner;
 #[path = "integration/vec_index.rs"]
 mod vec_index;
+#[path = "integration/globals.rs"]
+mod globals;
+#[path = "integration/programs.rs"]
+mod programs;
+#[path = "integration/projects.rs"]
+mod projects;
 #[path = "integration/inference.rs"]
 mod inference;
 #[path = "integration/sema_stability.rs"]
@@ -5385,10 +5418,32 @@ mod solver_stability;
 
 #[path = "integration/prover_audit.rs"]
 mod prover_audit;
+#[path = "integration/prover_attacks.rs"]
+mod prover_attacks;
+#[path = "integration/assert_report.rs"]
+mod assert_report;
+#[path = "integration/prover_patterns.rs"]
+mod prover_patterns;
+#[path = "integration/prover_control.rs"]
+mod prover_control;
+#[path = "integration/prover_enums.rs"]
+mod prover_enums;
+#[path = "integration/enum_containers.rs"]
+mod enum_containers;
+#[path = "integration/prover_replay.rs"]
+mod prover_replay;
+#[path = "integration/natural_fields.rs"]
+mod natural_fields;
+#[path = "integration/foreign_pointers.rs"]
+mod foreign_pointers;
 #[path = "integration/prover_places.rs"]
 mod prover_places;
 #[path = "integration/memory_audit.rs"]
 mod memory_audit;
+
+#[cfg(unix)]
+#[path = "integration/database.rs"]
+mod database;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "integration/terminal_images.rs"]
@@ -5396,3 +5451,48 @@ mod terminal_images;
 
 #[path = "integration/backend_audit.rs"]
 mod backend_audit;
+
+#[path = "integration/aliasing.rs"]
+mod aliasing;
+
+#[path = "integration/c_codegen.rs"]
+mod c_codegen;
+#[path = "integration/interfaces.rs"]
+mod interfaces;
+#[path = "integration/sealed.rs"]
+mod sealed;
+#[path = "integration/tuples.rs"]
+mod tuples;
+#[path = "integration/crossings.rs"]
+mod crossings;
+#[path = "integration/names.rs"]
+mod names;
+
+#[path = "integration/narrow.rs"]
+mod narrow;
+#[path = "integration/cstruct.rs"]
+mod cstruct;
+#[path = "integration/border.rs"]
+mod border;
+#[path = "integration/nested_contracts.rs"]
+mod nested_contracts;
+#[path = "integration/entry_values.rs"]
+mod entry_values;
+#[path = "integration/pure_contracts.rs"]
+mod pure_contracts;
+#[path = "integration/self_values.rs"]
+mod self_values;
+#[path = "integration/value_receivers.rs"]
+mod value_receivers;
+#[path = "integration/pure_foreign.rs"]
+mod pure_foreign;
+#[path = "integration/contract_operations.rs"]
+mod contract_operations;
+#[path = "integration/nested_targets.rs"]
+mod nested_targets;
+#[path = "integration/given_operands.rs"]
+mod given_operands;
+#[path = "integration/panic.rs"]
+mod panic;
+#[path = "integration/empty_values.rs"]
+mod empty_values;

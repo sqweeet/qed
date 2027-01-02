@@ -13,6 +13,8 @@ pub struct LoadedModule {
     pub id: usize,
     pub path: PathBuf,
     pub display_name: String,
+    /// A part of the standard library that some module of the program uses.
+    pub is_library: bool,
     pub sym_prefix: String,
     pub source: String,
     pub ast: ModuleAst,
@@ -29,6 +31,8 @@ pub struct NativeModules {
     pub random: bool,
     pub fmt: bool,
     pub os: bool,
+    pub thread: bool,
+    pub tcp: bool,
 }
 
 impl NativeModules {
@@ -40,6 +44,8 @@ impl NativeModules {
             "random" => self.random = true,
             "fmt" => self.fmt = true,
             "os" => self.os = true,
+            "thread" => self.thread = true,
+            "tcp" => self.tcp = true,
             _ => {}
         }
     }
@@ -53,15 +59,18 @@ pub enum Library {
     Text,
     /// `std.sort` for slices and `Vec`.
     Lists,
+    /// `std.list` for slices and `Vec`.
+    Each,
 }
 
 impl Library {
-    const ALL: [Self; 2] = [Self::Text, Self::Lists];
+    const ALL: [Self; 3] = [Self::Text, Self::Lists, Self::Each];
 
     fn path(self) -> Option<PathBuf> {
         let file = match self {
             Self::Text => "std/str.qed",
             Self::Lists => "std/sort.qed",
+            Self::Each => "std/list.qed",
         };
         fs::canonicalize(find_std_file(file)?).ok()
     }
@@ -71,7 +80,7 @@ impl Library {
 pub struct Program {
     pub modules: Vec<LoadedModule>,
     /// The numbers of the modules in `Library::ALL` that the program has.
-    pub library: [Option<usize>; 2],
+    pub library: [Option<usize>; 3],
     /// True iff any module (transitively, including aliases/selective imports)
     /// resolved `net` from the canonical standard library rather than a local
     /// or project module.
@@ -174,7 +183,11 @@ impl<'a> Loader<'a> {
         })?;
 
         let tokens = Lexer::new(&display_name, &source).tokenize()?;
-        let ast = Parser::new(&display_name, &source, tokens).parse_module()?;
+        let mut parser = Parser::new(&display_name, &source, tokens);
+        if !is_library_file(&canonical) {
+            parser.refuse_reserved_names()?;
+        }
+        let ast = parser.parse_module()?;
 
         let id = self.modules.len();
         let stem = canonical
@@ -193,6 +206,8 @@ impl<'a> Loader<'a> {
             id,
             path: canonical.clone(),
             display_name: display_name.clone(),
+            // The first module is the program, wherever its file is.
+            is_library: id > 0 && in_library(&canonical),
             sym_prefix,
             source: source.clone(),
             ast,
@@ -340,6 +355,19 @@ fn resolve_import_path(
     } else {
         (p, false)
     }
+}
+
+/// Only the directory that the compiler uses counts, not any directory `std`.
+fn in_library(canonical: &Path) -> bool {
+    let known = find_std_file("std/option.qed").and_then(|file| fs::canonicalize(file).ok());
+    known.is_some_and(|file| file.parent() == canonical.parent())
+}
+
+/// The standard library, or a copy of it, uses names of the compiler.
+fn is_library_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    path.parent().is_some_and(|dir| dir.ends_with("std"))
+        && name.is_some_and(|name| find_std_file(&format!("std/{name}")).is_some())
 }
 
 fn find_std_file(rel_with_std_prefix: &str) -> Option<PathBuf> {

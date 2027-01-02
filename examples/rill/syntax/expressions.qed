@@ -1,0 +1,263 @@
+// Expressions, by precedence climbing.
+import syntax.source { Pos, Problem, problem, problem_with_hint };
+import syntax.token { Tok, Token };
+import syntax.ast {
+    Expr, ExprKind, BinaryOp, UnaryOp, NameRef, Entry, Unary, Binary, IfExpr, Call, MethodCall,
+    Index, FieldRef, FieldInit, NewExpr, expr, binary,
+};
+import syntax.parser { Parser, parse_function };
+
+struct Infix { op: BinaryOp; level: int; }
+
+fn infix(kind: Tok) -> Option<Infix> {
+    return match kind {
+        Tok.Or => Some(Infix { op: BinaryOp.Or, level: 1 }),
+        Tok.And => Some(Infix { op: BinaryOp.And, level: 2 }),
+        Tok.Equal => Some(Infix { op: BinaryOp.Equal, level: 3 }),
+        Tok.NotEqual => Some(Infix { op: BinaryOp.NotEqual, level: 3 }),
+        Tok.Less => Some(Infix { op: BinaryOp.Less, level: 4 }),
+        Tok.LessEqual => Some(Infix { op: BinaryOp.LessEqual, level: 4 }),
+        Tok.Greater => Some(Infix { op: BinaryOp.Greater, level: 4 }),
+        Tok.GreaterEqual => Some(Infix { op: BinaryOp.GreaterEqual, level: 4 }),
+        Tok.Pipe => Some(Infix { op: BinaryOp.BitOr, level: 5 }),
+        Tok.Caret => Some(Infix { op: BinaryOp.BitXor, level: 6 }),
+        Tok.Amp => Some(Infix { op: BinaryOp.BitAnd, level: 7 }),
+        Tok.ShiftLeft => Some(Infix { op: BinaryOp.ShiftLeft, level: 8 }),
+        Tok.ShiftRight => Some(Infix { op: BinaryOp.ShiftRight, level: 8 }),
+        Tok.Plus => Some(Infix { op: BinaryOp.Add, level: 9 }),
+        Tok.Minus => Some(Infix { op: BinaryOp.Sub, level: 9 }),
+        Tok.Star => Some(Infix { op: BinaryOp.Mul, level: 10 }),
+        Tok.Slash => Some(Infix { op: BinaryOp.Div, level: 10 }),
+        Tok.Percent => Some(Infix { op: BinaryOp.Mod, level: 10 }),
+        _ => None,
+    };
+}
+
+// expr = infix [".." infix]
+fn parse_expr(p: *Parser) -> Result<*Expr, *Problem> {
+    p.enter()?;
+    defer p.leave();
+    let outer = p.height;
+    p.height = 0;
+    defer p.beside(outer);
+    let left = parse_infix(p, 1)?;
+    let pos = p.pos();
+    if !p.take(Tok.DotDot) { return Ok(left); }
+    let height = p.height;
+    p.height = 0;
+    let right = parse_infix(p, 1)?;
+    p.beside(height);
+    p.grow()?;
+    return Ok(expr(pos, ExprKind.Range(new Binary { op: BinaryOp.Less, left: left, right: right })));
+}
+
+fn parse_infix(p: *Parser, level: int) -> Result<*Expr, *Problem> {
+    let left = parse_prefix(p)?;
+    while let Some(next) = infix(p.tokens[p.at].kind) {
+        if next.level < level { break; }
+        let pos = p.pos();
+        p.step();
+        let height = p.height;
+        p.height = 0;
+        let right = parse_infix(p, next.level + 1)?;
+        p.beside(height);
+        p.grow()?;
+        left = binary(pos, next.op, left, right);
+    }
+    return Ok(left);
+}
+
+fn parse_prefix(p: *Parser) -> Result<*Expr, *Problem> {
+    let pos = p.pos();
+    let op = match p.tokens[p.at].kind {
+        Tok.Minus => UnaryOp.Negate,
+        Tok.Not => UnaryOp.Not,
+        Tok.Tilde => UnaryOp.Invert,
+        _ => return parse_postfix(p),
+    };
+    p.step();
+    p.enter()?;
+    defer p.leave();
+    // `not a == b` means `not (a == b)`; the others bind tighter than any infix.
+    let value = if op == UnaryOp.Not { parse_infix(p, 3)? } else { parse_prefix(p)? };
+    return Ok(expr(pos, ExprKind.Unary(new Unary { op: op, value: value })));
+}
+
+fn parse_list(p: *Parser, end: Tok, wanted: str) -> Result<*Vec<*Expr>, *Problem> {
+    let outer = p.allow_new;
+    p.allow_new = true;
+    defer p.allow_new = outer;
+    let out: *Vec<*Expr> = new_vec();
+    while !p.is(end) {
+        out.push(parse_expr(p)?);
+        if !p.take(Tok.Comma) { break; }
+    }
+    p.expect(end, wanted)?;
+    return Ok(out);
+}
+
+fn parse_postfix(p: *Parser) -> Result<*Expr, *Problem> {
+    let e = parse_primary(p)?;
+    loop {
+        let pos = p.pos();
+        if p.take(Tok.LeftParen) {
+            let args = parse_list(p, Tok.RightParen, "',' or ')'")?;
+            e = expr(pos, ExprKind.Call(new Call { callee: e, args: args }));
+        } else if p.take(Tok.LeftBracket) {
+            let outer = p.allow_new;
+            p.allow_new = true;
+            let index = parse_expr(p)?;
+            p.allow_new = outer;
+            p.expect(Tok.RightBracket, "']'")?;
+            e = expr(pos, ExprKind.Index(new Index { object: e, index: index }));
+        } else if p.take(Tok.Dot) {
+            let at = p.pos();
+            let name = p.name("the name of a field or method")?;
+            if p.take(Tok.LeftParen) {
+                let args = parse_list(p, Tok.RightParen, "',' or ')'")?;
+                e = expr(at, ExprKind.Method(new MethodCall { object: e, name: name, args: args }));
+            } else {
+                e = expr(at, ExprKind.Field(new FieldRef { object: e, name: name }));
+            }
+        } else {
+            return Ok(e);
+        }
+        p.grow()?;
+    }
+}
+
+// `"a ${x} b"` becomes a list of texts and values.
+fn parse_template(p: *Parser, pos: Pos, own first: str) -> Result<*Expr, *Problem> {
+    let parts: *Vec<*Expr> = new_vec();
+    if !first.is_empty() { parts.push(expr(pos, ExprKind.Text(first))); }
+    loop {
+        parts.push(parse_expr(p)?);
+        let at = p.pos();
+        match p.tokens[p.at].kind {
+            Tok.Middle(text) => {
+                if !text.is_empty() { parts.push(expr(at, ExprKind.Text(text))); }
+                p.step();
+            }
+            Tok.Tail(text) => {
+                if !text.is_empty() { parts.push(expr(at, ExprKind.Text(text))); }
+                p.step();
+                return Ok(expr(pos, ExprKind.Template(parts)));
+            }
+            _ => return Err(p.unexpected("'}'")),
+        }
+    }
+}
+
+fn parse_dict(p: *Parser, pos: Pos) -> Result<*Expr, *Problem> {
+    let entries: *Vec<*Entry> = new_vec();
+    while !p.is(Tok.RightBrace) {
+        let at = p.pos();
+        // `{name: 1}` is short for `{"name": 1}`; `{(name): 1}` uses the variable.
+        let key: *Expr = null;
+        let short = p.next_is(Tok.Colon);
+        match p.tokens[p.at].kind {
+            Tok.Name(text) => {
+                if short { key = expr(at, ExprKind.Text(text)); p.step(); }
+            }
+            _ => {}
+        }
+        if key == null { key = parse_expr(p)?; }
+        p.expect(Tok.Colon, "':'")?;
+        let value = parse_expr(p)?;
+        entries.push(new Entry { key: key, value: value });
+        if !p.take(Tok.Comma) { break; }
+    }
+    p.expect(Tok.RightBrace, "',' or '}'")?;
+    return Ok(expr(pos, ExprKind.Dict(entries)));
+}
+
+fn parse_new(p: *Parser, pos: Pos, own name: str) -> Result<*Expr, *Problem> {
+    let fields: *Vec<*FieldInit> = new_vec();
+    while !p.is(Tok.RightBrace) {
+        let at = p.pos();
+        let field = p.name("the name of a field")?;
+        p.expect(Tok.Colon, "':'")?;
+        let value = parse_expr(p)?;
+        for other in fields {
+            if other.name == field { return Err(problem(at, f"the field '{field}' is set twice")); }
+        }
+        fields.push(new FieldInit { pos: at, name: field, value: value });
+        if !p.take(Tok.Comma) { break; }
+    }
+    p.expect(Tok.RightBrace, "',' or '}'")?;
+    return Ok(expr(pos, ExprKind.New(new NewExpr { name: name, decl: -1, fields: fields })));
+}
+
+fn parse_primary(p: *Parser) -> Result<*Expr, *Problem> {
+    let pos = p.pos();
+    match p.tokens[p.at].kind {
+        Tok.Nil => { p.step(); return Ok(expr(pos, ExprKind.Nil)); }
+        Tok.True => { p.step(); return Ok(expr(pos, ExprKind.Bool(true))); }
+        Tok.False => { p.step(); return Ok(expr(pos, ExprKind.Bool(false))); }
+        Tok.Int(n) => { p.step(); return Ok(expr(pos, ExprKind.Int(n))); }
+        Tok.Float(x) => { p.step(); return Ok(expr(pos, ExprKind.Float(x))); }
+        Tok.Text(text) => { p.step(); return Ok(expr(pos, ExprKind.Text(text))); }
+        Tok.Head(text) => { p.step(); return parse_template(p, pos, text); }
+        Tok.Name(text) => {
+            p.step();
+            if p.allow_new && p.is(Tok.LeftBrace) && text[0] >= 'A' && text[0] <= 'Z' {
+                p.step();
+                return parse_new(p, pos, text);
+            }
+            return Ok(expr(pos, ExprKind.Name(new NameRef { name: text, decl: -1, capture: -1 })));
+        }
+        Tok.LeftParen => {
+            p.step();
+            let outer = p.allow_new;
+            p.allow_new = true;
+            let inner = parse_expr(p)?;
+            p.allow_new = outer;
+            p.expect(Tok.RightParen, "')'")?;
+            return Ok(inner);
+        }
+        Tok.LeftBracket => {
+            p.step();
+            return Ok(expr(pos, ExprKind.List(parse_list(p, Tok.RightBracket, "',' or ']'")?)));
+        }
+        Tok.LeftBrace => {
+            p.step();
+            let outer = p.allow_new;
+            p.allow_new = true;
+            let dict = parse_dict(p, pos);
+            p.allow_new = outer;
+            return dict;
+        }
+        Tok.Fn => {
+            p.step();
+            return Ok(expr(pos, ExprKind.Lambda(parse_function(p, pos, "")?)));
+        }
+        Tok.If => {
+            // if cond { a } else { b }
+            p.step();
+            let outer = p.allow_new;
+            p.allow_new = false;
+            let cond = parse_expr(p)?;
+            p.allow_new = true;
+            p.expect(Tok.LeftBrace, "'{'")?;
+            let yes = parse_expr(p)?;
+            p.expect(Tok.RightBrace, "'}'")?;
+            if !p.is(Tok.Else) {
+                return Err(problem_with_hint(p.pos(), "an 'if' that gives a value needs an 'else'", "write if c { a } else { b }"));
+            }
+            p.step();
+            let no: *Expr = null;
+            if p.is(Tok.If) {
+                p.enter()?;
+                no = parse_primary(p)?;
+                p.leave();
+            } else {
+                p.expect(Tok.LeftBrace, "'{'")?;
+                no = parse_expr(p)?;
+                p.expect(Tok.RightBrace, "'}'")?;
+            }
+            p.allow_new = outer;
+            return Ok(expr(pos, ExprKind.If(new IfExpr { cond: cond, yes: yes, no: no })));
+        }
+        _ => return Err(p.unexpected("an expression")),
+    }
+}

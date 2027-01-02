@@ -6,8 +6,9 @@ use crate::syntax::ast::{BinOp, Type};
 
 use super::super::build::{address, compare, field, store_field, when};
 use super::super::state::Except;
-use super::super::value::{Cause, Loan, Owns, Reach, Root, Val};
+use super::super::value::{Cause, Loan, Owns, Pieces, Reach, Root, Val};
 use super::super::walk::direct_local;
+use super::chains::Given;
 use super::place::{same_place, with_object};
 use super::take::Taker;
 use super::{Analyzer, Res};
@@ -46,13 +47,17 @@ impl Analyzer<'_> {
         let (source, at) = self.inner_field(base, offset).unwrap_or((base, offset));
         // A struct stored by value is changed where it is.
         let inline = types.is_owner(&source.ty);
-        let parts = self.sequence_by(&[source, value], &|index| index == 0 && inline, out);
+        let in_place = source.ty.is_value_aggregate(types.layouts);
+        let kinds: (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> bool) =
+            (&|index| index == 0 && inline, &|index| index == 0 && in_place);
+        let parts = self.sequence_places(&[source, value], kinds, out);
         self.replaced_field = None;
         let [object, val] = <[Res; 2]>::try_from(parts?).expect("two operands");
         let object = self.keep_temp(object, out);
 
         let changed = types.cell_buffers(&object.expr.ty);
-        self.end_iterations(&object.val, &changed, span);
+        let changed = changed.into_iter().map(|ty| (None, ty)).collect();
+        self.end_iterations(&object.val, &changed, false, span);
         if owned {
             self.check_place(&object.expr, "a part of it cannot be replaced", span)?;
             self.only_in_arena(&object.val, base)?;
@@ -60,15 +65,29 @@ impl Analyzer<'_> {
         let arena = self.arena_of(&object.val);
         if !owned || arena.is_some() || !types.tracks(ty) {
             let is_place = types.is_aggregate(&object.expr.ty);
-            let val = self.give_plain(value, val, Holder { arena, owning: owned }, out)?;
+            if direct_local(value).is_some_and(|slot| direct_local(&object.expr) == Some(slot)) {
+                // `a.b = a`: the object keeps its owner.
+                self.plan.lent.push(value.span);
+            }
+            let mut setup = Vec::new();
+            let val = self.give_plain(value, val, Holder { arena, owning: owned }, &mut setup)?;
+            let mut object = object;
+            if !setup.is_empty() && !is_place {
+                // In `a.b.c = a`, the path must be read before `a` is given away.
+                object.expr = self.reusable(object.expr, out);
+            }
+            out.extend(setup);
             if is_place {
                 self.store_into_value(&object, &val, span)?;
             } else if types.tracks(ty) {
                 let own = self.own_loans(&object, value);
+                self.reset_behind(source, &object.val, at);
+                self.store_behind(&object.val, &source.ty, at, &val.val);
                 self.hold_in(&self.known_part(source, &object.val), Some(at), ty, &val.val, &own, span)?;
             }
             let (base, value) = (with_object(base, source, object.expr), val.expr);
             out.push(TStmt::StoreField { base, offset, field_ty: ty.clone(), value, span });
+            self.forget_null(&source.ty, at, ty);
             return Ok(());
         }
 
@@ -78,6 +97,7 @@ impl Analyzer<'_> {
         let given = self.take(value, val, Taker::Field, out);
         let object = self.pending.pop().expect("the object");
         let given = given?;
+        let given_null = matches!(given.expr.kind, TExprKind::NullLit);
         self.check_alive(&object, span)?;
         let new = if super::stmt::is_constant(&given.expr) { given.expr } else { self.spill(given.expr, out) };
         let old = self.spill(field(target.clone(), offset, ty.clone()), out);
@@ -95,15 +115,24 @@ impl Analyzer<'_> {
         out.push(store_field(target.clone(), offset, new));
 
         let released = types.released_from(&target.ty, offset, ty);
-        if self.overwrite(&object, offset, given.val.is_nothing(), span) {
+        if self.overwrite(&object, (source, offset), &Given { value, val: &given.val }, span) {
             let except = Except { slot: direct_local(&target), id: object.id };
             self.release(&object, Some(offset), &released, Cause::Changed, span, except);
             self.lose(&object, (&target.ty, Some(offset)), ty, Cause::Changed, span);
+            if !self.from_link((source, offset), &Given { value, val: &given.val }) {
+                self.part_lost(&object, &target.ty, offset, span);
+            }
         } else {
             object.loans.iter().for_each(|l| self.note_release(&l.part(Some(offset), l.ty), &released));
         }
         if let Some(root) = self.exact_root(&object) {
             self.replace_field(root, offset);
+            self.refresh_pieces(root, offset);
+        }
+        self.put_pieces(&object, &source.ty, Some(offset), &given.val);
+        self.forget_null(&source.ty, offset, ty);
+        if given_null {
+            self.learn_null(source, offset);
         }
         self.note_origin(&object, &given.val, ty);
         self.hold_part(&object, (Some(offset), self.ctx.types.id(ty)), &given.val.held, span)
@@ -178,7 +207,8 @@ impl Analyzer<'_> {
         if arena_depth.is_some() && (holder.owning || !is_inner) {
             return Ok(self.keep_temp(res, out));
         }
-        let val = Val { owns: Owns::No, text: false, raw: true, id: self.fresh_id(), ..res.val };
+        self.lose_sight(&res.val.pieces);
+        let val = Val { owns: Owns::No, text: false, raw: true, id: self.fresh_id(), pieces: Pieces::new(), ..res.val };
         Ok(Res { expr: res.expr, val })
     }
 
@@ -197,8 +227,12 @@ impl Analyzer<'_> {
         let at = self.keep_temp(at, out);
         let mut args = [buffer.expr, at.expr];
         let object = buffer.val;
+        if self.ctx.types.is_aggregate(elem_ty) || self.ctx.types.is_owner(elem_ty) {
+            self.state.nulls.clear();
+            self.state.names.clear();
+        }
         self.note_write(&object, &base.ty, base.span)?;
-        let owning = (matches!(elem_ty, Type::Str | Type::Slice(_)) || self.ctx.types.is_owner(elem_ty))
+        let owning = self.ctx.types.is_owned_element(elem_ty)
             && (is_slice || object.loans.iter().any(|l| self.ctx.types.is_owning_slice(l.ty)));
         if owning && !self.only_in_arena(&object, base)? {
             self.save_all(&mut args, out);
@@ -249,13 +283,17 @@ impl Analyzer<'_> {
         // `own *T` buffers and the cells of `Vec` and `Map` own what is put in.
         let owning = !is_slice
             && self.ctx.types.has_drop(elem_ty)
-            && object.loans.iter().any(|l| matches!(l.reach, Reach::Inside | Reach::Cells) && !self.is_arena(l.root));
+            && object.loans.iter().any(|l| {
+                matches!(l.reach, Reach::Inside | Reach::Cells) && !self.is_arena(l.root)
+                    || self.is_object(object, l, elem_ty)
+            });
         if val.val.cell {
             self.note_origin(object, &val.val, elem_ty);
             return Ok(val);
         }
         if owning && !self.moves_within(object, &val.val) {
             let given = self.take(value, val, Taker::Element, out)?;
+            self.lose_sight(&given.val.pieces);
             // An element of any other buffer is read like one behind a plain field.
             self.note_origin(object, &given.val, elem_ty);
             for loan in &object.loans {
@@ -282,8 +320,27 @@ impl Analyzer<'_> {
                 }
             }
         }
+        if !is_slice && self.ctx.types.is_owner(elem_ty) {
+            // Structs change places between raw arrays, as in `std/sort`. Who
+            // frees them is up to the programmer who made the arrays.
+            return Ok(val);
+        }
         self.hold_in(object, None, elem_ty, &val.val, &[], span)?;
         Ok(val)
+    }
+
+    /// Does the pointer lead to one object of this type, and not to an array?
+    /// Only generic code makes arrays of structs that own memory (`E0301`), so
+    /// any other function works with objects, and so does all code of a program
+    /// that has no such array. Generic code knows its variables.
+    fn is_object(&self, object: &Val, target: &Loan, ty: &Type) -> bool {
+        if !self.ctx.types.is_owner(ty) || object.buffer && !object.mixed || self.is_arena(target.root) {
+            return false;
+        }
+        let is_generic = self.func.name.contains('<');
+        !is_generic
+            || !self.ctx.arrays.may_be(&self.func.key, ty)
+            || target.reach == Reach::Whole && matches!(target.root, Root::Slot(slot) if self.state.slot(slot).is_owned())
     }
 
     /// `v.data[i] = v.data[j]` reorders elements of one container.

@@ -13,6 +13,9 @@ pub(super) struct Release {
     pub param: usize,
     pub via: bool,
     pub field: Option<usize>,
+    /// The field lost its chain of nodes, so that no plain pointer to one of
+    /// them can be right.
+    pub chain: bool,
 }
 
 impl Release {
@@ -32,6 +35,18 @@ pub(super) struct Clash {
     /// Both concern nodes of one kind of linked structure. The pointers between
     /// its nodes are trusted, see `Types::trusted_nodes`.
     pub nodes: bool,
+}
+
+/// A clash inside an object that a parameter leads to. The function cannot tell
+/// the parts of that object apart, but its caller may.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Later {
+    /// Where the object is. There may be many: the clash is about each of them
+    /// alone.
+    pub object: Loan,
+    /// Both sides refer to the object as parameter 0.
+    pub clash: Clash,
+    pub types: Vec<TyId>,
 }
 
 /// An object lost what one of its fields owned.

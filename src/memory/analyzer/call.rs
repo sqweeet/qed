@@ -1,10 +1,11 @@
 //! Calls: how arguments are passed. `effects` has the rest.
 
 use crate::diagnostics::CompileError;
+use crate::sema::closures::is_closure_call;
 use crate::sema::ir::{TExpr, TExprKind, TStmt};
 use crate::syntax::ast::Type;
 
-use super::super::summary::Summary;
+use super::super::summary::{join_results, Summary};
 use super::super::walk::substitute;
 use super::store::Holder;
 use super::take::Taker;
@@ -12,15 +13,18 @@ use super::{Analyzer, Res};
 
 impl Analyzer<'_> {
     pub(super) fn call(&mut self, whole: &TExpr, out: &mut Vec<TStmt>) -> Result<Res, CompileError> {
-        let TExprKind::Call { target_sym, callee_key, args, ret_is_i32, runtime_requires } = &whole.kind
+        let TExprKind::Call { target_sym, callee_key, args, ret_is_i32, by_index, runtime_requires } = &whole.kind
         else {
             unreachable!("called for a call");
         };
         let summary = self.summaries.get(callee_key).cloned();
         let name = match self.ctx.registry.get(callee_key) {
+            _ if is_closure_call(callee_key) => "the closure".to_string(),
             Some(callee) => short_name(&callee.display_name),
             None => target_sym.trim_start_matches('_').to_string(),
         };
+        let fixed = self.fixed_args(args, summary.as_ref());
+        let args = fixed.as_ref().unwrap_or(args);
         let sources: Vec<&TExpr> = args.iter().collect();
         // A method can be called on a struct stored by value. It gets the
         // address inside of a stack frame or of another object.
@@ -57,6 +61,7 @@ impl Analyzer<'_> {
             callee_key: callee_key.clone(),
             args,
             ret_is_i32: *ret_is_i32,
+            by_index: *by_index,
             runtime_requires: checks,
         };
         Ok(Res { expr: TExpr { kind, ..whole.clone() }, val })
@@ -84,6 +89,8 @@ impl Analyzer<'_> {
                 None => summary = Some(found.clone()),
             }
         }
+        // With no function of the program it is like any other C function.
+        let is_foreign = summary.is_some() && self.ctx.indirect.may_be_foreign(&callee.ty);
         let mut sources = vec![callee];
         sources.extend(args);
         let mut parts = self.sequence(&sources, out)?;
@@ -97,7 +104,17 @@ impl Analyzer<'_> {
         }
         out.append(&mut setup);
         let (args, vals): (Vec<_>, Vec<_>) = parts.into_iter().map(|r| (r.expr, r.val)).unzip();
-        let val = self.call_effects(summary.as_ref(), &sources[1..], vals, name, whole)?;
+        if is_foreign {
+            for (source, val) in sources[1..].iter().zip(&vals) {
+                self.check_contents(val, source.span)?;
+            }
+        }
+        let given = if is_foreign { vals.clone() } else { Vec::new() };
+        let mut val = self.call_effects(summary.as_ref(), &sources[1..], vals, name, whole)?;
+        if is_foreign {
+            let result = self.call_effects(None, &sources[1..], given, name, whole)?;
+            val = join_results(&val, &result);
+        }
         let [callee] = callee_value;
         let kind = TExprKind::CallIndirect { callee: Box::new(callee), args };
         Ok(Res { expr: TExpr { kind, ..whole.clone() }, val })
@@ -120,6 +137,9 @@ impl Analyzer<'_> {
             }
             if effect.is_some_and(|e| e.writes) {
                 this.note_write(&part.val, &source.ty, source.span)?;
+            }
+            if effect.is_none_or(|e| e.raw) {
+                this.note_raw(&part.val);
             }
             if effect.is_some_and(|e| e.consumes) {
                 this.take(source, part, Taker::Argument(callee), setup)

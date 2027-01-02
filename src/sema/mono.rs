@@ -2,11 +2,14 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
+use crate::syntax::captures::Scope;
 use crate::syntax::lexer::Lexer;
 use crate::syntax::loader::Program;
 use crate::syntax::parser::Parser;
 
+use super::closures::New;
 use super::infer::{Generics, Method, Place};
+use super::interface::Interfaces;
 use super::names::Names;
 
 // Bound both depth and breadth. A recursive template can grow its arguments
@@ -26,12 +29,15 @@ pub(crate) struct Monomorphizer {
     /// Type arguments that the checker found, until their call takes them.
     inferred: HashMap<Place, Vec<Type>>,
     /// The function that is rewritten now.
-    function: String,
+    pub(super) function: String,
+    /// It has function values in it.
+    has_functions: bool,
     round: usize,
     impl_templates: HashMap<(usize, String), Vec<ImplDecl>>,
+    interfaces: Interfaces,
     instantiated_structs: HashSet<(usize, String)>,
     instantiated_enums: HashSet<(usize, String)>,
-    pending_enums: Vec<(usize, EnumDecl)>,
+    pub(super) pending_enums: Vec<(usize, EnumDecl)>,
     imports_by_mod: Vec<HashMap<String, usize>>,
     imported_symbols_by_mod: Vec<HashMap<String, usize>>,
     local_types_by_mod: Vec<HashSet<String>>,
@@ -46,9 +52,11 @@ pub(crate) fn test_name(index: usize) -> String {
 impl Monomorphizer {
     /// Expands the program as far as its own type arguments go.
     pub fn expand(program: &mut Program) -> Result<Self, CompileError> {
-        let mut mono = Self::new(program)?;
+        let interfaces = Interfaces::lower(program)?;
+        let mut mono = Self { interfaces, ..Self::new(program)? };
         mono.run(program)?;
         lower_concrete_impls(program);
+        mono.write_closures(program);
         Ok(mono)
     }
 
@@ -57,7 +65,8 @@ impl Monomorphizer {
         let requests = self.generics.requests.take();
         let written = self.generics.written.take();
         let methods = self.generics.wanted.take();
-        if requests.is_empty() && written.is_empty() && methods.is_empty() {
+        let closures = self.expand_closures(program);
+        if requests.is_empty() && written.is_empty() && methods.is_empty() && !closures {
             return Ok(false);
         }
         for method in methods {
@@ -78,6 +87,7 @@ impl Monomorphizer {
         self.inferred = requests.iter().map(|r| (r.place.clone(), r.args.clone())).collect();
         self.run(program)?;
         lower_concrete_impls(program);
+        self.write_closures(program);
         match requests.iter().find(|r| self.inferred.contains_key(&r.place)) {
             None => Ok(true),
             Some(r) => Err(self
@@ -88,9 +98,8 @@ impl Monomorphizer {
 
     fn expand_method(&mut self, program: &mut Program, method: Method) -> Result<(), CompileError> {
         let (mut structs, mut impls, mut functions) = Default::default();
-        let args = std::slice::from_ref(&method.elem);
         let (module, name) = self.instantiate_fn(
-            method.module, &None, method.name, args, Span::dummy(), &mut structs, &mut impls, &mut functions,
+            method.module, &None, method.name, &method.args, Span::dummy(), &mut structs, &mut impls, &mut functions,
         )?;
         structs.into_iter().for_each(|(id, item)| program.modules[id].ast.structs.push(item));
         impls.into_iter().for_each(|(id, item)| program.modules[id].ast.impls.push(item));
@@ -211,8 +220,10 @@ impl Monomorphizer {
             names: Names::default(),
             inferred: HashMap::new(),
             function: String::new(),
+            has_functions: false,
             round: 0,
             impl_templates,
+            interfaces: Interfaces::default(),
             instantiated_structs: HashSet::new(),
             instantiated_enums: HashSet::new(),
             pending_enums: Vec::new(),
@@ -226,6 +237,57 @@ impl Monomorphizer {
     fn err(&self, mod_id: usize, code: &'static str, span: Span, msg: impl Into<String>) -> CompileError {
         let (file, src) = &self.mod_meta[mod_id];
         CompileError::with_span(code, file, src, span, msg)
+    }
+
+    /// The type arguments have the interfaces that the declaration asks for.
+    fn check_bounds(
+        &self,
+        module: usize,
+        bounds: &[Bound],
+        params: &[String],
+        args: &[Type],
+        caller: usize,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        for bound in bounds {
+            let at = params.iter().position(|p| *p == bound.param).expect("the parser saw the parameter");
+            let wanted = &bound.interface;
+            let target = self.resolve_target_mod_for_symbol(
+                module, &wanted.module, &wanted.name, self.interfaces.is_known(module, &wanted.name), wanted.span,
+            )?;
+            if !self.interfaces.is_known(target, &wanted.name) {
+                let message = format!("unknown interface '{}'", wanted.name);
+                return Err(self.err(module, "E0307", wanted.span, message)
+                    .with_hint("a bound names an interface: `fn total<T: Shape>(shape: T)`"));
+            }
+            let Some(owner) = self.declared_type(&args[at]) else {
+                let message = format!("'{}' cannot have the interface '{}'", self.names.shown(&args[at]), wanted.name);
+                return Err(self.err(caller, "E0326", span, message)
+                    .with_hint("only structs and enums have interfaces: put the value into one"));
+            };
+            if !self.interfaces.has(&owner, &(target, wanted.name.clone())) {
+                let message = format!("'{}' does not have the interface '{}'", owner.1, wanted.name);
+                return Err(self.err(caller, "E0326", span, message)
+                    .with_hint(format!("write `impl {} for {} {{ ... }}` next to the type", wanted.name, owner.1)));
+            }
+        }
+        Ok(())
+    }
+
+    /// The module and the name in the declaration of a struct or an enum.
+    fn declared_type(&self, ty: &Type) -> Option<(usize, String)> {
+        let owner = match ty.pointee() {
+            Type::Struct(Some(alias), name) => (alias.strip_prefix("__m")?.parse().ok()?, name.clone()),
+            Type::Enum(key, _) => {
+                let (module, name) = key.strip_prefix('m')?.split_once("::")?;
+                (module.parse().ok()?, name.to_string())
+            }
+            _ => return None,
+        };
+        Some(match self.generics.instances.get(&owner) {
+            Some((template, _)) => (owner.0, template.clone()),
+            None => owner,
+        })
     }
 
     fn check_growth(&self, module: usize, span: Span, name: &str, symbol: &str) -> Result<(), CompileError> {
@@ -260,8 +322,15 @@ impl Monomorphizer {
 
             for m in &mut program.modules {
                 let mid = m.id;
+                for c in &mut m.ast.consts {
+                    if let Some(ty) = &mut c.ty {
+                        self.rewrite_type(mid, ty, c.span, &mut new_structs, &mut new_impls)?;
+                    }
+                }
                 for s in &mut m.ast.structs {
                     for f in &mut s.fields {
+                        // A closure belongs to the object that holds it.
+                        f.is_owned |= matches!(f.ty, Type::Closure { .. });
                         self.rewrite_type(
                             mid,
                             &mut f.ty,
@@ -280,6 +349,7 @@ impl Monomorphizer {
                 }
                 for imp in &mut m.ast.impls {
                     for meth in &mut imp.methods {
+                        self.function = method_name(&imp.struct_name, &meth.name);
                         self.rewrite_fn(
                             mid,
                             meth,
@@ -289,11 +359,19 @@ impl Monomorphizer {
                         )?;
                     }
                 }
+                for ext in &mut m.ast.externs {
+                    let params = ext.params.iter_mut().map(|p| (&mut p.ty, p.span));
+                    for (ty, span) in params.chain([(&mut ext.return_type, ext.span)]) {
+                        self.rewrite_type(mid, ty, span, &mut new_structs, &mut new_impls)?;
+                    }
+                }
                 for f in &mut m.ast.functions {
+                    self.function.clone_from(&f.name);
                     self.rewrite_fn(mid, f, &mut new_structs, &mut new_impls, &mut new_fns)?;
                 }
                 for (index, t) in m.ast.tests.iter_mut().enumerate() {
                     self.function = test_name(index);
+                    self.has_functions = false;
                     self.rewrite_block(
                         mid,
                         &mut t.body,
@@ -301,6 +379,10 @@ impl Monomorphizer {
                         &mut new_impls,
                         &mut new_fns,
                     )?;
+                    if self.has_functions {
+                        let new = New { structs: &mut new_structs, impls: &mut new_impls, functions: &mut new_fns };
+                        self.settle_functions(mid, Scope::Body(&mut t.body), new)?;
+                    }
                 }
             }
 
@@ -379,6 +461,10 @@ impl Monomorphizer {
             Type::Pointer(inner) => Type::Pointer(Box::new(self.canonicalize_arg_type(caller_mod, inner))),
             Type::Slice(inner) => Type::Slice(Box::new(self.canonicalize_arg_type(caller_mod, inner))),
             Type::Fn { params, ret } => Type::Fn {
+                params: params.iter().map(|ty| self.canonicalize_arg_type(caller_mod, ty)).collect(),
+                ret: Box::new(self.canonicalize_arg_type(caller_mod, ret)),
+            },
+            Type::Closure { params, ret } => Type::Closure {
                 params: params.iter().map(|ty| self.canonicalize_arg_type(caller_mod, ty)).collect(),
                 ret: Box::new(self.canonicalize_arg_type(caller_mod, ret)),
             },
@@ -470,6 +556,7 @@ impl Monomorphizer {
             self.rewrite_type(caller_mod, &mut ca, span, new_structs, new_impls)?;
             resolved_targs.push(ca);
         }
+        self.check_bounds(target_mod, &tmpl.bounds, &tmpl.type_params, &resolved_targs, caller_mod, span)?;
         let mangled = mangle_name(name, &resolved_targs);
         if self
             .instantiated_enums
@@ -542,6 +629,7 @@ impl Monomorphizer {
             self.rewrite_type(caller_mod, &mut ca, span, new_structs, new_impls)?;
             resolved_targs.push(ca);
         }
+        self.check_bounds(target_mod, &tmpl.bounds, &tmpl.type_params, &resolved_targs, caller_mod, span)?;
 
         let mangled = mangle_name(name, &resolved_targs);
         if self
@@ -593,7 +681,11 @@ impl Monomorphizer {
             concrete.struct_name = mangled.to_string();
             concrete.struct_type_args.clear();
             for method in &mut concrete.methods {
+                let generic = method.return_type != Type::Void;
                 subst_fn(method, &subst);
+                if generic && method.return_type == Type::Void {
+                    super::no_value::return_nothing(&mut method.body);
+                }
                 for param in &mut method.params {
                     replace_self_generic(&mut param.ty, name, mangled);
                 }
@@ -603,6 +695,11 @@ impl Monomorphizer {
             concrete.methods.retain(|m| m.params.iter().all(|p| p.ty != Type::Void));
             new_impls.push((module, concrete));
         }
+    }
+
+    fn is_generic_fn(&self, module: usize, name: &str) -> bool {
+        let imported = self.imported_symbols_by_mod[module].get(name).copied();
+        [Some(module), imported].into_iter().flatten().any(|m| self.generics.functions.contains_key(&(m, name.to_string())))
     }
 
     fn instantiate_fn(
@@ -647,6 +744,7 @@ impl Monomorphizer {
             self.rewrite_type(caller_mod, &mut ca, span, new_structs, new_impls)?;
             resolved_targs.push(ca);
         }
+        self.check_bounds(target_mod, &tmpl.bounds, &tmpl.type_params, &resolved_targs, caller_mod, span)?;
 
         let mangled = mangle_name(name, &resolved_targs);
         if self.generics.expanded.insert((target_mod, mangled.clone())) {
@@ -667,7 +765,7 @@ impl Monomorphizer {
         Ok((target_mod, mangled))
     }
 
-    fn rewrite_type(
+    pub(super) fn rewrite_type(
         &mut self,
         cur_mod: usize,
         ty: &mut Type,
@@ -684,6 +782,17 @@ impl Monomorphizer {
                     self.rewrite_type(cur_mod, p, span, new_structs, new_impls)?;
                 }
                 self.rewrite_type(cur_mod, ret, span, new_structs, new_impls)
+            }
+            Type::Closure { params, ret } => {
+                let mut all = Vec::with_capacity(params.len() + 1);
+                for part in params.iter().chain([&**ret]) {
+                    let mut part = self.canonicalize_arg_type(cur_mod, part);
+                    self.rewrite_type(cur_mod, &mut part, span, new_structs, new_impls)?;
+                    all.push(part);
+                }
+                let ret = all.pop().expect("the result");
+                *ty = self.closure_enum(&all, &ret);
+                Ok(())
             }
             Type::Generic(mod_alias, name, args) => {
                 let mod_clone = mod_alias.clone();
@@ -757,6 +866,7 @@ impl Monomorphizer {
         }
     }
 
+    /// `self.function` is the name that the function has for the checker.
     fn rewrite_fn(
         &mut self,
         cur_mod: usize,
@@ -765,7 +875,7 @@ impl Monomorphizer {
         new_impls: &mut Vec<(usize, ImplDecl)>,
         new_fns: &mut Vec<(usize, FunctionDecl)>,
     ) -> Result<(), CompileError> {
-        self.function.clone_from(&f.name);
+        self.has_functions = false;
         for p in &mut f.params {
             self.rewrite_type(cur_mod, &mut p.ty, p.span, new_structs, new_impls)?;
             if let Some(value) = &mut p.default {
@@ -779,7 +889,12 @@ impl Monomorphizer {
         for c in &mut f.ensures {
             self.rewrite_expr(cur_mod, &mut c.expr, new_structs, new_impls, new_fns)?;
         }
-        self.rewrite_block(cur_mod, &mut f.body, new_structs, new_impls, new_fns)
+        self.rewrite_block(cur_mod, &mut f.body, new_structs, new_impls, new_fns)?;
+        if self.has_functions {
+            let new = New { structs: new_structs, impls: new_impls, functions: new_fns };
+            self.settle_functions(cur_mod, Scope::Function(f), new)?;
+        }
+        Ok(())
     }
 
     fn rewrite_block(
@@ -946,13 +1061,9 @@ impl Monomorphizer {
                 self.rewrite_expr(cur_mod, i, new_structs, new_impls, new_fns)
             }
             ExprKind::Value(stmt) => self.rewrite_stmt(cur_mod, stmt, new_structs, new_impls, new_fns),
-            ExprKind::Function(function) => {
-                // The name of the function around it tells the copies in the
-                // instances of a generic function apart.
-                let name = format!("{FN_VALUE}{}_{}_{}", span.line, span.start, self.function);
-                function.name.clone_from(&name);
-                new_fns.push((cur_mod, (**function).clone()));
-                expr.kind = ExprKind::Var(name);
+            ExprKind::Function { .. } => {
+                // See `settle_functions`, which needs all names around it.
+                self.has_functions = true;
                 Ok(())
             }
             ExprKind::CallValue { callee, args } => {
@@ -1041,7 +1152,12 @@ impl Monomorphizer {
                     self.rewrite_expr(cur_mod, a, new_structs, new_impls, new_fns)?;
                 }
                 self.take_inferred(cur_mod, span, type_args);
-                if !type_args.is_empty() {
+                if module.is_none() && name == "size_of" && !self.is_generic_fn(cur_mod, name) {
+                    // The checker answers it.
+                    for ty in type_args {
+                        self.rewrite_type(cur_mod, ty, span, new_structs, new_impls)?;
+                    }
+                } else if !type_args.is_empty() {
                     let (target_mod, mangled) = self.instantiate_fn(
                         cur_mod,
                         module,
@@ -1110,6 +1226,10 @@ impl Monomorphizer {
     }
 }
 
+fn method_name(owner: &str, method: &str) -> String {
+    format!("__impl_{owner}__{method}")
+}
+
 fn lower_concrete_impls(program: &mut Program) {
     for m in &mut program.modules {
         let impls = std::mem::take(&mut m.ast.impls);
@@ -1122,7 +1242,7 @@ fn lower_concrete_impls(program: &mut Program) {
                         param.ty = (**value).clone();
                     }
                 }
-                meth.name = format!("__impl_{}__{}", imp.struct_name, meth.name);
+                meth.name = method_name(&imp.struct_name, &meth.name);
                 m.ast.functions.push(meth);
             }
         }
@@ -1147,7 +1267,8 @@ pub(super) fn mangle_type(ty: &Type) -> String {
         Type::Str => "str".to_string(),
         Type::Ptr => "ptr".to_string(),
         Type::Void => "void".to_string(),
-        Type::CInt32 => "i32".to_string(),
+        Type::Narrow(n) => n.name().to_string(),
+        Type::F32 => "f32".to_string(),
         Type::Null => "null".to_string(),
         Type::Pointer(inner) => format!("ptr_{}", mangle_type(inner)),
         Type::Slice(inner) => format!("slice_{}", mangle_type(inner)),
@@ -1156,8 +1277,8 @@ pub(super) fn mangle_type(ty: &Type) -> String {
         // The display name omits both module and payload arguments. Using
         // it here would alias, for example, Opt<Opt<int>> and Opt<Opt<bool>>.
         Type::Enum(key, _) => format!("enum_{}", key.replace("::", "_")),
-        Type::Fn { params, ret } => {
-            let mut out = "fn".to_string();
+        Type::Fn { params, ret } | Type::Closure { params, ret } => {
+            let mut out = if matches!(ty, Type::Fn { .. }) { "fn" } else { "closure" }.to_string();
             for p in params {
                 out.push('_');
                 out.push_str(&mangle_type(p));
@@ -1176,6 +1297,10 @@ pub(crate) fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
         Type::Pointer(inner) => Type::Pointer(Box::new(subst_type(inner, map))),
         Type::Slice(inner) => Type::Slice(Box::new(subst_type(inner, map))),
         Type::Fn { params, ret } => Type::Fn {
+            params: params.iter().map(|p| subst_type(p, map)).collect(),
+            ret: Box::new(subst_type(ret, map)),
+        },
+        Type::Closure { params, ret } => Type::Closure {
             params: params.iter().map(|p| subst_type(p, map)).collect(),
             ret: Box::new(subst_type(ret, map)),
         },
@@ -1336,7 +1461,7 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
     match &mut expr.kind {
         ExprKind::Unary { expr: i, .. } | ExprKind::Move(i) | ExprKind::Try(i) => subst_expr(i, map),
         ExprKind::Value(stmt) => subst_stmt(stmt, map),
-        ExprKind::Function(function) => subst_fn(function, map),
+        ExprKind::Function { function, .. } => subst_fn(function, map),
         ExprKind::CallValue { callee, args } => {
             subst_expr(callee, map);
             for a in args {

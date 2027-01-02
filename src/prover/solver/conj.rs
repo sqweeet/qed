@@ -97,6 +97,10 @@ fn tighten(row: &LinExpr) -> LinExpr {
 
 impl Solver {
     pub(super) fn decide(&mut self, forms: &[&Form]) -> Verdict {
+        self.left = self.left.saturating_sub(forms.len());
+        if self.left == 0 {
+            return Verdict::Unknown;
+        }
         let mut opaque = false;
         let mut clauses = vec![Vec::new()];
         for form in forms {
@@ -105,6 +109,7 @@ impl Solver {
         let mut unknown = false;
         let mut model = None;
         for clause in &clauses {
+            self.left = self.left.saturating_sub(clause.len());
             match self.decide_clause(clause) {
                 Verdict::Unsat => {}
                 Verdict::Sat(m) => model = model.or(Some(m)),
@@ -153,8 +158,11 @@ impl Solver {
             let verdict = match self.rows.get(&rows) {
                 Some(known) => known.clone(),
                 None => {
-                    let verdict = check_rows(&rows, 0);
-                    self.rows.insert(rows, verdict.clone());
+                    let verdict = check_rows(&rows, 0, &mut self.left);
+                    // Another function has work left to decide them.
+                    if self.left > 0 {
+                        self.rows.insert(rows, verdict.clone());
+                    }
                     verdict
                 }
             };

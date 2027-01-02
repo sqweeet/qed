@@ -1,0 +1,21 @@
+move 0.3
+fill 4 Rect { a: V2 { x: 1, y: 2 }, b: V2 { x: 3, y: 4 } }
+paint Rgb { r: 1, g: 2, b: 255 }
+wait true
+n=1
+stop
+Rgb { r: 5, g: 6, b: 1 } Odd { a: -1, b: 1, c: -1 } t2 true
+2999999999
+bad 3
+-877938 Odd { a: -16585, b: 49, c: -71 } Some(Odd { a: 6993, b: 7, c: 63 }) None
+20 Some(V4 { a: 3, b: 0.5, c: -1, d: 0.1 }) None
+7 true 1.3333334 6 false 1 5 true 0.6666667 4 false 0.33333334 3 true 0 
+bye 0
+bye 1
+bye 3
+Rgb { r: 9, g: 9, b: 9 } Rgb { r: 0, g: 0, b: 0 } Rgb { r: 0, g: 200, b: 0 }
+[[Rgb { r: 1, g: 1, b: 1 }], [Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 3 }]]
+[Odd { a: 999, b: 1, c: 9 }, Odd { a: 1998, b: 2, c: 18 }] 2
+[Rgb { r: 44, g: 0, b: 0 }, Rgb { r: 44, g: 255, b: 0 }, Rgb { r: 0, g: 0, b: 0 }] false true
+V2 { x: 0.3, y: 3.9 } 2c Rgb { r: 5, g: 6, b: 1 }
+Rect { a: V2 { x: 2, y: 2 }, b: V2 { x: 1, y: 1 } } Rect { a: V2 { x: 1, y: 1 }, b: V2 { x: 2, y: 2 } }

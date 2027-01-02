@@ -53,7 +53,8 @@ fn main() {
 #[test]
 fn errors_name_the_function_by_its_line() {
     for (body, code, text) in [
-        ("let k = 3; let f = fn(x: int) -> int => x + k;", "E0309", "undefined variable or constant 'k'"),
+        ("let k = 3; let f: fn(int) -> int = fn(x: int) -> int => x + k;", "E0301", "expected 'fn(int) -> int', found 'closure(int) -> int'"),
+        ("let f = fn(x: int) -> int => x + zz;", "E0309", "undefined variable or constant 'zz'"),
         ("let f = fn(x: int) -> int { };", "E0305", "function 'fn at line 16' returns 'int'"),
         ("let f = fn(x: int) -> int => \"a\";", "E0301", "expected 'int', found 'str'"),
         ("fn inner(x: int) { }", "E0205", "has no name of its own"),
@@ -146,4 +147,62 @@ fn main() {
     for f in v { print(f(5).x, m["get"](f(3)), ""); }
     println(v[1](4).x);
 }"#, "5 3 10 6 8\n");
+}
+
+/// The assembler backends name a function without a name after the one around
+/// it. That of a `test` block has a space, and the assembler refused it.
+#[test]
+fn tests_have_functions_without_a_name() {
+    let dir = TestDir(temp_test_dir("function_in_test"));
+    let file = dir.0.join("main.qed");
+    fs::write(&file, r#"fn run(f: fn(int) -> int) -> int { return f(20); }
+test "in a test" { assert(run(fn(x: int) -> int => x * 2) == 40); }
+fn main() { println(run(fn(x: int) -> int => x + 1)); }"#).unwrap();
+    for mode in ["c", "asm"] {
+        for (command, expected) in [("run", "21"), ("test", "1 passed, 0 failed")] {
+            let out = Command::new(env!("CARGO_BIN_EXE_qedc")).arg(command).arg(&file).args(["--backend", mode]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success() && text.contains(expected), "{mode} {command}: {text}");
+        }
+    }
+}
+
+/// These are in a shared library: their address is only known at run time.
+#[test]
+fn functions_of_shared_libraries_are_values() {
+    backend_audit::check_all("shared_function_values", r#"
+extern fn llabs(x: int) -> int;
+extern fn strlen(s: str) -> int;
+struct Step { run: fn(int) -> int; }
+fn apply(f: fn(int) -> int, x: int) -> int { return f(x); }
+fn main() {
+    let size = strlen;
+    let steps = [Step { run: llabs }];
+    println(apply(llabs, -2), size("four"), steps[0].run(-7));
+}
+"#, "2 4 7\n");
+}
+
+/// The linker of macOS has no entry in its table for a label that is local to
+/// the assembler, so only foreign functions may be looked up there.
+#[test]
+fn macos_looks_up_only_foreign_functions() {
+    let dir = TestDir(temp_test_dir("macos_function_values"));
+    let source = "extern fn llabs(x: int) -> int;\nfn twice(x: int) -> int { return x * 2; }\n\
+                  fn main() { let fs = [twice, llabs]; println(fs[0](2), fs[1](-3)); }\n";
+    fs::write(dir.0.join("main.qed"), source).unwrap();
+    for safe in [false, true] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_qedc"));
+        command.current_dir(&dir.0).args(["asm", "main.qed", "--target", "arm64-macos"]);
+        if safe {
+            command.arg("--safe");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let text = String::from_utf8(output.stdout).unwrap();
+        let looked_up: Vec<&str> = text.lines().filter(|line| line.contains("@GOTPAGE")).map(str::trim).collect();
+        let own = if safe { "adrp x0, Lfn_" } else { "adrp x0, _qed_" };
+        assert!(text.lines().any(|line| line.trim().starts_with(own) && line.ends_with("@PAGE")), "safe: {safe}");
+        assert_eq!(looked_up, ["adrp x0, _llabs@GOTPAGE", "ldr x0, [x0, _llabs@GOTPAGEOFF]"], "safe: {safe}");
+    }
 }

@@ -8,19 +8,61 @@ use crate::sema::ir::{TExpr, TExprKind, TFunction, TStmt};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::build::*;
+use super::deep::{Chain, DeepTypes};
 use super::links::{links, Link};
 use super::types::{DropKind, Types};
 
 pub(super) struct DropGlue {
     zeroize: bool,
     names: HashMap<String, String>,
-    pub functions: Vec<TFunction>,
+    functions: Vec<TFunction>,
     copies_strings: bool,
+    deep: DeepTypes,
+    /// Set while the body of a destructor of a deep type is built.
+    chain: Option<Chain>,
 }
 
 impl DropGlue {
     pub fn new(zeroize: bool) -> Self {
-        Self { zeroize, names: HashMap::new(), functions: Vec::new(), copies_strings: false }
+        Self {
+            zeroize,
+            names: HashMap::new(),
+            functions: Vec::new(),
+            copies_strings: false,
+            deep: DeepTypes::default(),
+            chain: None,
+        }
+    }
+
+    pub fn finish(mut self) -> Vec<TFunction> {
+        self.functions.extend(self.deep.drain(self.zeroize));
+        self.functions
+    }
+
+    /// Calls the destructor `name` with the value in `slot`.
+    fn release(&mut self, types: &Types, slots: &Slots, slot: usize, name: &str) -> Vec<TStmt> {
+        let chain = self.chain.filter(|_| self.deep.contains(types, &slots.types[slot]));
+        vec![self.deep.call(name, slots.load(slot, Span::dummy()), chain)]
+    }
+
+    /// Builds the destructor `name` for the type `ty`.
+    fn define(
+        &mut self,
+        types: &Types,
+        name: &str,
+        ty: &Type,
+        body: impl FnOnce(&mut Self, &mut Slots, usize) -> Vec<TStmt>,
+    ) {
+        let mut slots = Slots::default();
+        let object = slots.add("object", ty.clone());
+        let chain = self.deep.contains(types, ty).then(|| self.deep.enter(&mut slots));
+        let outer = std::mem::replace(&mut self.chain, chain);
+        let body = body(self, &mut slots, object);
+        self.chain = outer;
+        match chain {
+            Some(chain) => self.functions.extend(self.deep.functions(name, ty, chain, slots, body)),
+            None => self.functions.push(function(name, 1, Type::Void, slots, body)),
+        }
     }
 
     /// Statements that release the value in `slot`. Null is allowed. The slot
@@ -32,8 +74,7 @@ impl DropGlue {
             Some(DropKind::Ptr { zero_bytes }) => vec![self.free(slot, zero_bytes)],
             Some(DropKind::Slice { .. }) if ty.owned_elements(types.layouts).is_some() => {
                 let name = self.elements_function(types, &ty);
-                let value = slots.load(slot, Span::dummy());
-                vec![TStmt::Expr(call(&name, vec![value], Type::Void, Span::dummy()))]
+                self.release(types, slots, slot, &name)
             }
             Some(DropKind::Slice { elem_size }) => {
                 vec![TStmt::DropSlice { slot, elem_size, zeroize: self.zeroize }]
@@ -41,16 +82,14 @@ impl DropGlue {
             Some(DropKind::DataEnum { key }) => self.drop_payload(types, slots, slot, &key, false),
             Some(DropKind::Inline { key }) => {
                 let name = self.parts_function(types, &key, &ty);
-                let value = slots.load(slot, Span::dummy());
-                vec![TStmt::Expr(call(&name, vec![value], Type::Void, Span::dummy()))]
+                self.release(types, slots, slot, &name)
             }
             Some(DropKind::Struct { key, size_bytes }) => {
                 if !Self::owns_contents(types, &key) {
                     return vec![self.free(slot, Some(size_bytes))];
                 }
                 let name = self.function_for(types, &key, &ty);
-                let value = slots.load(slot, Span::dummy());
-                vec![TStmt::Expr(call(&name, vec![value], Type::Void, Span::dummy()))]
+                self.release(types, slots, slot, &name)
             }
         }
     }
@@ -82,12 +121,55 @@ impl DropGlue {
         call(NAME, vec![value], Type::Str, span)
     }
 
+    /// A copy of an enum whose only memory are strings.
+    pub fn copy_enum(&mut self, types: &Types, value: TExpr) -> TExpr {
+        let (ty, span) = (value.ty.clone(), value.span);
+        let known = format!("copy of {ty}");
+        let name = match self.names.get(&known) {
+            Some(name) => name.clone(),
+            None => {
+                let name = format!("_qed_copy_enum{}", self.names.len());
+                self.names.insert(known, name.clone());
+                self.copy_function(types, &name, &ty);
+                name
+            }
+        };
+        call(&name, vec![value], ty, span)
+    }
+
+    fn copy_function(&mut self, types: &Types, name: &str, ty: &Type) {
+        let Type::Enum(key, _) = ty else { unreachable!("called for an enum") };
+        let (layout, span) = (&types.layouts[key], Span::dummy());
+        let ret = |value| TStmt::Return { value: Some(value), span, runtime_ensures: Vec::new() };
+        let mut slots = Slots::default();
+        let value = slots.add("value", ty.clone());
+        let value = slots.load(value, span);
+        let mut body = Vec::new();
+        for (tag, payload) in &layout.enum_variants {
+            let Some(payload) = payload.as_ref().filter(|p| types.has_drop(p)) else { continue };
+            let part = field(value.clone(), 8, payload.clone());
+            let copy = match payload {
+                Type::Str => self.copy_string(part),
+                _ => self.copy_enum(types, part),
+            };
+            let kind = TExprKind::NewStruct {
+                struct_key: key.clone(),
+                size_bytes: layout.size_bytes,
+                field_inits: vec![(0, Type::Int, int(*tag, span)), (8, payload.clone(), copy)],
+                arena_slot: None,
+            };
+            let active = compare(BinOp::Eq, field(value.clone(), 0, Type::Int), int(*tag, span));
+            body.push(when(active, vec![ret(TExpr { kind, ty: ty.clone(), span })], None));
+        }
+        body.push(ret(value));
+        self.functions.push(function(name, 1, ty.clone(), slots, body));
+    }
+
     fn free(&self, slot: usize, bytes: Option<usize>) -> TStmt {
         TStmt::DropPtr { slot, zero_bytes: bytes.filter(|_| self.zeroize) }
     }
 
-    /// Frees the strings of a `str[]` or the rows of a `T[][]`, and the slice
-    /// itself.
+    /// Frees the elements of a slice that owns them, and the slice itself.
     fn elements_function(&mut self, types: &Types, ty: &Type) -> String {
         let elem = ty.owned_elements(types.layouts).expect("a slice that owns its elements");
         let key = ty.to_string();
@@ -100,30 +182,30 @@ impl DropGlue {
         };
         self.names.insert(key, name.clone());
         let span = Span::dummy();
-        let mut slots = Slots::default();
-        let slice = slots.add("slice", ty.clone());
-        let index = slots.add("__index", Type::Int);
-        let item = slots.add("__item", elem.clone());
-        let (all, at) = (slots.load(slice, span), slots.load(index, span));
-        let mut body = vec![store(item, slice_element(all.clone(), at.clone(), elem))];
-        body.extend(self.drop_slot(types, &mut slots, item));
-        body.push(store(index, binary(BinOp::Add, at.clone(), int(1, span), Type::Int)));
-        let body = vec![when(
-            not_null(all.clone()),
-            vec![
-                store(index, int(0, span)),
-                repeat(compare(BinOp::Lt, at, slice_len(all)), body),
-                TStmt::DropSlice { slot: slice, elem_size: elem.size_bytes_with(types.layouts), zeroize: self.zeroize },
-            ],
-            None,
-        )];
-        self.functions.push(function(&name, 1, Type::Void, slots, body));
+        self.define(types, &name, ty, |glue, slots, slice| {
+            let index = slots.add("__qed_index", Type::Int);
+            let item = slots.add("__qed_item", elem.clone());
+            let (all, at) = (slots.load(slice, span), slots.load(index, span));
+            let mut body = vec![store(item, slice_element(all.clone(), at.clone(), elem))];
+            body.extend(glue.drop_slot(types, slots, item));
+            body.push(store(index, binary(BinOp::Add, at.clone(), int(1, span), Type::Int)));
+            let elem_size = elem.size_bytes_with(types.layouts);
+            vec![when(
+                not_null(all.clone()),
+                vec![
+                    store(index, int(0, span)),
+                    repeat(compare(BinOp::Lt, at, slice_len(all)), body),
+                    TStmt::DropSlice { slot: slice, elem_size, zeroize: glue.zeroize },
+                ],
+                None,
+            )]
+        });
         name
     }
 
     fn owns_contents(types: &Types, key: &str) -> bool {
         let layout = &types.layouts[key];
-        !layout.owned_fields.is_empty() || layout.live_elems.is_some()
+        !layout.owned_fields.is_empty() || layout.live_elems.is_some() || layout.release.is_some()
     }
 
     /// Frees only a string payload: the other payloads are borrowed.
@@ -148,7 +230,7 @@ impl DropGlue {
         for (tag, payload) in variants.iter().rev() {
             let Some(ty) = payload.as_ref().filter(|t| types.has_drop(t)) else { continue };
             let value = slots.load(slot, Span::dummy());
-            let payload = slots.add("__payload", ty.clone());
+            let payload = slots.add("__qed_payload", ty.clone());
             let mut body = vec![store(payload, field(value.clone(), 8, ty.clone()))];
             body.extend(if only_text && *ty != Type::Str {
                 self.drop_text(types, slots, payload)
@@ -171,10 +253,7 @@ impl DropGlue {
         let name = format!("_qed_drop_{}", self.names.len());
         // Registered before the body is built: the type may contain itself.
         self.names.insert(key.to_string(), name.clone());
-        let mut slots = Slots::default();
-        let object = slots.add("object", ty.clone());
-        let body = self.struct_body(types, &mut slots, object, key);
-        self.functions.push(function(&name, 1, Type::Void, slots, body));
+        self.define(types, &name, ty, |glue, slots, object| glue.struct_body(types, slots, object, key));
         name
     }
 
@@ -186,19 +265,18 @@ impl DropGlue {
         }
         let name = format!("_qed_drop_parts{}", self.names.len());
         self.names.insert(known, name.clone());
-        let mut slots = Slots::default();
-        let object = slots.add("object", ty.clone());
-        let load = slots.load(object, Span::dummy());
         let owned: Vec<_> = types.layouts[key].owned_fields.iter().collect();
-        let body = self.drop_fields(types, &mut slots, &load, &owned);
-        self.functions.push(function(&name, 1, Type::Void, slots, body));
+        self.define(types, &name, ty, |glue, slots, object| {
+            let load = slots.load(object, Span::dummy());
+            glue.drop_fields(types, slots, &load, &owned)
+        });
         name
     }
 
     fn drop_fields(&mut self, types: &Types, slots: &mut Slots, object: &TExpr, fields: &[&(usize, Type)]) -> Vec<TStmt> {
         let mut out = Vec::new();
         for (offset, ty) in fields {
-            let part = slots.add("__field", ty.clone());
+            let part = slots.add("__qed_field", ty.clone());
             out.push(store(part, field(object.clone(), *offset, ty.clone())));
             out.extend(match types.is_buffer(&object.ty, *offset) {
                 true => vec![self.free(part, None)],
@@ -212,6 +290,9 @@ impl DropGlue {
         let layout = &types.layouts[key];
         let ty = slots.types[object].clone();
         let load = local(object, ty.clone(), Span::dummy());
+        if let Some(offset) = layout.release {
+            return vec![when(not_null(load.clone()), vec![release_handle(load, offset)], None)];
+        }
         let (link, last, children) = links(types, &layout.owned_fields, &ty);
         let is_link = |at: &usize| last == Some(*at) || children.contains(at);
 
@@ -226,7 +307,7 @@ impl DropGlue {
         // Lists and trees are released in a loop, not by recursion: a list of a
         // million nodes would overflow the stack. A child in any other link is
         // rotated above its parent, so every node ends up on the `last` chain.
-        let next = slots.add("__next", ty.clone());
+        let next = slots.add("__qed_next", ty.clone());
         let child = local(next, ty.clone(), Span::dummy());
         let mut first = self.drop_leaves(types, slots, &load, (&link, &children, last), next);
         first.append(&mut release);
@@ -240,7 +321,7 @@ impl DropGlue {
                 rotate.push(store_field(load.clone(), *offset, below));
                 rotate.push(store_field(child.clone(), last, load.clone()));
             } else {
-                let tag = slots.add("__tag", Type::Int);
+                let tag = slots.add("__qed_tag", Type::Int);
                 rotate.push(store(tag, field(load.clone(), *offset, Type::Int)));
                 rotate.push(store_field(load.clone(), *offset, below));
                 rotate.push(store_field(child.clone(), last, slots.load(tag, Span::dummy())));
@@ -267,14 +348,14 @@ impl DropGlue {
         let mut out = Vec::new();
         if !link.tags.is_empty() {
             for offset in children {
-                let part = slots.add("__leaf", link.ty.clone());
+                let part = slots.add("__qed_leaf", link.ty.clone());
                 out.push(store(part, field(object.clone(), *offset, link.ty.clone())));
                 out.extend(self.drop_slot(types, slots, part));
             }
         }
         out.extend(link.find(object, last, next, &object.ty));
         if !link.tags.is_empty() {
-            let part = slots.add("__leaf", link.ty.clone());
+            let part = slots.add("__qed_leaf", link.ty.clone());
             let mut leaf = vec![store(part, field(object.clone(), last, link.ty.clone()))];
             leaf.extend(self.drop_slot(types, slots, part));
             out.push(when(is_null(slots.load(next, Span::dummy())), leaf, None));
@@ -319,14 +400,14 @@ impl DropGlue {
             out.push(store(slot, field(load.clone(), offset, ty)));
             slots.load(slot, span)
         };
-        let count = member(slots, "__count", count, Type::Int);
-        let data = member(slots, "__data", data, Type::Pointer(Box::new(elem.clone())));
+        let count = member(slots, "__qed_count", count, Type::Int);
+        let data = member(slots, "__qed_data", data, Type::Pointer(Box::new(elem.clone())));
         let states =
-            states.map(|s| member(slots, "__states", s, Type::Pointer(Box::new(Type::U8))));
+            states.map(|s| member(slots, "__qed_states", s, Type::Pointer(Box::new(Type::U8))));
 
-        let index = slots.add("__index", Type::Int);
+        let index = slots.add("__qed_index", Type::Int);
         let at = local(index, Type::Int, span);
-        let item = slots.add("__item", elem.clone());
+        let item = slots.add("__qed_item", elem.clone());
         let mut body = vec![store(item, element(data, at.clone(), elem.clone()))];
         body.extend(self.drop_slot(types, slots, item));
         if let Some(states) = states {
@@ -340,4 +421,15 @@ impl DropGlue {
         out.push(repeat(compare(BinOp::Lt, at, count), body));
         out
     }
+}
+
+/// `object.release(object)`: a handle of `std/thread` or `std/tcp` ends itself.
+fn release_handle(object: TExpr, offset: usize) -> TStmt {
+    let span = Span::dummy();
+    let ty = Type::Fn { params: vec![Type::Ptr], ret: Box::new(Type::Void) };
+    let callee = Box::new(field(object.clone(), offset, ty));
+    let from_ty = object.ty.clone();
+    let raw = TExprKind::Cast { expr: Box::new(object), from_ty, to_ty: Type::Ptr };
+    let args = vec![TExpr { kind: raw, ty: Type::Ptr, span }];
+    TStmt::Expr(TExpr { kind: TExprKind::CallIndirect { callee, args }, ty: Type::Void, span })
 }

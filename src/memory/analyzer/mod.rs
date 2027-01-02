@@ -6,8 +6,11 @@
 //! code shows that a slot needs a hidden owner or a parameter is consumed.
 
 mod address;
+mod behind;
 mod borrow;
 mod call;
+mod chains;
+mod clash;
 mod constant;
 mod create;
 mod diag;
@@ -17,6 +20,7 @@ mod elements;
 mod expr;
 mod fields;
 mod free;
+mod front;
 mod hold;
 mod inline;
 mod known;
@@ -25,7 +29,9 @@ mod losses;
 mod mapping;
 mod order;
 mod owned;
+mod ownerless;
 mod parts;
+mod pieces;
 mod place;
 mod ret;
 mod scope;
@@ -33,32 +39,41 @@ mod spots;
 mod stmt;
 mod store;
 mod take;
+mod unchecked;
 mod within;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::sema::ir::{TExpr, TFuncRef, TFunction, TStmt};
+use crate::sema::ir::{TExpr, RawArrays, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
 use super::build::{null, store, Slots};
 use super::drops::DropGlue;
+use super::callgraph::Bodies;
+use super::literals::Literals;
 use super::state::State;
+use super::UncheckedFree;
 use super::release::Release;
-use super::summary::{IndirectCalls, Summary};
-use super::types::{add_types, TyId, Types};
-use super::value::{Cause, Dead, Loan, Reach, Root, Val};
-use super::walk::each_expr;
+use super::summary::{IndirectCalls, Part, Summary};
+use super::types::Types;
+use super::value::{may_match, Cause, Dead, Loan, Reach, Root, Val};
+use super::walk::{direct_field, each_expr, each_stmt_in};
+use super::writes::Writes;
 
 /// Facts shared by all functions of the program.
 pub(super) struct Context<'a> {
     pub types: &'a Types<'a>,
     pub registry: &'a HashMap<String, TFuncRef>,
     pub indirect: &'a IndirectCalls,
+    pub arrays: &'a RawArrays,
     pub glue: RefCell<DropGlue>,
     pub zeroize: bool,
+    pub literals: RefCell<Literals>,
+    pub bodies: &'a Bodies,
+    pub writes: &'a Writes,
 }
 
 /// Decisions that change how a whole function is analyzed. Each one is found
@@ -78,12 +93,18 @@ pub(super) struct Plan {
     /// Places where a local that owns its value is stored in a plain field and
     /// used later. The field borrows there, otherwise it takes the value.
     pub lent: Vec<Span>,
+    /// `v[..]` in an arena copies elements that own heap memory, so the copy
+    /// has an owner that frees them. It is a part of the arena only if the
+    /// function breaks the rules for an owner, for example by storing other
+    /// values of the arena in the copy.
+    pub copies_in_arena: bool,
 }
 
 pub(super) struct Outcome {
     pub body: Vec<TStmt>,
     pub slots: Slots,
     pub summary: Summary,
+    pub unchecked: BTreeSet<UncheckedFree>,
 }
 
 /// The value of an expression after its setup code has run.
@@ -101,6 +122,9 @@ struct Analyzer<'a> {
     /// The plan for the next attempt.
     wanted: Plan,
     slots: Slots,
+    /// Variables with one value only, read from a field of another variable:
+    /// `let l = env.l`.
+    field_names: HashMap<usize, (usize, usize)>,
     hidden: HashMap<usize, usize>,
     state: State,
     scopes: Vec<scope::Scope<'a>>,
@@ -118,14 +142,21 @@ struct Analyzer<'a> {
     /// `x.f = g(x.f)`: the field is replaced anyway, so passing it moves it.
     replaced_field: Option<(usize, usize)>,
     summary: Summary,
+    unchecked: BTreeSet<UncheckedFree>,
     /// Releases of memory that belongs to parameters. `Loan::doubt` counts
     /// from one.
     doubts: Vec<Release>,
+    /// Who made the releases of these numbers.
+    releasers: BTreeMap<u16, clash::Releasers>,
     returns: Vec<ret::Returned>,
     /// Where locals were moved into plain fields.
     plain_moves: Vec<Span>,
+    /// The statement being analyzed. What a scope frees at its end is reported there.
+    now: Span,
     /// A part of a copied struct was replaced through a pointer to the copy.
     broken_copy: Option<CompileError>,
+    /// Such a copy got an owner in this attempt.
+    owned_copies: bool,
     last_id: u32,
     /// The function belongs to `Vec` or `Map` and moves their elements by hand.
     manages_cells: bool,
@@ -137,6 +168,7 @@ pub(super) fn analyze_function(
     summaries: &HashMap<String, Summary>,
     plan: &mut Plan,
 ) -> Result<Outcome, (CompileError, Summary)> {
+    let start = plan.clone();
     loop {
         let mut analyzer = Analyzer::new(ctx, func, summaries, plan.clone());
         let result = analyzer.run();
@@ -150,9 +182,13 @@ pub(super) fn analyze_function(
             *plan = analyzer.wanted;
             continue;
         }
+        if analyzer.owned_copies && result.is_err() {
+            *plan = Plan { copies_in_arena: true, ..start.clone() };
+            continue;
+        }
         return match result {
             Ok(body) => {
-                Ok(Outcome { body, slots: analyzer.slots, summary: analyzer.summary })
+                Ok(Outcome { body, slots: analyzer.slots, summary: analyzer.summary, unchecked: analyzer.unchecked })
             }
             Err(error) => Err((error, analyzer.summary)),
         };
@@ -176,6 +212,7 @@ impl<'a> Analyzer<'a> {
             plan,
             state: State::new(slots.types.len(), func.params.len()),
             slots,
+            field_names: field_names(func),
             hidden: HashMap::new(),
             scopes: Vec::new(),
             declared: HashMap::new(),
@@ -186,10 +223,14 @@ impl<'a> Analyzer<'a> {
             pending: Vec::new(),
             replaced_field: None,
             summary: Summary::bottom(func),
+            unchecked: BTreeSet::new(),
             doubts: Vec::new(),
+            releasers: BTreeMap::new(),
             returns: Vec::new(),
             plain_moves: Vec::new(),
+            now: Span::dummy(),
             broken_copy: None,
+            owned_copies: false,
             last_id: 0,
             manages_cells: ctx.types.manages_cells(&func.key),
         }
@@ -203,7 +244,7 @@ impl<'a> Analyzer<'a> {
             self.enter_param(index, *slot, ty);
         }
         for &slot in &self.plan.partly_owned.clone() {
-            let hidden = self.slots.add("__owner", self.slots.types[slot].clone());
+            let hidden = self.slots.add("__qed_owner", self.slots.types[slot].clone());
             self.hidden.insert(slot, hidden);
             let span = self.func.span;
             if self.state.slot(slot).is_owned() {
@@ -295,24 +336,32 @@ impl<'a> Analyzer<'a> {
         super::build::store(slot, null(ty, span))
     }
 
-    /// Loops over a changed `Vec` must not go on.
-    fn end_iterations(&mut self, object: &Val, buffers: &[TyId], span: Span) {
-        if buffers.is_empty() {
-            return;
-        }
-        for loan in &object.loans {
+    /// Loops over a changed container must not go on. `buffers` are parts of the
+    /// object, or lie behind its plain pointers if `via` is set: those may lead
+    /// to every other part of its owner as well.
+    fn end_iterations(&mut self, object: &Val, buffers: &BTreeSet<Part>, via: bool, span: Span) {
+        for (loan, (field, ty)) in object.loans.iter().flat_map(|l| buffers.iter().map(move |b| (l, *b))) {
+            let tied = loan.reach.is_tied();
+            let field = if loan.reach == Reach::Whole { field } else { loan.field };
             if let Root::Param(index) = loan.root {
-                add_types(&mut self.summary.params[index].changes, buffers);
+                let effect = &mut self.summary.params[index];
+                if tied && !via {
+                    effect.changes.insert((field, ty));
+                } else {
+                    effect.changes_via.insert(ty);
+                }
             }
-            if !loan.reach.is_tied() {
+            if !tied {
                 continue;
             }
+            // What two fields own is never the same.
+            let field = field.filter(|_| !via);
+            let hit = |l: &Loan| {
+                l.root == loan.root && l.reach == Reach::Cells && l.ty == ty && may_match(l.field, field)
+            };
             for slot in 0..self.func.slot_types.len() {
                 let val = self.state.slot(slot);
-                let hit = |l: &Loan| {
-                    l.root == loan.root && l.reach == Reach::Cells && buffers.contains(&l.ty)
-                };
-                if self.slots.names[slot] == "__for_data" && val.dead.is_none() && val.loans.iter().any(hit) {
+                if self.slots.names[slot] == "__qed_for_data" && val.dead.is_none() && val.loans.iter().any(hit) {
                     let owner = self.root_name(loan.root);
                     self.state.slot_mut(slot).dead =
                         Some(Rc::new(Dead { owner, cause: Cause::Changed, span }));
@@ -329,4 +378,15 @@ impl<'a> Analyzer<'a> {
     fn is_temp(&self, slot: usize) -> bool {
         slot >= self.func.slot_types.len()
     }
+}
+
+fn field_names(func: &TFunction) -> HashMap<usize, (usize, usize)> {
+    let mut out: HashMap<usize, Option<(usize, usize)>> = func.params.iter().map(|p| (p.1, None)).collect();
+    each_stmt_in(&func.body, &mut |stmt| {
+        if let TStmt::StoreLocal { slot, value, .. } = stmt {
+            let place = if out.contains_key(slot) { None } else { direct_field(value) };
+            out.insert(*slot, place);
+        }
+    });
+    out.into_iter().filter_map(|(slot, place)| Some((slot, place?))).collect()
 }

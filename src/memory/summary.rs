@@ -2,13 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::sema::border::foreign_values;
 use crate::sema::ir::{CheckedProgram, TFunction};
 use crate::syntax::ast::Type;
 
-use super::release::{Clash, Losses, Move, Release};
+use super::release::{Clash, Later, Loss, Losses, Move, Release};
 use super::spot::{Fresh, Inner, Spot};
 use super::state::add_drop;
-use super::types::{add_types, TyId};
+use super::types::TyId;
 use super::value::{Held, Loan, Owns, Val};
 
 /// Released memory: the field of the object that owned it, if known, and its
@@ -32,6 +33,13 @@ pub(super) struct ParamEffect {
     /// `own` fields whose whole chain of nodes may be freed, with the plain
     /// fields that surely have a new value then.
     pub drops: BTreeMap<usize, BTreeSet<usize>>,
+    /// Plain fields that lead to objects which lost the whole chain of an `own`
+    /// field, None if the field is not known. With them come the plain fields
+    /// of these objects that surely have a new value then.
+    pub drops_via: BTreeMap<Option<usize>, BTreeSet<usize>>,
+    /// Plain fields that lead to a node which lost those behind it. With them
+    /// come the plain fields of the argument that surely are right after that.
+    pub cuts_via: BTreeMap<Option<usize>, BTreeSet<usize>>,
     /// A consumed argument may be freed with its whole chain of nodes.
     pub ends: bool,
     /// `own` fields that may lose some nodes of their chain to another owner.
@@ -41,7 +49,10 @@ pub(super) struct ParamEffect {
     pub releases_via: BTreeSet<Part>,
     /// Element buffers of containers that were changed. Loops over them must
     /// not go on, even when nothing was released.
-    pub changes: Vec<TyId>,
+    pub changes: BTreeSet<Part>,
+    /// The same for containers that plain pointers stored in it lead to. They
+    /// may belong to any part of the argument's owner.
+    pub changes_via: BTreeSet<TyId>,
     /// The pointer may be kept somewhere the analysis cannot follow.
     pub escapes: bool,
     /// Stored as an element of a plain slice or buffer. As with a direct
@@ -57,6 +68,23 @@ pub(super) struct ParamEffect {
     pub fills: bool,
     /// Elements of the argument may be assigned, so it cannot be a constant.
     pub writes: bool,
+    /// The fields that lead to them, None if one is not known. It tells which
+    /// captures of a closure cannot be constants.
+    pub writes_behind: BTreeSet<Option<usize>>,
+    /// A raw pointer to the elements of the argument is taken, or C gets it.
+    /// Nobody knows what is written there.
+    pub raw: bool,
+}
+
+impl ParamEffect {
+    /// What the caller's object lost if the argument is only a part of it.
+    pub fn on_part(&self) -> ParamEffect {
+        let mut losses = Losses::new();
+        for (loss, fresh) in &self.losses {
+            add_drop(&mut losses, Loss { outer: false, ..*loss }, fresh);
+        }
+        ParamEffect { losses, frees: self.frees.clone(), ..Default::default() }
+    }
 }
 
 /// What the plain fields of the parameters hold when the function returns.
@@ -85,9 +113,14 @@ pub(super) struct Summary {
     pub takes: BTreeSet<Loan>,
     /// Memory that must not be shared between arguments.
     pub clashes: BTreeSet<Clash>,
+    /// The same inside one object that an argument leads to.
+    pub later: BTreeSet<Later>,
     /// Parts of parameters that other parameters own now, with the borrows that
     /// they brought along.
     pub moves: BTreeSet<Move>,
+    /// Chains of parameters that the returned value took nodes from, with the
+    /// plain fields of the parameter that got a new value after that.
+    pub gives: BTreeMap<Loan, BTreeSet<usize>>,
 }
 
 impl Summary {
@@ -107,7 +140,9 @@ impl Summary {
             reads: BTreeSet::new(),
             takes: BTreeSet::new(),
             clashes: BTreeSet::new(),
+            later: BTreeSet::new(),
             moves: BTreeSet::new(),
+            gives: BTreeMap::new(),
         }
     }
 
@@ -121,6 +156,8 @@ impl Summary {
             mine.leaks |= theirs.leaks;
             mine.fills |= theirs.fills;
             mine.writes |= theirs.writes;
+            mine.writes_behind.extend(&theirs.writes_behind);
+            mine.raw |= theirs.raw;
             mine.hides |= theirs.hides;
             mine.links |= theirs.links;
             mine.releases.extend(&theirs.releases);
@@ -128,10 +165,13 @@ impl Summary {
             theirs.losses_via.iter().for_each(|(loss, fresh)| add_drop(&mut mine.losses_via, *loss, fresh));
             mine.frees.extend(&theirs.frees);
             theirs.drops.iter().for_each(|(field, fresh)| add_drop(&mut mine.drops, *field, fresh));
+            theirs.drops_via.iter().for_each(|(field, fresh)| add_drop(&mut mine.drops_via, *field, fresh));
+            theirs.cuts_via.iter().for_each(|(field, fresh)| add_drop(&mut mine.cuts_via, *field, fresh));
             mine.splits.extend(&theirs.splits);
             mine.ends |= theirs.ends;
             mine.releases_via.extend(&theirs.releases_via);
-            add_types(&mut mine.changes, &theirs.changes);
+            mine.changes.extend(&theirs.changes);
+            mine.changes_via.extend(&theirs.changes_via);
         }
         self.result = join_results(&self.result, &other.result);
         if let Some(exit) = &other.exit {
@@ -145,7 +185,9 @@ impl Summary {
         self.reads.extend(&other.reads);
         self.takes.extend(&other.takes);
         self.clashes.extend(&other.clashes);
+        self.later.extend(other.later.iter().cloned());
         self.moves.extend(&other.moves);
+        other.gives.iter().for_each(|(from, fresh)| add_drop(&mut self.gives, *from, fresh));
     }
 
     /// May something that came out of parameter `index` be back there?
@@ -166,7 +208,7 @@ impl Summary {
         let mut out = Vec::new();
         for (via, parts) in [(false, &effect.releases), (true, &effect.releases_via)] {
             for (field, _) in parts {
-                let release = Release { param, via, field: *field };
+                let release = Release { param, via, field: *field, chain: false };
                 if out.last() != Some(&release) {
                     out.push(release);
                 }
@@ -192,7 +234,7 @@ impl Summary {
             let same = |(at, held): &(usize, Held)| {
                 at == into
                     && (held.offset, held.ty, held.loan) == (entry.offset, entry.ty, entry.loan)
-                    && (held.at, held.within) == (entry.at, entry.within)
+                    && (held.at, held.within, held.itself) == (entry.at, entry.within, entry.itself)
                     && held.dead.is_some() == entry.dead.is_some()
             };
             if !mine.kept.iter().any(same) {
@@ -227,6 +269,8 @@ pub(super) fn param_of(loan: &Loan) -> Option<usize> {
 #[derive(Default)]
 pub(super) struct IndirectCalls {
     targets: HashMap<Type, Vec<String>>,
+    /// A value of these types may be a C function.
+    foreign: HashSet<Type>,
 }
 
 impl IndirectCalls {
@@ -239,7 +283,7 @@ impl IndirectCalls {
             };
             targets.entry(ty).or_default().push(func.key.clone());
         }
-        Self { targets }
+        Self { targets, foreign: foreign_values(program) }
     }
 
     /// Functions that return a borrowed string while another function of the
@@ -256,6 +300,10 @@ impl IndirectCalls {
             }
         }
         out
+    }
+
+    pub fn may_be_foreign(&self, ty: &Type) -> bool {
+        self.foreign.contains(ty)
     }
 
     pub fn targets(&self, ty: &Type) -> &[String] {

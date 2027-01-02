@@ -34,6 +34,7 @@ impl Analyzer<'_> {
             }
             let taken = self.taken_parts(args, index, summary, goal, span);
             out.extend(taken.into_iter().flat_map(|(_, held)| held));
+            out.extend(self.taken_behind(args, index, summary));
         }
         out
     }
@@ -50,6 +51,7 @@ impl Analyzer<'_> {
     ) -> Vec<(TyId, Vec<Held>)> {
         let types = self.ctx.types;
         let effect = &summary.params[index];
+        let inner = effect.on_part();
         let mut out = Vec::new();
         for (field, ty) in self.taken_from(effect, goal.ty) {
             // Everything that the field owned, not one element of a buffer
@@ -60,6 +62,7 @@ impl Analyzer<'_> {
             for object in args.vals[index].tied() {
                 let from = object.part(*field, *ty);
                 let is_whole = is_whole && object.reach == Reach::Whole;
+                let effect = if object.reach == Reach::Whole { effect } else { &inner };
                 let mut held = self.held_by_part(&from, goal, effect, is_whole, span);
                 // The callee gave this field a new value in all elements first.
                 held.retain(|h| !h.at.is_some_and(|at| summary.has_cleared(index, *field, at)));
@@ -67,6 +70,15 @@ impl Analyzer<'_> {
             }
         }
         out
+    }
+
+    /// The borrows of objects that the callee took out of plain fields.
+    fn taken_behind(&self, args: &Args, index: usize, summary: &Summary) -> Vec<Held> {
+        let mut found = Val::none();
+        for take in summary.takes.iter().filter(|take| param_of(take) == Some(index)) {
+            self.map_loan(take, args, None, &mut found);
+        }
+        self.held_behind(&found)
     }
 
     /// Fields that the callee took values from which may be in a `goal` now.
@@ -94,6 +106,10 @@ impl Analyzer<'_> {
                 let held = old.tied().flat_map(|l| self.callers(l.root)).map(from_caller).collect();
                 out.push(Moved { object, offset: *offset, ty: into.ty, held });
                 continue;
+            }
+            let behind = self.taken_behind(args, *from, summary);
+            if !behind.is_empty() {
+                out.push(Moved { object: object.clone(), offset: *offset, ty: into.ty, held: behind });
             }
             for (ty, held) in self.taken_parts(args, *from, summary, goal, span) {
                 out.push(Moved { object: object.clone(), offset: *offset, ty, held });
@@ -126,6 +142,9 @@ impl Analyzer<'_> {
         ty: &Type,
         span: Span,
     ) -> Vec<Held> {
+        if !self.ctx.types.can_borrow(ty) {
+            return Vec::new();
+        }
         let (owner, part) = (self.ctx.types.id(owner), self.ctx.types.id(ty));
         let outer = self.exact_root(object).is_some();
         let goal = Goal { ty: part, is_field: false };
@@ -318,7 +337,7 @@ impl Place {
     /// `at`: where the entry was. A field of the value itself needs no spot.
     fn entry(self, old: &Held, at: Option<Spot>) -> Held {
         let at = at.filter(|_| self.offset.is_none()).map(|spot| Spot { object: 0, ..spot });
-        Held { offset: self.offset, ty: old.ty, loan: self.loan, dead: self.dead, at, within: self.within, only: 0 }
+        Held { offset: self.offset, ty: old.ty, loan: self.loan, dead: self.dead, at, within: self.within, only: 0, itself: old.itself }
     }
 }
 

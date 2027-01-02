@@ -7,7 +7,7 @@ use crate::syntax::ast::Type;
 
 use super::super::release::{Clash, Release};
 use super::super::state::{Ending, Except, Fate};
-use super::super::types::{TyId, Types, ANY};
+use super::super::types::{TyId, Types, ANY, HIDDEN};
 use super::super::value::{may_match, Cause, Dead, Held, Loan, Reach, Root, Val};
 use super::Analyzer;
 
@@ -25,7 +25,7 @@ pub(super) struct Released<'t> {
 
 impl Ending for Released<'_> {
     fn loan(&self, loan: &Loan) -> Fate {
-        let hit = |ty: TyId| self.types.binary_search(&ty).is_ok();
+        let hit = |ty: TyId| ty == HIDDEN || self.types.binary_search(&ty).is_ok();
         let concerned = match loan.reach {
             Reach::Cells => hit(loan.ty) || self.table.element(loan.ty).is_some_and(hit),
             // A copy of a struct shares these parts with the original.
@@ -44,9 +44,11 @@ impl Ending for Released<'_> {
         match (loan.reach, loan.root) {
             // An object is never a part of itself.
             (Reach::Whole, _) if same_owner => Fate::Keep,
-            (Reach::Inside | Reach::Cells | Reach::Beyond, _) if same_owner => {
-                if may_match(loan.field, self.at.field) { Fate::End } else { Fate::Keep }
+            (Reach::Inside | Reach::Cells | Reach::Beyond, _) if same_owner && may_match(loan.field, self.at.field) => {
+                Fate::End
             }
+            // Two `own` fields never share anything, but two plain ones may.
+            (Reach::Inside | Reach::Cells, _) if same_owner => Fate::Keep,
             (_, Root::Param(_)) if self.doubt != 0 => Fate::Doubt(self.doubt),
             _ => Fate::Keep,
         }
@@ -173,6 +175,22 @@ impl Analyzer<'_> {
         span: Span,
         except: Except,
     ) {
+        if let Root::Param(param) = at.root {
+            let doubt = self.doubt_of(Release { param, via: !at.reach.is_tied(), field: at.field, chain: false });
+            self.note_other_releaser(doubt);
+        }
+        self.release_by_call(at, types, cause, span, except);
+    }
+
+    /// The same if `note_releaser` knows about it.
+    pub(super) fn release_by_call(
+        &mut self,
+        at: Loan,
+        types: &[TyId],
+        cause: Cause,
+        span: Span,
+        except: Except,
+    ) {
         if types.is_empty() {
             return;
         }
@@ -181,7 +199,7 @@ impl Analyzer<'_> {
         let mut doubt = 0;
         if let Root::Param(param) = at.root {
             let via = !at.reach.is_tied();
-            doubt = self.doubt_of(Release { param, via, field: at.field });
+            doubt = self.doubt_of(Release { param, via, field: at.field, chain: false });
             self.state.released.insert(doubt);
         }
         let dead = Rc::new(Dead { owner: self.root_name(at.root), cause, span });
@@ -222,19 +240,23 @@ impl Analyzer<'_> {
     }
 
     /// A pointer was read from a plain field. If it came from the caller, only
-    /// the caller knows whether an earlier release has ended it.
-    pub(super) fn read_unknown(&mut self, loan: Loan, out: &mut Val) {
+    /// the caller knows whether an earlier release has ended it. `inside` is the
+    /// chain that the pointer was found in.
+    pub(super) fn read_unknown(&mut self, loan: Loan, inside: Option<Release>, out: &mut Val) {
         if !matches!(loan.root, Root::Param(_)) || loan.reach.is_tied() || loan.doubt != 0 {
             return out.add_loan(loan);
         }
         self.summary.reads.insert(loan);
         let mut doubted = false;
         for doubt in self.state.released.clone() {
-            let release = self.doubts[doubt as usize - 1];
-            let types = self.summary.released_types(&release);
-            let at = release.place(ANY);
-            let released = Released { at, types: &types, doubt, nodes: Vec::new(), table: self.ctx.types };
-            if released.loan(&loan) != Fate::Keep {
+            let is_kept = |field| matches!(loan.root, Root::Param(param) if self.state.kept.contains(&(param, field, doubt)));
+            if loan.reach == Reach::Via && loan.field.is_some_and(is_kept) {
+                continue;
+            }
+            if inside.is_some_and(|chain| loan.root == Root::Param(chain.param) && self.doubts[doubt as usize - 1] == chain) {
+                continue;
+            }
+            if self.may_end(doubt, &loan) {
                 out.add_loan(Loan { doubt, ..loan });
                 doubted = true;
             }
@@ -242,6 +264,15 @@ impl Analyzer<'_> {
         if !doubted {
             out.add_loan(loan);
         }
+    }
+
+    /// May the release of this number have ended the loan?
+    pub(super) fn may_end(&self, doubt: u16, loan: &Loan) -> bool {
+        let release = self.doubts[doubt as usize - 1];
+        let types = self.summary.released_types(&release);
+        let at = release.place(ANY);
+        let released = Released { at, types: &types, doubt, nodes: Vec::new(), table: self.ctx.types };
+        released.loan(loan) != Fate::Keep
     }
 
     /// An arena pointer must not be assigned to a variable outside the arena.

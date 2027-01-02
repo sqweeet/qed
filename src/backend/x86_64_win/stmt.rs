@@ -1,3 +1,4 @@
+use crate::backend::frame::field_store;
 use crate::opt::regalloc::expr_is_leaf;
 use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
 use crate::syntax::ast::{BinOp, Type, UnaryOp};
@@ -71,7 +72,7 @@ impl Codegen {
                         return;
                     }
                 }
-            } else if lhs.ty == Type::Float {
+            } else if lhs.ty.is_float() {
                 let is_comparison = matches!(
                     op,
                     BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte
@@ -184,7 +185,7 @@ impl Codegen {
         let Some(dst) = self.cur_plan.reg_of(slot) else {
             return false;
         };
-        if value.ty == Type::Float {
+        if value.ty.is_float() {
             match &value.kind {
                 TExprKind::FloatLit(v) => {
                     self.emit_load_flt_imm(dst, *v);
@@ -295,7 +296,7 @@ impl Codegen {
                     return;
                 }
                 self.emit_expr(value, slot_types);
-                if value.ty == Type::Float {
+                if value.ty.is_float() {
                     self.emit_store_local_flt(*slot, "xmm0");
                 } else {
                     self.emit_store_local_int(*slot, "rax");
@@ -459,22 +460,10 @@ impl Codegen {
                             self.line(&format!("{}:", ok_lbl));
                         }
                         self.ins(&format!("mov rdx, qword ptr [{}]", breg));
-                        if *elem_ty == Type::U8 {
-                            self.ins(&format!("mov byte ptr [rdx + {}], al", ireg));
-                        } else if *elem_ty == Type::Float {
-                            self.ins(&format!("movsd qword ptr [rdx + {} * 8], xmm0", ireg));
-                        } else {
-                            self.ins(&format!("mov qword ptr [rdx + {} * 8], rax", ireg));
-                        }
+                        self.emit_store_elem(elem_ty, "rdx", &ireg);
                         return;
                     }
-                    if *elem_ty == Type::U8 {
-                        self.ins(&format!("mov byte ptr [{} + {}], al", breg, ireg));
-                    } else if *elem_ty == Type::Float {
-                        self.ins(&format!("movsd qword ptr [{} + {} * 8], xmm0", breg, ireg));
-                    } else {
-                        self.ins(&format!("mov qword ptr [{} + {} * 8], rax", breg, ireg));
-                    }
+                    self.emit_store_elem(elem_ty, &breg, &ireg);
                     return;
                 }
 
@@ -503,13 +492,7 @@ impl Codegen {
                     self.ins("mov rdx, qword ptr [rdx]");
                 }
 
-                if *elem_ty == Type::U8 {
-                    self.ins("mov byte ptr [rdx + rcx], al");
-                } else if *elem_ty == Type::Float {
-                    self.ins("movsd qword ptr [rdx + rcx * 8], xmm0");
-                } else {
-                    self.ins("mov qword ptr [rdx + rcx * 8], rax");
-                }
+                self.emit_store_elem(elem_ty, "rdx", "rcx");
             }
             TStmt::StoreField {
                 base,
@@ -535,11 +518,7 @@ impl Codegen {
                 if self.opt_enabled && matches!(base.kind, TExprKind::LoadLocal(_)) {
                     self.emit_expr(value, slot_types);
                     let breg = self.resolve_int_atom(base, "rdx").unwrap();
-                    if *field_ty == Type::Float {
-                        self.ins(&format!("movsd qword ptr [{} + {}], xmm0", breg, offset));
-                    } else {
-                        self.ins(&format!("mov qword ptr [{} + {}], rax", breg, offset));
-                    }
+                    self.emit_store_at(field_store(field_ty), &format!("{} + {}", breg, offset));
                     return;
                 }
                 self.emit_expr(base, slot_types);
@@ -548,11 +527,7 @@ impl Codegen {
                 self.emit_expr(value, slot_types);
                 self.ins("mov rdx, qword ptr [rsp]");
                 self.ins("add rsp, 16");
-                if *field_ty == Type::Float {
-                    self.ins(&format!("movsd qword ptr [rdx + {}], xmm0", offset));
-                } else {
-                    self.ins(&format!("mov qword ptr [rdx + {}], rax", offset));
-                }
+                self.emit_store_at(field_store(field_ty), &format!("rdx + {}", offset));
             }
             TStmt::Expr(expr) => self.emit_expr(expr, slot_types),
             TStmt::Block(stmts) => {
@@ -586,10 +561,10 @@ impl Codegen {
             } => {
                 let ok_lbl = self.next_label("assert_ok");
                 self.emit_branch_if_true(cond, &ok_lbl, slot_types);
-                self.emit_print_cstr_literal(&format!(
-                    "ASSERTION FAILED ({}): {}\n",
-                    location, message
-                ));
+                // `panic` has printed its message already.
+                if !location.is_empty() {
+                    self.emit_print_cstr_literal(&format!("ASSERTION FAILED ({location}): {message}\n"));
+                }
                 self.ins("mov ecx, 1");
                 self.emit_shadowed_call("exit");
                 self.line(&format!("{}:", ok_lbl));
@@ -628,7 +603,7 @@ impl Codegen {
                     self.emit_expr(expr, slot_types);
                     if !runtime_ensures.is_empty() {
                         if let Some(rslot) = self.current_result_slot {
-                            let is_flt = self.current_return_type == Type::Float;
+                            let is_flt = self.current_return_type.is_float();
                             if is_flt {
                                 self.emit_store_local_flt(rslot, "xmm0");
                             } else {
@@ -953,7 +928,7 @@ impl Codegen {
                 return None;
             }
         }
-        if then_val.ty == Type::Float || !Self::is_simple_int_atom(then_val) {
+        if then_val.ty.is_float() || !Self::is_simple_int_atom(then_val) {
             return None;
         }
         match &else_body[0] {
@@ -962,7 +937,7 @@ impl Codegen {
                 value: else_val,
                 ..
             } if *s2 == *dst_slot
-                && else_val.ty != Type::Float
+                && !else_val.ty.is_float()
                 && Self::is_simple_int_atom(else_val) =>
             {
                 Some(*dst_slot)

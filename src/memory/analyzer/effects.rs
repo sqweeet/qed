@@ -4,20 +4,17 @@
 use std::rc::Rc;
 
 use crate::diagnostics::{CompileError, Span};
+use crate::sema::closures::is_closure;
 use crate::sema::ir::TExpr;
 use crate::syntax::ast::Type;
 
-use super::super::part::Within;
-use super::super::release::Release;
 use super::super::spot::Fresh;
-use super::super::state::{add_drop, Ending, Except, Fate};
+use super::super::state::{add_drop, Except};
 use super::super::summary::{param_of, Exit, Summary};
-use super::super::types::{TyId, ANY, UNKNOWN};
+use super::super::types::{ANY, UNKNOWN};
 use super::super::value::{Cause, Held, Loan, Owns, Reach, Root, Val, BEYOND};
 use super::super::walk::direct_local;
-use super::borrow::Released;
-use super::mapping::Args;
-use super::place::Trusted;
+use super::mapping::{Args, Mapped};
 use super::Analyzer;
 
 impl Analyzer<'_> {
@@ -34,6 +31,9 @@ impl Analyzer<'_> {
         let tracked = self.ctx.types.tracks(&whole.ty);
         let Some(summary) = summary else {
             self.state.empty.clear();
+            self.forget_nulls(whole);
+            let owned: Vec<Rc<Val>> = vals.iter().cloned().map(Rc::new).collect();
+            self.pass_pieces(None, &owned, span);
             self.call_unknown(sources, &vals);
             // An `extern` function: nothing is known about its result.
             let id = self.fresh_id();
@@ -44,9 +44,12 @@ impl Analyzer<'_> {
 
         // Everything is translated first: the releases change what is known.
         let known = self.call_origins(summary, &args);
-        let result = if tracked { self.call_result(summary, &args, &whole.ty, span) } else { Val::none() };
-        let result = Val { known: known && summary.result.known, ..result };
-        let stores = self.stores_of_call(summary, &args);
+        let (result, copies) = match tracked {
+            true => self.call_result(summary, &args, &whole.ty, span),
+            false => (Val::none(), Vec::new()),
+        };
+        let mut result = Val { known: known && summary.result.known, pieces: self.given_pieces(summary, &args), ..result };
+        let mut stores = self.stores_of_call(summary, &args);
         let moved = self.parts_moved(summary, &args, span);
         let mut releases = Vec::new();
         let mut behind = Vec::new();
@@ -57,7 +60,9 @@ impl Analyzer<'_> {
                     true => Except::default(),
                     false => Except { slot: direct_local(source), id: args.vals[index].id },
                 };
-                for (at, types) in self.released_places(&release, summary, &args) {
+                let released = summary.released_types(&release);
+                for (at, types) in self.released_places(&release, &released, &args) {
+                    self.note_releaser(&at, &release, &released, &args);
                     releases.push((at, types, except));
                     if release.via && at.reach.is_tied() && !behind.contains(&(index, at.root)) {
                         behind.push((index, at.root));
@@ -65,22 +70,40 @@ impl Analyzer<'_> {
                 }
             }
         }
+        let chains = self.chains_behind(summary, &args);
         let replaced = || summary.exit.iter().flat_map(|e| e.replaced.iter().copied());
         for Fresh { param, offset, .. } in replaced().filter(|f| f.part.is_none()) {
             if let Some(root) = args.vals.get(param).and_then(|val| self.exact_root(val)) {
                 self.replace_field(root, offset);
+                if self.type_of(root).is_some_and(|ty| self.ctx.types.owns_field(ty, offset)) {
+                    self.refresh_pieces(root, offset);
+                }
             }
         }
+        let returned = self.await_copies(&copies);
+        let stored: Vec<Held> = stores.iter().flat_map(|(_, mapped)| mapped.copied.clone()).collect();
+        self.await_copies(&stored);
         for (at, types, except) in releases {
-            self.release_at(at, &types, Cause::Changed, span, except);
+            self.release_by_call(at, &types, Cause::Changed, span, except);
+            self.released_part(at, &types, span);
         }
         self.call_losses(summary, &args, &behind, span);
         for fresh in replaced() {
             args.vals.get(fresh.param).into_iter().for_each(|val| self.refresh_arg(fresh, val, sources[fresh.param]));
         }
-        self.call_fields(summary, &args.vals, span);
-        for (object, entry) in stores {
-            self.hold_seen(&object, entry, &|target, own| target.outside(own), span)?;
+        self.pass_pieces(Some(summary), &args.vals, span);
+        self.call_fields(summary, &args, whole);
+        self.end_chains_behind(chains, &args, span);
+        self.forget_nulls(whole);
+        // The copies end with everything that the call releases above.
+        for (_, mapped) in stores.iter_mut().rev() {
+            mapped.copied = self.copies_from(self.pending.len() - mapped.copied.len());
+        }
+        result = self.with_copies(result, copies, returned);
+        for (object, mapped) in stores {
+            for entry in mapped.all() {
+                self.hold_seen(&object, entry, &|target, own| target.outside(own), span)?;
+            }
         }
         // Borrows inside a value that has a new owner live on there.
         self.place_args(summary, &args, span)?;
@@ -92,7 +115,9 @@ impl Analyzer<'_> {
     fn check_args(&mut self, summary: &Summary, args: &Args, callee: &str) -> Result<(), CompileError> {
         for (index, effect) in summary.params.iter().enumerate().take(args.vals.len()) {
             let (source, val) = (args.sources[index], args.vals[index].clone());
-            self.end_iterations(&val, &effect.changes, source.span);
+            let via = effect.changes_via.iter().map(|ty| (None, *ty)).collect();
+            self.end_iterations(&val, &effect.changes, false, source.span);
+            self.end_iterations(&val, &via, true, source.span);
             if effect.fills {
                 self.lend_strings(source, &val, callee)?;
             }
@@ -115,12 +140,17 @@ impl Analyzer<'_> {
             self.map_loan(read, args, None, &mut found);
             if let Some(dead) = &found.dead {
                 self.lend_at(dead.span);
-                let what = format!("a value stored in {}", self.quoted_place(source));
+                let what = match is_closure(&source.ty) {
+                    true => "a variable that this closure uses".to_string(),
+                    false => format!("a value stored in {}", self.quoted_place(source)),
+                };
                 return Err(self.dead_error(&what, dead, source.span));
             }
             let mut unknown = Val::none();
             for loan in found.loans.into_iter().filter(|l| !l.reach.is_tied()) {
-                self.read_unknown(loan, &mut unknown);
+                if !self.only_same_object(read, &loan, args) {
+                    self.read_unknown(loan, None, &mut unknown);
+                }
             }
             self.note_use(&unknown);
         }
@@ -134,62 +164,6 @@ impl Analyzer<'_> {
             self.note_raw_take(&found);
         }
         self.check_clashes(summary, args, callee)
-    }
-
-    /// The callee uses some memory after it released other memory. That is an
-    /// error if the arguments make both the same.
-    fn check_clashes(&mut self, summary: &Summary, args: &Args, callee: &str) -> Result<(), CompileError> {
-        for clash in &summary.clashes {
-            let Some(index) = param_of(&clash.used).filter(|i| *i < args.vals.len()) else { continue };
-            let Some(owner) = args.vals.get(clash.by.param) else { continue };
-            let same_pointer = args.vals[index].id != 0 && args.vals[index].id == owner.id;
-            let is_copy = self.ctx.types.is_owner_id(clash.used.ty);
-            if clash.used.reach == Reach::Whole && same_pointer && !clash.by.via && !is_copy {
-                // An object is never a part of itself, but a plain pointer in
-                // it may lead back to its owner.
-                continue;
-            }
-            for (at, types) in self.released_places(&clash.by, summary, args) {
-                let doubt = match at.root {
-                    Root::Param(param) => {
-                        self.doubt_of(Release { param, via: !at.reach.is_tied(), field: at.field })
-                    }
-                    _ => 0,
-                };
-                let mut nodes = self.trusted_nodes(&at);
-                nodes.extend(self.nodes_of(&clash.by, args.sources[clash.by.param]));
-                if clash.nodes {
-                    nodes.push(clash.used.ty);
-                }
-                let mut used = Val::none();
-                let any_node = types.iter().any(|ty| self.ctx.types.is_link(*ty));
-                let trusted = Trusted { root: at.root, nodes: nodes.clone(), any_node };
-                self.map_loan(&clash.used, args, Some(&trusted), &mut used);
-                if is_copy {
-                    used = self.copied(used, &self.ctx.types.name(clash.used.ty));
-                }
-                let released =
-                    Released { at, types: &types, doubt, nodes: Vec::new(), table: self.ctx.types };
-                let fates: Vec<Fate> = used.loans.iter().map(|l| released.loan(l)).collect();
-                for (loan, fate) in used.loans.iter().zip(fates) {
-                    match fate {
-                        Fate::Keep => {}
-                        Fate::End | Fate::EndIn(_) => {
-                            let alone = clash.by.param == index;
-                            return Err(self.argument_conflict_error(args.sources[index], at.root, callee, alone));
-                        }
-                        Fate::Doubt(doubt) => self.note_loan_use(&Loan { doubt, ..*loan }, nodes.contains(&loan.ty)),
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The object of an argument may be a part of something. Then its own type
-    /// tells which nodes it leads to, see `Types::trusted_nodes`.
-    fn nodes_of(&self, release: &Release, source: &TExpr) -> Vec<TyId> {
-        self.ctx.types.trusted_nodes(&source.ty, release.field.filter(|_| !release.via))
     }
 
     /// The callee stores strings it does not own through this pointer.
@@ -206,10 +180,20 @@ impl Analyzer<'_> {
     }
 
     /// Borrows that the callee leaves behind, with the objects that hold them.
-    fn stores_of_call(&self, summary: &Summary, args: &Args) -> Vec<(Rc<Val>, Held)> {
+    fn stores_of_call(&self, summary: &Summary, args: &Args) -> Vec<(Rc<Val>, Mapped)> {
         let mut out = Vec::new();
         for (into, entry) in summary.exit.iter().flat_map(|e| &e.kept) {
             let Some(object) = args.vals.get(*into).filter(|v| !v.is_owned()) else { continue };
+            // A pointer from behind a plain field of the argument may lead to
+            // another local, which knows its own borrows. One that stays inside
+            // the same part of its root is not a borrow of the root.
+            if let Some(loan) = entry.loan.filter(|l| entry.is_own() && !l.reach.is_tied()) {
+                let mut found = Val::none();
+                self.map_loan(&Loan { root: Root::Param(*into), ..loan }, args, None, &mut found);
+                let inner = self.within_arg(*into, entry.offset, loan, args).map(|(root, _)| root);
+                let tied = found.tied().filter(|l| Some(l.root) != inner).map(|l| Held { loan: Some(*l), within: None, ..entry.clone() });
+                out.push((object.clone(), Mapped { known: tied.collect(), copied: self.copied_behind(&found) }));
+            }
             // An unknown pointer matters only where the field counts as known.
             let unknown = entry.is_own() && entry.loan.is_some_and(|l| l.reach == Reach::Via);
             if unknown && !matches!(self.exact_root(object), Some(Root::Param(_))) {
@@ -217,11 +201,11 @@ impl Analyzer<'_> {
             }
             let parts = entry.loan.filter(|l| entry.is_own() && !l.reach.is_tied());
             if let Some((_, parts)) = parts.and_then(|l| self.within_arg(*into, entry.offset, l, args)) {
-                let inside = |w: Within| (object.clone(), Held { within: Some(w), ..entry.clone() });
-                out.extend(parts.into_iter().map(inside));
+                let known = parts.into_iter().map(|w| Held { within: Some(w), ..entry.clone() }).collect();
+                out.push((object.clone(), Mapped { known, copied: Vec::new() }));
                 continue;
             }
-            out.extend(self.map_held(entry, args).into_iter().map(|e| (object.clone(), e)));
+            out.push((object.clone(), self.map_held(entry, args)));
         }
         for (into, entry) in &summary.stores {
             let mut object = Val::none();
@@ -229,45 +213,90 @@ impl Analyzer<'_> {
             let object = Rc::new(object);
             let own = param_of(into).zip(entry.loan.filter(|l| l.root == into.root));
             let within = own.and_then(|(index, loan)| self.within_arg(index, Some(BEYOND), loan, args));
-            for entry in self.map_held(entry, args) {
-                match &within {
-                    Some((root, parts)) if entry.loan.is_some_and(|l| l.root == *root) => {
-                        let inside = |w: &Within| (object.clone(), Held { within: Some(*w), ..entry.clone() });
-                        out.extend(parts.iter().map(inside));
-                    }
-                    _ => out.push((object.clone(), entry)),
+            let inside = |entry: Held| match &within {
+                Some((root, parts)) if entry.loan.is_some_and(|l| l.root == *root) => {
+                    parts.iter().map(|w| Held { within: Some(*w), ..entry.clone() }).collect()
                 }
-            }
+                _ => vec![entry],
+            };
+            let Mapped { known, copied } = self.map_held(entry, args);
+            let all = |entries: Vec<Held>| entries.into_iter().flat_map(inside).map(|e| self.leave_captures(e)).collect();
+            out.push((object, Mapped { known: all(known), copied: all(copied) }));
         }
         out
     }
 
-    fn call_result(&mut self, summary: &Summary, args: &Args, ty: &Type, span: Span) -> Val {
+    /// Inside a closure, what it captured looks like a part of the closure. A
+    /// function that knows the captured object can change it on its own, so the
+    /// borrow ends like any other borrow of that object.
+    fn leave_captures(&self, entry: Held) -> Held {
+        let is_known = entry.loan.is_some_and(|l| l.reach.is_tied());
+        let within = entry.within.filter(|w| !is_known || !is_closure(&self.ctx.types.name(w.ty)));
+        Held { within, ..entry }
+    }
+
+    /// The result with the borrows of the objects that it brings along, as the
+    /// releases of the callee left them.
+    fn with_copies(&mut self, mut result: Val, copies: Vec<Held>, first: usize) -> Val {
+        let after = self.copies_from(first);
+        if copies != after {
+            let carriers = result.carriers.take();
+            result.held.retain(|entry| !copies.contains(entry));
+            after.into_iter().for_each(|entry| result.hold(entry));
+            result.carriers = carriers;
+        }
+        result
+    }
+
+    /// The second part are borrows of objects that the callee copied a pointer
+    /// to.
+    fn call_result(&mut self, summary: &Summary, args: &Args, ty: &Type, span: Span) -> (Val, Vec<Held>) {
         let types = self.ctx.types;
         let result = &summary.result;
         let mut found = Val::none();
+        // What an object owns is alive whenever it is read. Only a pointer from
+        // a plain field may lead to something that was released before.
+        let mut unknown = Val::none();
         for loan in &result.loans {
-            self.map_loan(loan, args, None, &mut found);
+            let out = if summary.reads.contains(loan) { &mut unknown } else { &mut found };
+            self.map_loan(loan, args, None, out);
         }
         let mut out = Val {
             owns: result.owns,
             text: result.text,
-            raw: result.raw || found.raw,
-            literal: result.literal || found.literal,
+            raw: result.raw || found.raw || unknown.raw,
+            literal: result.literal || found.literal || unknown.literal,
             lent: result.lent,
             ..Val::none()
         };
-        for loan in found.loans {
-            self.read_unknown(loan, &mut out);
+        found.loans.into_iter().for_each(|loan| out.add_loan(loan));
+        for loan in unknown.loans {
+            self.read_unknown(loan, None, &mut out);
         }
+        let mut copies = Vec::new();
         for held in &result.held {
-            self.map_held(held, args).into_iter().for_each(|entry| out.hold(entry));
+            let mapped = self.map_held(held, args);
+            copies.extend(mapped.copied.iter().cloned());
+            mapped.all().for_each(|entry| out.hold(entry));
         }
+        out.carriers = result.carriers.clone();
         if out.owns == Owns::Yes {
             self.parts_from_args(summary, args, ty, span).into_iter().for_each(|entry| out.hold(entry));
+            if !types.can_borrow(ty) {
+                // It came out of an object that borrows something in another part.
+                out.held.clear();
+            }
             if !types.has_drop(ty) {
+                // It owns nothing, so what it borrows are its own pointers.
                 out.owns = Owns::No;
                 out.raw = true;
+                for entry in std::mem::take(&mut out.held) {
+                    match entry.loan.filter(|l| l.root != Root::Holder) {
+                        Some(loan) => out.add_loan(loan),
+                        None if entry.dead.is_some() => out.dead = entry.dead,
+                        None => out.hold(entry),
+                    }
+                }
             }
         }
         out = self.copied(out, ty);
@@ -282,7 +311,8 @@ impl Analyzer<'_> {
         if out.id == 0 {
             out.id = self.fresh_id();
         }
-        out
+        copies.retain(|entry| out.held.contains(entry));
+        (out, copies)
     }
 }
 
@@ -292,6 +322,9 @@ impl Analyzer<'_> {
         if self.state.vague {
             return;
         }
+        for index in 0..self.func.params.len() {
+            self.owner_lost(self.func.params[index].1, self.now);
+        }
         let mut exit = Exit { replaced: self.state.replaced.clone(), kept: Vec::new() };
         for index in 0..self.func.params.len() {
             self.summary.params[index].hides |= !self.state.root(Root::Param(index)).known;
@@ -300,6 +333,12 @@ impl Analyzer<'_> {
             }
         }
         self.summary.leave(&exit);
+        for ((param, field, _), fresh) in &self.state.dropped_via {
+            add_drop(&mut self.summary.params[*param].drops_via, *field, fresh);
+        }
+        for ((param, field), fresh) in &self.state.cut_via {
+            add_drop(&mut self.summary.params[*param].cuts_via, *field, fresh);
+        }
         for ((param, field), fresh) in &self.state.dropped {
             add_drop(&mut self.summary.params[*param].drops, *field, fresh);
         }

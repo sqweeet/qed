@@ -192,6 +192,7 @@ impl<K, V> Map<K, V> {
         let table = self.table;
         table[free_place(table, self.slots - 1, hash)] = (hash << 32) | (i + 1);
         self.used = i + 1;
+        assert(self.len < MAX_SLOTS, "Map is too large");
         self.len += 1;
     }
 
@@ -351,6 +352,7 @@ impl<K, V> Map<K, V> {
         self.forget_place(__qed_hash(self.keys[i]), i + 1);
         release_value<K>(self.keys[i]);
         self.states[i] = 0 as u8;
+        assert(self.len > 0, "Map has no such entry");
         self.len -= 1;
         if self.len == 0 {
             self.head = 0;
@@ -413,7 +415,7 @@ impl<K, V> Map<K, V> {
 // Adds delta to the number under k, counting from 0 for a new key.
 fn add<K>(m: *Map<K, int>, k: K, delta: int) {
     let i = m.entry(k, 0);
-    m.set_at(i, m.value_at(i) + delta);
+    m.vals[i] += delta;
 }
 
 // `m.clone()`: the new map owns copies of what the entries own.

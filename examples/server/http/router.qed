@@ -1,0 +1,62 @@
+// Finds the handler for a request. A handler is a closure, so it can carry what
+// it needs, and a middleware is a function that wraps one closure in another.
+
+import "request.qed" { Request, Field };
+import "response.qed" { Response, failure, empty };
+
+struct Route {
+    own method: str;
+    own parts: *Vec<str>;     // "notes", ":id", and "*" for all that is left
+    own run: closure(*Request) -> *Response;
+}
+
+struct Router {
+    own routes: *Vec<*Route>;
+}
+
+fn new_router() -> *Router {
+    return new Router { routes: new_vec() };
+}
+
+fn parts_of(path: str) -> *Vec<str> {
+    return path.slice(1, path.len).split("/");
+}
+
+// Whether the path fits. The parameters are stored in `r`.
+fn fits(route: *Route, path: *Vec<str>, r: *Request) -> bool {
+    r.params.clear();
+    for i, part in route.parts {
+        if part == "*" { return true; }
+        if i >= path.len { return false; }
+        if part.starts_with(":") {
+            if path[i] == "" { return false; }
+            r.params.push(Field { name: part.slice(1, part.len), value: path[i] });
+        } else if part != path[i] {
+            return false;
+        }
+    }
+    return path.len == route.parts.len;
+}
+
+impl Router {
+    // `router.on("GET", "/notes/:id", fn(r: *Request) -> *Response { ... });`
+    fn on(self, method: str, path: str, own run: closure(*Request) -> *Response) {
+        self.routes.push(new Route { method: method, parts: parts_of(path), run: run });
+    }
+
+    fn handle(self, r: *Request) -> *Response {
+        let path = parts_of(r.path);
+        let allowed: *Vec<str> = new_vec();
+        for route in self.routes {
+            if !fits(route, path, r) { continue; }
+            if route.method == r.method || route.method == "GET" && r.method == "HEAD" {
+                return route.run(r);
+            }
+            if !allowed.contains(route.method) { allowed.push(route.method); }
+        }
+        if allowed.len == 0 { return failure(404, "there is nothing at this path"); }
+        let refused = if r.method == "OPTIONS" { empty(204) } else { failure(405, "this path does not take this method") };
+        refused.set("Allow", allowed.join(", "));
+        return refused;
+    }
+}

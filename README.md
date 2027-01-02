@@ -195,6 +195,16 @@ fn post_name(endpoint: str, untrusted: str) -> int {
 
 [Pick a directory entry](examples/pick_entry/main.qed) with `qedc run examples/pick_entry/main.qed --strict -- std`. The example combines `fs.list_dir`, `random.range` and `path.join`. Use `time.monotonic_ms()` for elapsed time or `time.iso_utc(time.unix())` for a timestamp. See the [standard library guide](GUIDE.md#files-paths-time-and-random-selection) for edge cases.
 
+## Larger programs
+
+- [Chess](examples/chess/README.md): a UCI engine with bitboards and a transposition table.
+- [gzip](examples/gzip/README.md): packs and unpacks real `.gz` files.
+- [Word indexer](examples/indexer/README.md): finds words in a folder with several threads.
+- [SQL database](examples/database/README.md): B-trees on disk, a write-ahead log with crash recovery and a shell.
+- [HTTP server](examples/server/README.md): keep-alive, worker threads, closures as handlers, JSON and clean shutdown.
+- [Path tracer](examples/raytracer/README.md): renders OBJ scenes to PNG.
+- [Rill](examples/rill/README.md): a scripting language with a bytecode machine and garbage collector.
+
 ## GPU graphics and compute
 
 The optional [gpu package](packages/gpu/README.md) supports Metal on Apple Silicon running macOS 13 or later. The [wave demo](examples/gpu/main.qed) updates a grid in a compute shader and draws it directly from the same GPU buffer.
@@ -221,7 +231,7 @@ qedc init   [--lib]
 qedc run    [file.qed] [extra.c ...] [--strict] [--safe] [--target <t>] [-- <args...>]
 qedc build  [file.qed] [extra.c ...] [-o <out>] [--strict] [--safe] [--target <t>]
 qedc test   [file.qed] [extra.c ...] [--strict] [--safe] [--filter <text>]
-qedc verify [file.qed] [--strict] [--json]
+qedc verify [file.qed] [--strict] [--json] [--facts [<file>:]<line>]
 qedc asm    [file.qed] [--target <t>] [--strict] [--safe]
 qedc runtime  # C file to link with the output of qedc asm
 qedc spec   # compact language specification for LLMs
@@ -231,17 +241,19 @@ Targets (`--target`): `arm64-macos`, `x86_64-linux`, `x86_64-windows` (`win64`).
 
 ## Highlights
 
-- **Formal Verification** — `requires`, `ensures`, `invariant`, `prove`, div-by-zero, slice bounds & null-deref checks with concrete counterexamples (`--strict` for 100% static proofs).
+- **Formal Verification** — `requires`, `ensures`, `invariant`, `prove`, div-by-zero, slice bounds & null-deref checks with concrete counterexamples. `--strict` requires a static proof for every one of them; `assert` stays a runtime check.
 - **Zero-GC Memory** — lexical RAII auto-drop, `own` fields/params, `move`, `defer`, O(1) `arena` bump allocator, static UAF/double-free/escape checks.
 - **Native Speed** — programs are compiled through C at `-O3` by the system compiler. `--backend asm` selects qedc's own code generator, and `-g` adds QED lines for `lldb` and `gdb`.
-- **Direct C FFI** — `extern fn` (also variadic), QED functions as C callbacks, `.c` and `.m` files compiled in parallel and cached, `-l<lib>` / `-framework <Name>`.
+- **Everyday Language** — generics, tuples, enums with payloads and `match`, interfaces (static bounds and values), closures, `?` for errors, narrow numbers (`i8` to `u32`, `f32`).
+- **Threads** — `std/thread` with mutexes, atomics, channels and parallel loops. The compiler rejects data races between QED threads.
+- **Direct C FFI** — `extern fn` (also variadic), `extern struct` with the C layout, QED functions as C callbacks, `.c` and `.m` files compiled in parallel and cached, `-l<lib>` / `-framework <Name>`.
 - **Release Hardening (`--safe`)** — control-flow flattening, opaque predicates, MBA constants, encrypted strings, symbol stripping, stack/heap zeroing.
-- **Standard Library** — `std/math`, `std/str`, `std/strbuf`, `std/fmt`, `std/bytes`, `std/fs`, `std/io`, `std/path`, `std/os` (environment, running programs), `std/time`, `std/random`, `std/vec` (`Vec<T>`), `std/map`, `std/set`, `std/sort`, `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), plus short single-segment imports.
+- **Standard Library** — `std/math`, `std/str`, `std/strbuf`, `std/fmt`, `std/bytes`, `std/fs`, `std/io`, `std/path`, `std/os` (environment, running programs), `std/time`, `std/random`, `std/vec` (`Vec<T>`), `std/map`, `std/set`, `std/sort`, `std/list` (`map`, `filter`, `each`), `std/url`, `std/json`, `std/net` (HTTP/HTTPS via libcurl), `std/thread`, `std/option`, `std/result`, plus short single-segment imports.
 - **LLM Tooling** — `qedc spec` and structured `--json` diagnostics (`code`, `file`, `line`, `col`, `hint`, `counterexample`).
 
 ## Documentation
 
-See [`GUIDE.md`](GUIDE.md) for the complete language reference (types, memory/ownership rules, formal verification, `qed.toml`, C FFI, standard library, `--safe`, and error codes).
+See [`GUIDE.md`](GUIDE.md) for the complete language reference (types, memory/ownership rules, formal verification, `qed.toml`, C FFI, standard library, `--safe`, and error codes). [`CHANGELOG.md`](CHANGELOG.md) lists what changed.
 
 ## License
 

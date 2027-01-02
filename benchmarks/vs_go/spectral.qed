@@ -1,0 +1,35 @@
+// Largest singular value of an infinite matrix. Integer division inside float loops.
+extern fn sqrt(x: float) -> float;
+
+fn a(i: int, j: int) -> float { return 1.0 / (((i + j) * (i + j + 1) / 2 + i + 1) as float); }
+
+fn times(v: float[], out: float[]) {
+    for i in 0..out.len {
+        let sum = 0.0;
+        for j, x in v { sum += a(i, j) * x; }
+        out[i] = sum;
+    }
+}
+
+fn times_transposed(v: float[], out: float[]) {
+    for i in 0..out.len {
+        let sum = 0.0;
+        for j, x in v { sum += a(j, i) * x; }
+        out[i] = sum;
+    }
+}
+
+fn main() {
+    let n = 2000;
+    let u = make float[n];
+    let v = make float[n];
+    let t = make float[n];
+    for i in 0..n { u[i] = 1.0; }
+    for round in 0..10 {
+        times(u, t); times_transposed(t, v);
+        times(v, t); times_transposed(t, u);
+    }
+    let uv = 0.0; let vv = 0.0;
+    for i in 0..n { uv += u[i] * v[i]; vv += v[i] * v[i]; }
+    println(f"{sqrt(uv / vv):.9}");
+}

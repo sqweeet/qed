@@ -4,11 +4,12 @@ use crate::prover::checks::Check;
 use crate::prover::linear::{Form, LinExpr};
 use crate::prover::prepare::is_replaced;
 use crate::prover::solver::Origin;
+use crate::prover::walk::each_expr;
 use crate::sema::ir::{TExpr, TExprKind};
 use crate::syntax::ast::{BinOp, Type};
 
 use super::objects::Identity;
-use super::obligation::Claim;
+use super::claim::Claim;
 use super::values::MAX_BYTES;
 use super::{FnVerifier, SymState, SymVal};
 
@@ -61,16 +62,23 @@ impl<'a> FnVerifier<'a> {
                         self.oblige(state, goal, Claim::Cast { ty: to_ty }, span, site)?;
                     }
                 }
+                if let (SymVal::Lin(number), Some(_)) = (&val, self.world.enums.range(from_ty)) {
+                    // The range alone does not tell about gaps.
+                    if number.as_const().is_none() {
+                        state.assume(self.world.enums.is_variant(from_ty, Some(number)).unwrap_or(Form::True));
+                    }
+                }
                 self.cast(state, val, from_ty, to_ty)
             }
-            TExprKind::Call { callee_key, args, .. } => {
-                self.call(callee_key, args, &expr.ty, span, state)?
+            TExprKind::Call { callee_key, args, by_index, .. } => {
+                self.call((callee_key, *by_index), args, &expr.ty, span, state)?
             }
             TExprKind::CallIndirect { callee, args } => {
                 if let Some(place) = expr.taken_place() {
                     return self.take(place, state);
                 }
-                self.eval(callee, state)?;
+                let value = self.eval(callee, state)?;
+                self.check_filled(callee, &value, span, state)?;
                 self.call_blind(args, None, &expr.ty, self.world.indirect_effects(), state)?
             }
             TExprKind::BuiltinPrint { args, .. } => {
@@ -86,18 +94,24 @@ impl<'a> FnVerifier<'a> {
             TExprKind::IndexLoad { base, index, elem_ty, is_slice, .. } => {
                 let mut from = self.eval(base, state)?;
                 let at = self.eval(index, state)?;
+                if let (SymVal::Obj(obj), TExprKind::IntLit(0), false) = (&from, &index.kind, is_slice) {
+                    // The struct that `p` leads to, as in `p.x`.
+                    if self.world.struct_id(&expr.ty) == Some(self.objects[*obj].ty) {
+                        return Ok(from);
+                    }
+                }
                 if is_replaced(self.world, base, std::slice::from_ref(index)) {
                     from = SymVal::Opaque;
                 }
                 self.access(state, &from, &at, elem_ty, *is_slice, (span, Check::Load))?;
-                self.place(state, &from, "__elem", &expr.ty)
+                self.place(state, &from, "__qed_elem", &expr.ty)
             }
             TExprKind::FieldLoad { base, offset, field_ty } => {
                 let owner = self.eval(base, state)?;
                 self.check_not_null(&owner, span)?;
                 match owner {
                     SymVal::Obj(obj) => self.load_field(state, obj, *offset, field_ty),
-                    owner => self.place(state, &owner, "__field", field_ty),
+                    owner => self.place(state, &owner, "__qed_field", field_ty),
                 }
             }
             TExprKind::SliceLen { slice } => {
@@ -105,7 +119,7 @@ impl<'a> FnVerifier<'a> {
                 self.check_not_null(&val, span)?;
                 match val {
                     SymVal::Slice(len) => SymVal::Lin(len),
-                    _ => SymVal::Lin(self.symbol("__len".into(), (0, MAX_BYTES), Origin::Lost)),
+                    _ => SymVal::Lin(self.symbol("__qed_len".into(), (0, MAX_BYTES), Origin::Lost)),
                 }
             }
             TExprKind::SlicePtr { slice } => {
@@ -167,13 +181,20 @@ impl<'a> FnVerifier<'a> {
         }
 
         let mut run = self.branch(state, lhs, &left, is_and);
-        let skip = self.branch(state, lhs, &left, !is_and);
+        let mut skip = self.branch(state, lhs, &left, !is_and);
         let right = if run.terminated {
             // Neutral for the operator, as the left operand decides.
             if is_and { Form::True } else { Form::False }
         } else {
             self.eval(rhs, &mut run)?.form()
         };
+        if !run.terminated && !skip.terminated && self.only_reads(rhs) {
+            // Nothing was written, so the names of the fields that the right side
+            // has read hold here as well: `i < 0 || i >= v.len`.
+            for (key, val) in &run.fields {
+                skip.fields.entry(*key).or_insert_with(|| val.clone());
+            }
+        }
         if is_and {
             self.join(state, &left, run, skip);
             Ok(Form::and(left, right).bounded())
@@ -181,6 +202,21 @@ impl<'a> FnVerifier<'a> {
             self.join(state, &left, skip, run);
             Ok(Form::or(left, right).bounded())
         }
+    }
+
+    fn only_reads(&self, expr: &TExpr) -> bool {
+        let mut simple = true;
+        each_expr(expr, &mut |e| {
+            simple &= matches!(
+                e.kind,
+                TExprKind::LoadLocal(_)
+                    | TExprKind::IntLit(_)
+                    | TExprKind::Binary { .. }
+                    | TExprKind::FieldLoad { .. }
+                    | TExprKind::SliceLen { .. }
+            );
+        });
+        simple
     }
 
     /// The state in which a condition came out as `outcome`.
@@ -215,10 +251,11 @@ impl<'a> FnVerifier<'a> {
             self.oblige(state, goal, Claim::Length, expr.span, (expr.span, Check::Length))?;
         }
         let Some(len) = len else {
-            return Ok(self.symbol("__len".into(), (0, max), Origin::Lost));
+            return Ok(self.symbol("__qed_len".into(), (0, max), Origin::Lost));
         };
         let limit = Form::le(&len, &LinExpr::constant(max));
-        if !self.proven(state, &limit) {
+        // A contract may skip the allocation, or not run at all.
+        if !self.in_contract && !self.proven(state, &limit) {
             state.assume(limit);
         }
         Ok(len)
@@ -251,6 +288,7 @@ impl<'a> FnVerifier<'a> {
         let mut vals = Vec::with_capacity(inits.len());
         for (offset, ty, init) in inits {
             let val = self.eval(init, state)?;
+            self.watch_write(state, &expr.ty, *offset, &val);
             // An inline struct is copied when it is stored. Do it now, before
             // the next initializer can change the source.
             let val = match self.world.struct_id(ty) {

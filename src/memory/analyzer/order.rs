@@ -31,8 +31,19 @@ impl Analyzer<'_> {
         by_address: &dyn Fn(usize) -> bool,
         out: &mut Vec<TStmt>,
     ) -> Result<Vec<Res>, CompileError> {
+        self.sequence_places(exprs, (by_address, by_address), out)
+    }
+
+    /// `is_place` has the operands that are written to. Saving one of them
+    /// keeps the path to it, because a write into a saved copy would be lost.
+    pub(super) fn sequence_places(
+        &mut self,
+        exprs: &[&TExpr],
+        (by_address, is_place): (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> bool),
+        out: &mut Vec<TStmt>,
+    ) -> Result<Vec<Res>, CompileError> {
         let first = self.pending.len();
-        let result = self.sequence_values(exprs, by_address, out);
+        let result = self.sequence_values(exprs, (by_address, is_place), out);
         let vals = self.pending.split_off(first);
         let done = result?;
         let mut results = Vec::with_capacity(done.len());
@@ -50,7 +61,7 @@ impl Analyzer<'_> {
     fn sequence_values(
         &mut self,
         exprs: &[&TExpr],
-        by_address: &dyn Fn(usize) -> bool,
+        (by_address, is_place): (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> bool),
         out: &mut Vec<TStmt>,
     ) -> Result<Vec<TExpr>, CompileError> {
         let mut done: Vec<TExpr> = Vec::with_capacity(exprs.len());
@@ -59,7 +70,7 @@ impl Analyzer<'_> {
             let res = if by_address(index) { self.address(expr, &mut setup)? } else { self.expr(expr, &mut setup)? };
             self.check_alive(&res.val, expr.span)?;
             if self.disturbs(&setup, &done) {
-                self.save_args(&mut done, by_address, out);
+                self.save_args(&mut done, (by_address, is_place), out);
             }
             out.append(&mut setup);
             // The callee changes the struct where it is, not a saved copy.
@@ -78,9 +89,18 @@ impl Analyzer<'_> {
         }
     }
 
-    fn save_args(&mut self, exprs: &mut [TExpr], by_address: &dyn Fn(usize) -> bool, out: &mut Vec<TStmt>) {
-        for (_, expr) in exprs.iter_mut().enumerate().filter(|(index, _)| !by_address(*index)) {
-            self.save_all(std::slice::from_mut(expr), out);
+    fn save_args(
+        &mut self,
+        exprs: &mut [TExpr],
+        (by_address, is_place): (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> bool),
+        out: &mut Vec<TStmt>,
+    ) {
+        for (index, expr) in exprs.iter_mut().enumerate().filter(|(index, _)| !by_address(*index)) {
+            if is_place(index) {
+                *expr = self.settled(expr.clone(), out);
+            } else {
+                self.save_all(std::slice::from_mut(expr), out);
+            }
         }
     }
 

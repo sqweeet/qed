@@ -12,6 +12,10 @@ pub(super) type TyId = u32;
 /// The type `ptr`. Its pointers can lead to anything.
 pub(super) const ANY: TyId = 0;
 
+/// Not the value itself borrows this, but something that it leads to. The
+/// release of any part ends such a borrow.
+pub(super) const HIDDEN: TyId = 1;
+
 /// The type of pointers that are known only by the object they came with.
 pub(super) const UNKNOWN: TyId = TyId::MAX;
 
@@ -48,7 +52,11 @@ pub(super) struct Types<'a> {
     pub(super) released: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
     tracked: RefCell<HashMap<TyId, bool>>,
     links: RefCell<HashMap<TyId, bool>>,
+    pub(super) borrowers: RefCell<HashMap<TyId, bool>>,
     inline: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
+    /// What the program casts pointers to: where a `ptr` may lead.
+    pub(super) casts: RefCell<Vec<TyId>>,
+    pub(super) behind: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
     pub(super) shared: RefCell<HashMap<TyId, Rc<Vec<TyId>>>>,
 }
 
@@ -72,10 +80,15 @@ impl<'a> Types<'a> {
             released: RefCell::default(),
             tracked: RefCell::default(),
             links: RefCell::default(),
+            borrowers: RefCell::default(),
             inline: RefCell::default(),
+            casts: RefCell::default(),
+            behind: RefCell::default(),
             shared: RefCell::default(),
         };
         types.id(&Type::Ptr);
+        // No type of a program has this name.
+        types.id(&Type::Struct(None, "a hidden borrow".to_string()));
         types
     }
 
@@ -164,8 +177,16 @@ impl<'a> Types<'a> {
         let module = |key: &str| key.split("::").next().unwrap_or("").to_string();
         let home = module(func_key);
         self.layouts.iter().any(|(key, l)| {
-            (l.live_elems.is_some() || l.map_drop.is_some()) && module(key) == home
+            (l.live_elems.is_some() || l.map_drop.is_some() || l.release.is_some()) && module(key) == home
         })
+    }
+
+    /// The module of the handles that other threads share. It takes values out
+    /// of memory that only C code knows.
+    pub fn is_handle_module(&self, func_key: &str) -> bool {
+        let module = |key: &str| key.split("::").next().unwrap_or("").to_string();
+        let home = module(func_key);
+        self.layouts.iter().any(|(key, l)| l.release.is_some() && module(key) == home)
     }
 
     /// A value whose parts belong to somebody else, or an enum. A struct that
@@ -185,6 +206,10 @@ impl<'a> Types<'a> {
 
     pub fn is_data_enum(&self, ty: &Type) -> bool {
         ty.is_data_enum_with(self.layouts)
+    }
+
+    pub fn is_interface(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Enum(key, _) if self.layouts.get(key).is_some_and(|l| l.is_interface))
     }
 
     /// The object behind a pointer, or an owning struct itself.
@@ -239,6 +264,19 @@ impl<'a> Types<'a> {
         self.names.borrow()[ty as usize].owned_elements(self.layouts).is_some()
     }
 
+    /// True if a slice of this type owns its elements.
+    pub fn is_owned_element(&self, elem: &Type) -> bool {
+        self.is_owning_slice(self.id(&Type::Slice(Box::new(elem.clone()))))
+    }
+
+    /// True for an enum whose only memory are strings, directly or in an inner
+    /// enum: a copy of it is cheap to make, as it is for a string.
+    pub fn is_text_enum(&self, ty: &Type) -> bool {
+        self.is_data_enum(ty)
+            && self.has_drop(ty)
+            && self.payloads(ty).filter(|p| self.has_drop(p)).all(|p| *p == Type::Str || self.is_text_enum(p))
+    }
+
     /// Element buffers of `Vec` and `Map`, whose loops remember their length.
     pub fn cell_buffers(&self, container: &Type) -> Vec<TyId> {
         let Some(layout) = self.pointee(container) else { return Vec::new() };
@@ -255,7 +293,7 @@ impl<'a> Types<'a> {
     pub fn empty_variant(&self, ty: &Type) -> Option<(i64, Option<Type>)> {
         let Type::Enum(key, _) = ty else { return None };
         let variants = &self.layouts.get(key)?.enum_variants;
-        let is_number = |ty: &Type| matches!(ty, Type::Int | Type::U8 | Type::Bool | Type::Float);
+        let is_number = |ty: &Type| ty.is_numeric() || *ty == Type::Bool;
         let empty = variants.iter().find(|(_, payload)| payload.is_none());
         empty.or_else(|| variants.iter().find(|(_, p)| p.as_ref().is_some_and(is_number))).cloned()
     }

@@ -6,7 +6,7 @@ use crate::syntax::ast::Type;
 
 use super::super::build::{field, not_null, store, store_field, when};
 use super::super::state::Except;
-use super::super::value::{Cause, Gone, Loan, Owns, Reach, Root, Val};
+use super::super::value::{Cause, Gone, Held, Loan, Owns, Reach, Root, Val};
 use super::super::walk::{direct_field, direct_local};
 use super::hold::from_caller;
 use super::{Analyzer, Res};
@@ -16,6 +16,7 @@ use super::{Analyzer, Res};
 pub(super) enum Taker<'t> {
     Field,
     Element,
+    Slice,
     Payload,
     Argument(&'t str),
 }
@@ -24,7 +25,7 @@ impl Taker<'_> {
     pub fn name(&self) -> String {
         match self {
             Taker::Field => "an owned field".to_string(),
-            Taker::Element => "an owned buffer".to_string(),
+            Taker::Element | Taker::Slice => "an owned buffer".to_string(),
             Taker::Payload => "an owned value".to_string(),
             Taker::Argument(callee) => format!("'{callee}', which takes ownership"),
         }
@@ -74,12 +75,17 @@ impl Analyzer<'_> {
             self.release(&res.val, None, &types, Cause::Taken, span, Except::default());
             let mut val = Val { known: self.is_known(&res.val, &ty), ..Val::owned() };
             if let Some((owner, field)) = self.buffer_owner(source) {
-                let object = self.peek(owner)?;
+                let object = self.object_of(owner, &res.val)?;
                 self.lose(&object, (&owner.ty, Some(field)), &ty, Cause::Taken, span);
                 let from = object.tied().flat_map(|l| self.callers(l.root));
                 from.for_each(|index| val.hold(from_caller(index)));
             }
             return Ok(Res { expr: res.expr, val });
+        }
+        // What a handle of `std/thread` keeps has no other owner.
+        let kept = res.val.raw && res.val.tied().next().is_none();
+        if kept && (ty == Type::Str || self.ctx.types.is_owner(&ty)) && self.ctx.types.is_handle_module(&self.func.key) {
+            return Ok(Res { expr: res.expr, val: Val::owned() });
         }
         if ty == Type::Str {
             let expr = self.copy_string(res.expr);
@@ -87,6 +93,10 @@ impl Analyzer<'_> {
         }
         if !self.ctx.types.has_drop(&ty) {
             return Ok(res);
+        }
+        if matches!(taker, Taker::Slice) && !res.val.is_nothing() && self.ctx.types.is_text_enum(&ty) {
+            let expr = self.ctx.glue.borrow_mut().copy_enum(self.ctx.types, res.expr);
+            return Ok(Res { expr, val: Val::owned() });
         }
         if res.val.literal {
             return Err(self.constant_take_error(span));
@@ -105,12 +115,19 @@ impl Analyzer<'_> {
         }
         // Null, or a pointer the programmer vouches for.
         self.note_raw_take(&res.val);
+        self.note_unchecked(&res.val, source, false);
         if let Some(slot) = direct_local(source) {
             let gone = Gone { freed: false, span, always: true };
             self.state.slot_mut(slot).gone = Some(gone);
         }
         let known = self.is_known(&res.val, &ty);
-        Ok(Res { expr: res.expr, val: Val { known, buffer: res.val.buffer, ..Val::owned() } })
+        let mut val = Val { known, buffer: res.val.buffer, ..Val::owned() };
+        self.held_behind(&res.val).into_iter().for_each(|entry| val.hold(entry));
+        // The caller knows what the object borrows: whatever it read there.
+        for loan in res.val.loans.iter().filter(|l| !l.reach.is_tied() && matches!(l.root, Root::Param(_))) {
+            val.hold(Held { itself: true, ..Held::new(None, loan.ty, *loan) });
+        }
+        Ok(Res { expr: res.expr, val })
     }
 
     /// The caller may know more about a pointer from a plain field.
@@ -156,7 +173,7 @@ impl Analyzer<'_> {
         self.check_usable(slot, span)?;
         let old = self.state.slot(slot);
         let ty = self.slots.types[slot].clone();
-        let temp = self.slots.add("__moved", ty.clone());
+        let temp = self.slots.add("__qed_moved", ty.clone());
         let taken = self.slots.load(temp, span);
         if old.owns == Owns::Maybe {
             self.move_partly_owned(slot, temp, span, out)?;
@@ -233,7 +250,7 @@ impl Analyzer<'_> {
         self.check_place(base, "`move` takes a part of it", span)?;
         let holder = direct_local(base);
         let source_object = (**base).clone();
-        let shared = self.in_arena(base)?;
+        let shared = self.object_of(base, &res.val).and_then(|object| self.only_in_arena(&object, base))?;
         let object = match base.ty.is_value_struct() {
             true => self.settled((**base).clone(), out),
             false => self.reusable((**base).clone(), out),
@@ -244,13 +261,14 @@ impl Analyzer<'_> {
         replace_inside_casts(&mut expr, &taken);
         let nothing = self.nothing(source, &field_ty, span)?;
         out.push(store_field(object, offset, nothing));
-        if shared {
-            // The field of an arena object only refers to its value.
+        if shared || !self.ctx.types.owns_field(&source_object.ty, offset) {
+            // The field of an arena object only refers to its value, and so
+            // does one whose type owns nothing.
             return Ok(Res { expr, val: Val { id: self.fresh_id(), ..res.val } });
         }
 
         let types = self.ctx.types.released_from(&source_object.ty, offset, &field_ty);
-        let object = self.peek(&source_object)?;
+        let object = self.object_of(&source_object, &res.val)?;
         let held = self.held_by_place(&object, (&source_object.ty, Some(offset)), &res.val, &field_ty, span);
         // The object itself stays: it cannot be a part of its own field.
         let except = match holder {
@@ -258,10 +276,13 @@ impl Analyzer<'_> {
             None => Except::default(),
         };
         let whole = self.note_taken(&object, offset);
+        let pieces = self.pieces_of(&object, (&source_object, offset));
+        self.learn_null(&source_object, offset);
+        self.settle_pieces();
         self.release(&res.val, None, &types, Cause::Taken, span, except);
         self.lose(&object, (&source_object.ty, Some(offset)), &field_ty, Cause::Taken, span);
         let known = self.is_known(&object, &source_object.ty);
-        let mut val = Val { id: self.fresh_id(), taken: whole, known, buffer: res.val.buffer, ..Val::owned() };
+        let mut val = Val { id: self.fresh_id(), taken: whole, known, pieces, buffer: res.val.buffer, ..Val::owned() };
         held.into_iter().for_each(|entry| val.hold(entry));
         Ok(Res { expr, val })
     }
@@ -282,7 +303,23 @@ impl Analyzer<'_> {
         Ok(count > 0)
     }
 
-    fn peek(&mut self, object: &TExpr) -> Result<Val, CompileError> {
+    /// The object behind `object`, one of whose parts is `part`. The loans of
+    /// the part tell where an element or the result of a call is.
+    fn object_of(&mut self, object: &TExpr, part: &Val) -> Result<Val, CompileError> {
+        let val = self.peek(object)?;
+        if !val.loans.is_empty() || part.loans.is_empty() {
+            return Ok(val);
+        }
+        let ty = self.ctx.types.id(&object.ty);
+        let mut val = Val { id: self.fresh_id(), raw: part.raw, ..val };
+        for loan in &part.loans {
+            let reach = if loan.reach.is_tied() { Reach::Inside } else { loan.reach };
+            val.add_loan(Loan { ty, reach, ..*loan });
+        }
+        Ok(val)
+    }
+
+    pub(super) fn peek(&mut self, object: &TExpr) -> Result<Val, CompileError> {
         match &object.kind {
             TExprKind::LoadLocal(slot) => Ok(self.load_local(*slot, object)?.val),
             TExprKind::FieldLoad { base, offset, field_ty } => {

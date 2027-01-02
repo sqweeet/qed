@@ -1,6 +1,10 @@
+mod coverage;
+mod dynamic;
+mod keep;
 mod expr;
 mod args;
 pub(crate) mod clone;
+mod closure;
 pub(crate) mod equal;
 mod foreign;
 mod generic;
@@ -8,14 +12,18 @@ mod index;
 pub(crate) mod key;
 mod list;
 mod lift;
-mod literal;
+pub(crate) mod literal;
 mod make;
 mod map;
 mod matching;
 mod moves;
+mod narrow;
+mod panic;
+mod pattern;
 mod place;
 mod print;
-mod range;
+pub(crate) mod range;
+mod sealed;
 pub(crate) mod show;
 mod stmt;
 mod text;
@@ -27,6 +35,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::syntax::ast::*;
+use crate::syntax::captures::Captures;
 use crate::syntax::loader::LoadedModule;
 
 use super::infer::Generics;
@@ -64,6 +73,12 @@ pub struct FnChecker<'a> {
     pub(super) targets: Vec<value::Target>,
     /// Statements that an expression waits for, by the slot of its value.
     pub(super) setups: HashMap<usize, Vec<TStmt>>,
+    /// The variable that gets the value of this expression.
+    pub(super) naming: Option<String>,
+    /// What the function values in this function use.
+    pub captures: Captures,
+    /// The functions of variables that always hold the same closure.
+    pub(super) fixed: HashMap<usize, String>,
     /// Variables that the branches of a value fill directly.
     pub(super) filled: HashSet<usize>,
 }
@@ -88,6 +103,9 @@ impl<'a> FnChecker<'a> {
             defer_depth: 0,
             targets: Vec::new(),
             setups: HashMap::new(),
+            naming: None,
+            captures: Captures::new(),
+            fixed: HashMap::new(),
             filled: HashSet::new(),
         }
     }
@@ -153,14 +171,13 @@ impl<'a> FnChecker<'a> {
 
     pub(super) fn mismatch_hint(&self, expected: &Type, actual: &Type) -> Option<String> {
         match (expected, actual) {
-            (Type::Float, Type::Int) => Some("convert explicitly with `as float`".to_string()),
-            (Type::Int, Type::Float) => Some("convert explicitly with `as int`".to_string()),
-            (Type::U8, Type::Int) => Some("convert explicitly with `as u8`".to_string()),
-            (Type::Int, Type::U8) => Some("convert explicitly with `as int`".to_string()),
+            (expected, actual) if expected.is_numeric() && actual.is_numeric() => {
+                Some(format!("convert explicitly with `as {expected}`"))
+            }
             (Type::Pointer(_), Type::Ptr) => {
                 Some(format!("cast raw pointer explicitly with `as {}`", expected))
             }
-            _ => None,
+            _ => self.interface_hint(expected, actual).or_else(|| closure::closure_hint(expected, actual)),
         }
     }
 
@@ -178,7 +195,7 @@ impl<'a> FnChecker<'a> {
     pub(super) fn ensure_by_value(&self, ty: &Type, span: Span) -> Result<(), CompileError> {
         let Type::Struct(Some(module), name) = ty else { return Ok(()) };
         let layout = self.struct_layouts.get(&format!("{module}::{name}"));
-        if layout.is_none_or(|l| l.live_elems.is_none() && l.map_drop.is_none()) {
+        if layout.is_none_or(|l| l.live_elems.is_none() && l.map_drop.is_none() && l.release.is_none()) {
             return Ok(());
         }
         Err(self
@@ -190,6 +207,8 @@ impl<'a> FnChecker<'a> {
         match cv {
             ConstVal::Int(n) => TExpr { kind: TExprKind::IntLit(*n), ty: Type::Int, span },
             ConstVal::U8(b) => TExpr { kind: TExprKind::IntLit(*b as i64), ty: Type::U8, span },
+            ConstVal::Narrow(_, n) => TExpr { kind: TExprKind::IntLit(*n), ty: cv.ty(), span },
+            ConstVal::F32(f) => TExpr { kind: TExprKind::FloatLit(*f), ty: Type::F32, span },
             ConstVal::Float(f) => TExpr { kind: TExprKind::FloatLit(*f), ty: Type::Float, span },
             ConstVal::Bool(b) => TExpr { kind: TExprKind::BoolLit(*b), ty: Type::Bool, span },
             ConstVal::Str(s) => TExpr { kind: TExprKind::StrLit(s.clone()), ty: Type::Str, span },
@@ -223,7 +242,9 @@ impl<'a> FnChecker<'a> {
                         rhs.span,
                         format!("cannot assign '{}' to target of type '{}'", rhs.ty, lhs_ty),
                     );
-                    if let Some(h) = self.mismatch_hint(lhs_ty, &rhs.ty) {
+                    let variable = matches!(lhs_load.kind, TExprKind::LoadLocal(_));
+                    let hint = if variable { closure::variable_hint(lhs_ty, &rhs.ty) } else { None };
+                    if let Some(h) = hint.or_else(|| self.mismatch_hint(lhs_ty, &rhs.ty)) {
                         err = err.with_hint(h);
                     }
                     return Err(err);
@@ -260,16 +281,7 @@ impl<'a> FnChecker<'a> {
                     AssignOp::DivAssign => BinOp::Div,
                     _ => unreachable!(),
                 };
-                Ok(TExpr {
-                    kind: TExprKind::Binary {
-                        op: bin_op,
-                        lhs: Box::new(lhs_load),
-                        rhs: Box::new(rhs),
-                        check_div_zero: false,
-                    },
-                    ty: lhs_ty.clone(),
-                    span,
-                })
+                Ok(narrow::arith(bin_op, lhs_load, rhs, span))
             }
             AssignOp::ModAssign
             | AssignOp::BitAndAssign
@@ -296,27 +308,25 @@ impl<'a> FnChecker<'a> {
                     AssignOp::ShrAssign => BinOp::Shr,
                     _ => unreachable!(),
                 };
-                Ok(TExpr {
-                    kind: TExprKind::Binary {
-                        op: bin_op,
-                        lhs: Box::new(lhs_load),
-                        rhs: Box::new(rhs),
-                        check_div_zero: false,
-                    },
-                    ty: lhs_ty.clone(),
-                    span,
-                })
+                Ok(narrow::arith(bin_op, lhs_load, rhs, span))
             }
         }
     }
 
     /// Fields marked `own` and slice fields belong to their object.
     pub(super) fn is_owned_field(&self, base: &Type, offset: usize) -> bool {
+        self.object_layout(base).is_some_and(|layout| layout.owned_fields.iter().any(|(at, _)| *at == offset))
+    }
+
+    /// Fields marked `own` whose type owns nothing, see `StructLayout`.
+    pub(super) fn is_plain_field(&self, base: &Type, offset: usize) -> bool {
+        self.object_layout(base).is_some_and(|layout| layout.plain_fields.contains(&offset))
+    }
+
+    fn object_layout(&self, base: &Type) -> Option<&StructLayout> {
         let object = if let Type::Pointer(object) = base { object } else { base };
-        let Type::Struct(Some(module), name) = object else { return false };
-        self.struct_layouts
-            .get(&format!("{}::{}", module, name))
-            .is_some_and(|layout| layout.owned_fields.iter().any(|(at, _)| *at == offset))
+        let Type::Struct(Some(module), name) = object else { return None };
+        self.struct_layouts.get(&format!("{module}::{name}"))
     }
 
     pub(super) fn lookup_struct_field(
@@ -325,6 +335,17 @@ impl<'a> FnChecker<'a> {
         field: &str,
         span: Span,
     ) -> Result<(usize, Type), CompileError> {
+        let (field, parts) = field.split_once('/').map_or((field, None), |(field, parts)| (field, parts.parse().ok()));
+        let tuple = self.tuple_parts(base_ty.pointee());
+        if let (Some(parts), Some(members)) = (parts, &tuple) {
+            if members.len() != parts {
+                return Err(self.wrong_count(parts, members.len(), &base_ty.to_string(), span));
+            }
+        } else if parts.is_some() {
+            return Err(self
+                .err("E0313", span, format!("the pattern of a tuple cannot match '{base_ty}'"))
+                .with_hint("write one name for the whole value"));
+        }
         let key = match base_ty {
             Type::Pointer(inner) => match inner.as_ref() {
                 Type::Struct(Some(m), sname) => format!("{}::{}", m, sname),
@@ -355,6 +376,12 @@ impl<'a> FnChecker<'a> {
             if fname == field {
                 return Ok((*offset, fty.clone()));
             }
+        }
+        if let Some(members) = tuple {
+            let field = field.trim_start_matches('_');
+            return Err(self
+                .err("E0313", span, format!("the tuple '{}' has no member '{field}'", base_ty.pointee()))
+                .with_hint(format!("its members are 0 to {}", members.len() - 1)));
         }
         let available: Vec<&str> = layout.fields.iter().map(|(n, _, _)| n.as_str()).collect();
         Err(self

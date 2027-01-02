@@ -1,0 +1,292 @@
+// The token stream and the parser of expressions.
+import ast { Expr, Op, Column, Unary, Test, InList, Case, Arm, Call, binary };
+import error { DbError };
+import lexer { Token, TokenKind, tokenize };
+import value { Value };
+
+struct Parser {
+    source: str;
+    own tokens: *Vec<Token>;
+    at: int;
+    depth: int;
+}
+
+// Deeper expressions could overflow the stack.
+const MAX_DEPTH: int = 200;
+
+const RESERVED = ["select", "from", "where", "group", "having", "order", "limit", "offset", "join", "left", "inner",
+    "on", "and", "or", "not", "as", "by", "in", "is", "null", "like", "between", "set", "values", "case", "when",
+    "then", "else", "end", "distinct", "union", "into", "table", "index", "create", "drop", "insert", "update",
+    "delete", "asc", "desc", "primary", "unique"];
+
+const MEMBERSHIP = ["in", "like", "between"];
+
+fn always() -> Expr { return Expr.Literal(Value.Int(1)); }
+fn nothing() -> Expr { return Expr.Literal(Value.Null); }
+
+impl Parser {
+    fn token(self) -> Token { return self.tokens[self.at]; }
+
+    // Takes the next token if it is this keyword or symbol.
+    fn accept(self, word: str) -> bool {
+        let t = self.token();
+        let fits = (t.kind == TokenKind.Name || t.kind == TokenKind.Symbol) && t.text == word;
+        if fits { self.at += 1; }
+        return fits;
+    }
+
+    fn expect(self, word: str) -> Result<void, DbError> {
+        if self.accept(word) { return Ok; }
+        return Err(DbError.Syntax(f"expected '{word}', not {self.found()}"));
+    }
+
+    fn found(self) -> str {
+        let t = self.token();
+        return if t.kind == TokenKind.End { "the end of the text" } else { f"'{t.text}' at {t.at}" };
+    }
+
+    fn unexpected(self) -> DbError { return DbError.Syntax(f"unexpected {self.found()}"); }
+
+    fn is_name(self) -> bool {
+        let t = self.token();
+        return t.kind == TokenKind.Quoted || t.kind == TokenKind.Name && !RESERVED.contains(t.text);
+    }
+
+    fn name(self) -> Result<str, DbError> {
+        if !self.is_name() { return Err(DbError.Syntax(f"expected a name, not {self.found()}")); }
+        self.at += 1;
+        return Ok(self.tokens[self.at - 1].text);
+    }
+
+    // The source from the offset `start` up to the current token.
+    fn text_since(self, start: int) -> str {
+        return self.source.slice(start, self.token().at).trim();
+    }
+}
+
+fn expression_list(p: *Parser) -> Result<*Vec<Expr>, DbError> {
+    let out: *Vec<Expr> = new_vec();
+    loop {
+        out.push(expression(p)?);
+        if !p.accept(",") { return Ok(out); }
+    }
+}
+
+fn expression(p: *Parser) -> Result<Expr, DbError> {
+    p.depth += 1;
+    defer p.depth -= 1;
+    if p.depth > MAX_DEPTH { return Err(DbError.Syntax("the expression is nested too deeply")); }
+    let left = conjunction(p)?;
+    while p.accept("or") { left = binary(Op.Or, left, conjunction(p)?); }
+    return Ok(left);
+}
+
+fn conjunction(p: *Parser) -> Result<Expr, DbError> {
+    let left = negation(p)?;
+    while p.accept("and") { left = binary(Op.And, left, negation(p)?); }
+    return Ok(left);
+}
+
+fn negation(p: *Parser) -> Result<Expr, DbError> {
+    let count = 0;
+    while p.accept("not") { count += 1; }
+    let value = comparison(p)?;
+    if count % 2 == 1 { return Ok(Expr.Not(new Unary { value: value })); }
+    if count > 0 { return Ok(Expr.Not(new Unary { value: Expr.Not(new Unary { value: value }) })); }
+    return Ok(value);
+}
+
+fn comparison_op(p: *Parser) -> Option<Op> {
+    if p.accept("=") || p.accept("==") { return Some(Op.Eq); }
+    if p.accept("<>") || p.accept("!=") { return Some(Op.Ne); }
+    return None;
+}
+
+fn order_op(p: *Parser) -> Option<Op> {
+    if p.accept("<") { return Some(Op.Lt); }
+    if p.accept("<=") { return Some(Op.Le); }
+    if p.accept(">") { return Some(Op.Gt); }
+    if p.accept(">=") { return Some(Op.Ge); }
+    return None;
+}
+
+fn comparison(p: *Parser) -> Result<Expr, DbError> {
+    let left = ordering(p)?;
+    loop {
+        if let Some(op) = comparison_op(p) {
+            left = binary(op, left, ordering(p)?);
+        } else if p.accept("is") {
+            let negated = p.accept("not");
+            p.expect("null")?;
+            left = Expr.IsNull(new Test { value: left, negated: negated });
+        } else if p.accept("not") {
+            left = membership(p, left, true)?;
+        } else if MEMBERSHIP.contains(p.token().text) && p.token().kind == TokenKind.Name {
+            left = membership(p, left, false)?;
+        } else {
+            return Ok(left);
+        }
+    }
+}
+
+// IN, LIKE and BETWEEN, after an optional NOT.
+fn membership(p: *Parser, own left: Expr, negated: bool) -> Result<Expr, DbError> {
+    if p.accept("in") {
+        p.expect("(")?;
+        let items = expression_list(p)?;
+        p.expect(")")?;
+        return Ok(Expr.In(new InList { value: left, items: items, negated: negated }));
+    }
+    let check = nothing();
+    if p.accept("like") {
+        check = binary(Op.Like, left, ordering(p)?);
+    } else if p.accept("between") {
+        let low = ordering(p)?;
+        p.expect("and")?;
+        let high = ordering(p)?;
+        check = binary(Op.And, binary(Op.Ge, left.clone(), low), binary(Op.Le, left, high));
+    } else {
+        return Err(p.unexpected());
+    }
+    return Ok(if negated { Expr.Not(new Unary { value: check }) } else { move check });
+}
+
+fn ordering(p: *Parser) -> Result<Expr, DbError> {
+    let left = sum(p)?;
+    while let Some(op) = order_op(p) { left = binary(op, left, sum(p)?); }
+    return Ok(left);
+}
+
+fn sum(p: *Parser) -> Result<Expr, DbError> {
+    let left = product(p)?;
+    loop {
+        if p.accept("+") { left = binary(Op.Add, left, product(p)?); }
+        else if p.accept("-") { left = binary(Op.Sub, left, product(p)?); }
+        else { return Ok(left); }
+    }
+}
+
+fn product(p: *Parser) -> Result<Expr, DbError> {
+    let left = joined_text(p)?;
+    loop {
+        if p.accept("*") { left = binary(Op.Mul, left, joined_text(p)?); }
+        else if p.accept("/") { left = binary(Op.Div, left, joined_text(p)?); }
+        else if p.accept("%") { left = binary(Op.Rem, left, joined_text(p)?); }
+        else { return Ok(left); }
+    }
+}
+
+fn joined_text(p: *Parser) -> Result<Expr, DbError> {
+    let left = signed(p)?;
+    while p.accept("||") { left = binary(Op.Concat, left, signed(p)?); }
+    return Ok(left);
+}
+
+fn signed(p: *Parser) -> Result<Expr, DbError> {
+    if p.accept("+") { return signed(p); }
+    if !p.accept("-") { return primary(p); }
+    let t = p.token();
+    if t.kind == TokenKind.Integer {
+        // The smallest integer has no positive counterpart.
+        if let Ok(n) = ("-" + t.text).parse_int() {
+            p.at += 1;
+            return Ok(Expr.Literal(Value.Int(n)));
+        }
+    }
+    return Ok(Expr.Negate(new Unary { value: signed(p)? }));
+}
+
+fn primary(p: *Parser) -> Result<Expr, DbError> {
+    let t = p.token();
+    match t.kind {
+        TokenKind.Integer => {
+            p.at += 1;
+            if let Ok(n) = t.text.parse_int() { return Ok(Expr.Literal(Value.Int(n))); }
+            return Ok(Expr.Literal(Value.Real(t.text.to_float())));
+        }
+        TokenKind.Real => {
+            p.at += 1;
+            return Ok(Expr.Literal(Value.Real(t.text.to_float())));
+        }
+        TokenKind.Text => {
+            p.at += 1;
+            return Ok(Expr.Literal(Value.Text(t.text)));
+        }
+        _ => {}
+    }
+    if p.accept("(") {
+        let inside = expression(p)?;
+        p.expect(")")?;
+        return Ok(inside);
+    }
+    if p.accept("null") { return Ok(nothing()); }
+    if p.accept("case") { return case_expression(p); }
+    if !p.is_name() { return Err(p.unexpected()); }
+    let name = p.name()?;
+    if p.accept("(") { return call(p, move name); }
+    if p.accept(".") { return Ok(Expr.Column(new Column { table: move name, name: p.name()?, slot: -1 })); }
+    return Ok(Expr.Column(new Column { table: "", name: move name, slot: -1 }));
+}
+
+fn call(p: *Parser, own name: str) -> Result<Expr, DbError> {
+    let out = new Call { name: name, args: new_vec<Expr>(), star: p.accept("*"), distinct: false, slot: -1 };
+    if !out.star && !p.accept(")") {
+        out.distinct = p.accept("distinct");
+        out.args = expression_list(p)?;
+        p.expect(")")?;
+    } else if out.star {
+        p.expect(")")?;
+    }
+    return Ok(Expr.Call(out));
+}
+
+// `CASE x WHEN 1` is `CASE WHEN x = 1`.
+fn case_expression(p: *Parser) -> Result<Expr, DbError> {
+    let subject: Option<Expr> = None;
+    if !p.accept("when") {
+        subject = Some(expression(p)?);
+        p.expect("when")?;
+    }
+    let out = new Case { arms: new_vec<Arm>(), otherwise: nothing() };
+    loop {
+        let when = expression(p)?;
+        if let Some(x) = subject { when = binary(Op.Eq, x.clone(), when); }
+        p.expect("then")?;
+        out.arms.push(Arm { when: move when, then: expression(p)? });
+        if !p.accept("when") { break; }
+    }
+    if p.accept("else") { out.otherwise = expression(p)?; }
+    p.expect("end")?;
+    return Ok(Expr.Case(out));
+}
+
+fn shown(source: str) -> str {
+    match tokenize(source) {
+        Ok(tokens) => {
+            let p = new Parser { source: source, tokens: tokens, at: 0, depth: 0 };
+            match expression(p) {
+                Ok(e) => { return if p.token().kind == TokenKind.End { e.show() } else { "more" }; }
+                Err(e) => { return e.to_str(); }
+            }
+        }
+        Err(e) => { return e.to_str(); }
+    }
+}
+
+test "operators bind like in SQL" {
+    assert(shown("1 + 2 * 3 - 4") == "((1 + (2 * 3)) - 4)");
+    assert(shown("a = 1 or b < 2 and not c > 3") == "((a = 1) OR ((b < 2) AND NOT (c > 3)))");
+    assert(shown("a between 1 and 2 and b") == "(((a >= 1) AND (a <= 2)) AND b)");
+    assert(shown("x not in (1, 'it''s') = 0") == "(x NOT IN (1, 'it''s') = 0)");
+    assert(shown("t.a || 'x' like '%y' is not null") == "((t.a || 'x') LIKE '%y') IS NOT NULL");
+    assert(shown("count(*) + sum(distinct a, -b)") == "(count(*) + sum(DISTINCT a, -b))");
+    assert(shown("case x when 1 then 'a' else 2.0 end") == "CASE WHEN (x = 1) THEN 'a' ELSE 2.0 END");
+    assert(shown("-9223372036854775808") == "-9223372036854775808");
+}
+
+test "wrong expressions" {
+    assert(shown("1 +") == "syntax error: unexpected the end of the text");
+    assert(shown("(1") == "syntax error: expected ')', not the end of the text");
+    assert(shown("(".repeat(5000)) == "syntax error: the expression is nested too deeply");
+    assert(shown("a not b") == "syntax error: unexpected 'b' at 6");
+}
