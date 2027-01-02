@@ -74,6 +74,8 @@ impl Device {
         self.wait();
         let items = self.resources;
         for i in 0..items.len {
+            // Native code may call a window's callback, which can use the device.
+            if i >= items.len { break; }
             let item = items.get(i);
             metal.release(item.raw);
         }

@@ -1,6 +1,6 @@
 //! Direct, indirect and foreign calls.
 use crate::sema::effects::has_effects;
-use crate::sema::externs::is_narrow;
+use crate::sema::externs::{as_c, is_narrow};
 use crate::sema::ir::{TExpr, TFuncRef};
 use crate::syntax::ast::{Narrow, Type};
 
@@ -45,7 +45,7 @@ impl CGen<'_> {
         let name = match sig.filter(|f| f.is_extern) {
             Some(f) => {
                 for (v, ty) in vals.iter_mut().zip(&f.param_types) {
-                    if *ty == Type::Narrow(Narrow::I32) {
+                    if as_c(ty) == Type::Narrow(Narrow::I32) {
                         *v = format!("(int){v}");
                     }
                 }
@@ -98,10 +98,11 @@ impl CGen<'_> {
         // Reading the whole register and masking it is right for all of them.
         let ret = match f.return_type {
             _ if f.ret_is_i32 => "int".into(),
-            ref ty if is_narrow(ty) => "unsigned".into(),
+            ref ty if is_narrow(ty, self.layouts) => "unsigned".into(),
             _ => self.ctype(&f.return_type),
         };
-        let mut params = self.param_list(&f.param_types);
+        let types: Vec<Type> = f.param_types.iter().map(as_c).collect();
+        let mut params = self.param_list(&types);
         if f.variadic {
             params += ", ...";
         }

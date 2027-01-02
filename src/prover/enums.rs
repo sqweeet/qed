@@ -4,11 +4,13 @@
 //! into a variable, and nothing proves these.
 use std::collections::HashMap as Table;
 
+use crate::sema::border::Border;
 use crate::sema::ir::{StructLayout, TContract, TExpr, TExprKind, TFuncRef, TFunction, TStmt};
 use crate::syntax::ast::Type;
 
 use super::hash::HashSet;
 use super::linear::{Form, LinExpr};
+use super::trusted::{has_room, raw_results};
 use super::walk::{each_expr, each_stmt, own_exprs};
 
 pub(super) struct Enums<'a> {
@@ -57,36 +59,27 @@ impl<'a> Enums<'a> {
 
     /// Storage of this type is written by code that knows nothing of variants.
     pub(super) fn open_storage(&mut self, ty: &Type) {
-        self.open.extend(self.held(ty, false));
+        self.open.extend(self.held(ty));
     }
 
     /// `unproven_casts` is set if casts may stay unproven.
     pub(super) fn find_sources(
         &mut self,
+        border: &Border,
         registry: &Table<String, TFuncRef>,
         functions: &[TFunction],
         tests: &[TFunction],
         unproven_casts: bool,
     ) {
-        for callee in registry.values().filter(|f| f.is_extern) {
-            self.open.extend(self.held(&callee.return_type, true));
-            for ty in &callee.param_types {
-                // C calls a function with whatever it likes.
-                if matches!(ty, Type::Pointer(_) | Type::Slice(_) | Type::Fn { .. }) {
-                    self.open.extend(self.held(ty, true));
-                }
-            }
+        for ty in border.written() {
+            self.open.extend(self.held(ty));
         }
 
-        // A container never hands out elements it has not stored before.
-        let containers: HashSet<&str> = self
-            .layouts
-            .iter()
-            .filter(|(_, layout)| layout.live_elems.is_some() || layout.map_drop.is_some())
-            .filter_map(|(key, _)| key.split("::").next())
-            .collect();
+        for ty in raw_results(functions, tests, registry, self.layouts) {
+            self.open_storage(&ty);
+        }
         for func in functions.iter().chain(tests) {
-            let container = func.key.split("::").next().is_some_and(|m| containers.contains(m));
+            let is_own = !func.is_library;
             let mut read = |contract: &TContract| each_expr(&contract.expr, &mut |e| self.open_cast(e));
             func.requires.iter().chain(&func.ensures).for_each(&mut read);
             each_stmt(&func.body, &mut |stmt: &TStmt| {
@@ -98,14 +91,9 @@ impl<'a> Enums<'a> {
             each_stmt(&func.body, &mut |stmt: &TStmt| {
                 own_exprs(stmt, &mut |e| each_expr(e, &mut |e: &TExpr| match &e.kind {
                     TExprKind::MakeSlice { elem_ty, .. } | TExprKind::NewArray { elem_ty, .. }
-                        if !container =>
+                        if is_own =>
                     {
                         self.open_zeroed(elem_ty);
-                    }
-                    TExprKind::Cast { from_ty: Type::Fn { params, .. }, to_ty, .. }
-                        if !matches!(to_ty, Type::Fn { .. }) =>
-                    {
-                        params.iter().for_each(|ty| self.open.extend(self.held(ty, true)));
                     }
                     // `v[i].x` reads the element itself, after a check of `i`.
                     TExprKind::IndexLoad { base, index, .. } if is_checked(index) => {
@@ -113,29 +101,22 @@ impl<'a> Enums<'a> {
                     }
                     // `v.data[i]` may read memory that nobody has filled.
                     TExprKind::FieldLoad { base, field_ty: Type::Pointer(elem), .. }
-                        if !container
-                            && self.is_container(&base.ty)
+                        if is_own
+                            && has_room(&base.ty, self.layouts)
                             && !checked.contains(&std::ptr::from_ref(e))
                             && !matches!(base.kind, TExprKind::LoadLocal(slot) if func.slot_names[slot] == "__qed_for_iter") =>
                     {
-                        self.open.extend(self.held(elem, false));
+                        self.open.extend(self.held(elem));
                     }
                     TExprKind::Cast { .. } if unproven_casts => self.open_cast(e),
                     _ => {
-                        if let Some(place) = e.taken_place().filter(|_| !container) {
+                        if let Some(place) = e.taken_place().filter(|_| is_own) {
                             self.open_zeroed(&place.ty);
                         }
                     }
                 }));
             });
         }
-    }
-
-    /// Its memory has room for more than its elements.
-    fn is_container(&self, ty: &Type) -> bool {
-        let Type::Pointer(owner) = ty else { return false };
-        let Type::Struct(Some(module), name) = &**owner else { return false };
-        self.layouts.get(&format!("{module}::{name}")).is_some_and(|layout| layout.live_elems.is_some())
     }
 
     /// Nothing checks the number.
@@ -149,7 +130,7 @@ impl<'a> Enums<'a> {
 
     /// All bytes of a value of this type are zero.
     fn open_zeroed(&mut self, ty: &Type) {
-        let zeroed = self.held(ty, false);
+        let zeroed = self.held(ty);
         self.open.extend(zeroed.into_iter().filter(|key| !self.tags[*key].contains(&0)));
     }
 
@@ -160,22 +141,12 @@ impl<'a> Enums<'a> {
         Some((i128::from(*tags.first()?), i128::from(*tags.last()?)))
     }
 
-    /// Plain enums stored in a value of this type, or also behind its pointers.
-    fn held(&self, ty: &Type, behind: bool) -> HashSet<&'a str> {
+    /// Plain enums stored in a value of this type, not behind its pointers.
+    fn held(&self, ty: &Type) -> HashSet<&'a str> {
         let (mut found, mut seen) = (HashSet::default(), HashSet::default());
         let mut work = vec![ty.clone()];
         while let Some(ty) = work.pop() {
             let key = match ty {
-                Type::Pointer(inner) | Type::Slice(inner) => {
-                    work.extend(behind.then_some(*inner));
-                    continue;
-                }
-                Type::Fn { params, ret } => {
-                    if behind {
-                        work.extend(params.into_iter().chain([*ret]));
-                    }
-                    continue;
-                }
                 Type::Enum(key, _) => key,
                 Type::Struct(Some(module), name) => format!("{module}::{name}"),
                 _ => continue,

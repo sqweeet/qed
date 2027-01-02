@@ -18,6 +18,21 @@ pub(super) struct Args<'c> {
     pub vals: Vec<Rc<Val>>,
 }
 
+/// The borrows that an entry of a summary stands for.
+#[derive(Default)]
+pub(super) struct Mapped {
+    /// The callee knows whether they are alive.
+    pub known: Vec<Held>,
+    /// Borrows of the objects that a copied pointer leads to.
+    pub copied: Vec<Held>,
+}
+
+impl Mapped {
+    pub fn all(self) -> impl Iterator<Item = Held> {
+        self.known.into_iter().chain(self.copied)
+    }
+}
+
 impl Analyzer<'_> {
     /// `trusted` leaves out pointers between the nodes of one linked structure,
     /// see `Types::trusted_nodes`.
@@ -112,13 +127,28 @@ impl Analyzer<'_> {
     }
 
     /// Translates a borrow kept by the callee.
-    pub(super) fn map_held(&self, held: &Held, args: &Args) -> Vec<Held> {
-        let Some(loan) = held.loan.filter(|_| !held.is_own()) else { return vec![held.clone()] };
+    pub(super) fn map_held(&self, held: &Held, args: &Args) -> Mapped {
+        let Some(loan) = held.loan.filter(|_| !held.is_own()) else {
+            return Mapped { known: vec![held.clone()], copied: Vec::new() };
+        };
         let mut mapped = Val::none();
         self.map_loan(&loan, args, None, &mut mapped);
-        let mut out: Vec<Held> = mapped.lasting().map(|l| Held { loan: Some(*l), ..held.clone() }).collect();
-        out.extend(self.copied_behind(&mapped));
-        out
+        let known = mapped.lasting().map(|l| Held { loan: Some(*l), ..held.clone() }).collect();
+        Mapped { known, copied: self.copied_behind(&mapped) }
+    }
+
+    /// The callee copied a pointer whose object borrows these. It cannot know
+    /// that its own releases end them, so they wait among the operands until
+    /// the releases are done. Returns their number.
+    pub(super) fn await_copies(&mut self, copies: &[Held]) -> usize {
+        let wait = |entry: &Held| Rc::new(Val { held: vec![entry.clone()], ..Val::none() });
+        self.pending.extend(copies.iter().map(wait));
+        self.pending.len() - copies.len()
+    }
+
+    /// The same borrows after the releases.
+    pub(super) fn copies_from(&mut self, first: usize) -> Vec<Held> {
+        self.pending.split_off(first).into_iter().flat_map(|val| Rc::unwrap_or_clone(val).held).collect()
     }
 
     /// Where the memory of a release was, seen from the caller, and its types.

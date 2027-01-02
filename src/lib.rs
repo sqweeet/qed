@@ -158,20 +158,28 @@ fn check_program(
 ) -> Result<(CheckedProgram, VerificationReport), CompileError> {
     let mut checked = sema::check_program(program, require_main)?;
     let memory = MemoryConfig { zeroize: protect_cfg.enabled };
-    let mut report = threads::check(&checked)
+    let mut report = sema::border::check(&checked)
+        .and_then(|()| threads::check(&checked))
         .and_then(|()| prover::verify_program(&mut checked, mode, keep_checks))
-        .and_then(|report| memory::analyze_and_lower(&mut checked, &memory).map(|_| report))
+        .and_then(|report| {
+            let unchecked_frees = memory::analyze_and_lower(&mut checked, &memory)?;
+            Ok(VerificationReport { unchecked_frees, ..report })
+        })
         .map_err(|error| checked.names.fix(error))?;
     report.tests = checked.tests.iter().map(|test| prover::TestCase {
         name: test.test_title.as_ref().unwrap_or(&test.name).clone(),
         file: test.file.clone(),
         line: test.span.line,
     }).collect();
-    backend::adapters::add_adapters(&mut checked);
-    backend::clayout::pack_fields(&mut checked);
+    Ok((checked, report))
+}
+
+/// What every backend expects at the border to C.
+fn meet_c(checked: &mut CheckedProgram) {
+    backend::adapters::add_adapters(checked);
+    backend::clayout::pack_fields(checked);
     sema::unsigned::lower(&mut checked.functions);
     sema::unsigned::lower(&mut checked.tests);
-    Ok((checked, report))
 }
 
 fn emit_asm(
@@ -185,6 +193,7 @@ fn emit_asm(
 ) -> Result<(String, VerificationReport), CompileError> {
     let (mut checked, report) = check_program(program, mode, !test_mode, keep_checks, protect_cfg)?;
     backend::clayout::reject_by_value(&mut checked).map_err(|error| checked.names.fix(error))?;
+    meet_c(&mut checked);
     opt::optimize_program(&mut checked, opt_cfg);
     backend::widen::widen_numbers(&mut checked);
     protect::apply_protection(&mut checked, protect_cfg);
@@ -203,6 +212,7 @@ fn with_c<T>(
 ) -> Result<(T, VerificationReport), CompileError> {
     let mode = opts.verify_mode.unwrap_or(VerifyMode::Hybrid);
     let (mut checked, report) = check_program(program, mode, !opts.test_mode, opts.keep_checks, &opts.protect)?;
+    meet_c(&mut checked);
     if opts.opt.enabled {
         opt::optimize_for_c(&mut checked);
     }

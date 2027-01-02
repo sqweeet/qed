@@ -1,4 +1,5 @@
 mod bodies;
+pub(crate) mod border;
 mod buffers;
 pub(crate) mod checker;
 pub(crate) mod closures;
@@ -14,6 +15,7 @@ pub mod ir;
 pub(crate) mod mono;
 pub mod names;
 mod no_value;
+mod purity;
 pub(crate) mod types;
 pub(crate) mod unsigned;
 pub mod visit;
@@ -147,11 +149,14 @@ fn check_expanded(
         enum_tags,
         statics,
         uses_std_net: program.uses_std_net,
+        has_own_c: program.native.foreign,
         raw_arrays: Default::default(),
+        callbacks: Default::default(),
         names: Default::default(),
     };
     globals::check_order(program, &consts, &checked)?;
     buffers::find(program, &mut checked)?;
+    purity::check(program, &checked)?;
     Ok(checked)
 }
 

@@ -1,5 +1,5 @@
 //! The files an object is built from: which ones, and what is in them.
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,6 +17,8 @@ pub(super) struct Inputs {
     pub state: String,
     identities: Vec<Identity>,
     folders: Vec<Option<SystemTime>>,
+    /// Where the compiler looks for headers, if it tells.
+    pub search: Option<Vec<PathBuf>>,
 }
 
 /// What a replaced or rewritten file cannot keep. `rename` and `cp -p` take the
@@ -60,6 +62,24 @@ impl Inputs {
     }
 }
 
+impl Inputs {
+    /// `folders` are those that were seen already.
+    fn add(
+        &mut self, state: &mut Hash, folders: &mut HashSet<PathBuf>, file: &Path, content: Option<Vec<u8>>, toolchain: Option<&str>,
+    ) -> Option<()> {
+        self.identities.push(Identity::of(file)?);
+        for dir in file.ancestors().skip(1).filter(|dir| !dir.as_os_str().is_empty()) {
+            if folders.insert(dir.to_path_buf()) {
+                self.folders.push(renamed(dir));
+            }
+        }
+        add_file(state, file, content, toolchain)?;
+        self.manifest.push_str(line_safe(file)?);
+        self.manifest.push('\n');
+        Some(())
+    }
+}
+
 /// When a folder was renamed last, if nothing was put into it since. A folder
 /// that is swapped and swapped back during a compile shows it here only: a new
 /// file changes both times, a new name just `ctime`.
@@ -86,19 +106,16 @@ fn renamed(_: &Path) -> Option<SystemTime> {
 /// None if the text of a file depends on something that cannot be followed.
 /// `own` is the text of the compiler itself, whose place says nothing and which
 /// looks for nothing that may be missing.
-pub(super) fn describe(files: &[PathBuf], own: Option<&Path>, toolchain: Option<&str>) -> Option<Inputs> {
-    let mut inputs = Inputs { manifest: String::new(), state: String::new(), identities: Vec::new(), folders: Vec::new() };
+pub(super) fn describe(
+    files: &[PathBuf], search: Option<Vec<PathBuf>>, own: Option<&Path>, toolchain: Option<&str>,
+) -> Option<Inputs> {
+    let mut inputs = Inputs { manifest: String::new(), state: String::new(), identities: Vec::new(), folders: Vec::new(), search };
     let mut state = Hash::new();
     let mut absent = Vec::new();
-    let mut texts = HashSet::new();
+    let mut texts = HashMap::new();
+    let (mut names, mut near, mut asks_once) = (BTreeSet::new(), BTreeSet::new(), false);
     let mut folders = HashSet::new();
     for file in files.iter().filter(|file| Some(file.as_path()) != own) {
-        inputs.identities.push(Identity::of(file)?);
-        for dir in file.ancestors().skip(1).filter(|dir| !dir.as_os_str().is_empty()) {
-            if folders.insert(dir) {
-                inputs.folders.push(renamed(dir));
-            }
-        }
         let is_installed = deps::is_system(file, toolchain);
         if is_installed {
             absent.extend(deps::local_override(file));
@@ -106,19 +123,33 @@ pub(super) fn describe(files: &[PathBuf], own: Option<&Path>, toolchain: Option<
         let mut content = None;
         if !is_installed || (own.is_none() && deps::is_from_package(file, toolchain)) {
             let text = fs::read(file).ok()?;
-            absent.extend(deps::quoted_includes(file, &String::from_utf8_lossy(&text), is_installed)?);
-            // `#pragma once` and `#import` ask whether two files are the same
-            // one. A link that becomes a copy would change the answer.
-            let mut hash = Hash::new();
-            hash.add(&text);
-            if !text.is_empty() && !texts.insert(hash.hex()) {
+            let includes = deps::includes(file, &String::from_utf8_lossy(&text), is_installed)?;
+            absent.extend(includes.missing);
+            near.extend(includes.near);
+            names.extend(includes.names);
+            asks_once |= includes.asks_once;
+            // Two files with one text: compilers disagree on whether they are
+            // the same for `#pragma once`.
+            let place = deps::real(file);
+            if !text.is_empty() && texts.insert(hash_of(&text), place.clone()).is_some_and(|other| other != place) {
                 return None;
             }
             content = (!is_installed).then_some(text);
         }
-        add_file(&mut state, file, content, toolchain)?;
-        inputs.manifest.push_str(line_safe(file)?);
-        inputs.manifest.push('\n');
+        inputs.add(&mut state, &mut folders, file, content, toolchain)?;
+    }
+    // gcc does not list a header that `#pragma once` skips, but whether it is
+    // skipped depends on what it is. So all that an include can mean counts.
+    if asks_once {
+        near.extend(deps::candidates(&names, inputs.search.as_ref()?));
+        let listed: HashSet<&PathBuf> = files.iter().collect();
+        for file in near.iter().filter(|file| !listed.contains(file) && file.is_file()) {
+            let text = fs::read(file).ok()?;
+            if texts.get(&hash_of(&text)).is_some_and(|other| *other != deps::real(file)) {
+                return None;
+            }
+            inputs.add(&mut state, &mut folders, file, Some(text), toolchain)?;
+        }
     }
     absent.sort();
     absent.dedup();
@@ -131,6 +162,12 @@ pub(super) fn describe(files: &[PathBuf], own: Option<&Path>, toolchain: Option<
     }
     inputs.state = state.hex();
     Some(inputs)
+}
+
+fn hash_of(text: &[u8]) -> String {
+    let mut hash = Hash::new();
+    hash.add(text);
+    hash.hex()
 }
 
 /// The state of the files that a manifest names, as they are now.
@@ -146,8 +183,10 @@ pub(super) fn state_of(manifest: &str, toolchain: Option<&str>) -> Option<String
     Some(state.hex())
 }
 
+/// A link that becomes a copy leads to another place with the same content.
 fn add_file(state: &mut Hash, path: &Path, content: Option<Vec<u8>>, toolchain: Option<&str>) -> Option<()> {
     state.add(path.as_os_str().as_encoded_bytes());
+    state.add(deps::real(path).as_os_str().as_encoded_bytes());
     if deps::is_system(path, toolchain) {
         state.add(&stamp(path)?);
     } else {
@@ -191,7 +230,7 @@ mod tests {
         fs::write(&header, "int a;\n").unwrap();
         // The date says nothing: `cp -p` and packages bring old ones along.
         fs::File::options().write(true).open(&header).unwrap().set_modified(UNIX_EPOCH).unwrap();
-        let inputs = describe(&[header], None, None).unwrap();
+        let inputs = describe(&[header], None, None, None).unwrap();
         let now = SystemTime::now();
         assert!(!inputs.are_older_than(now));
         assert!(!inputs.are_older_than(now - Duration::from_secs(60)));

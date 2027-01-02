@@ -10,7 +10,8 @@ use crate::sema::ir::{TContract, TExpr, TExprKind, TStmt};
 
 use crate::prover::walk::{each_expr, each_stmt, own_exprs};
 
-use super::obligation::{Claim, PRESERVED};
+use super::claim::Claim;
+use super::obligation::PRESERVED;
 use super::{induction, FnVerifier, SymState, SymVal};
 
 /// A loop whose body is being verified.
@@ -86,7 +87,7 @@ impl<'a> FnVerifier<'a> {
                 self.given(state, goal, claim, inv.span, (this.span, Check::Invariant(i)));
                 continue;
             }
-            self.oblige(state, goal, claim, inv.span, (this.span, Check::Invariant(i)))?;
+            self.oblige_contract(state, inv, goal, claim, inv.span, (this.span, Check::Invariant(i)))?;
         }
         Ok(())
     }

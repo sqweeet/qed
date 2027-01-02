@@ -1,6 +1,7 @@
 //! What the analysis knows about one pointer-like value: who frees it, which
 //! owners it points into, and whether using it is still allowed.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::diagnostics::Span;
@@ -114,11 +115,14 @@ pub(super) struct Held {
     /// `Val::id` of the only object whose borrow is dead, if the holder has
     /// many of the same type. Zero if it may be any of them.
     pub only: u32,
+    /// The object itself, which nobody owned, came from the place of the
+    /// borrow. Whoever finds it in its new field reads from that place.
+    pub itself: bool,
 }
 
 impl Held {
     pub fn new(offset: Option<usize>, ty: TyId, loan: Loan) -> Self {
-        Self { offset, ty, loan: Some(loan), dead: None, at: None, within: None, only: 0 }
+        Self { offset, ty, loan: Some(loan), dead: None, at: None, within: None, only: 0, itself: false }
     }
 
     /// The same outside this function or loop, where ids mean nothing.
@@ -177,6 +181,22 @@ pub(super) struct Gone {
     pub always: bool,
 }
 
+/// Nodes that left a chain, see `pieces.rs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Piece {
+    /// Plain fields of the chain's owner that got a new value since.
+    pub fresh: BTreeSet<usize>,
+    /// Others stayed behind, and plain pointers may lead to both.
+    pub split: bool,
+    /// The chain has got nodes from elsewhere since.
+    pub mixed: bool,
+    /// They came right behind the first node, and nothing else was there. So if
+    /// they are the new chain, only that node is lost. See `front.rs`.
+    pub near: bool,
+}
+
+pub(super) type Pieces = BTreeMap<Loan, Piece>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Val {
     pub owns: Owns,
@@ -212,6 +232,8 @@ pub(super) struct Val {
     pub id: u32,
     /// This is all that an `own` field held before a `move a.b`.
     pub taken: Option<(Root, usize)>,
+    /// The chains that nodes in this owned value came from.
+    pub pieces: Pieces,
 }
 
 impl Val {
@@ -234,6 +256,7 @@ impl Val {
             dead: None,
             id: 0,
             taken: None,
+            pieces: Pieces::new(),
         }
     }
 
@@ -302,7 +325,7 @@ impl Val {
             h.offset == entry.offset
                 && h.ty == entry.ty
                 && h.loan == entry.loan
-                && (h.at, h.within, h.only) == (entry.at, entry.within, entry.only)
+                && (h.at, h.within, h.only, h.itself) == (entry.at, entry.within, entry.only, entry.itself)
                 && h.dead.is_some() == entry.dead.is_some()
         };
         if !self.held.iter().any(same) {
@@ -368,7 +391,9 @@ impl Val {
             dead: self.dead.clone().or_else(|| other.dead.clone()),
             id: if self.id == other.id { self.id } else { 0 },
             taken: self.taken.filter(|_| self.taken == other.taken),
+            pieces: self.pieces.clone(),
         };
+        add_pieces(&mut out.pieces, &other.pieces);
         for loan in &other.loans {
             out.add_loan(*loan);
         }
@@ -377,5 +402,16 @@ impl Val {
         }
         out.carriers = self.join_carriers(other);
         out
+    }
+}
+
+/// Fields that are fresh on one path only do not count.
+pub(super) fn add_pieces(into: &mut Pieces, more: &Pieces) {
+    for (from, piece) in more {
+        let known = into.entry(*from).or_insert_with(|| piece.clone());
+        known.fresh.retain(|at| piece.fresh.contains(at));
+        known.split |= piece.split;
+        known.mixed |= piece.mixed;
+        known.near &= piece.near;
     }
 }

@@ -1,0 +1,27 @@
+// C passes an enum as an `int`. The C file puts garbage above it.
+enum Col { Red = -1, Blue = 2, Green }
+enum Big { A = 0, B = 2147483647 }
+struct Ops { f: fn(Col, int) -> Col; }
+extern fn next(c: Col) -> Col;
+extern fn add(a: Col, b: i32) -> Col;
+extern fn mix(a: i8, b: u8, c: i16, d: u16, e: u32, f: bool, g: f32, h: i32) -> i32;
+extern fn half(x: f32) -> f32;
+extern fn call(f: fn(Col, i8, Big) -> Col) -> int;
+extern fn pass(f: fn(Col, i32) -> Col) -> Col;
+extern fn vcall(n: i32, ...) -> int;
+fn on(c: Col, d: i8, b: Big) -> Col { println(c, c == Col.Red, d, b); return c; }
+fn on2(c: Col, x: i32) -> int { println(c, c as int, x); return match c { Col.Red => 1, Col.Blue => 2, Col.Green => 3 }; }
+fn apply(f: fn(Col) -> Col, c: Col) -> Col { return f(c); }
+fn main() {
+    println(next(Col.Red), next(Col.Blue), next(Col.Green), next(Col.Red) as int);
+    let n = next;
+    println(n(Col.Red), n(Col.Green) as int, apply(next, Col.Green));
+    let ops = Ops { f: add };
+    println(ops.f(Col.Red, 3));
+    let m = mix;
+    println(m(-1, 255, -2, 65535, 4294967295, true, 1.5, -7), mix(-1, 255, -2, 65535, 4294967295, true, 1.5, -7));
+    let h = half;
+    println(h(3.0), half(3.0));
+    println(call(on), pass(add));
+    println(vcall(0, on2), vcall(1, add));
+}

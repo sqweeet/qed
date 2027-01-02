@@ -170,6 +170,7 @@ impl<'a> InlineCtx<'a> {
                 raw_text: String::new(),
                 message: None,
                 runtime_failure: Some(msg),
+                relies_on: Vec::new(),
                 span: call.span,
                 emit_runtime_check: true,
             });

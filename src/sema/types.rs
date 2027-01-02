@@ -10,6 +10,10 @@ pub fn canonical_struct_key(mod_id: usize, name: &str) -> String {
     format!("m{}::{}", mod_id, name)
 }
 
+/// Eight registers of each kind. A struct is one of the integers: QED functions
+/// pass it by pointer. In a C function or callback it may take two registers,
+/// or none, and arguments may land on the stack. Only the C backend compiles
+/// those, and there the C compiler places them, so any number would work.
 pub fn check_param_count(
     module: &LoadedModule,
     name: &str,

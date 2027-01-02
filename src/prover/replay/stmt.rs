@@ -24,6 +24,18 @@ impl<'a> Machine<'a> {
         if holds { Ok(()) } else { self.fail(span, check) }
     }
 
+    /// A contract in which something fails does not hold.
+    pub(super) fn contract(&mut self, contract: &'a TContract) -> Run<bool> {
+        let depth = self.frames.len();
+        match self.test(&contract.expr) {
+            Err(Stop::Failed(..)) => {
+                self.frames.truncate(depth);
+                Ok(false)
+            }
+            result => result,
+        }
+    }
+
     pub(super) fn frame(&mut self) -> &mut Frame<'a> {
         self.frames.last_mut().expect("a statement runs in a frame")
     }
@@ -49,7 +61,7 @@ impl<'a> Machine<'a> {
         }
         self.enter(func, vals)?;
         for (i, req) in requires.iter().enumerate() {
-            if !self.test(&req.expr)? {
+            if !self.contract(req)? {
                 self.frames.pop();
                 return self.fail(span, Check::Requires(i));
             }
@@ -193,7 +205,7 @@ impl<'a> Machine<'a> {
 
     fn invariants(&mut self, invariants: &'a [TContract], span: Span, check: fn(usize) -> Check) -> Run<()> {
         for (i, inv) in invariants.iter().enumerate() {
-            let holds = self.test(&inv.expr)?;
+            let holds = self.contract(inv)?;
             self.require(holds, span, check(i))?;
         }
         Ok(())
@@ -215,7 +227,7 @@ impl<'a> Machine<'a> {
             self.frame().slots[slot] = result.clone();
         }
         for (i, ens) in func.ensures.iter().enumerate() {
-            let holds = self.test(&ens.expr)?;
+            let holds = self.contract(ens)?;
             self.require(holds, span, Check::Ensures(i))?;
         }
         // A call has made room for the result after the locals.

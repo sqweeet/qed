@@ -22,7 +22,7 @@ use super::inputs::{self, Inputs};
 use super::store::Store;
 
 /// Part of every name. Change it with the meaning or the form of the files.
-const FORMAT: &[u8] = b"2";
+const FORMAT: &[u8] = b"3";
 
 pub(super) struct Cache {
     store: Store,
@@ -161,26 +161,30 @@ impl Entry<'_> {
     pub fn inputs(&self, cc: &Toolchain, source: &Path, rule: &Path) -> Option<Before> {
         if self.own.is_none() {
             // Tells most of the files that cannot be cached, without a compiler.
-            deps::quoted_includes(source, &String::from_utf8_lossy(&std::fs::read(source).ok()?), false)?;
+            deps::includes(source, &String::from_utf8_lossy(&std::fs::read(source).ok()?), false)?;
         } else if cfg!(unix) {
             return Some(Before::Since(SystemTime::now()));
         }
         let mut cmd = std::process::Command::new(cc.program());
-        cmd.args(cc.native_flags()).arg("-M").arg("-MF").arg(rule).arg(source);
-        cc.run(cmd).ok()?;
-        self.describe(rule).map(Before::Seen)
+        cmd.args(cc.native_flags()).args(["-v", "-M", "-MF"]).arg(rule).arg(source).env("LC_ALL", "C");
+        let report = cc.run(cmd).ok()?.stderr;
+        self.describe(rule, deps::search_path(&String::from_utf8_lossy(&report))).map(Before::Seen)
     }
 
-    fn describe(&self, rule: &Path) -> Option<Inputs> {
+    fn describe(&self, rule: &Path, search: Option<Vec<PathBuf>>) -> Option<Inputs> {
         let files = deps::parse_rule(&std::fs::read_to_string(rule).ok()?)?;
-        inputs::describe(&files, self.own, self.cache.headers())
+        inputs::describe(&files, search, self.own, self.cache.headers())
     }
 
     /// None unless the object was made from what the inputs hold: the compiler
     /// has read the same files, and all of them are what they were before.
     pub fn finish(&self, object: &Path, before: Before, rule: &Path) -> Option<Finished> {
         let content = std::fs::read(object).ok()?;
-        let inputs = self.describe(rule)?;
+        let search = match &before {
+            Before::Seen(before) => before.search.clone(),
+            Before::Since(_) => None,
+        };
+        let inputs = self.describe(rule, search)?;
         let is_same = match before {
             Before::Seen(before) => inputs == before,
             Before::Since(start) => inputs.are_older_than(start),

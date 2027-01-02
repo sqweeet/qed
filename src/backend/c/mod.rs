@@ -25,6 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use std::path::Path;
 
+use crate::sema::externs::{as_c, is_narrow};
 use crate::sema::ir::{CheckedProgram, Static, StructLayout, TFuncRef, TFunction};
 use crate::syntax::ast::{Narrow, Type};
 
@@ -37,6 +38,7 @@ struct CGen<'a> {
     layouts: &'a HashMap<String, StructLayout>,
     registry: &'a HashMap<String, TFuncRef>,
     statics: &'a [Static],
+    callbacks: &'a HashMap<String, Vec<Type>>,
     /// Text of the function being generated.
     out: String,
     /// Declared extern prototypes and their private names.
@@ -72,6 +74,7 @@ fn parts<'a>(program: &'a CheckedProgram, test_mode: bool, debug: Option<Vec<&'a
         layouts: &program.struct_layouts,
         registry: &program.func_registry,
         statics: &program.statics,
+        callbacks: &program.callbacks,
         out: String::new(),
         externs: HashMap::new(),
         extern_decls: Vec::new(),
@@ -191,17 +194,27 @@ impl<'a> CGen<'a> {
         self.next_id = 0;
 
         let ret = self.ctype(&f.return_type);
-        let params: Vec<String> = f
-            .params
-            .iter()
-            .map(|(_, slot, ty)| format!("{} {}", self.ctype(ty), self.slot_names[*slot]))
-            .collect();
+        let declared = self.callbacks.get(&f.sym_name);
+        let mut params = Vec::new();
+        let mut packed = Vec::new();
+        for (i, (_, slot, ty)) in f.params.iter().enumerate() {
+            let name = self.slot_names[*slot].clone();
+            params.push(match declared.map(|types| &types[i]).filter(|ty| is_narrow(ty, self.layouts)) {
+                Some(narrow) => {
+                    let c = if *narrow == Type::Bool { "u8".to_string() } else { self.ctype(&as_c(narrow)) };
+                    packed.push(format!("QCLEAR({name}c); i64 {name} = {name}c;"));
+                    format!("QPACKED({c}) {name}c")
+                }
+                None => format!("{} {name}", self.ctype(ty)),
+            });
+        }
         let params = if params.is_empty() { "void".into() } else { params.join(", ") };
         let name = func_name(&f.sym_name);
         let signature = format!("{ret} {name}({params})");
         self.mark(f.span.line);
         let line = std::mem::take(&mut self.out);
         self.line(" {");
+        packed.iter().for_each(|text| self.line(text));
         for (slot, ty) in f.slot_types.iter().enumerate() {
             if *ty == Type::Void {
                 continue;

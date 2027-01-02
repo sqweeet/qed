@@ -390,4 +390,24 @@ fn the_work_gets_only_what_nobody_else_reaches() {
     // What the work was given ends with it.
     rejects("E0422", "fn main() { let row = new Row { name: \"a\" + \"b\", n: 1 }; let r = attempt(move fn() -> str { return row.name; }); }");
     rejects("E0423", "extern \"qsort\" fn sort(base: ptr, n: int, size: int, by: fn(ptr, ptr) -> int); fn main() { show(attempt(fn() -> int { return 1; })); }");
+    // C may call a function that it finds in an object, whatever its type says.
+    let app = "struct App { go: fn(int) -> int; } fn inc(x: int) -> int { return x + 1; }";
+    let main = "fn main() { show(attempt(fn() -> int { return 1; })); let app = new App { go: inc };";
+    rejects("E0423", &format!("{app} extern fn keep(app: *App); {main} keep(app); }}"));
+    rejects("E0423", &format!("{app} extern fn keep(app: ptr); {main} keep(app as ptr); }}"));
+    rejects("E0423", &format!("{app} extern fn keep(n: i32, ...); {main} keep(1, inc); }}"));
+    // Without C code of its own, a program gives the object to nobody.
+says("attempt_hidden", &format!("{app} {main} let raw = app as ptr; println((raw as *App).go(1)); }}"), "ok 1\n2");
+}
+
+/// Only the library of the compiler is trusted, not every directory `std`.
+#[test]
+fn c_code_in_a_directory_named_std_counts() {
+    let dir = TestDir(temp_test_dir("attempt_own_std"));
+    fs::create_dir(dir.0.join("std")).unwrap();
+    fs::write(dir.0.join("std/c.qed"), "extern \"qsort\" fn sort(base: ptr, n: int, size: int, by: fn(ptr, ptr) -> int);\n").unwrap();
+    let entry = dir.0.join("main.qed");
+    fs::write(&entry, "import \"std/c.qed\" as c;\nimport std.thread { attempt };\nfn main() { let r = attempt(fn() -> int { return 1; }); }\n").unwrap();
+    let error = qed::verify_file(&entry, VerifyMode::Hybrid, true).unwrap_err();
+    assert_eq!(error.code, "E0423", "{error}");
 }
